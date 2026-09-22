@@ -43,8 +43,8 @@ const taskCards: TaskCard[] = [
   { key: "history", tone: "history", title: "이력", count: 4, badge: "기록됨", detail: "2026-09-18 증적 검토 승인", action: "이력 보기", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
 ];
 
-function TaskSummaryCard({ card, side }: { card: TaskCard; side: "left" | "right" }) {
-  return <Card className="task-summary-card gap-0 py-0" data-side={side} data-tone={card.tone}>
+function TaskSummaryCard({ card, side, position }: { card: TaskCard; side: "left" | "right"; position: "upper" | "lower" }) {
+  return <Card className="task-summary-card gap-0 py-0" data-position={position} data-side={side} data-tone={card.tone}>
     <CardContent className="p-3">
       <h3 className="text-sm font-semibold">{card.title}</h3>
       <p className="mt-1.5 text-xs leading-5 text-muted-foreground"><Bot className="task-tone-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">AI Copilot</span> · {card.compactSummary}</p>
@@ -68,9 +68,9 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
   return <div className="grid gap-8 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,.85fr)] xl:items-center">
     <section aria-label="운영 작업 현황 도넛" className="min-w-0 py-4">
       <h2 className="mb-5 text-center text-base font-semibold tracking-[-0.015em]">Task overview</h2>
-      <div className="grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-6">
+      <div className="task-overview-map grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-12">
         <div className="order-2 grid gap-4 xl:order-1 xl:h-60 xl:content-between">
-          {leftSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="left" />)}
+          {leftSummaries.map((card, index) => <TaskSummaryCard card={card} key={card.key} position={index === 0 ? "upper" : "lower"} side="left" />)}
         </div>
         <div className="task-overview-donut order-1 mx-auto grid size-56 shrink-0 place-items-center rounded-full p-6 shadow-sm xl:order-2" style={donutStyle}>
           <div className="grid size-full place-items-center rounded-full bg-background text-center">
@@ -78,7 +78,7 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
           </div>
         </div>
         <div className="order-3 grid gap-4 xl:h-60 xl:content-between">
-          {rightSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="right" />)}
+          {rightSummaries.map((card, index) => <TaskSummaryCard card={card} key={card.key} position={index === 0 ? "upper" : "lower"} side="right" />)}
         </div>
       </div>
     </section>
