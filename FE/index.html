@@ -320,6 +320,36 @@
     .progress-copy { color: var(--muted-2); font-size: 10px; }
     .table-footer { padding: 12px 19px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted-2); font-size: 11px; }
     .view-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .instance-list-page .section-card { overflow: visible; }
+    .instance-list-toolbar { padding: 0 19px 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .instance-list-toolbar .btn { margin-right: auto; }
+    .instance-expand-btn { width: 28px; height: 28px; display: inline-grid; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: #fff; }
+    .instance-expand-btn[aria-expanded="true"] { color: var(--violet); border-color: #d8d3ff; background: var(--violet-soft); transform: rotate(90deg); }
+    .instance-summary-row:hover { background: transparent; }
+    .instance-summary-row td { padding: 0 19px 16px; background: #fcfcff; }
+    .instance-inline-summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, .7fr); gap: 18px; padding: 16px; border: 1px solid #e6e3ff; border-radius: 11px; background: #fff; box-shadow: 0 10px 24px rgba(74, 63, 180, .05); }
+    .instance-inline-summary h3 { margin: 0 0 11px; color: var(--ink); font-size: 13px; }
+    .instance-inline-domains { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; }
+    .instance-inline-domain { display: grid; grid-template-columns: minmax(86px, 1fr) 86px 32px; align-items: center; gap: 7px; color: var(--muted); font-size: 10px; }
+    .instance-inline-domain .mini-progress { height: 5px; }
+    .instance-inline-domain strong { color: var(--ink); font-size: 10px; text-align: right; }
+    .instance-inline-fail { padding-left: 18px; border-left: 1px solid var(--line); }
+    .instance-inline-fail p { margin: 0 0 12px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .instance-inline-fail .text-link { padding: 0; }
+    .exception-alert { margin-bottom: 16px; padding: 13px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid #ffe1ad; border-radius: 11px; color: #8a5300; background: #fff9ed; }
+    .exception-alert strong { display: block; color: #754700; font-size: 13px; }
+    .exception-alert span { display: block; margin-top: 2px; font-size: 11px; }
+    .improvement-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, .55fr); gap: 16px; align-items: start; }
+    .issue-detail-panel { position: sticky; top: 88px; }
+    .issue-detail-panel .card-header { padding-bottom: 15px; }
+    .issue-detail-body { padding: 0 19px 18px; }
+    .issue-detail-section { padding: 14px 0; border-top: 1px solid var(--line); }
+    .issue-detail-section h3 { margin: 0 0 7px; color: var(--ink); font-size: 12px; }
+    .issue-detail-section p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+    .issue-detail-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .issue-detail-actions .btn:last-child { grid-column: 1 / -1; }
+    .issue-detail-actions .btn:disabled { cursor: not-allowed; opacity: .52; }
+    .issue-flow-note { margin: 0 19px 18px; padding: 12px 13px; border-radius: 9px; color: #535e75; background: #f7f8fb; font-size: 10px; line-height: 1.55; }
     .view-header { padding: 20px 22px; display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
     .view-heading { display: flex; align-items: flex-start; gap: 12px; }
     .view-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 12px; color: var(--violet); background: var(--violet-soft); }
@@ -764,6 +794,10 @@
       .instance-compliance-heading { display: block; }
       .instance-compliance-actions { justify-content: flex-start; margin-top: 14px; }
       .instance-summary-grid, .instance-domain-grid { grid-template-columns: 1fr; }
+      .instance-list-toolbar .btn { margin-right: 0; }
+      .instance-inline-summary, .improvement-workspace { grid-template-columns: 1fr; }
+      .instance-inline-fail { padding: 14px 0 0; border-top: 1px solid var(--line); border-left: 0; }
+      .issue-detail-panel { position: static; }
       .test-definition .card-header, .test-evidence-panel .card-header { display: block; }
       .test-definition .card-header .btn, .test-evidence-panel .card-header .btn { margin-top: 12px; }
     }
@@ -838,8 +872,18 @@
         instanceDomainFilter: '전체 도메인',
         instanceVerdictFilter: '전체 판정',
         instanceControlQuery: '',
+        instanceListType: '전체 유형',
+        instanceListOwner: '전체 담당자',
+        instanceListQuery: '',
+        expandedInstance: null,
         selectedEvidence: null,
+        selectedEvidenceLibraryId: 'EVD-401',
+        evidenceScopeFilter: '전체 조직 범위',
+        evidenceStatusFilter: '전체 상태',
+        evidenceSourceFilter: '전체 수집 방식',
+        evidenceQuery: '',
         selectedIssueTab: 'remediation',
+        selectedIssueId: 'ISS-12',
         aiOpen: false,
         modal: null
       };
@@ -1273,7 +1317,7 @@
       }
       function statusPill(value) { return '<span class="status-pill ' + statusClass(value) + '">' + value + '</span>'; }
       function statusLabel(value) {
-        var labels = { 'Passing': '정상', 'Needs attention': '조치 필요', 'Approved': '승인됨', 'Review pending': '검토 대기', 'Pass': '통과', 'Pending': '검증 대기', 'Partial': '부분 충족', 'Fail': '개선 필요', 'Open': '진행 중', 'Validation': '재검증 중', 'Closed': '종결' };
+        var labels = { 'Passing': '정상', 'Needs attention': '조치 필요', 'Approved': '승인됨', 'Review pending': '검토 대기', 'Pass': '통과', 'Pending': '검증 대기', 'Partial': '부분 충족', 'Fail': '개선 필요', 'Open': '열림', 'In progress': '조치중', 'Validation': '재시험 대기', 'Review required': '재검토 필요', 'Expires in 18 days': '만료 임박', 'Needs update': '갱신 필요', 'Closed': '종결' };
         return labels[value] || value;
       }
       function localizedStatusPill(value) { return '<span class="status-pill ' + statusClass(value) + '">' + statusLabel(value) + '</span>'; }
@@ -1407,11 +1451,29 @@
           '<section class="card section-card"><div class="card-header"><div><div class="card-title">' + row.id + ' · ' + row.name + '</div><div class="card-caption">생성한 인스턴스를 선택하면 인스턴스 상세로 이동합니다.</div></div><div class="view-stat-row"><span class="tag violet">' + instances.length + ' linked instances</span><span class="tag">' + row.framework + '</span></div></div><div class="table-wrap"><table><thead><tr><th>INSTANCE</th><th>TYPE</th><th>CONTROL</th><th>COVERAGE</th><th>STATUS</th><th>OWNER</th></tr></thead><tbody>' + linkedRows + '</tbody></table></div></section>';
       }
       function instancesView() {
-        var rows = instances.map(function (item) {
-          return '<tr class="clickable-row" data-action="open-instance" data-instance="' + item.name + '"><td><div class="owner-cell">' + initialsAvatar(item.initials, item.status === 'Healthy' ? 'green' : 'orange') + '<div><div class="table-primary">' + item.name + '</div><div class="table-secondary">' + item.scope + '</div></div></div></td><td>' + tag(item.type, item.type === '시스템' ? 'cyan' : '') + '</td><td><div class="table-primary">' + item.framework + '</div><div class="table-secondary">' + item.controls + ' controls linked</div></td><td>' + progressBar(item.coverage, item.coverage > 90 ? 'var(--green)' : undefined) + '</td><td>' + statusPill(item.status) + '</td><td><div class="table-secondary">' + item.owner + ' · ' + item.updated + '</div></td></tr>';
-        }).join('');
-        return pageHeading('Scope management', '인스턴스 목록', '법인·서비스·시스템 범위별 Control Instance와 GapZer0 Framework 적용 상태를 관리합니다.', actionButton('인스턴스 추가', 'open-instance-create', 'btn-primary', 'plus')) +
-          '<div class="view-layout"><section class="card section-card"><div class="view-header"><div class="view-heading"><div class="view-icon">' + icon('building') + '</div><div><h2>Instance inventory</h2><p>인스턴스를 선택하면 인스턴스 상세와 운영 탭으로 이동합니다.</p><div class="view-stat-row"><span class="small-stat"><strong>4</strong> active instances</span><span class="small-stat"><strong>258</strong> control instances</span><span class="small-stat"><strong>86%</strong> avg coverage</span></div></div></div></div><div class="section-toolbar"><input class="filter-input" placeholder="Instance 이름, scope 검색" id="instance-search"><select class="filter-select"><option>All types</option><option>법인</option><option>고객 서비스</option><option>시스템</option></select><select class="filter-select"><option>All frameworks</option><option>GapZer0 Framework</option></select></div><div class="table-wrap"><table><thead><tr><th>INSTANCE</th><th>TYPE</th><th>FRAMEWORK</th><th>COVERAGE</th><th>STATUS</th><th>OWNER / UPDATED</th></tr></thead><tbody>' + rows + '</tbody></table></div></section><div class="side-stack"><section class="card"><div class="card-header"><div><div class="card-title">Scope coverage</div><div class="card-caption">인스턴스별 평균 적용률</div></div></div><div class="coverage-donut-wrap"><div class="donut"><div class="donut-center"><strong>86%</strong><span>avg coverage</span></div></div><div class="donut-legend"><div class="donut-line"><span><span class="legend-dot violet"></span>Ready</span><strong>222</strong></div><div class="donut-line"><span><span class="legend-dot amber"></span>Attention</span><strong>24</strong></div><div class="donut-line"><span><span class="legend-dot" style="background:var(--red)"></span>Gap</span><strong>12</strong></div></div></div></section><div class="notice">' + icon('spark') + '<div><strong>AI scope insight</strong>Customer Service A의 FRM-039, FRM-080에서 재시험과 증적 최신화가 함께 필요합니다. <button class="btn-plain" data-action="navigate" data-view="improvements">검토하기</button></div></div></div></div>';
+        var display = {
+          'Customer Service A': { label: '고객 서비스 A', type: '서비스', owner: '김대리', controls: '112 / 120', coverage: '68% (76/112)', open: 5, domain: [['Governance', 80], ['IAM', 60], ['정보보호', 52], ['운영 보안', 41]], fails: 'GV.OC-01, PR.AA-05, ID.RA-02, DE.CM-03, RC.RP-01' },
+          'Global Payments Ltd.': { label: '해외 법인 C', type: '법인', owner: '이과장', controls: '98 / 120', coverage: '41% (40/98)', open: 12, domain: [['Governance', 64], ['IAM', 38], ['위협·취약점', 29], ['연속성', 34]], fails: 'PR.AA-05, ID.RA-02, PR.DS-01, DE.CM-03, RC.RP-01' },
+          'HQ Security Platform': { label: '본사 보안 플랫폼', type: '법인', owner: '육은서', controls: '120 / 120', coverage: '93% (112/120)', open: 2, domain: [['Governance', 94], ['IAM', 91], ['정보보호', 95], ['운영 보안', 90]], fails: 'PR.AA-05, DE.CM-03' },
+          'AWS Production Platform': { label: 'AWS 운영 플랫폼', type: '시스템', owner: '재윤 이', controls: '108 / 120', coverage: '94% (102/108)', open: 1, domain: [['Governance', 96], ['IAM', 92], ['정보보호', 93], ['운영 보안', 95]], fails: 'ID.RA-02' }
+        };
+        var records = instances.map(function (item) { return Object.assign({ item: item }, display[item.name]); });
+        var owners = Array.from(new Set(records.map(function (record) { return record.owner; })));
+        var query = state.instanceListQuery.trim().toLowerCase();
+        var filtered = records.filter(function (record) {
+          var typeMatch = state.instanceListType === '전체 유형' || record.type === state.instanceListType;
+          var ownerMatch = state.instanceListOwner === '전체 담당자' || record.owner === state.instanceListOwner;
+          var queryMatch = !query || (record.label + ' ' + record.item.scope + ' ' + record.owner).toLowerCase().indexOf(query) >= 0;
+          return typeMatch && ownerMatch && queryMatch;
+        });
+        var rows = filtered.map(function (record) {
+          var expanded = state.expandedInstance === record.item.name;
+          var row = '<tr class="clickable-row" data-action="open-instance" data-instance="' + record.item.name + '"><td><div class="owner-cell"><button class="instance-expand-btn" aria-label="' + record.label + ' 준수 요약 ' + (expanded ? '접기' : '펼치기') + '" aria-expanded="' + expanded + '" data-action="toggle-instance-summary" data-instance="' + record.item.name + '">' + icon('chevron') + '</button>' + initialsAvatar(record.item.initials, record.item.status === 'Healthy' ? 'green' : 'orange') + '<div><div class="table-primary">' + record.label + '</div><div class="table-secondary">' + record.item.scope + '</div></div></div></td><td>' + tag(record.type, record.type === '시스템' ? 'cyan' : '') + '</td><td>' + record.owner + '</td><td><span class="table-primary">' + record.controls + '</span></td><td><span class="table-primary">' + record.coverage + '</span></td><td>' + (record.open ? '<span class="status-pill ' + (record.open >= 8 ? 'status-fail' : 'status-attention') + '">' + record.open + '건</span>' : '—') + '</td></tr>';
+          if (!expanded) return row;
+          return row + '<tr class="instance-summary-row"><td colspan="6"><div class="instance-inline-summary"><div><h3>도메인별 준수율</h3><div class="instance-inline-domains">' + record.domain.map(function (domain) { return '<div class="instance-inline-domain"><span>' + domain[0] + '</span><div class="mini-progress"><span style="width:' + domain[1] + '%"></span></div><strong>' + domain[1] + '%</strong></div>'; }).join('') + '</div></div><div class="instance-inline-fail"><h3>Fail 상위 항목</h3><p>' + record.fails + '</p><button class="text-link" data-action="open-instance" data-instance="' + record.item.name + '">전체 보기 ' + icon('arrow') + '</button></div></div></td></tr>';
+        }).join('') || '<tr><td colspan="6"><div class="empty-state">조건에 맞는 인스턴스가 없습니다.</div></td></tr>';
+        return pageHeading('Scope management', '인스턴스 목록', '법인·서비스·시스템 등 조직 범위별로 생성된 통제 인스턴스의 준수 현황을 관리합니다.') +
+          '<div class="instance-list-page"><section class="card section-card"><div class="instance-list-toolbar"><button class="btn btn-primary" data-action="open-instance-create">' + icon('plus') + '새 인스턴스</button><select class="filter-select" id="instance-list-type"><option>전체 유형</option><option>법인</option><option>서비스</option><option>시스템</option></select><select class="filter-select" id="instance-list-owner"><option>전체 담당자</option>' + owners.map(function (owner) { return '<option>' + owner + '</option>'; }).join('') + '</select><input class="filter-input" id="instance-list-search" value="' + state.instanceListQuery + '" placeholder="이름, 범위, 담당자 검색"></div><div class="table-wrap"><table><thead><tr><th>이름</th><th>유형</th><th>담당</th><th>적용 통제</th><th>준수율</th><th>미결 이슈</th></tr></thead><tbody>' + rows + '</tbody></table></div><div class="table-footer"><span>행을 펼치면 도메인별 준수율과 Fail 우선 항목을 확인합니다.</span><span>행 클릭 → 통제 인스턴스 상세</span></div></section></div>';
       }
       function instanceDetail(name) {
         var item = instances.find(function (i) { return i.name === name; }) || instances[1];
@@ -1564,15 +1626,56 @@
           '</div>';
       }
       function evidenceView() {
-        return pageHeading('Evidence lifecycle · EVD-01', '증적 관리', 'Control Instance 또는 Test의 맥락에서 요청·제출·검토하고, 재사용 가능한 연결을 유지합니다.', actionButton('Evidence 요청', 'open-evidence-request', 'btn-primary', 'plus') + actionButton('Audit bundle', 'open-audit', 'btn', 'audit')) +
-          '<div class="metric-grid">' + metric('전체 증적', '1,248', '98% linked to control/test', 'file', 'trend-up', 91) + metric('검토 대기', '24', '7 overdue', 'clock', 'trend-warn', 34) + metric('재사용 증적', '186', '중복 제출 방지', 'layers', 'trend-up', 72) + metric('자동 수집 source', '8', 'AWS · Okta · GitHub', 'spark', 'trend-up', 80) + '</div>' +
-          '<section class="card section-card"><div class="card-header"><div><div class="card-title">Evidence library</div><div class="card-caption">파일·링크·외부 연동 수집물을 Control Instance와 Test에 연결합니다.</div></div><div class="view-stat-row"><span class="tag cyan">EVD-01</span><span class="tag">Last sync 8 min ago</span></div></div><div class="section-toolbar"><div class="segmented"><button class="active">전체 1,248</button><button>검토 대기 24</button><button>자동 수집 186</button></div><input class="filter-input" placeholder="파일명, Control, source 검색"><select class="filter-select"><option>All review status</option><option>Approved</option><option>Review pending</option><option>Needs update</option></select></div><div class="table-wrap"><table><thead><tr><th>EVIDENCE</th><th>LINKED CONTEXT</th><th>SOURCE</th><th>OWNER</th><th>REVIEW</th><th>DUE / REUSE</th></tr></thead><tbody>' + evidence.map(function (row) { return '<tr class="clickable-row" data-action="open-evidence" data-evidence="' + row.id + '"><td><div class="table-primary">' + row.id + ' · ' + row.name + '</div><div class="table-secondary">' + row.type + ' · uploaded 2026-09-18</div></td><td><div class="table-primary">' + row.context + '</div><div class="table-secondary">' + (row.reused > 1 ? row.reused + '개 Control/Test에서 재사용' : '1개 연결') + '</div></td><td>' + tag(row.source, row.source.indexOf('connector') >= 0 ? 'cyan' : '') + '</td><td><div class="owner-cell">' + initialsAvatar(row.owner.slice(0,2), '') + '<span>' + row.owner + '</span></div></td><td>' + statusPill(row.status) + '</td><td><div class="table-primary">' + row.due + '</div><div class="table-secondary">' + (row.reused > 1 ? '↗ reusable evidence' : 'single link') + '</div></td></tr>'; }).join('') + '</tbody></table></div></section>';
+        var records = [
+          { id: 'EVD-401', title: 'IAM 자격증명 보고서', scope: '고객 서비스 A', version: 'v5', usable: 'v4', source: '자동 수집 · AWS', sourceType: '자동 수집', status: '확인 대기', valid: '36일 남음', usage: 3, submitter: '김대리', reviewer: '육은서', submitted: '2026-09-22', review: 'v5는 확인 대기입니다. v4는 확인 완료·유효기간 내이므로 현재 시험과 연결된 통제에서 계속 사용됩니다.', versions: [['v5', '2026-09-22', '김대리', '확인 대기'], ['v4', '2026-08-17', '김대리', '확인 완료'], ['v3', '2026-07-16', '김대리', '확인 완료']], controls: ['PR.AA-05 권한 검토', 'GZ-IAM-001 자격증명 수명주기 관리', 'ID.AM-01 자산 인벤토리'], automated: true },
+          { id: 'EVD-402', title: '퇴사자 계정 회수 내역', scope: '고객 서비스 A', version: 'v2', usable: 'v2', source: '파일 업로드', sourceType: '파일 업로드', status: '확인 대기', valid: '미지정', usage: 1, submitter: '박과장', reviewer: '육은서', submitted: '2026-09-21', review: '대상 기간과 서명 누락 여부를 확인해야 합니다. 제출자 본인은 확인·반려할 수 없습니다.', versions: [['v2', '2026-09-21', '박과장', '확인 대기'], ['v1', '2026-06-30', '박과장', '반려 · 서명 누락']], controls: ['PR.AA-05 권한 검토'], automated: false },
+          { id: 'EVD-403', title: 'main 브랜치 보호 설정', scope: 'AWS 운영 플랫폼', version: 'v1', usable: '—', source: '자동 수집 · GitHub', sourceType: '자동 수집', status: '만료', valid: '만료됨', usage: 2, submitter: 'GitHub Connector', reviewer: '정세영', submitted: '2026-08-15', review: '유효기간이 만료되어 감사 묶음에는 포함할 수 없습니다. 지금 수집으로 새 버전을 생성하세요.', versions: [['v1', '2026-08-15', 'GitHub Connector', '확인 완료 · 만료']], controls: ['DE.CM-03 로그 모니터링', 'PR.DS-01 암호화 설정'], automated: true },
+          { id: 'EVD-404', title: '백업 복구 시험 결과', scope: '해외 법인 C', version: 'v3', usable: 'v3', source: '파일 업로드', sourceType: '파일 업로드', status: '확인 완료', valid: '12일 남음', usage: 2, submitter: '이과장', reviewer: '육은서', submitted: '2026-09-10', review: '최신 버전이 확인 완료되어 현재 사용 가능합니다.', versions: [['v3', '2026-09-10', '이과장', '확인 완료'], ['v2', '2026-06-11', '이과장', '확인 완료']], controls: ['RC.RP-01 백업 복구 절차', 'RC.CO-03 복구 진행상황 전달'], automated: false },
+          { id: 'EVD-405', title: '취약점 스캔 결과', scope: '해외 법인 C', version: 'v2', usable: 'v1', source: '자동 수집 · AWS', sourceType: '자동 수집', status: '확인 대기', valid: '5일 남음', usage: 1, submitter: 'AWS Connector', reviewer: '정세영', submitted: '2026-09-20', review: '최신 v2의 범위 확인 전까지 확인 완료된 v1을 사용합니다.', versions: [['v2', '2026-09-20', 'AWS Connector', '확인 대기'], ['v1', '2026-09-05', 'AWS Connector', '확인 완료']], controls: ['ID.RA-02 취약점 스캔'], automated: true }
+        ];
+        var selected = records.find(function (record) { return record.id === state.selectedEvidenceLibraryId; }) || records[0];
+        var query = state.evidenceQuery.trim().toLowerCase();
+        var filtered = records.filter(function (record) {
+          var scopeMatch = state.evidenceScopeFilter === '전체 조직 범위' || record.scope === state.evidenceScopeFilter;
+          var statusMatch = state.evidenceStatusFilter === '전체 상태' || record.status === state.evidenceStatusFilter;
+          var sourceMatch = state.evidenceSourceFilter === '전체 수집 방식' || record.sourceType === state.evidenceSourceFilter;
+          var queryMatch = !query || (record.title + ' ' + record.source + ' ' + record.scope).toLowerCase().indexOf(query) >= 0;
+          return scopeMatch && statusMatch && sourceMatch && queryMatch;
+        });
+        var sourceTone = function (record) { return record.sourceType === '자동 수집' ? 'cyan' : ''; };
+        var statusTag = function (value) { return value === '확인 완료' ? localizedStatusPill('Approved') : (value === '만료' ? '<span class="status-pill status-fail">만료</span>' : '<span class="status-pill status-review">확인 대기</span>'); };
+        var tableRows = filtered.map(function (record) { return '<tr class="clickable-row" data-action="select-evidence-library" data-evidence="' + record.id + '"><td><div class="table-primary">' + record.title + '</div><div class="table-secondary">' + record.id + ' · 제출자 ' + record.submitter + '</div></td><td><span class="table-primary">' + record.version + '</span><div class="table-secondary">사용 가능 ' + record.usable + '</div></td><td>' + tag(record.source, sourceTone(record)) + '</td><td>' + statusTag(record.status) + '</td><td>' + record.valid + '</td><td>' + record.usage + '곳</td></tr>'; }).join('') || '<tr><td colspan="6"><div class="empty-state">조건에 맞는 증적이 없습니다.</div></td></tr>';
+        var currentCollect = selected.automated ? '<button class="btn" data-action="evidence-action" data-label="수집 작업을 시작했습니다. 원본 저장이 완료되면 새 증적 버전이 확인 대기로 생성됩니다.">' + icon('spark') + '지금 수집</button>' : '';
+        return pageHeading('Evidence lifecycle · EVD-01', '증적 관리', '조직 범위별 증적의 버전·확인 결과·유효기한과 감사용 스냅샷을 관리합니다.', actionButton('증적 요청', 'open-evidence-request', 'btn-primary', 'plus') + actionButton('감사 묶음', 'open-audit', 'btn', 'audit')) +
+          '<div class="metric-grid"><button class="metric-card" data-action="evidence-status-filter" data-status="확인 대기"><span class="metric-icon" style="color:var(--blue);background:var(--blue-soft)">' + icon('clock') + '</span><span class="metric-label">확인 대기</span><strong class="metric-value">24</strong><span class="metric-meta">확인자 배정 필요</span></button><button class="metric-card" data-action="evidence-status-filter" data-status="만료"><span class="metric-icon" style="color:var(--amber);background:var(--amber-soft)">' + icon('clock') + '</span><span class="metric-label">7일 이내 만료</span><strong class="metric-value">7</strong><span class="metric-meta">유효 증적 갱신 필요</span></button><button class="metric-card" data-action="evidence-overdue"><span class="metric-icon" style="color:var(--red);background:var(--red-soft)">' + icon('issue') + '</span><span class="metric-label">요청 기한 초과</span><strong class="metric-value">5</strong><span class="metric-meta">요청 요약에서 대상 통제로 이동</span></button><div class="metric-card"><span class="metric-icon">' + icon('layers') + '</span><span class="metric-label">공유 증적</span><strong class="metric-value">186</strong><span class="metric-meta">여러 통제에서 버전 재사용</span></div></div>' +
+          '<div class="improvement-workspace"><section class="card section-card"><div class="card-header"><div><div class="card-title">증적 목록</div><div class="card-caption">최신 버전과 현재 사용 가능한 확인 완료 버전을 구분해 표시합니다.</div></div></div><div class="section-toolbar"><select class="filter-select" id="evidence-scope-filter"><option>전체 조직 범위</option><option>고객 서비스 A</option><option>해외 법인 C</option><option>AWS 운영 플랫폼</option></select><select class="filter-select" id="evidence-status-filter"><option>전체 상태</option><option>확인 대기</option><option>확인 완료</option><option>만료</option></select><select class="filter-select" id="evidence-source-filter"><option>전체 수집 방식</option><option>자동 수집</option><option>파일 업로드</option></select><input class="filter-input" id="evidence-search" value="' + state.evidenceQuery + '" placeholder="증적명, 조직 범위, 수집 방식 검색"></div><div class="table-wrap"><table><thead><tr><th>증적명</th><th>최신 버전</th><th>수집 방식</th><th>최신 버전 상태</th><th>유효기한</th><th>사용처</th></tr></thead><tbody>' + tableRows + '</tbody></table></div><div class="table-footer"><span>새 버전은 기존 파일을 덮어쓰지 않고 EvidenceVersion으로 추가됩니다.</span><span>행 선택 → 버전·확인·연결 상세</span></div></section><aside class="card issue-detail-panel"><div class="card-header"><div><div class="card-title">' + selected.title + '</div><div class="card-caption">' + selected.id + ' · ' + selected.scope + '</div></div>' + statusTag(selected.status) + '</div><div class="issue-detail-body"><section class="issue-detail-section"><h3>버전 상태</h3><p><strong>최신 ' + selected.version + ' · 사용 가능 ' + selected.usable + '</strong><br>' + selected.review + '</p></section><section class="issue-detail-section"><h3>버전 이력</h3><p>' + selected.versions.map(function (version) { return version[0] + ' · ' + version[1] + ' · ' + version[2] + ' · ' + version[3]; }).join('<br>') + '</p></section><section class="issue-detail-section"><h3>연결된 통제 (' + selected.usage + '곳)</h3><p>' + selected.controls.join('<br>') + '</p></section><section class="issue-detail-section"><h3>확인 결과</h3><p>확인자는 ' + selected.reviewer + '입니다. 제출자 본인은 확인·반려할 수 없으며, 반려 시 사유가 필수로 기록됩니다.</p></section><div class="issue-detail-actions"><button class="btn" data-action="evidence-action" data-label="증적 확인 작업을 시작했습니다.">확인</button><button class="btn" data-action="evidence-action" data-label="반려 사유 입력을 위해 증적 검토 화면을 열었습니다.">반려</button><button class="btn btn-primary" data-action="evidence-action" data-label="새 버전 등록 화면을 준비했습니다. 기존 버전은 유지됩니다.">새 버전 등록</button>' + currentCollect + '<button class="btn" data-action="evidence-action" data-label="선택한 확인 완료 버전을 다운로드 목록에 추가했습니다.">' + icon('download') + '다운로드</button></div></div></aside></div>' +
+          '<section class="notice" style="margin-top:16px">' + icon('layers') + '<div><strong>공유 증적의 새 버전 처리</strong>연결된 ' + selected.usage + '개 통제에서 새 버전을 조회할 수 있습니다. 확인이 완료되면 사용 가능한 버전에 반영되며, 기존 시험 기록이 참조한 버전은 유지됩니다.</div></section>';
       }
       function improvementsView() {
-        var filtered = issues.filter(function (row) { return state.selectedIssueTab === 'all' || (state.selectedIssueTab === 'remediation' && row.type === 'Remediation') || (state.selectedIssueTab === 'exception' && row.type === 'Exception'); });
-        return pageHeading('Action management · IMP-01', '개선과제 · 예외', 'Fail 또는 Gap에서 생성된 조치, 위험수용, 보상통제와 만료일을 관리합니다.', actionButton('개선과제 생성', 'open-remediation', 'btn-primary', 'plus') + actionButton('예외 등록', 'open-exception', 'btn', 'issue')) +
-          '<div class="metric-grid">' + metric('Open remediation', '12', '4 high risk', 'issue', 'trend-warn', 42) + metric('Validation / Retest', '3', '이번 주 처리 예정', 'test', 'trend-warn', 25) + metric('Active exceptions', '9', '3 expire < 30d', 'clock', 'trend-warn', 51) + metric('Closed this quarter', '28', '↗ 14% vs last qtr', 'check', 'trend-up', 78) + '</div>' +
-          '<section class="card section-card"><div class="card-header"><div><div class="card-title">Issue register</div><div class="card-caption">Owner, due date, risk treatment, 조치 근거와 재검증 상태</div></div><div class="view-stat-row"><span class="tag red">5 need attention</span><span class="tag">IMP-01</span></div></div><div class="section-toolbar"><div class="segmented"><button class="' + (state.selectedIssueTab === 'all' ? 'active' : '') + '" data-action="issue-tab" data-tab="all">전체 21</button><button class="' + (state.selectedIssueTab === 'remediation' ? 'active' : '') + '" data-action="issue-tab" data-tab="remediation">개선과제 12</button><button class="' + (state.selectedIssueTab === 'exception' ? 'active' : '') + '" data-action="issue-tab" data-tab="exception">예외 9</button></div><select class="filter-select"><option>All risk levels</option><option>Critical</option><option>High</option><option>Medium</option></select><button class="btn" data-action="showToast">' + icon('download') + 'CSV 내보내기</button></div><div class="table-wrap"><table><thead><tr><th>ITEM</th><th>CONTEXT</th><th>OWNER</th><th>DUE / EXPIRY</th><th>RISK</th><th>STATUS</th><th></th></tr></thead><tbody>' + (filtered.map(function (row) { return '<tr class="clickable-row" data-action="open-issue" data-issue="' + row.id + '"><td><div class="table-primary">' + row.id + ' · ' + row.title + '</div><div class="table-secondary">' + row.type + ' · evidence and validation linked</div></td><td>' + row.context + '</td><td><div class="owner-cell">' + initialsAvatar(row.initials, row.risk === 'High' ? 'orange' : '') + '<span>' + row.owner + '</span></div></td><td><div class="table-primary">' + row.due + '</div><div class="table-secondary">' + (row.type === 'Exception' ? 'approval / expiry' : 'remediation due') + '</div></td><td>' + statusPill(row.risk) + '</td><td>' + statusPill(row.state) + '</td><td>' + icon('chevron') + '</td></tr>'; }).join('') || '<tr><td colspan="7"><div class="empty-state">표시할 항목이 없습니다.</div></td></tr>') + '</tbody></table></div><div class="table-footer"><span>Exceptions are re-verified before closure.</span><button class="text-link" data-action="showToast">Notification settings ' + icon('arrow') + '</button></div></section>';
+        var records = [
+          { id: 'ISS-12', type: 'remediation', control: '접근권한 검토', instance: '고객 서비스 A', source: '시험 Fail', owner: '김대리', due: 'D-3', state: '조치중', rationale: '퇴사자 계정 2건이 회수되지 않은 상태로 확인되었습니다. 계정 회수 증적과 승인 기록을 보완한 뒤 재시험이 필요합니다.', history: '2026-09-19 시험 Fail 기록 · 2026-09-20 김대리에게 조치 배정', canClose: false },
+          { id: 'ISS-09', type: 'remediation', control: '백업 무결성', instance: '해외 법인 C', source: 'Gap', owner: '이과장', due: 'D+5 ⚠', state: '열림', rationale: '백업 복구시험 결과가 최근 주기에 연결되지 않았습니다. 증적 수집 또는 보상통제 검토가 필요합니다.', history: '2026-09-18 Gap 등록 · 담당자 미지정 상태에서 이과장으로 배정', canClose: false },
+          { id: 'ISS-07', type: 'remediation', control: '취약점 스캔', instance: 'AWS 운영 플랫폼', source: '증적 반려', owner: '재윤 이', due: 'D-1', state: '재시험 대기', rationale: '스캔 범위가 운영 자산 전체를 포괄하지 않아 반려되었습니다. 보완 증적 제출 후 재시험을 대기합니다.', history: '2026-09-21 증적 반려 · 2026-09-22 재시험 요청', canClose: false },
+          { id: 'EXC-03', type: 'exception', control: 'MFA 적용', instance: '고객 서비스 A', source: '보상통제', owner: 'CISO', due: 'D-5 ⚠', state: '승인됨', rationale: '레거시 연동 계정은 MFA 적용이 불가합니다. 월별 접근권한 검토와 특권계정 로그 점검을 보상통제로 운영합니다.', history: '2026-09-15 CISO 승인 · 2026-09-27 만료 전 재검토 예정', canClose: false },
+          { id: 'EXC-01', type: 'exception', control: '공용계정 제거', instance: '해외 법인 C', source: '위험수용', owner: 'CISO', due: '만료', state: '재검토 필요', rationale: '현장 장비 운영상 공용계정이 잔존합니다. 위험수용 만료로 연장·개선 재개 중 하나를 결정해야 합니다.', history: '2026-08-20 승인 · 2026-09-22 만료', canClose: false }
+        ];
+        var selected = records.find(function (record) { return record.id === state.selectedIssueId; }) || records[0];
+        var filtered = records.filter(function (record) { return state.selectedIssueTab === 'all' || record.type === state.selectedIssueTab; });
+        if (state.selectedIssueTab !== 'all' && selected.type !== state.selectedIssueTab) selected = filtered[0];
+        var isRemediation = state.selectedIssueTab !== 'exception';
+        var columns = isRemediation
+          ? '<tr><th>ID</th><th>통제</th><th>인스턴스</th><th>출처</th><th>담당</th><th>기한</th><th>상태</th></tr>'
+          : '<tr><th>ID</th><th>통제</th><th>유형</th><th>승인자</th><th>만료일</th><th>상태</th></tr>';
+        var tableRows = filtered.map(function (record) {
+          if (record.type === 'remediation') return '<tr class="clickable-row" data-action="select-issue" data-issue="' + record.id + '"><td><div class="table-primary">' + record.id + '</div></td><td>' + record.control + '</td><td>' + record.instance + '</td><td>' + tag(record.source, record.source === '시험 Fail' ? 'red' : '') + '</td><td>' + record.owner + '</td><td><span class="' + (record.due.indexOf('D-') === 0 ? 'table-primary' : '') + '">' + record.due + '</span></td><td>' + localizedStatusPill(record.state === '조치중' ? 'In progress' : (record.state === '열림' ? 'Open' : 'Validation')) + '</td></tr>';
+          return '<tr class="clickable-row" data-action="select-issue" data-issue="' + record.id + '"><td><div class="table-primary">' + record.id + '</div></td><td>' + record.control + '</td><td>' + record.source + '</td><td>' + record.owner + '</td><td><span class="' + (record.due.indexOf('D-') === 0 || record.due === '만료' ? 'table-primary' : '') + '">' + record.due + '</span></td><td>' + localizedStatusPill(record.state === '승인됨' ? 'Approved' : 'Review required') + '</td></tr>';
+        }).join('') || '<tr><td colspan="7"><div class="empty-state">표시할 항목이 없습니다.</div></td></tr>';
+        var detailActions = selected.type === 'remediation'
+          ? '<button class="btn" data-action="issue-action" data-label="예외 전환 검토를 시작했습니다.">예외 전환</button><button class="btn btn-primary" data-action="issue-action" data-label="재시험 요청을 시험 담당자에게 전달했습니다.">재시험 요청</button><button class="btn" disabled>종결</button>'
+          : '<button class="btn" data-action="issue-action" data-label="개선과제 재개 초안을 만들었습니다.">개선 재개</button><button class="btn btn-primary" data-action="issue-action" data-label="예외 재검토를 승인자에게 요청했습니다.">재검토 요청</button><button class="btn" disabled>종결</button>';
+        return pageHeading('Action management · IMP-01', '개선과제 · 예외', '시험 Fail과 Gap은 바로 개선과제로 확정하지 않고, 개선 조치 또는 예외 검토로 분류한 뒤 관리합니다.', actionButton('개선과제 생성', 'open-remediation', 'btn-primary', 'plus') + actionButton('예외 등록', 'open-exception', 'btn', 'issue')) +
+          '<div class="exception-alert"><div><strong>⚠ 만료 임박 예외 3건 (7일 이내)</strong><span>보상통제의 유효성, 승인 상태와 재검토 일정을 확인하세요.</span></div><button class="btn" data-action="issue-tab" data-tab="exception">확인하기</button></div>' +
+          '<div class="improvement-workspace"><section class="card section-card"><div class="card-header"><div><div class="card-title">개선과제 · 예외 관리</div><div class="card-caption">시험 결과·Gap·증적 반려에서 시작된 후속 처리 항목입니다.</div></div></div><div class="section-toolbar"><div class="segmented"><button class="' + (state.selectedIssueTab === 'remediation' ? 'active' : '') + '" data-action="issue-tab" data-tab="remediation">개선과제</button><button class="' + (state.selectedIssueTab === 'exception' ? 'active' : '') + '" data-action="issue-tab" data-tab="exception">예외</button></div><span class="tag violet">Test&Review 연결</span></div><div class="table-wrap"><table><thead>' + columns + '</thead><tbody>' + tableRows + '</tbody></table></div><div class="issue-flow-note"><strong>개선과제:</strong> 열림 → 조치중 → 재시험 대기 → 재시험 Pass 후 종결. 재시험 Fail이면 조치중으로 돌아갑니다.<br><strong>예외:</strong> 신청 → 승인 → 만료 → 재검토 → 연장 / 개선 재개 / 종결. 반려되면 개선과제로 복귀합니다.</div></section><aside class="card issue-detail-panel"><div class="card-header"><div><div class="card-title">' + selected.id + ' · ' + selected.control + '</div><div class="card-caption">' + selected.instance + ' · ' + (selected.type === 'remediation' ? '개선과제' : '예외') + '</div></div>' + (selected.type === 'remediation' ? localizedStatusPill(selected.state === '조치중' ? 'In progress' : (selected.state === '열림' ? 'Open' : 'Validation')) : localizedStatusPill(selected.state === '승인됨' ? 'Approved' : 'Review required')) + '</div><div class="issue-detail-body"><section class="issue-detail-section"><h3>조치 근거</h3><p>' + selected.rationale + '</p></section><section class="issue-detail-section"><h3>이력</h3><p>' + selected.history + '</p></section><section class="issue-detail-section"><h3>다음 단계</h3><p>' + (selected.type === 'remediation' ? '재시험이 Pass로 기록되면 종결 버튼이 활성화됩니다.' : '만료 전 재검토 결과에 따라 연장 또는 개선 재개를 선택합니다.') + '</p></section><div class="issue-detail-actions">' + detailActions + '</div></div></aside></div>';
       }
       function frameworksView() {
         return pageHeading('Release governance · FRM-01', 'Framework Releases', 'Publish 된 Release와 Requirement·Common Control 변경을 비교하고 영향받는 Instance를 추적합니다.', actionButton('Release 비교', 'open-release-diff', 'btn', 'release') + actionButton('새 Release 등록', 'open-release-create', 'btn-primary', 'plus')) +
@@ -1622,6 +1725,16 @@
         var instanceVerdict = document.getElementById('instance-verdict-filter');
         if (instanceDomain) instanceDomain.value = state.instanceDomainFilter;
         if (instanceVerdict) instanceVerdict.value = state.instanceVerdictFilter;
+        var instanceListType = document.getElementById('instance-list-type');
+        var instanceListOwner = document.getElementById('instance-list-owner');
+        if (instanceListType) instanceListType.value = state.instanceListType;
+        if (instanceListOwner) instanceListOwner.value = state.instanceListOwner;
+        var evidenceScope = document.getElementById('evidence-scope-filter');
+        var evidenceStatus = document.getElementById('evidence-status-filter');
+        var evidenceSource = document.getElementById('evidence-source-filter');
+        if (evidenceScope) evidenceScope.value = state.evidenceScopeFilter;
+        if (evidenceStatus) evidenceStatus.value = state.evidenceStatusFilter;
+        if (evidenceSource) evidenceSource.value = state.evidenceSourceFilter;
       }
       function controlDrawer() {
         var row = controls.find(function (item) { return item.id === state.selectedControl; }) || controls[0];
@@ -1636,6 +1749,9 @@
       }
       function modalHtml() {
         var m = state.modal;
+        if (m === 'overdue-requests') {
+          return modal('요청 기한 초과', '여러 통제의 증적 요청을 먼저 확인하고, 항목을 선택해 해당 통제의 Evidence 탭으로 이동합니다.', '<div class="table-wrap"><table><thead><tr><th>요청</th><th>통제 인스턴스</th><th>담당자</th><th>초과</th></tr></thead><tbody><tr><td><div class="table-primary">분기 권한 목록</div><div class="table-secondary">REQ-1042</div></td><td>GZ-IAM-001 · 고객 서비스 A</td><td>김대리</td><td><span class="status-pill status-fail">3일 초과</span></td></tr><tr><td><div class="table-primary">권한 검토 승인 기록</div><div class="table-secondary">REQ-1038</div></td><td>GZ-GOV-001 · 해외 법인 C</td><td>이과장</td><td><span class="status-pill status-fail">2일 초과</span></td></tr></tbody></table></div><div class="notice" style="margin-top:15px">' + icon('file') + '<div><strong>요청은 통제별로 관리됩니다.</strong>동일한 기한 초과 목록에 여러 통제의 요청이 포함될 수 있으며, 해당 통제의 증적 탭에서 제출·재제출 이력을 확인합니다.</div></div>', 'Evidence 탭 열기', 'arrow');
+        }
         if (m === 'evidence') {
           var context = currentInstanceControlContext();
           var selected = context.row;
@@ -1668,7 +1784,7 @@
           var exceptionScope = exceptionContext.item;
           return modal('예외 처리', '위험수용 또는 보상통제를 승인자·만료일·재검토 일정과 함께 기록합니다.', '<div class="form-grid"><div class="form-field full"><label>연결된 통제 인스턴스</label><select><option>' + exceptionControl.id + ' · ' + exceptionControl.name + ' · ' + exceptionScope.name + '</option></select></div><div class="form-field"><label>승인자</label><select><option>육은서</option><option>정세영</option></select></div><div class="form-field"><label>만료일</label><input type="date" value="' + exceptionControl.next + '"></div><div class="form-field full"><label>위험수용 또는 보상통제 근거</label><textarea placeholder="허용 사유, 보상통제, 재검토 조건을 기록합니다."></textarea></div></div>', '예외 승인 요청', 'clock');
         }
-        if (m === 'instance') return modal('Instance 추가', 'GapZer0 Framework의 Common Control을 법인·서비스·시스템 범위에 적용합니다.', '<div class="form-grid"><div class="form-field full"><label>Instance name</label><input placeholder="예: Customer Service A"></div><div class="form-field"><label>Type</label><select><option>법인</option><option>고객 서비스</option><option>시스템</option></select></div><div class="form-field"><label>Framework</label><select><option>GapZer0 Framework</option></select></div><div class="form-field full"><label>Scope description</label><textarea placeholder="조직, 서비스, 시스템 범위를 설명하세요."></textarea></div></div>', 'Instance 생성', 'building');
+        if (m === 'instance') return modal('새 인스턴스', '법인·서비스·시스템 등 조직 범위를 만들면 Common Control 120개에 대한 통제 인스턴스를 기본값 적용으로 생성합니다.', '<div class="form-grid"><div class="form-field full"><label>인스턴스 이름</label><input placeholder="예: 고객 서비스 A"></div><div class="form-field"><label>유형</label><select><option>법인</option><option>서비스</option><option>시스템</option></select></div><div class="form-field"><label>담당자</label><select><option>김대리</option><option>이과장</option><option>육은서</option><option>재윤 이</option></select></div><div class="form-field full"><label>조직 범위 설명</label><textarea placeholder="조직, 서비스, 시스템 범위를 설명하세요."></textarea></div></div><div class="notice" style="margin-top:15px">' + icon('layers') + '<div><strong>통제 인스턴스 자동 생성</strong>GapZer0 Framework의 Common Control 120개를 기본값 <b>적용</b>으로 생성합니다. 해당 없는 통제는 생성 후 인스턴스에서 <b>비적용</b>으로 변경하고 사유·승인자를 기록합니다.</div></div>', '인스턴스 생성', 'building');
         if (m === 'control') return modal('프레임워크 변경 제안', 'Framework_기초안 Control Catalog에 대한 명칭·분류·매핑 변경을 제안합니다. 원본 Control ID는 확정 전입니다.', '<div class="form-grid"><div class="form-field"><label>대상 임시 키</label><input placeholder="예: FRM-045"></div><div class="form-field"><label>Control Class</label><select><option>Common</option><option>Enhancement</option><option>Local</option></select></div><div class="form-field full"><label>변경 제안</label><textarea placeholder="Control명, Security Domain, ISMS-P/CSF 매핑 또는 분할·통합 근거"></textarea></div></div>', '제안 등록', 'shield');
         if (m === 'release') return modal('프레임워크 추적성 확인', 'Framework_기초안의 Control 도출 근거와 ISMS-P·NIST CSF 매핑을 확인합니다.', '<div class="form-grid"><div class="form-field"><label>Source sheet</label><select><option>Framework_기초안</option><option>추적성</option><option>논의 필요</option></select></div><div class="form-field"><label>Control Class</label><select><option>All classes</option><option>Common</option><option>Enhancement</option><option>Local</option></select></div></div><div class="notice" style="margin-top:15px">' + icon('release') + '<div><strong>120개 통제의 추적성</strong>Common 76 · Enhancement 29 · Local 15. Control ID 확정, Local Domain 배치, 논의 필요 11건을 변경관리 대상으로 유지합니다.</div></div>', '추적성 보기', 'release');
         if (m === 'test') {
@@ -1717,6 +1833,13 @@
         else if (action === 'showToast') showToast('변경사항이 저장되었습니다.', 'check');
         else if (action === 'control-tab') { state.controlTab = target.getAttribute('data-tab'); renderContent(); }
         else if (action === 'issue-tab') { state.selectedIssueTab = target.getAttribute('data-tab'); renderContent(); }
+        else if (action === 'select-issue') { state.selectedIssueId = target.getAttribute('data-issue'); renderContent(); }
+        else if (action === 'issue-action') showToast(target.getAttribute('data-label') || '후속 처리 상태를 업데이트했습니다.', 'check');
+        else if (action === 'toggle-instance-summary') { var instanceName = target.getAttribute('data-instance'); state.expandedInstance = state.expandedInstance === instanceName ? null : instanceName; renderContent(); }
+        else if (action === 'select-evidence-library') { state.selectedEvidenceLibraryId = target.getAttribute('data-evidence'); renderContent(); }
+        else if (action === 'evidence-status-filter') { state.evidenceStatusFilter = target.getAttribute('data-status'); renderContent(); }
+        else if (action === 'evidence-overdue') openModal('overdue-requests');
+        else if (action === 'evidence-action') showToast(target.getAttribute('data-label') || '증적 처리 요청을 등록했습니다.', 'check');
         else if (action === 'clear-filters') { state.query = ''; state.controlDomain = 'All domains'; state.controlClass = 'All classes'; renderContent(); }
         else if (action === 'open-control') { if (state.view === 'instances' && state.instanceDetail) { state.selectedInstanceControl = target.getAttribute('data-control') || 'GZ-GOV-001'; state.instanceDetailTab = 'Test&Review'; renderShellRoot(); } else { state.selectedControl = target.getAttribute('data-control') || 'FRM-005'; state.controlDetailTab = 'Overview'; state.view = 'control-detail'; state.instanceDetail = false; renderShellRoot(); } }
         else if (action === 'close-control') { state.selectedControl = null; navigate('controls'); }
@@ -1745,15 +1868,17 @@
           state.modal = null;
           state.selectedEvidence = null;
           renderContent();
-          var saveMessage = savedModal === 'evidence-upload' ? '증적 업로드가 저장되고 검토 대기 상태로 등록되었습니다.' : (savedModal === 'evidence-review' ? '증적 검증 요청이 담당자에게 전달되었습니다.' : (savedModal === 'test' ? '시험 결과가 기록되었습니다.' : '요청이 저장되어 담당자에게 알림을 보냈습니다.'));
+          var saveMessage = savedModal === 'evidence-upload' ? '증적 업로드가 저장되고 검토 대기 상태로 등록되었습니다.' : (savedModal === 'evidence-review' ? '증적 검증 요청이 담당자에게 전달되었습니다.' : (savedModal === 'instance' ? '새 인스턴스와 기본 적용 통제 120개를 생성했습니다. 비적용 통제는 생성 후 사유와 함께 변경할 수 있습니다.' : (savedModal === 'overdue-requests' ? '요청 요약을 확인했습니다. 상세 통제 화면은 이번 변경 범위에서 유지합니다.' : (savedModal === 'test' ? '시험 결과가 기록되었습니다.' : '요청이 저장되어 담당자에게 알림을 보냈습니다.'))));
           showToast(saveMessage, 'check');
         }
       });
       document.addEventListener('input', function (event) {
-        if (event.target.id === 'global-search' || event.target.id === 'control-search' || event.target.id === 'instance-control-search') {
+        if (event.target.id === 'global-search' || event.target.id === 'control-search' || event.target.id === 'instance-control-search' || event.target.id === 'instance-list-search' || event.target.id === 'evidence-search') {
           state.query = event.target.value;
           if (event.target.id === 'control-search') renderContent();
           if (event.target.id === 'instance-control-search') { state.instanceControlQuery = event.target.value; renderContent(); }
+          if (event.target.id === 'instance-list-search') { state.instanceListQuery = event.target.value; renderContent(); }
+          if (event.target.id === 'evidence-search') { state.evidenceQuery = event.target.value; renderContent(); }
         }
       });
       document.addEventListener('change', function (event) {
@@ -1761,6 +1886,11 @@
         if (event.target.id === 'control-class') { state.controlClass = event.target.value; renderContent(); }
         if (event.target.id === 'instance-domain-filter') { state.instanceDomainFilter = event.target.value; renderContent(); }
         if (event.target.id === 'instance-verdict-filter') { state.instanceVerdictFilter = event.target.value; renderContent(); }
+        if (event.target.id === 'instance-list-type') { state.instanceListType = event.target.value; renderContent(); }
+        if (event.target.id === 'instance-list-owner') { state.instanceListOwner = event.target.value; renderContent(); }
+        if (event.target.id === 'evidence-scope-filter') { state.evidenceScopeFilter = event.target.value; renderContent(); }
+        if (event.target.id === 'evidence-status-filter') { state.evidenceStatusFilter = event.target.value; renderContent(); }
+        if (event.target.id === 'evidence-source-filter') { state.evidenceSourceFilter = event.target.value; renderContent(); }
       });
       renderShellRoot();
     })();
