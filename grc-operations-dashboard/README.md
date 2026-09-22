@@ -42,7 +42,7 @@ npm run build
 ## 배포 화면
 
 - 운영 대시보드: https://gapzero-grc-ops-2026.ghdtjrgus6424.chatgpt.site/
-- 구현 범위와 후속 연결 지점: [HANDOFF.md](./HANDOFF.md)
+- 디자인 시스템·구현 범위·후속 연결 지점: [grc-operations-dashboard-design-system.md](../docs/grc-operations-dashboard-design-system.md)
 
 ## 주요 소스
 
