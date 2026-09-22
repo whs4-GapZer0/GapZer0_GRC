@@ -113,28 +113,13 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   );
 }
 
-.task-summary-card,
-.task-operation-card {
-  --task-tone: var(--primary);
-  --task-surface: color-mix(in oklab, var(--task-tone) 8%, var(--card));
-  --task-border: color-mix(in oklab, var(--task-tone) 28%, var(--border));
-  border-color: var(--task-border);
-  background: var(--task-surface);
-}
-
-.task-summary-card[data-tone="evidence"],
-.task-operation-card[data-tone="evidence"] { --task-tone: var(--chart-1); }
-.task-summary-card[data-tone="test"],
-.task-operation-card[data-tone="test"] { --task-tone: var(--chart-2); }
-.task-summary-card[data-tone="issue"],
-.task-operation-card[data-tone="issue"] { --task-tone: var(--chart-3); }
-.task-summary-card[data-tone="history"],
-.task-operation-card[data-tone="history"] { --task-tone: var(--chart-5); }
+.task-summary-card { --task-tone: var(--primary); }
+.task-summary-card[data-tone="evidence"] { --task-tone: var(--chart-1); }
+.task-summary-card[data-tone="test"] { --task-tone: var(--chart-2); }
+.task-summary-card[data-tone="issue"] { --task-tone: var(--chart-3); }
+.task-summary-card[data-tone="history"] { --task-tone: var(--chart-5); }
 
 .task-tone-icon { color: var(--task-tone); }
-.task-tone-badge { border-color: var(--task-border); background: var(--card); color: var(--foreground); }
-.task-operation-card { border-left-width: 4px; }
-.task-operation-card .task-operation-arrow { border-color: var(--task-border); color: var(--task-tone); }
 
 @media (min-width: 1280px) {
   .task-summary-card { position: relative; }

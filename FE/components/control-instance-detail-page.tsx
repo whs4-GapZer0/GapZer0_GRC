@@ -7,7 +7,7 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, ClipboardCheck
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -85,12 +85,13 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
     <aside aria-label="운영 작업 카드" className="grid gap-3">
       {taskCards.map((card) => {
         const ActionIcon = card.key === "test" ? FlaskConical : card.key === "issue" ? FilePlus2 : card.key === "history" ? ArrowRight : Send;
-        return <Card className="task-operation-card gap-0 py-0" data-tone={card.tone} key={card.key}>
-          <CardContent className="flex flex-col p-3">
-            <div className="flex items-start justify-between gap-3"><h3 className="text-base font-semibold">{card.title}</h3><div className="flex items-center gap-1.5"><Badge className="task-tone-badge" variant="outline">{card.badge}</Badge><Button aria-label={`${card.title} 탭 열기`} className="task-operation-arrow" onClick={() => onTabChange(card.key)} size="icon-sm" type="button" variant="outline"><ArrowRight aria-hidden="true" /></Button></div></div>
-            <p className="mt-2 text-xs font-medium leading-5 text-muted-foreground">{card.detail}</p>
-            <Button className="mt-2 w-fit" onClick={() => onTabChange(card.key)} size="sm" type="button" variant="outline"><ActionIcon aria-hidden="true" /> {card.action}</Button>
-          </CardContent>
+        const badgeVariant = card.key === "evidence" ? "secondary" : card.key === "issue" ? "destructive" : "outline";
+        return <Card className="gap-0 overflow-hidden py-0" key={card.key}>
+          <CardHeader className="px-4 pt-4 pb-3">
+            <div className="flex items-center justify-between gap-3"><CardTitle className="text-base">{card.title}</CardTitle><div className="flex items-center gap-1.5"><Badge variant={badgeVariant}>{card.badge}</Badge><Button aria-label={`${card.title} 탭 열기`} onClick={() => onTabChange(card.key)} size="icon-sm" type="button" variant="ghost"><ArrowRight aria-hidden="true" /></Button></div></div>
+            <CardDescription className="text-xs font-medium leading-5">{card.detail}</CardDescription>
+          </CardHeader>
+          <CardFooter className="border-t px-4 py-3"><Button onClick={() => onTabChange(card.key)} size="sm" type="button" variant="outline"><ActionIcon aria-hidden="true" /> {card.action}</Button></CardFooter>
         </Card>;
       })}
     </aside>
