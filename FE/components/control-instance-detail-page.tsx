@@ -67,7 +67,7 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
 
   return <div className="grid gap-8 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,.85fr)] xl:items-center">
     <section aria-label="운영 작업 현황 도넛" className="min-w-0 py-4">
-      <h2 className="mb-5 text-center text-xl font-semibold tracking-tight">Task overview</h2>
+      <h2 className="mb-5 text-center text-base font-semibold tracking-[-0.015em]">Task overview</h2>
       <div className="grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-6">
         <div className="order-2 grid gap-4 xl:order-1 xl:h-60 xl:content-between">
           {leftSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="left" />)}
@@ -91,7 +91,7 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
             <div className="flex items-center justify-between gap-3"><CardTitle className="text-base">{card.title}</CardTitle><div className="flex items-center gap-1.5"><Badge variant={badgeVariant}>{card.badge}</Badge><Button aria-label={`${card.title} 탭 열기`} onClick={() => onTabChange(card.key)} size="icon-sm" type="button" variant="ghost"><ArrowRight aria-hidden="true" /></Button></div></div>
             <CardDescription className="text-xs font-medium leading-5">{card.detail}</CardDescription>
           </CardHeader>
-          <CardFooter className="border-t px-4 py-3"><Button onClick={() => onTabChange(card.key)} size="sm" type="button" variant="outline"><ActionIcon aria-hidden="true" /> {card.action}</Button></CardFooter>
+          <CardFooter className="justify-end px-4 pt-0 pb-4"><Button onClick={() => onTabChange(card.key)} size="sm" type="button" variant="outline"><ActionIcon aria-hidden="true" /> {card.action}</Button></CardFooter>
         </Card>;
       })}
     </aside>
@@ -109,9 +109,9 @@ export function ControlInstanceDetailPage() {
   const submitNotice = (message: string) => setNotice(message);
 
   return <div className="space-y-5">
-    <section className="rounded-xl border bg-card p-5 shadow-xs sm:p-7">
+    <section className="operation-detail-header rounded-xl border bg-card shadow-xs">
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0"><p className="eyebrow">통제 인스턴스 상세</p><h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">{control.id} · {control.title}</h1><p className="mt-3 max-w-4xl text-sm leading-6 text-muted-foreground">{control.statement}</p></div>
+        <div className="min-w-0"><p className="eyebrow">통제 인스턴스 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.statement}</p></div>
         <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.slug}`}><ArrowLeft aria-hidden="true" /> 인스턴스 관리</a></Button></div>
       </div>
     </section>
