@@ -96,6 +96,62 @@ button, a { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
+.task-overview-donut {
+  background: conic-gradient(
+    var(--chart-1) 0 var(--task-evidence-end),
+    var(--chart-2) var(--task-evidence-end) var(--task-test-end),
+    var(--chart-3) var(--task-test-end) var(--task-issue-end),
+    var(--chart-5) var(--task-issue-end) var(--task-history-end)
+  );
+}
+
+.test-cycle-donut {
+  background: conic-gradient(
+    var(--chart-1) 0 60%,
+    var(--chart-4) 60% 80%,
+    var(--chart-3) 80% 100%
+  );
+}
+
+.task-summary-card,
+.task-operation-card {
+  --task-tone: var(--primary);
+  --task-surface: color-mix(in oklab, var(--task-tone) 8%, var(--card));
+  --task-border: color-mix(in oklab, var(--task-tone) 28%, var(--border));
+  border-color: var(--task-border);
+  background: var(--task-surface);
+}
+
+.task-summary-card[data-tone="evidence"],
+.task-operation-card[data-tone="evidence"] { --task-tone: var(--chart-1); }
+.task-summary-card[data-tone="test"],
+.task-operation-card[data-tone="test"] { --task-tone: var(--chart-2); }
+.task-summary-card[data-tone="issue"],
+.task-operation-card[data-tone="issue"] { --task-tone: var(--chart-3); }
+.task-summary-card[data-tone="history"],
+.task-operation-card[data-tone="history"] { --task-tone: var(--chart-5); }
+
+.task-tone-icon { color: var(--task-tone); }
+.task-tone-badge { border-color: var(--task-border); background: var(--card); color: var(--foreground); }
+.task-operation-card { border-left-width: 4px; }
+.task-operation-card .task-operation-arrow { border-color: var(--task-border); color: var(--task-tone); }
+
+@media (min-width: 1280px) {
+  .task-summary-card { position: relative; }
+  .task-summary-card::after,
+  .task-summary-card::before { position: absolute; top: 50%; display: block; content: ""; }
+  .task-summary-card::after { width: 1.5rem; height: 1px; background: var(--task-tone); opacity: 0.68; }
+  .task-summary-card::before { width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: var(--task-tone); box-shadow: 0 0 0 4px color-mix(in oklab, var(--task-tone) 15%, transparent); }
+  .task-summary-card[data-side="left"]::after { left: 100%; }
+  .task-summary-card[data-side="left"]::before { left: calc(100% + 1.5rem); transform: translate(-50%, -50%); }
+  .task-summary-card[data-side="right"]::after { right: 100%; }
+  .task-summary-card[data-side="right"]::before { right: calc(100% + 1.5rem); transform: translate(50%, -50%); }
+}
+
+.operation-notice { border-color: color-mix(in oklab, var(--primary) 30%, var(--border)); background: color-mix(in oklab, var(--primary) 9%, var(--card)); }
+.remediation-warning { border-color: color-mix(in oklab, var(--chart-3) 35%, var(--border)); background: color-mix(in oklab, var(--chart-3) 10%, var(--card)); }
+.remediation-warning-icon { background: color-mix(in oklab, var(--chart-3) 18%, var(--card)); color: var(--foreground); }
+
 .brand-lockup { display: flex; height: 3rem; align-items: center; gap: 0.55rem; padding: 0 0.4rem; }
 .brand-lockup strong, .brand-lockup span { display: block; }
 .brand-lockup strong { color: white; font-size: 1.08rem; letter-spacing: -0.03em; }

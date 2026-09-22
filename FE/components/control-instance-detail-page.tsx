@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { useParams } from "next/navigation";
-import { AlertTriangle, ArrowLeft, Bot, CheckCircle2, ClipboardCheck, FilePlus2, FileUp, FlaskConical, Send, ShieldAlert, Upload } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, ClipboardCheck, FilePlus2, FileUp, FlaskConical, Send, ShieldAlert, Upload } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -22,43 +22,78 @@ const evidenceRecords = [
   { id: "EVD-2403", title: "KPI/KRI 및 개선계획", file: "risk-kpi-kri-improvement-plan.xlsx", uploader: "김대리", submittedAt: "2026-09-12", review: "확인 대기", result: "개선 필요", retest: "2026-09-26", rationale: "KRI 임계치 변경 승인 근거가 첨부되지 않았습니다." },
 ];
 
-const taskCards = [
-  { key: "evidence", title: "증적", count: 3, color: "border-violet-200 bg-violet-50/70", badge: "승인 2건", summary: "현재 증적 업로드 3건이며 마지막 제출 후 5일이 지났습니다. KPI/KRI 증적의 승인 근거를 보강해야 합니다." },
-  { key: "test", title: "검증", count: 3, color: "border-emerald-200 bg-emerald-50/70", badge: "재시험 1건", summary: "최근 검증에서 2건이 통과했습니다. 실패 증적 1건은 2026-09-26 재시험 전에 보완이 필요합니다." },
-  { key: "issue", title: "개선", count: 1, color: "border-amber-200 bg-amber-50/70", badge: "경고 1건", summary: "승인 근거 누락 경고가 열려 있습니다. 김대리에게 개선 요청을 보내거나 보상통제 예외를 검토하세요." },
-  { key: "history", title: "이력", count: 4, color: "border-sky-200 bg-sky-50/70", badge: "기록 4건", summary: "최근 증적 교체와 시험 판정이 연결되어 있습니다. 기준선 변경과 담당자 변경도 같은 이력에서 추적됩니다." },
+type TaskKey = "evidence" | "test" | "issue" | "history";
+type TaskTone = "evidence" | "test" | "issue" | "history";
+
+type TaskCard = {
+  key: TaskKey;
+  tone: TaskTone;
+  title: string;
+  count: number;
+  badge: string;
+  detail: string;
+  action: string;
+  compactSummary: string;
+};
+
+const taskCards: TaskCard[] = [
+  { key: "evidence", tone: "evidence", title: "증적", count: 3, badge: "동기화 권고", detail: "마지막 업로드 2026-09-18", action: "증적 요청", compactSummary: "증적 3건 · 5일 경과되어 동기화 또는 재업로드가 필요합니다." },
+  { key: "test", tone: "test", title: "검증", count: 3, badge: "보완 요청", detail: "EVD-2403 보완 필요 · 다음 2026-09-26", action: "검증 기록", compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다." },
+  { key: "issue", tone: "issue", title: "개선", count: 1, badge: "개선 우선", detail: "WRN-3103 · 개선 요청 우선", action: "개선과제", compactSummary: "경고 1건 · 개선 요청 또는 예외 검토가 필요합니다." },
+  { key: "history", tone: "history", title: "이력", count: 4, badge: "기록됨", detail: "2026-09-18 증적 검토 승인", action: "이력 보기", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
 ];
 
-const taskCalloutColors = ["border-violet-400 bg-violet-500", "border-emerald-400 bg-emerald-500", "border-amber-400 bg-amber-500", "border-sky-400 bg-sky-500"];
+function TaskSummaryCard({ card, side }: { card: TaskCard; side: "left" | "right" }) {
+  return <Card className="task-summary-card gap-0 py-0" data-side={side} data-tone={card.tone}>
+    <CardContent className="p-3">
+      <h3 className="text-sm font-semibold">{card.title}</h3>
+      <p className="mt-1.5 text-xs leading-5 text-muted-foreground"><Bot className="task-tone-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">AI Copilot</span> · {card.compactSummary}</p>
+    </CardContent>
+  </Card>;
+}
 
-function TaskOverview({ controlId }: { controlId: string }) {
+function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChange: (tab: TaskKey) => void }) {
   const visualTotal = taskCards.reduce((sum, card) => sum + Math.max(card.count, 1), 0);
-  const donut = taskCards.reduce<{ cursor: number; segments: string[] }>((state, card, index) => {
-    const next = state.cursor + (Math.max(card.count, 1) / visualTotal) * 100;
-    return {
-      cursor: next,
-      segments: [...state.segments, `${["#8b5cf6", "#10b981", "#f59e0b", "#60a5fa"][index]} ${state.cursor.toFixed(2)}% ${next.toFixed(2)}%`],
-    };
-  }, { cursor: 0, segments: [] }).segments.join(", ");
+  const [evidence, test, issue, history] = taskCards.map((card) => (Math.max(card.count, 1) / visualTotal) * 100);
+  const donutStyle = {
+    "--task-evidence-end": `${evidence.toFixed(2)}%`,
+    "--task-test-end": `${(evidence + test).toFixed(2)}%`,
+    "--task-issue-end": `${(evidence + test + issue).toFixed(2)}%`,
+    "--task-history-end": `${(evidence + test + issue + history).toFixed(2)}%`,
+  } as CSSProperties & Record<string, string>;
   const displayCode = controlId.replace(/^GZ-/, "");
+  const leftSummaries = [taskCards.find((card) => card.key === "history")!, taskCards.find((card) => card.key === "issue")!];
+  const rightSummaries = taskCards.filter((card) => card.key === "evidence" || card.key === "test");
 
-  return <div className="grid gap-8 xl:grid-cols-[minmax(0,1.05fr)_minmax(25rem,.95fr)] xl:items-center">
-    <section aria-label="운영 작업 현황 도넛" className="relative flex min-h-[29rem] items-center justify-center py-4 xl:min-h-[34rem]">
-      <span aria-hidden="true" className="absolute right-0 top-1/2 hidden h-px w-10 -translate-y-1/2 bg-primary/45 xl:block" />
-      <span aria-hidden="true" className="absolute right-[2.25rem] top-1/2 hidden size-2 -translate-y-1/2 rounded-full bg-primary ring-4 ring-primary/15 xl:block" />
-      <div className="grid size-72 place-items-center rounded-full p-7 shadow-[0_18px_50px_-28px_rgba(15,23,42,.45)]" style={{ background: `conic-gradient(${donut})` }}>
-        <div className="grid size-full place-items-center rounded-full bg-background text-center shadow-inner">
-          <div><p className="font-mono text-2xl font-semibold tracking-tight">{displayCode}</p><p className="mt-1 text-xs font-medium tracking-[0.12em] text-muted-foreground uppercase">통제 인스턴스</p></div>
+  return <div className="grid gap-8 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,.85fr)] xl:items-center">
+    <section aria-label="운영 작업 현황 도넛" className="min-w-0 py-4">
+      <h2 className="mb-5 text-center text-xl font-semibold tracking-tight">Task overview</h2>
+      <div className="grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-6">
+        <div className="order-2 grid gap-4 xl:order-1 xl:h-60 xl:content-between">
+          {leftSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="left" />)}
+        </div>
+        <div className="task-overview-donut order-1 mx-auto grid size-56 shrink-0 place-items-center rounded-full p-6 shadow-sm xl:order-2" style={donutStyle}>
+          <div className="grid size-full place-items-center rounded-full bg-background text-center">
+            <div><p className="font-mono text-2xl font-semibold tracking-tight">{displayCode}</p><p className="mt-1 text-xs font-medium tracking-[0.12em] text-muted-foreground uppercase">통제 인스턴스</p></div>
+          </div>
+        </div>
+        <div className="order-3 grid gap-4 xl:h-60 xl:content-between">
+          {rightSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="right" />)}
         </div>
       </div>
     </section>
-    <div className="grid gap-3">
-      {taskCards.map((card, index) => <article className={`relative rounded-xl border p-4 transition hover:-translate-y-0.5 hover:shadow-sm ${card.color}`} key={card.key}>
-        <span aria-hidden="true" className={`absolute -left-8 top-1/2 hidden h-px w-8 -translate-y-1/2 border-t xl:block ${taskCalloutColors[index].split(" ")[0]}`} /><span aria-hidden="true" className={`absolute -left-9 top-1/2 hidden size-2 -translate-y-1/2 rounded-full ring-4 ring-background xl:block ${taskCalloutColors[index].split(" ")[1]}`} />
-        <div className="flex items-center justify-between gap-3"><h3 className="font-semibold">{card.title}</h3><Badge variant="outline" className="bg-background/80">{card.badge}</Badge></div>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground"><Bot className="mr-1 inline size-4 text-primary" aria-hidden="true" /><span className="font-medium text-foreground">AI Copilot</span> · {card.summary}</p>
-      </article>)}
-    </div>
+    <aside aria-label="운영 작업 카드" className="grid gap-3">
+      {taskCards.map((card) => {
+        const ActionIcon = card.key === "test" ? FlaskConical : card.key === "issue" ? FilePlus2 : card.key === "history" ? ArrowRight : Send;
+        return <Card className="task-operation-card gap-0 py-0" data-tone={card.tone} key={card.key}>
+          <CardContent className="flex flex-col p-3">
+            <div className="flex items-start justify-between gap-3"><h3 className="text-base font-semibold">{card.title}</h3><div className="flex items-center gap-1.5"><Badge className="task-tone-badge" variant="outline">{card.badge}</Badge><Button aria-label={`${card.title} 탭 열기`} className="task-operation-arrow" onClick={() => onTabChange(card.key)} size="icon-sm" type="button" variant="outline"><ArrowRight aria-hidden="true" /></Button></div></div>
+            <p className="mt-2 text-xs font-medium leading-5 text-muted-foreground">{card.detail}</p>
+            <Button className="mt-2 w-fit" onClick={() => onTabChange(card.key)} size="sm" type="button" variant="outline"><ActionIcon aria-hidden="true" /> {card.action}</Button>
+          </CardContent>
+        </Card>;
+      })}
+    </aside>
   </div>;
 }
 
@@ -80,7 +115,7 @@ export function ControlInstanceDetailPage() {
       </div>
     </section>
 
-    {notice ? <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900" role="status"><CheckCircle2 className="size-4" aria-hidden="true" />{notice}</div> : null}
+    {notice ? <div className="operation-notice flex items-center gap-2 rounded-lg border px-4 py-3 text-sm" role="status"><CheckCircle2 className="size-4 text-primary" aria-hidden="true" />{notice}</div> : null}
 
     <Tabs className="gap-5" onValueChange={setActiveTab} value={activeTab}>
       <TabsList aria-label="통제 인스턴스 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
@@ -91,7 +126,7 @@ export function ControlInstanceDetailPage() {
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
       </TabsList>
 
-      <TabsContent className="mt-0" value="overview"><TaskOverview controlId={control.id} /></TabsContent>
+      <TabsContent className="mt-0" value="overview"><TaskOverview controlId={control.id} onTabChange={setActiveTab} /></TabsContent>
 
       <TabsContent className="mt-0" value="evidence"><div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(19rem,.65fr)]">
         <Card><CardHeader className="gap-3 border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>증적·검토</CardTitle><CardDescription className="mt-1">제출자, 파일, 검토 상태를 이 통제 인스턴스 기준으로 관리합니다.</CardDescription></div><div className="flex gap-2"><Button onClick={() => setRequestOpen(true)} size="sm" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button><Button onClick={() => setUploadOpen(true)} size="sm"><FileUp aria-hidden="true" /> 증적 업로드</Button></div></div></CardHeader><CardContent className="divide-y p-0">
@@ -102,11 +137,11 @@ export function ControlInstanceDetailPage() {
 
       <TabsContent className="mt-0" value="test"><div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(19rem,.85fr)]">
         <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div><Button onClick={() => submitNotice("시험 결과 기록 초안을 열었습니다.")}><FlaskConical aria-hidden="true" /> 시험 결과 기록</Button></div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>
-        <Card><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">현재 상태와 다음 시험 일정을 확인합니다.</CardDescription></div><StatusBadge status="개선 필요" /></div></CardHeader><CardContent><div className="mx-auto grid size-40 place-items-center rounded-full p-5" style={{ background: "conic-gradient(#10b981 0 60%, #ef4444 60% 80%, #f59e0b 80% 100%)" }}><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>2 / 3</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-5 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong>실패 증적 1건 조치 필요</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong>2026-09-18</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong>2026-09-26</strong></div></div></CardContent></Card>
+        <Card><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">현재 상태와 다음 시험 일정을 확인합니다.</CardDescription></div><StatusBadge status="개선 필요" /></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-40 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>2 / 3</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-5 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong>실패 증적 1건 조치 필요</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong>2026-09-18</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong>2026-09-26</strong></div></div></CardContent></Card>
         <Card className="xl:col-span-2"><CardHeader className="border-b"><CardTitle>증적별 시험 결과</CardTitle><CardDescription>실패 증적은 재시험으로 이어지고, 제출·검토 상태와 분리해 판정합니다.</CardDescription></CardHeader><CardContent className="divide-y p-0">{evidenceRecords.map((record) => <article className="grid gap-3 p-4 md:grid-cols-[minmax(0,1.1fr)_7rem_7rem_8rem_minmax(0,1fr)] md:items-center" key={record.id}><div><p className="font-medium">{record.title}</p><p className="mt-1 text-xs text-muted-foreground">{record.id} · 제출자 {record.uploader}</p></div><p className="text-sm">2026-09-18</p><StatusBadge status={record.result} /><p className="text-sm">{record.retest}</p><p className="text-sm leading-6 text-muted-foreground">{record.rationale}</p></article>)}</CardContent></Card>
       </div></TabsContent>
 
-      <TabsContent className="mt-0" value="issue"><Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 경고</CardTitle><CardDescription className="mt-1">실패한 증적 검증을 개선과제 또는 예외로 처리합니다. Fail이 개선과제를 자동 생성하지는 않습니다.</CardDescription></div><Badge className="w-fit" variant="destructive">검증 실패 1건</Badge></div></CardHeader><CardContent className="p-4"><article className="flex flex-col gap-4 rounded-xl border border-amber-200 bg-amber-50/60 p-4 lg:flex-row lg:items-center lg:justify-between"><div className="flex gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-full bg-amber-100 text-amber-800"><AlertTriangle className="size-5" aria-hidden="true" /></span><div><p className="font-semibold">KRI 임계치 변경 승인 근거 누락</p><p className="mt-1 text-sm leading-6 text-muted-foreground">EVD-2403에 변경 승인자와 적용일이 확인되지 않았습니다. 위험 수준과 보상통제 존재 여부를 검토해 처리 방식을 선택하세요.</p><p className="mt-2 text-xs text-muted-foreground">발견 2026-09-18 · 제출자 김대리 · 재시험 2026-09-26</p></div></div><div className="flex shrink-0 flex-wrap gap-2"><Button onClick={() => submitNotice("예외 검토 초안을 등록했습니다.")} variant="outline"><ShieldAlert aria-hidden="true" /> 예외 처리</Button><Button onClick={() => submitNotice("김대리에게 개선과제를 등록했습니다.")}><FilePlus2 aria-hidden="true" /> 개선과제 등록</Button></div></article></CardContent></Card></TabsContent>
+      <TabsContent className="mt-0" value="issue"><Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 경고</CardTitle><CardDescription className="mt-1">실패한 증적 검증을 개선과제 또는 예외로 처리합니다. Fail이 개선과제를 자동 생성하지는 않습니다.</CardDescription></div><Badge className="w-fit" variant="destructive">검증 실패 1건</Badge></div></CardHeader><CardContent className="p-4"><article className="remediation-warning flex flex-col gap-4 rounded-xl border p-4 lg:flex-row lg:items-center lg:justify-between"><div className="flex gap-3"><span className="remediation-warning-icon grid size-10 shrink-0 place-items-center rounded-full"><AlertTriangle className="size-5" aria-hidden="true" /></span><div><p className="font-semibold">KRI 임계치 변경 승인 근거 누락</p><p className="mt-1 text-sm leading-6 text-muted-foreground">EVD-2403에 변경 승인자와 적용일이 확인되지 않았습니다. 위험 수준과 보상통제 존재 여부를 검토해 처리 방식을 선택하세요.</p><p className="mt-2 text-xs text-muted-foreground">발견 2026-09-18 · 제출자 김대리 · 재시험 2026-09-26</p></div></div><div className="flex shrink-0 flex-wrap gap-2"><Button onClick={() => submitNotice("예외 검토 초안을 등록했습니다.")} variant="outline"><ShieldAlert aria-hidden="true" /> 예외 처리</Button><Button onClick={() => submitNotice("김대리에게 개선과제를 등록했습니다.")}><FilePlus2 aria-hidden="true" /> 개선과제 등록</Button></div></article></CardContent></Card></TabsContent>
 
       <TabsContent className="mt-0" value="history"><Card><CardHeader className="border-b"><div className="flex items-start justify-between gap-3"><div><CardTitle>운영 변경 이력</CardTitle><CardDescription className="mt-1">증적·검증·적용성·기준선 연결을 감사 가능한 커밋형 이력으로 확인합니다.</CardDescription></div><Badge variant="secondary">4개 기록</Badge></div></CardHeader><CardContent className="p-6"><div className="ml-1 border-l-2 border-primary/25 pl-5">{[
         ["7ea40f2", "검증 판정 변경", "EVD-2403을 개선 필요로 판정하고 재시험 일정을 등록했습니다.", "2026-09-18 · 육은서"],
