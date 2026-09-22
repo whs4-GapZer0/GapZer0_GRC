@@ -1,0 +1,3650 @@
+openapi: 3.1.1
+info:
+  title: GapZer0 운영 GRC API
+  version: 1.0.0
+  description: |
+    다중 테넌트 GRC 운영 API입니다. 매핑, 통제 상태, 점수, 연동 수집값 또는 AI 제안은
+    인증, 법규 준수 또는 감사 통과의 최종 결론이 아닙니다. 모든 객체 접근은 테넌트 범위와
+    서버 측 정책으로 강제됩니다. 경로·속성명·enum은 기계 계약 호환성을 위해 영문 식별자를 유지합니다.
+  contact:
+    name: GapZer0 API owners
+    url: https://docs.gapzero.example.com/api
+servers:
+  - url: https://api.gapzero.example.com/api/v1
+    description: 운영 환경
+  - url: https://api.sandbox.gapzero.example.com/api/v1
+    description: 테스트 환경
+tags:
+  - name: Identity
+    description: 호출 주체의 인증, 역할, 접근 범위를 확인합니다.
+  - name: Organization
+    description: 조직·서비스·시스템 범위와 범위별 요약을 관리합니다.
+  - name: Frameworks
+    description: 프레임워크, 발행본, 요구사항과 변경점을 관리합니다.
+  - name: Mappings
+    description: 요구사항과 공통 통제 간의 매핑 주장과 독립 승인을 관리합니다.
+  - name: Controls
+    description: 공통 통제, 통제 인스턴스, 적용 결정과 이력을 관리합니다.
+  - name: Evidence
+    description: 증적 자산, 파일 버전, 요청, 제출과 검토를 관리합니다.
+  - name: Tests
+    description: 시험 정의와 실행 결과를 관리합니다.
+  - name: Issues
+    description: 이슈, 시정조치, 재시험과 예외를 관리합니다.
+  - name: Change Management
+    description: 변경 영향 검토와 후속 작업을 관리합니다.
+  - name: Operations
+    description: 알림, 내보내기, 대시보드 지표와 활동을 제공합니다.
+  - name: Audit
+    description: 불변 감사 이벤트와 감사 패키지를 제공합니다.
+  - name: Integrations
+    description: 자동 수집 연결과 이벤트 웹훅을 관리합니다.
+  - name: AI Proposals
+    description: 근거 인용형 AI 초안을 생성하고 사람의 검토 후 반영합니다.
+security:
+  - oidc: []
+paths:
+  /me:
+    get:
+      tags: [Identity]
+      operationId: getCurrentActor
+      summary: Get effective caller identity, tenant, memberships, and scope grants
+      responses:
+        '200':
+          description: Effective caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActorContext'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /organization-scopes:
+    get:
+      tags: [Organization]
+      operationId: listOrganizationScopes
+      summary: List permitted organization scopes
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+      responses:
+        '200':
+          $ref: '#/components/responses/OrganizationScopeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Organization]
+      operationId: createOrganizationScope
+      summary: Create an organization scope
+      x-required-roles: [tenant_admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateOrganizationScope'
+      responses:
+        '201':
+          $ref: '#/components/responses/OrganizationScopeCreated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /organization-scopes/{scopeId}:
+    parameters:
+      - $ref: '#/components/parameters/ScopeId'
+    get:
+      tags: [Organization]
+      operationId: getOrganizationScope
+      responses:
+        '200':
+          $ref: '#/components/responses/OrganizationScope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Organization]
+      operationId: patchOrganizationScope
+      x-required-roles: [tenant_admin]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchOrganizationScope'
+      responses:
+        '200':
+          $ref: '#/components/responses/OrganizationScope'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /organization-scopes/{scopeId}/overview:
+    parameters:
+      - $ref: '#/components/parameters/ScopeId'
+    get:
+      tags: [Organization, Operations]
+      operationId: getOrganizationScopeOverview
+      summary: "Return the live instance-detail overview: coverage, control counts, evidence/test/issue state, and next review window"
+      responses:
+        '200':
+          description: Operational summary for a legal entity, service, or system scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationScopeOverview'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /frameworks:
+    get:
+      tags: [Frameworks]
+      operationId: listFrameworks
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/FrameworkList'
+    post:
+      tags: [Frameworks]
+      operationId: createFramework
+      x-required-roles: [framework_curator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateFramework'
+      responses:
+        '201':
+          description: Framework created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Framework'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /frameworks/{frameworkId}/releases:
+    parameters:
+      - $ref: '#/components/parameters/FrameworkId'
+    get:
+      tags: [Frameworks]
+      operationId: listFrameworkReleases
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/FrameworkReleaseList'
+    post:
+      tags: [Frameworks]
+      operationId: createFrameworkRelease
+      x-required-roles: [framework_curator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateFrameworkRelease'
+      responses:
+        '201':
+          $ref: '#/components/responses/FrameworkReleaseCreated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /framework-releases/{releaseId}:
+    parameters:
+      - $ref: '#/components/parameters/ReleaseId'
+    get:
+      tags: [Frameworks]
+      operationId: getFrameworkRelease
+      responses:
+        '200':
+          $ref: '#/components/responses/FrameworkRelease'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Frameworks]
+      operationId: patchDraftFrameworkRelease
+      summary: Patch a draft/review release only
+      x-required-roles: [framework_curator]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchFrameworkRelease'
+      responses:
+        '200':
+          $ref: '#/components/responses/FrameworkRelease'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /framework-releases/{releaseId}/publish:
+    parameters:
+      - $ref: '#/components/parameters/ReleaseId'
+    post:
+      tags: [Frameworks, Change Management]
+      operationId: publishFrameworkRelease
+      summary: Independently approve and publish a reviewed release
+      x-required-roles: [framework_approver]
+      x-separation-of-duties: creator and last-editor cannot approve
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PublicationApproval'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /requirements:
+    get:
+      tags: [Frameworks]
+      operationId: listRequirements
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/ReleaseFilter'
+        - $ref: '#/components/parameters/Q'
+      responses:
+        '200':
+          $ref: '#/components/responses/RequirementList'
+    post:
+      tags: [Frameworks]
+      operationId: createRequirement
+      x-required-roles: [framework_curator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateRequirement'
+      responses:
+        '201':
+          description: Requirement created in a non-published release
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requirement'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /mapping-assertions:
+    get:
+      tags: [Mappings]
+      operationId: listMappingAssertions
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/ReleaseFilter'
+      responses:
+        '200':
+          $ref: '#/components/responses/MappingAssertionList'
+    post:
+      tags: [Mappings]
+      operationId: createMappingAssertion
+      x-required-roles: [mapping_author]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateMappingAssertion'
+      responses:
+        '201':
+          description: Draft mapping assertion created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MappingAssertion'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /mapping-assertions/{mappingId}:
+    parameters:
+      - $ref: '#/components/parameters/MappingId'
+    get:
+      tags: [Mappings]
+      operationId: getMappingAssertion
+      responses:
+        '200':
+          $ref: '#/components/responses/MappingAssertion'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Mappings]
+      operationId: patchDraftMappingAssertion
+      x-required-roles: [mapping_author]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchMappingAssertion'
+      responses:
+        '200':
+          $ref: '#/components/responses/MappingAssertion'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /mapping-assertions/{mappingId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/MappingId'
+    post:
+      tags: [Mappings]
+      operationId: approveMappingAssertion
+      x-required-roles: [mapping_reviewer]
+      x-separation-of-duties: author cannot approve
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ApprovalDecision'
+      responses:
+        '200':
+          $ref: '#/components/responses/MappingAssertion'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /common-controls:
+    get:
+      tags: [Controls]
+      operationId: listCommonControls
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/CommonControlList'
+    post:
+      tags: [Controls]
+      operationId: createCommonControl
+      x-required-roles: [control_author]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateCommonControl'
+      responses:
+        '201':
+          description: Draft common control version created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonControl'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /common-controls/{controlId}:
+    parameters:
+      - $ref: '#/components/parameters/ControlId'
+    get:
+      tags: [Controls]
+      operationId: getCommonControl
+      responses:
+        '200':
+          $ref: '#/components/responses/CommonControl'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Controls]
+      operationId: patchDraftCommonControl
+      summary: Working fields only; a new version is required for a published control
+      x-required-roles: [control_author]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchCommonControl'
+      responses:
+        '200':
+          $ref: '#/components/responses/CommonControl'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /control-instances:
+    get:
+      tags: [Controls]
+      operationId: listControlInstances
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/OwnerFilter'
+        - $ref: '#/components/parameters/ScopeFilter'
+        - $ref: '#/components/parameters/DueBefore'
+      responses:
+        '200':
+          $ref: '#/components/responses/ControlInstanceList'
+    post:
+      tags: [Controls]
+      operationId: createControlInstance
+      x-required-roles: [control_owner, tenant_admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateControlInstance'
+      responses:
+        '201':
+          $ref: '#/components/responses/ControlInstanceCreated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /control-instances/{instanceId}:
+    parameters:
+      - $ref: '#/components/parameters/InstanceId'
+    get:
+      tags: [Controls]
+      operationId: getControlInstance
+      responses:
+        '200':
+          $ref: '#/components/responses/ControlInstance'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Controls]
+      operationId: patchControlInstance
+      summary: Updates mutable working fields only; workflow state is action-only
+      x-required-roles: [control_owner, tenant_admin]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchControlInstance'
+      responses:
+        '200':
+          $ref: '#/components/responses/ControlInstance'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /control-instances/{instanceId}/applicability-decisions:
+    parameters:
+      - $ref: '#/components/parameters/InstanceId'
+    get:
+      tags: [Controls]
+      operationId: listApplicabilityDecisions
+      responses:
+        '200':
+          $ref: '#/components/responses/ApplicabilityDecisionList'
+    post:
+      tags: [Controls]
+      operationId: createApplicabilityDecision
+      x-required-roles: [control_owner, control_approver]
+      x-separation-of-duties: policy can require independent approval
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateApplicabilityDecision'
+      responses:
+        '201':
+          description: Immutable applicability decision created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicabilityDecision'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /control-instances/{instanceId}/timeline:
+    parameters:
+      - $ref: '#/components/parameters/InstanceId'
+    get:
+      tags: [Controls]
+      operationId: getControlInstanceTimeline
+      summary: Return paged, read-only lineage across evidence, reviews, tests, issues, and release impacts
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/TimelineList'
+  /evidence-assets:
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceAssets
+      summary: List reusable Evidence Library assets
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceAssetList'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceAsset
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceAsset'
+      responses:
+        '201':
+          $ref: '#/components/responses/EvidenceAssetCreated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-assets/{assetId}:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceAssetId'
+    get:
+      tags: [Evidence]
+      operationId: getEvidenceAsset
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceAsset'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /evidence-upload-sessions:
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceUploadSession
+      summary: Request a direct-to-isolated-storage upload session
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceUploadSession'
+      responses:
+        '201':
+          description: Short-lived upload session. A successful object upload is not evidence acceptance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceUploadSession'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-upload-sessions/{sessionId}/finalize:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceUploadSessionId'
+    post:
+      tags: [Evidence]
+      operationId: finalizeEvidenceUpload
+      summary: Verify upload integrity and run required scan/classification controls
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/FinalizeEvidenceUpload'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /evidence-assets/{assetId}/versions:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceAssetId'
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceAssetVersions
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceVersionList'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceAssetVersion
+      summary: Create a new immutable version from a scanned managed artifact or an approved external reference
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/SubmitEvidenceVersion'
+      responses:
+        '201':
+          $ref: '#/components/responses/EvidenceVersionCreated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-links:
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceLinks
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: evidence_version_id
+          in: query
+          schema: { $ref: '#/components/schemas/Id' }
+        - name: target_type
+          in: query
+          schema: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+        - name: target_id
+          in: query
+          schema: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceLinkList'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceLink
+      x-required-roles: [evidence_submitter, control_owner, reviewer, tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceLink'
+      responses:
+        '201':
+          $ref: '#/components/responses/EvidenceLinkCreated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-requests:
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceRequests
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/InstanceFilter'
+        - $ref: '#/components/parameters/DueBefore'
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceRequestList'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceRequest
+      x-required-roles: [control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceRequest'
+      responses:
+        '201':
+          $ref: '#/components/responses/EvidenceRequestCreated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-requests/{requestId}:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceRequestId'
+    get:
+      tags: [Evidence]
+      operationId: getEvidenceRequest
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Evidence]
+      operationId: patchEvidenceRequest
+      x-required-roles: [control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchEvidenceRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceRequest'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /evidence-requests/{requestId}/submissions:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceRequestId'
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceRequestSubmissions
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceLinkList'
+    post:
+      tags: [Evidence]
+      operationId: attachEvidenceRequestSubmission
+      summary: Attach an approved EvidenceVersion to this request without copying the library asset
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/AttachEvidenceSubmission'
+      responses:
+        '201':
+          $ref: '#/components/responses/EvidenceLinkCreated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-versions/{versionId}/reviews:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceVersionId'
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceReviews
+      responses:
+        '200':
+          $ref: '#/components/responses/ReviewDecisionList'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceReview
+      x-required-roles: [reviewer]
+      x-separation-of-duties: submitter and collector cannot review their own evidence version
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateReviewDecision'
+      responses:
+        '201':
+          $ref: '#/components/responses/ReviewDecisionCreated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /test-definitions:
+    get:
+      tags: [Tests]
+      operationId: listTestDefinitions
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/InstanceFilter'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/TestDefinitionList'
+    post:
+      tags: [Tests]
+      operationId: createTestDefinition
+      x-required-roles: [tester, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateTestDefinition'
+      responses:
+        '201':
+          description: Draft test definition created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestDefinition'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /test-definitions/{definitionId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/TestDefinitionId'
+    post:
+      tags: [Tests]
+      operationId: approveTestDefinition
+      x-required-roles: [test_approver]
+      x-separation-of-duties: author cannot approve
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ApprovalDecision'
+      responses:
+        '200':
+          description: Approved active test definition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestDefinition'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /test-runs:
+    get:
+      tags: [Tests]
+      operationId: listTestRuns
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/InstanceFilter'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/TestRunList'
+    post:
+      tags: [Tests]
+      operationId: createTestRun
+      x-required-roles: [tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateTestRun'
+      responses:
+        '201':
+          description: Immutable test result created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestRun'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /issues:
+    get:
+      tags: [Issues]
+      operationId: listIssues
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/OwnerFilter'
+        - $ref: '#/components/parameters/InstanceFilter'
+        - $ref: '#/components/parameters/DueBefore'
+      responses:
+        '200':
+          $ref: '#/components/responses/IssueList'
+    post:
+      tags: [Issues]
+      operationId: createIssue
+      x-required-roles: [control_owner, reviewer, tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateIssue'
+      responses:
+        '201':
+          $ref: '#/components/responses/IssueCreated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    get:
+      tags: [Issues]
+      operationId: getIssue
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Issues]
+      operationId: patchIssue
+      summary: Mutable triage fields only; use close action for closure
+      x-required-roles: [control_owner, issue_manager]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchIssue'
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /issues/{issueId}/remediations:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    get:
+      tags: [Issues]
+      operationId: listRemediationTasks
+      responses:
+        '200':
+          $ref: '#/components/responses/RemediationTaskList'
+    post:
+      tags: [Issues]
+      operationId: createRemediationTask
+      x-required-roles: [control_owner, issue_manager]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateRemediationTask'
+      responses:
+        '201':
+          description: Remediation task created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemediationTask'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}/exceptions:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    get:
+      tags: [Issues]
+      operationId: listIssueExceptions
+      responses:
+        '200':
+          $ref: '#/components/responses/ExceptionList'
+    post:
+      tags: [Issues]
+      operationId: proposeException
+      x-required-roles: [control_owner, issue_manager]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ProposeException'
+      responses:
+        '201':
+          description: Pending-approval exception created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Exception'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /exceptions/{exceptionId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ExceptionId'
+    post:
+      tags: [Issues]
+      operationId: approveException
+      x-required-roles: [exception_approver]
+      x-separation-of-duties: proposer, owner, and author cannot self-approve
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ApprovalDecision'
+      responses:
+        '200':
+          description: Active or rejected exception
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Exception'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /exceptions/{exceptionId}/renew:
+    parameters:
+      - $ref: '#/components/parameters/ExceptionId'
+    post:
+      tags: [Issues]
+      operationId: renewException
+      summary: Start a new approval revision; never extends expiry in place
+      x-required-roles: [control_owner, issue_manager]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/RenewException'
+      responses:
+        '201':
+          description: New pending exception revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Exception'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /issues/{issueId}/retests:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    get:
+      tags: [Issues, Tests]
+      operationId: listRetests
+      responses:
+        '200':
+          $ref: '#/components/responses/RetestList'
+    post:
+      tags: [Issues, Tests]
+      operationId: createRetest
+      x-required-roles: [tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateRetest'
+      responses:
+        '201':
+          description: Immutable retest result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Retest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}/close:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    post:
+      tags: [Issues]
+      operationId: closeIssue
+      x-required-roles: [issue_closer]
+      x-separation-of-duties: failed-test executor cannot close their own issue
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CloseIssue'
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '409':
+          description: No passing retest or active approved exception
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /framework-releases/{releaseId}/changes:
+    parameters:
+      - $ref: '#/components/parameters/ReleaseId'
+    get:
+      tags: [Change Management]
+      operationId: listReleaseChanges
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReleaseChangeList'
+  /impact-reviews:
+    get:
+      tags: [Change Management]
+      operationId: listImpactReviews
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/OwnerFilter'
+        - $ref: '#/components/parameters/DueBefore'
+      responses:
+        '200':
+          $ref: '#/components/responses/ImpactReviewList'
+  /impact-reviews/{impactReviewId}:
+    parameters:
+      - $ref: '#/components/parameters/ImpactReviewId'
+    patch:
+      tags: [Change Management]
+      operationId: resolveImpactReview
+      x-required-roles: [control_owner, mapping_author, framework_curator]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchImpactReview'
+      responses:
+        '200':
+          description: Impact review resolved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImpactReview'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /tasks:
+    get:
+      tags: [Operations]
+      operationId: listTasks
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/OwnerFilter'
+        - $ref: '#/components/parameters/DueBefore'
+      responses:
+        '200':
+          $ref: '#/components/responses/TaskList'
+  /tasks/{taskId}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    patch:
+      tags: [Operations]
+      operationId: patchTask
+      x-required-roles: [task_assignee, tenant_admin]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchTask'
+      responses:
+        '200':
+          description: Task updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /notifications:
+    get:
+      tags: [Operations]
+      operationId: listNotifications
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/NotificationList'
+  /notification-preferences:
+    get:
+      tags: [Operations]
+      operationId: getNotificationPreferences
+      responses:
+        '200':
+          description: Current caller notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreference'
+    patch:
+      tags: [Operations]
+      operationId: patchNotificationPreferences
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/PatchNotificationPreference'
+      responses:
+        '200':
+          description: Notification preferences updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreference'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /notification-dispatches:
+    post:
+      tags: [Operations]
+      operationId: createNotificationDispatch
+      summary: Send an explicit reminder for a permitted workflow item
+      x-required-roles: [control_owner, task_assignee, tenant_admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateNotificationDispatch'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /exports:
+    post:
+      tags: [Operations, Audit]
+      operationId: createExport
+      summary: Build an auditable report or CSV export from a declared selection
+      x-required-roles: [export_creator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateExport'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /dashboard/overview:
+    get:
+      tags: [Operations]
+      operationId: getDashboardOverview
+      summary: Return the live home-screen operational summary without a compliance conclusion
+      parameters:
+        - $ref: '#/components/parameters/ReleaseFilter'
+        - $ref: '#/components/parameters/ScopeFilter'
+      responses:
+        '200':
+          description: Coverage, catalog mix, evidence due, risk, alerts, and latest activity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardOverview'
+  /dashboard/coverage-trend:
+    get:
+      tags: [Operations]
+      operationId: getCoverageTrend
+      summary: Return versioned coverage time series with calculation inputs
+      parameters:
+        - $ref: '#/components/parameters/ReleaseFilter'
+        - $ref: '#/components/parameters/ScopeFilter'
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Coverage trend and separate evidence-ready series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverageTrend'
+  /activity:
+    get:
+      tags: [Operations]
+      operationId: listRecentActivity
+      summary: Return permission-filtered human-readable activity for the dashboard
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: subject_type
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          $ref: '#/components/responses/ActivityEventList'
+  /dashboard/queues:
+    get:
+      tags: [Operations]
+      operationId: getOperationalQueues
+      summary: Return action queues, not a compliance decision
+      responses:
+        '200':
+          description: Review, expiry, remediation, exception, retest, and release-impact queues
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationalQueues'
+  /metrics/coverage:
+    get:
+      tags: [Operations]
+      operationId: getCoverageMetrics
+      summary: Return transparent calculation inputs and exclusions
+      parameters:
+        - $ref: '#/components/parameters/ReleaseFilter'
+        - $ref: '#/components/parameters/ScopeFilter'
+        - name: calculation_version
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Metric set with numerator, denominator, exclusions, and as-of time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverageMetricSet'
+  /audit-events:
+    get:
+      tags: [Audit]
+      operationId: listAuditEvents
+      summary: Read-only append-only event ledger
+      x-required-roles: [audit_reader]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: resource_type
+          in: query
+          schema:
+            type: string
+        - name: resource_id
+          in: query
+          schema:
+            type: string
+        - name: actor_id
+          in: query
+          schema:
+            type: string
+        - name: occurred_after
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: occurred_before
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          $ref: '#/components/responses/AuditEventList'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /audit-packages:
+    get:
+      tags: [Audit]
+      operationId: listAuditPackages
+      x-required-roles: [audit_reader, audit_package_manager]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/AuditPackageList'
+    post:
+      tags: [Audit]
+      operationId: createAuditPackage
+      x-required-roles: [audit_package_manager]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateAuditPackage'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /audit-packages/{packageId}:
+    parameters:
+      - $ref: '#/components/parameters/AuditPackageId'
+    get:
+      tags: [Audit]
+      operationId: getAuditPackage
+      x-required-roles: [audit_reader, auditor]
+      responses:
+        '200':
+          description: Sealed package metadata and time-limited manifest/download link when permitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPackage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /integrations/connections:
+    get:
+      tags: [Integrations]
+      operationId: listIntegrationConnections
+      x-lifecycle: P1
+      responses:
+        '200':
+          $ref: '#/components/responses/IntegrationConnectionList'
+    post:
+      tags: [Integrations]
+      operationId: createIntegrationConnection
+      x-lifecycle: P1
+      x-required-roles: [integration_admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateIntegrationConnection'
+      responses:
+        '201':
+          description: Connection created without accepting provider secrets in this API
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationConnection'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /integrations/connections/{connectionId}/collections:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [Integrations]
+      operationId: listCandidateCollections
+      x-lifecycle: P1
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/CandidateCollectionList'
+    post:
+      tags: [Integrations]
+      operationId: ingestCandidateCollection
+      x-lifecycle: P1
+      security:
+        - serviceOAuth: [collections:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateCandidateCollection'
+      responses:
+        '201':
+          description: Candidate only; cannot be a final evidence/review/test verdict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CandidateCollection'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /webhook-subscriptions:
+    get:
+      tags: [Integrations]
+      operationId: listWebhookSubscriptions
+      x-lifecycle: P1
+      x-required-roles: [integration_admin]
+      responses:
+        '200':
+          $ref: '#/components/responses/WebhookSubscriptionList'
+    post:
+      tags: [Integrations]
+      operationId: createWebhookSubscription
+      x-lifecycle: P1
+      x-required-roles: [integration_admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateWebhookSubscription'
+      responses:
+        '201':
+          description: Signed outbound webhook subscription created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookSubscription'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /ai-proposals:
+    get:
+      tags: [AI Proposals]
+      operationId: listAiProposals
+      x-lifecycle: P2
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/AIProposalList'
+    post:
+      tags: [AI Proposals]
+      operationId: createAiProposal
+      x-lifecycle: P2
+      x-required-roles: [ai_proposer]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateAIProposal'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /ai-proposals/{proposalId}/accept:
+    parameters:
+      - $ref: '#/components/parameters/AIProposalId'
+    post:
+      tags: [AI Proposals]
+      operationId: acceptAiProposal
+      x-lifecycle: P2
+      x-required-roles: [ai_proposal_reviewer]
+      x-guardrail: Creates only a human-owned draft task or draft record; never changes an approval or verdict.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/AcceptAIProposal'
+      responses:
+        '201':
+          description: Draft human-owned work item created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIProposalAcceptance'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+webhooks:
+  lifecycleChanged:
+    post:
+      summary: Signed CloudEvents 1.0 lifecycle notification
+      operationId: lifecycleChangedWebhook
+      requestBody:
+        required: true
+        content:
+          application/cloudevents+json:
+            schema:
+              $ref: '#/components/schemas/CloudEvent'
+      responses:
+        '204':
+          description: Event accepted. Receivers deduplicate by event id.
+components:
+  securitySchemes:
+    oidc:
+      type: openIdConnect
+      openIdConnectUrl: https://identity.gapzero.example.com/.well-known/openid-configuration
+    serviceOAuth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://identity.gapzero.example.com/oauth/token
+          scopes:
+            collections:write: Ingest candidate collections for an authorized connection
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+      description: Opaque cursor from the prior collection response
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    Q:
+      name: q
+      in: query
+      schema:
+        type: string
+        minLength: 2
+        maxLength: 200
+    Status:
+      name: status
+      in: query
+      schema:
+        type: string
+    OwnerFilter:
+      name: owner_id
+      in: query
+      schema:
+        $ref: '#/components/schemas/Id'
+    ScopeFilter:
+      name: organization_scope_id
+      in: query
+      schema:
+        $ref: '#/components/schemas/Id'
+    InstanceFilter:
+      name: control_instance_id
+      in: query
+      schema:
+        $ref: '#/components/schemas/Id'
+    ReleaseFilter:
+      name: framework_release_id
+      in: query
+      schema:
+        $ref: '#/components/schemas/Id'
+    DueBefore:
+      name: due_before
+      in: query
+      schema:
+        type: string
+        format: date-time
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: '^".+"$'
+    ScopeId:
+      name: scopeId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    FrameworkId:
+      name: frameworkId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ReleaseId:
+      name: releaseId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    MappingId:
+      name: mappingId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ControlId:
+      name: controlId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    InstanceId:
+      name: instanceId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    EvidenceRequestId:
+      name: requestId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    EvidenceVersionId:
+      name: versionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    EvidenceAssetId:
+      name: assetId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    EvidenceUploadSessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    TestDefinitionId:
+      name: definitionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    IssueId:
+      name: issueId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ExceptionId:
+      name: exceptionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ImpactReviewId:
+      name: impactReviewId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    AuditPackageId:
+      name: packageId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ConnectionId:
+      name: connectionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    AIProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+  requestBodies:
+    CreateOrganizationScope:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name, type, owner_id]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 200 }
+              type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+              parent_id: { $ref: '#/components/schemas/NullableId' }
+              owner_id: { $ref: '#/components/schemas/Id' }
+    PatchOrganizationScope:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              name: { type: string, minLength: 1, maxLength: 200 }
+              owner_id: { $ref: '#/components/schemas/Id' }
+              status: { type: string, enum: [active, retired] }
+    CreateFramework:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [framework_key, title, authority]
+            properties:
+              framework_key: { type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{1,48}$' }
+              title: { type: string, maxLength: 200 }
+              authority: { type: string, maxLength: 200 }
+              source_license_note: { type: string, maxLength: 1000 }
+    CreateFrameworkRelease:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [version, source_uri, source_published_at, effective_at, content_digest]
+            properties:
+              version: { type: string, maxLength: 100 }
+              source_uri: { $ref: '#/components/schemas/AllowedUri' }
+              source_published_at: { type: string, format: date }
+              effective_at: { type: string, format: date }
+              content_digest: { $ref: '#/components/schemas/Digest' }
+              change_summary: { type: string, maxLength: 5000 }
+    PatchFrameworkRelease:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              change_summary: { type: string, maxLength: 5000 }
+              review_notes: { type: string, maxLength: 5000 }
+    PublicationApproval:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [decision, rationale]
+            properties:
+              decision: { type: string, enum: [approve, reject] }
+              rationale: { type: string, minLength: 1, maxLength: 5000 }
+    CreateRequirement:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [framework_release_id, external_id, atomic_level, original_text, source_location, normal_form]
+            properties:
+              framework_release_id: { $ref: '#/components/schemas/Id' }
+              external_id: { type: string, maxLength: 200 }
+              atomic_level: { type: string, enum: [csf_subcategory, isms_p_criterion, law_article_paragraph_item, other] }
+              original_text: { type: string, minLength: 1, maxLength: 20000 }
+              source_location: { type: string, minLength: 1, maxLength: 500 }
+              domain: { type: string, maxLength: 100 }
+              normal_form: { $ref: '#/components/schemas/NormalForm' }
+              scope_evidence_note: { type: string, maxLength: 5000 }
+    CreateMappingAssertion:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [source_requirement_id, target_requirement_id, relationship, grade, rationale, residual_requirement]
+            properties:
+              source_requirement_id: { $ref: '#/components/schemas/Id' }
+              target_requirement_id: { $ref: '#/components/schemas/Id' }
+              relationship: { $ref: '#/components/schemas/MappingRelationship' }
+              grade: { $ref: '#/components/schemas/MappingGrade' }
+              rationale: { $ref: '#/components/schemas/MappingRationale' }
+              residual_requirement: { type: string, maxLength: 5000 }
+              cited_source_locations:
+                type: array
+                minItems: 1
+                maxItems: 20
+                items: { type: string, maxLength: 500 }
+    PatchMappingAssertion:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              relationship: { $ref: '#/components/schemas/MappingRelationship' }
+              grade: { $ref: '#/components/schemas/MappingGrade' }
+              rationale: { $ref: '#/components/schemas/MappingRationale' }
+              residual_requirement: { type: string, maxLength: 5000 }
+              cited_source_locations:
+                type: array
+                minItems: 1
+                maxItems: 20
+                items: { type: string, maxLength: 500 }
+    ApprovalDecision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [decision, rationale]
+            properties:
+              decision: { type: string, enum: [approve, reject] }
+              rationale: { type: string, minLength: 1, maxLength: 5000 }
+    CreateCommonControl:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [control_key, control_class, title, domain, objective, statement, responsible_role, assessment_question, mapping_assertion_ids]
+            properties:
+              control_key: { type: string, pattern: '^CC-[A-Z0-9_-]{3,64}$' }
+              legacy_display_key: { type: string, pattern: '^FRM-[A-Z0-9_-]{3,64}$' }
+              control_class: { type: string, enum: [common, enhancement, local] }
+              title: { type: string, maxLength: 200 }
+              domain: { type: string, maxLength: 100 }
+              objective: { type: string, minLength: 1, maxLength: 5000 }
+              statement: { type: string, minLength: 1, maxLength: 10000 }
+              scope_statement: { type: string, maxLength: 5000 }
+              responsible_role: { type: string, maxLength: 100 }
+              implementation_guidance: { type: string, maxLength: 10000 }
+              assessment_question: { type: string, minLength: 1, maxLength: 5000 }
+              mapping_assertion_ids:
+                type: array
+                minItems: 1
+                items: { $ref: '#/components/schemas/Id' }
+    PatchCommonControl:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              title: { type: string, maxLength: 200 }
+              objective: { type: string, maxLength: 5000 }
+              statement: { type: string, maxLength: 10000 }
+              scope_statement: { type: string, maxLength: 5000 }
+              responsible_role: { type: string, maxLength: 100 }
+              implementation_guidance: { type: string, maxLength: 10000 }
+              assessment_question: { type: string, maxLength: 5000 }
+    CreateControlInstance:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [common_control_id, organization_scope_id, owner_id, frequency]
+            properties:
+              common_control_id: { $ref: '#/components/schemas/Id' }
+              organization_scope_id: { $ref: '#/components/schemas/Id' }
+              owner_id: { $ref: '#/components/schemas/Id' }
+              frequency: { $ref: '#/components/schemas/Frequency' }
+              name: { type: string, maxLength: 200 }
+              operational_note: { type: string, maxLength: 5000 }
+    PatchControlInstance:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              owner_id: { $ref: '#/components/schemas/Id' }
+              frequency: { $ref: '#/components/schemas/Frequency' }
+              operational_note: { type: string, maxLength: 5000 }
+    CreateApplicabilityDecision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [decision, rationale, scope_statement, effective_at, next_review_at]
+            properties:
+              decision: { type: string, enum: [applicable, partially_applicable, not_applicable, retired] }
+              rationale: { type: string, minLength: 1, maxLength: 5000 }
+              scope_statement: { type: string, minLength: 1, maxLength: 5000 }
+              evidence_references:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/AllowedUri' }
+              effective_at: { type: string, format: date-time }
+              next_review_at: { type: string, format: date-time }
+              approval_required: { type: boolean, default: true }
+    CreateEvidenceAsset:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [asset_key, title, media_type, source_type, owner_id, classification, retention_policy_id]
+            properties:
+              asset_key: { type: string, pattern: '^EV-[A-Z0-9_-]{3,64}$' }
+              title: { type: string, minLength: 1, maxLength: 300 }
+              media_type: { type: string, minLength: 1, maxLength: 200 }
+              source_type: { type: string, enum: [manual_upload, connector, shared_drive, external_link, generated_report, other] }
+              owner_id: { $ref: '#/components/schemas/Id' }
+              classification: { $ref: '#/components/schemas/Classification' }
+              retention_policy_id: { $ref: '#/components/schemas/Id' }
+    CreateEvidenceUploadSession:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [filename, content_type, content_length, expected_digest, classification]
+            properties:
+              filename: { type: string, minLength: 1, maxLength: 255 }
+              content_type: { type: string, minLength: 1, maxLength: 200 }
+              content_length: { type: integer, minimum: 1, maximum: 536870912 }
+              expected_digest: { $ref: '#/components/schemas/Digest' }
+              classification: { $ref: '#/components/schemas/Classification' }
+    FinalizeEvidenceUpload:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [observed_digest]
+            properties:
+              observed_digest: { $ref: '#/components/schemas/Digest' }
+    CreateEvidenceLink:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [evidence_version_id, target_type, target_id, purpose]
+            properties:
+              evidence_version_id: { $ref: '#/components/schemas/Id' }
+              target_type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+              target_id: { $ref: '#/components/schemas/Id' }
+              purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
+    AttachEvidenceSubmission:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [evidence_version_id]
+            properties:
+              evidence_version_id: { $ref: '#/components/schemas/Id' }
+              submission_note: { type: string, maxLength: 5000 }
+    CreateEvidenceRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [control_instance_id, title, acceptance_criteria, requested_from_ids, due_at, classification]
+            properties:
+              control_instance_id: { $ref: '#/components/schemas/Id' }
+              title: { type: string, minLength: 1, maxLength: 300 }
+              acceptance_criteria: { type: string, minLength: 1, maxLength: 10000 }
+              requested_from_ids:
+                type: array
+                minItems: 1
+                items: { $ref: '#/components/schemas/Id' }
+              due_at: { type: string, format: date-time }
+              recurrence: { $ref: '#/components/schemas/Frequency' }
+              classification: { $ref: '#/components/schemas/Classification' }
+    PatchEvidenceRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              title: { type: string, maxLength: 300 }
+              acceptance_criteria: { type: string, maxLength: 10000 }
+              requested_from_ids:
+                type: array
+                minItems: 1
+                items: { $ref: '#/components/schemas/Id' }
+              due_at: { type: string, format: date-time }
+              recurrence: { $ref: '#/components/schemas/Frequency' }
+              status: { type: string, enum: [open, cancelled] }
+    SubmitEvidenceVersion:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [source_type, source_system, collected_at, digest, classification, expires_at]
+            properties:
+              source_type: { type: string, enum: [document, report, ticket, system_snapshot, external_link, other] }
+              external_uri: { $ref: '#/components/schemas/AllowedUri' }
+              managed_artifact_id: { $ref: '#/components/schemas/Id' }
+              source_system: { type: string, minLength: 1, maxLength: 200 }
+              collected_at: { type: string, format: date-time }
+              source_version: { type: string, maxLength: 300 }
+              digest: { $ref: '#/components/schemas/Digest' }
+              classification: { $ref: '#/components/schemas/Classification' }
+              expires_at: { type: string, format: date-time }
+              submission_note: { type: string, maxLength: 5000 }
+            oneOf:
+              - required: [external_uri]
+              - required: [managed_artifact_id]
+    CreateReviewDecision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [verdict, rationale]
+            properties:
+              verdict: { type: string, enum: [accepted, rejected, needs_information] }
+              rationale: { type: string, minLength: 1, maxLength: 10000 }
+              finding_summary: { type: string, maxLength: 5000 }
+              create_issue: { type: boolean, default: false }
+    CreateTestDefinition:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [control_instance_id, method, expected_condition, population, sample_rule, frequency, pass_rule]
+            properties:
+              control_instance_id: { $ref: '#/components/schemas/Id' }
+              method: { type: string, enum: [inspection, inquiry, observation, automated_check, hybrid] }
+              expected_condition: { type: string, minLength: 1, maxLength: 10000 }
+              population: { type: string, minLength: 1, maxLength: 5000 }
+              sample_rule: { type: string, minLength: 1, maxLength: 5000 }
+              frequency: { $ref: '#/components/schemas/Frequency' }
+              pass_rule: { type: string, minLength: 1, maxLength: 5000 }
+              exclusions: { type: string, maxLength: 5000 }
+              evidence_request_ids:
+                type: array
+                items: { $ref: '#/components/schemas/Id' }
+    CreateTestRun:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [test_definition_id, result, executed_at, conclusion]
+            properties:
+              test_definition_id: { $ref: '#/components/schemas/Id' }
+              result: { type: string, enum: [passed, failed, error, inconclusive, cancelled] }
+              executed_at: { type: string, format: date-time }
+              conclusion: { type: string, minLength: 1, maxLength: 10000 }
+              sample_reference: { type: string, maxLength: 1000 }
+              evidence_version_ids:
+                type: array
+                items: { $ref: '#/components/schemas/Id' }
+              exclusion_applied: { type: boolean, default: false }
+    CreateIssue:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [control_instance_id, source, severity, title, description, owner_id, due_at]
+            properties:
+              control_instance_id: { $ref: '#/components/schemas/Id' }
+              source: { type: string, enum: [evidence_review, test_run, manual, integration_candidate, framework_change] }
+              source_record_id: { $ref: '#/components/schemas/NullableId' }
+              severity: { type: string, enum: [critical, high, medium, low] }
+              title: { type: string, minLength: 1, maxLength: 300 }
+              description: { type: string, minLength: 1, maxLength: 10000 }
+              owner_id: { $ref: '#/components/schemas/Id' }
+              due_at: { type: string, format: date-time }
+    PatchIssue:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              severity: { type: string, enum: [critical, high, medium, low] }
+              owner_id: { $ref: '#/components/schemas/Id' }
+              due_at: { type: string, format: date-time }
+              root_cause: { type: string, maxLength: 10000 }
+              status: { type: string, enum: [triaged, in_remediation, awaiting_validation, awaiting_retest, withdrawn] }
+    CreateRemediationTask:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [title, action_plan, owner_id, due_at]
+            properties:
+              title: { type: string, minLength: 1, maxLength: 300 }
+              action_plan: { type: string, minLength: 1, maxLength: 10000 }
+              owner_id: { $ref: '#/components/schemas/Id' }
+              due_at: { type: string, format: date-time }
+              verification_plan: { type: string, maxLength: 5000 }
+    ProposeException:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [risk_rationale, compensating_controls, expiry_at, review_at]
+            properties:
+              risk_rationale: { type: string, minLength: 1, maxLength: 10000 }
+              compensating_controls: { type: string, minLength: 1, maxLength: 10000 }
+              expiry_at: { type: string, format: date-time }
+              review_at: { type: string, format: date-time }
+              residual_risk: { type: string, enum: [high, medium, low] }
+    RenewException:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [risk_rationale, compensating_controls, requested_expiry_at, requested_review_at]
+            properties:
+              risk_rationale: { type: string, minLength: 1, maxLength: 10000 }
+              compensating_controls: { type: string, minLength: 1, maxLength: 10000 }
+              requested_expiry_at: { type: string, format: date-time }
+              requested_review_at: { type: string, format: date-time }
+    CreateRetest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [test_definition_id, outcome, executed_at, conclusion]
+            properties:
+              test_definition_id: { $ref: '#/components/schemas/Id' }
+              outcome: { type: string, enum: [passed, failed, inconclusive] }
+              executed_at: { type: string, format: date-time }
+              conclusion: { type: string, minLength: 1, maxLength: 10000 }
+              evidence_version_ids:
+                type: array
+                items: { $ref: '#/components/schemas/Id' }
+    CloseIssue:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [closure_basis, rationale]
+            properties:
+              closure_basis: { type: string, enum: [passing_retest, approved_active_exception] }
+              retest_id: { $ref: '#/components/schemas/NullableId' }
+              exception_id: { $ref: '#/components/schemas/NullableId' }
+              rationale: { type: string, minLength: 1, maxLength: 5000 }
+    PatchImpactReview:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [resolution, rationale]
+            properties:
+              resolution: { type: string, enum: [accepted_change, no_action_with_rationale, superseded, escalated] }
+              rationale: { type: string, minLength: 1, maxLength: 10000 }
+              due_at: { type: string, format: date-time }
+    PatchTask:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              status: { type: string, enum: [open, in_progress, blocked, completed, cancelled] }
+              note: { type: string, maxLength: 5000 }
+              due_at: { type: string, format: date-time }
+    PatchNotificationPreference:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            properties:
+              in_app_enabled: { type: boolean }
+              email_enabled: { type: boolean }
+              digest_frequency: { type: string, enum: [immediate, daily, weekly, disabled] }
+              muted_task_types:
+                type: array
+                items: { type: string }
+    CreateNotificationDispatch:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [subject_type, subject_id, recipient_ids, channel, reason]
+            properties:
+              subject_type: { type: string, enum: [task, control_instance, evidence_request, issue, exception, impact_review] }
+              subject_id: { $ref: '#/components/schemas/Id' }
+              recipient_ids:
+                type: array
+                minItems: 1
+                maxItems: 50
+                items: { $ref: '#/components/schemas/Id' }
+              channel: { type: string, enum: [in_app, email] }
+              reason: { type: string, minLength: 1, maxLength: 1000 }
+    CreateExport:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [source, format, selection, classification_ceiling, recipient_purpose]
+            properties:
+              source: { type: string, enum: [dashboard, control_catalog, organization_scope, evidence_library, issue_register] }
+              format: { type: string, enum: [csv, xlsx, pdf] }
+              selection: { $ref: '#/components/schemas/ExportSelection' }
+              requested_fields:
+                type: array
+                maxItems: 100
+                items: { type: string, maxLength: 100 }
+              classification_ceiling: { $ref: '#/components/schemas/Classification' }
+              recipient_purpose: { type: string, minLength: 1, maxLength: 1000 }
+    CreateAuditPackage:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [title, as_of, selection, classification_ceiling, expiry_at, recipient_purpose]
+            properties:
+              title: { type: string, minLength: 1, maxLength: 300 }
+              as_of: { type: string, format: date-time }
+              selection: { $ref: '#/components/schemas/AuditSelection' }
+              classification_ceiling: { $ref: '#/components/schemas/Classification' }
+              expiry_at: { type: string, format: date-time }
+              recipient_purpose: { type: string, minLength: 1, maxLength: 1000 }
+    CreateIntegrationConnection:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [provider, name, allowed_read_scopes, secret_reference]
+            properties:
+              provider: { type: string, enum: [aws, azure, gcp, github, jira, custom] }
+              name: { type: string, minLength: 1, maxLength: 200 }
+              allowed_read_scopes:
+                type: array
+                minItems: 1
+                items: { type: string, maxLength: 200 }
+              allowed_resource_patterns:
+                type: array
+                items: { type: string, maxLength: 500 }
+              secret_reference: { type: string, pattern: '^smref_[A-Za-z0-9_-]{8,200}$' }
+    CreateCandidateCollection:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [external_id, source_uri, observed_at, collector_version, raw_reference_digest, classification]
+            properties:
+              external_id: { type: string, minLength: 1, maxLength: 500 }
+              source_uri: { $ref: '#/components/schemas/AllowedUri' }
+              observed_at: { type: string, format: date-time }
+              collector_version: { type: string, minLength: 1, maxLength: 100 }
+              raw_reference_digest: { $ref: '#/components/schemas/Digest' }
+              classification: { $ref: '#/components/schemas/Classification' }
+              candidate_type: { type: string, enum: [evidence, finding, asset_state] }
+              payload_reference: { type: string, maxLength: 1000 }
+    CreateWebhookSubscription:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [destination_uri, event_types, signing_key_reference]
+            properties:
+              destination_uri: { $ref: '#/components/schemas/WebhookUri' }
+              event_types:
+                type: array
+                minItems: 1
+                maxItems: 30
+                items:
+                  type: string
+                  enum: [control_instance.changed, evidence.reviewed, issue.changed, exception.expiring, impact_review.created, audit_package.sealed]
+              signing_key_reference: { type: string, pattern: '^smref_[A-Za-z0-9_-]{8,200}$' }
+    CreateAIProposal:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [purpose, source_record_ids, requested_action_type, classification_ceiling]
+            properties:
+              purpose: { type: string, enum: [draft_task, draft_evidence_request, draft_mapping_rationale] }
+              source_record_ids:
+                type: array
+                minItems: 1
+                maxItems: 30
+                items: { $ref: '#/components/schemas/Id' }
+              requested_action_type: { type: string, enum: [draft_task, draft_record] }
+              classification_ceiling: { $ref: '#/components/schemas/Classification' }
+              user_instruction: { type: string, maxLength: 5000 }
+    AcceptAIProposal:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [acceptance_rationale]
+            properties:
+              acceptance_rationale: { type: string, minLength: 1, maxLength: 5000 }
+  responses:
+    OrganizationScope:
+      description: Organization scope
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/OrganizationScope' } }
+    OrganizationScopeCreated:
+      description: Organization scope created
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/OrganizationScope' } }
+    OrganizationScopeList:
+      description: Paged organization scopes
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/OrganizationScopePage' } }
+    FrameworkList:
+      description: Paged frameworks
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/FrameworkPage' } }
+    FrameworkRelease:
+      description: Framework release
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/FrameworkRelease' } }
+    FrameworkReleaseCreated:
+      description: Draft framework release created
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/FrameworkRelease' } }
+    FrameworkReleaseList:
+      description: Paged framework releases
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/FrameworkReleasePage' } }
+    RequirementList:
+      description: Paged requirements
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/RequirementPage' } }
+    MappingAssertion:
+      description: Mapping assertion
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/MappingAssertion' } }
+    MappingAssertionList:
+      description: Paged mapping assertions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/MappingAssertionPage' } }
+    CommonControl:
+      description: Common control version
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/CommonControl' } }
+    CommonControlList:
+      description: Paged common controls
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/CommonControlPage' } }
+    ControlInstance:
+      description: Organization control instance
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ControlInstance' } }
+    ControlInstanceCreated:
+      description: Control instance created
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ControlInstance' } }
+    ControlInstanceList:
+      description: Paged control instances
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ControlInstancePage' } }
+    ApplicabilityDecisionList:
+      description: Append-only applicability decisions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ApplicabilityDecisionPage' } }
+    TimelineList:
+      description: Paged merged lineage records
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/TimelineEventPage' } }
+    EvidenceAsset:
+      description: Reusable Evidence Library asset
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceAsset' } }
+    EvidenceAssetCreated:
+      description: Evidence Library asset created
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceAsset' } }
+    EvidenceAssetList:
+      description: Paged reusable Evidence Library assets
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceAssetPage' } }
+    EvidenceLinkCreated:
+      description: Immutable evidence context link created
+      headers:
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceLink' } }
+    EvidenceLinkList:
+      description: Paged evidence context links
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceLinkPage' } }
+    EvidenceRequest:
+      description: Evidence request
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceRequest' } }
+    EvidenceRequestCreated:
+      description: Evidence request created
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceRequest' } }
+    EvidenceRequestList:
+      description: Paged evidence requests
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceRequestPage' } }
+    EvidenceVersionCreated:
+      description: Immutable evidence version created
+      headers:
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceVersion' } }
+    EvidenceVersionList:
+      description: Evidence version history
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceVersionPage' } }
+    ReviewDecisionCreated:
+      description: Immutable review decision created
+      headers:
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ReviewDecision' } }
+    ReviewDecisionList:
+      description: Review decision history
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ReviewDecisionPage' } }
+    TestDefinitionList:
+      description: Paged test definitions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/TestDefinitionPage' } }
+    TestRunList:
+      description: Paged test runs
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/TestRunPage' } }
+    Issue:
+      description: Issue
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Issue' } }
+    IssueCreated:
+      description: Issue created
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Issue' } }
+    IssueList:
+      description: Paged issues
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/IssuePage' } }
+    RemediationTaskList:
+      description: Remediation tasks
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/RemediationTaskPage' } }
+    ExceptionList:
+      description: Exceptions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ExceptionPage' } }
+    RetestList:
+      description: Retests
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/RetestPage' } }
+    ReleaseChangeList:
+      description: Release changes
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ReleaseChangePage' } }
+    ImpactReviewList:
+      description: Impact reviews
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ImpactReviewPage' } }
+    TaskList:
+      description: Tasks
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/TaskPage' } }
+    NotificationList:
+      description: Notifications
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/NotificationPage' } }
+    AuditEventList:
+      description: Read-only audit events
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/AuditEventPage' } }
+    AuditPackageList:
+      description: Audit packages
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/AuditPackagePage' } }
+    IntegrationConnectionList:
+      description: Integration connections
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/IntegrationConnectionPage' } }
+    CandidateCollectionList:
+      description: Candidate collections
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/CandidateCollectionPage' } }
+    WebhookSubscriptionList:
+      description: Webhook subscriptions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/WebhookSubscriptionPage' } }
+    AIProposalList:
+      description: AI proposals
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/AIProposalPage' } }
+    ActivityEventList:
+      description: Permission-filtered recent activity
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ActivityEventPage' } }
+    AsyncJobAccepted:
+      description: Accepted asynchronous job
+      headers:
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AsyncJob'
+    Unauthorized:
+      description: Authentication required or invalid
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    Forbidden:
+      description: Authorization, classification, or separation-of-duties denial
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    NotFound:
+      description: Resource does not exist or is not discoverable to caller
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    Conflict:
+      description: Lifecycle, duplicate, or idempotency conflict
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    PreconditionFailed:
+      description: ETag is stale
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    ValidationError:
+      description: Valid JSON violates a business or field invariant
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+  headers:
+    ETag:
+      description: Current record version. Send it in If-Match for conditional mutation.
+      schema: { type: string }
+    Location:
+      description: Canonical resource or job URL
+      schema: { type: string, format: uri-reference }
+  schemas:
+    Id:
+      type: string
+      format: uuid
+    NullableId:
+      oneOf:
+        - $ref: '#/components/schemas/Id'
+        - type: 'null'
+    Timestamp:
+      type: string
+      format: date-time
+    AllowedUri:
+      type: string
+      format: uri
+      pattern: '^https://'
+      maxLength: 2048
+    WebhookUri:
+      type: string
+      format: uri
+      pattern: '^https://'
+      maxLength: 2048
+      description: Must additionally pass tenant allowlist and SSRF validation.
+    Digest:
+      type: string
+      pattern: '^sha256:[a-f0-9]{64}$'
+    Classification:
+      type: string
+      enum: [public, internal, confidential, restricted]
+    Frequency:
+      type: string
+      enum: [ad_hoc, monthly, quarterly, semiannual, annual, event_driven]
+    ResourceMeta:
+      type: object
+      required: [id, created_at, created_by, updated_at, updated_by, record_version]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+        created_by: { $ref: '#/components/schemas/Id' }
+        updated_at: { $ref: '#/components/schemas/Timestamp' }
+        updated_by: { $ref: '#/components/schemas/Id' }
+        record_version: { type: integer, minimum: 1 }
+    ActorContext:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [subject_id, tenant_id, roles, organization_scope_grants, token_expires_at]
+          properties:
+            subject_id: { $ref: '#/components/schemas/Id' }
+            tenant_id: { $ref: '#/components/schemas/Id' }
+            display_name: { type: string }
+            roles: { type: array, items: { type: string } }
+            organization_scope_grants: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            clearance: { $ref: '#/components/schemas/Classification' }
+            token_expires_at: { $ref: '#/components/schemas/Timestamp' }
+    OrganizationScope:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [name, type, owner_id, status]
+          properties:
+            name: { type: string }
+            type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+            parent_id: { $ref: '#/components/schemas/NullableId' }
+            owner_id: { $ref: '#/components/schemas/Id' }
+            status: { type: string, enum: [active, retired] }
+    OrganizationScopeOverview:
+      type: object
+      required: [organization_scope, as_of, linked_control_instances, coverage, evidence, tests, issues, next_review_window]
+      properties:
+        organization_scope: { $ref: '#/components/schemas/OrganizationScope' }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        linked_control_instances:
+          type: object
+          required: [total, healthy, needs_attention, testing]
+          properties:
+            total: { type: integer, minimum: 0 }
+            healthy: { type: integer, minimum: 0 }
+            needs_attention: { type: integer, minimum: 0 }
+            testing: { type: integer, minimum: 0 }
+        coverage: { $ref: '#/components/schemas/CoverageMetricSet' }
+        evidence:
+          type: object
+          required: [due, overdue, approved]
+          properties:
+            due: { type: integer, minimum: 0 }
+            overdue: { type: integer, minimum: 0 }
+            approved: { type: integer, minimum: 0 }
+        tests:
+          type: object
+          required: [passed, failed, pending, retest_due]
+          properties:
+            passed: { type: integer, minimum: 0 }
+            failed: { type: integer, minimum: 0 }
+            pending: { type: integer, minimum: 0 }
+            retest_due: { type: integer, minimum: 0 }
+        issues:
+          type: object
+          required: [open, high_critical, active_exceptions]
+          properties:
+            open: { type: integer, minimum: 0 }
+            high_critical: { type: integer, minimum: 0 }
+            active_exceptions: { type: integer, minimum: 0 }
+        next_review_window:
+          type: object
+          required: [due_before, control_instance_ids]
+          properties:
+            due_before: { $ref: '#/components/schemas/Timestamp' }
+            control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+    Framework:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [framework_key, title, authority]
+          properties:
+            framework_key: { type: string }
+            title: { type: string }
+            authority: { type: string }
+            source_license_note: { type: string }
+    FrameworkRelease:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status]
+          properties:
+            framework_id: { $ref: '#/components/schemas/Id' }
+            version: { type: string }
+            source_uri: { $ref: '#/components/schemas/AllowedUri' }
+            source_published_at: { type: string, format: date }
+            effective_at: { type: string, format: date }
+            content_digest: { $ref: '#/components/schemas/Digest' }
+            change_summary: { type: string }
+            status: { type: string, enum: [draft, review, published, superseded, archived] }
+            supersedes_id: { $ref: '#/components/schemas/NullableId' }
+    NormalForm:
+      type: object
+      additionalProperties: false
+      required: [subject, action, object, security_objective]
+      properties:
+        subject: { type: string, maxLength: 500 }
+        action: { type: string, maxLength: 500 }
+        object: { type: string, maxLength: 500 }
+        security_objective: { type: string, maxLength: 1000 }
+    Requirement:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [framework_release_id, external_id, atomic_level, original_text, source_location, normal_form]
+          properties:
+            framework_release_id: { $ref: '#/components/schemas/Id' }
+            external_id: { type: string }
+            atomic_level: { type: string, enum: [csf_subcategory, isms_p_criterion, law_article_paragraph_item, other] }
+            original_text: { type: string }
+            source_location: { type: string }
+            domain: { type: string }
+            normal_form: { $ref: '#/components/schemas/NormalForm' }
+            scope_evidence_note: { type: string }
+    MappingRelationship:
+      type: string
+      enum: [equivalent, supports, partially_addresses, governance_legal_register, operational_control, contract_supplier, scope_only]
+    MappingGrade:
+      type: string
+      enum: [direct, partial, related, not_applicable]
+    MappingRationale:
+      type: object
+      additionalProperties: false
+      required: [objective_overlap, activity_overlap, scope_difference, conclusion]
+      properties:
+        objective_overlap: { type: string, minLength: 1, maxLength: 5000 }
+        activity_overlap: { type: string, minLength: 1, maxLength: 5000 }
+        scope_difference: { type: string, minLength: 1, maxLength: 5000 }
+        conclusion: { type: string, minLength: 1, maxLength: 5000 }
+    MappingAssertion:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [source_requirement_id, target_requirement_id, relationship, grade, rationale, residual_requirement, status, author_id]
+          properties:
+            source_requirement_id: { $ref: '#/components/schemas/Id' }
+            target_requirement_id: { $ref: '#/components/schemas/Id' }
+            relationship: { $ref: '#/components/schemas/MappingRelationship' }
+            grade: { $ref: '#/components/schemas/MappingGrade' }
+            rationale: { $ref: '#/components/schemas/MappingRationale' }
+            residual_requirement: { type: string }
+            cited_source_locations: { type: array, items: { type: string } }
+            status: { type: string, enum: [draft, approved, rejected, superseded] }
+            author_id: { $ref: '#/components/schemas/Id' }
+            reviewer_id: { $ref: '#/components/schemas/NullableId' }
+            reviewed_at:
+              oneOf:
+                - $ref: '#/components/schemas/Timestamp'
+                - type: 'null'
+    CommonControl:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [control_key, control_class, version, title, domain, objective, statement, responsible_role, assessment_question, mapping_assertion_ids, status]
+          properties:
+            control_key: { type: string }
+            legacy_display_key: { type: string }
+            control_class: { type: string, enum: [common, enhancement, local] }
+            version: { type: string }
+            title: { type: string }
+            domain: { type: string }
+            objective: { type: string }
+            statement: { type: string }
+            scope_statement: { type: string }
+            responsible_role: { type: string }
+            implementation_guidance: { type: string }
+            assessment_question: { type: string }
+            mapping_assertion_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            status: { type: string, enum: [draft, approved, published, retired] }
+            supersedes_id: { $ref: '#/components/schemas/NullableId' }
+    ControlInstance:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [common_control_id, organization_scope_id, owner_id, frequency, applicability_state, operational_state]
+          properties:
+            common_control_id: { $ref: '#/components/schemas/Id' }
+            organization_scope_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/Id' }
+            frequency: { $ref: '#/components/schemas/Frequency' }
+            name: { type: string }
+            operational_note: { type: string }
+            applicability_state: { type: string, enum: [pending_review, applicable, partially_applicable, not_applicable, retired] }
+            operational_state: { type: string, enum: [not_ready, evidence_due, under_review, issue_open, exception_active, retest_due, operating] }
+            latest_applicability_decision_id: { $ref: '#/components/schemas/NullableId' }
+            next_review_at:
+              oneOf:
+                - $ref: '#/components/schemas/Timestamp'
+                - type: 'null'
+    ApplicabilityDecision:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [control_instance_id, decision, rationale, scope_statement, decided_by, effective_at, next_review_at]
+          properties:
+            control_instance_id: { $ref: '#/components/schemas/Id' }
+            decision: { type: string, enum: [applicable, partially_applicable, not_applicable, retired] }
+            rationale: { type: string }
+            scope_statement: { type: string }
+            evidence_references: { type: array, items: { $ref: '#/components/schemas/AllowedUri' } }
+            decided_by: { $ref: '#/components/schemas/Id' }
+            approved_by: { $ref: '#/components/schemas/NullableId' }
+            effective_at: { $ref: '#/components/schemas/Timestamp' }
+            next_review_at: { $ref: '#/components/schemas/Timestamp' }
+    EvidenceAsset:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [asset_key, title, media_type, source_type, owner_id, classification, retention_policy_id, status]
+          properties:
+            asset_key: { type: string }
+            title: { type: string }
+            media_type: { type: string }
+            source_type: { type: string, enum: [manual_upload, connector, shared_drive, external_link, generated_report, other] }
+            owner_id: { $ref: '#/components/schemas/Id' }
+            classification: { $ref: '#/components/schemas/Classification' }
+            retention_policy_id: { $ref: '#/components/schemas/Id' }
+            status: { type: string, enum: [active, archived, quarantined] }
+            current_version_id: { $ref: '#/components/schemas/NullableId' }
+    EvidenceUploadSession:
+      type: object
+      required: [id, upload_uri, required_headers, expires_at, status]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        upload_uri: { $ref: '#/components/schemas/AllowedUri' }
+        required_headers:
+          type: object
+          additionalProperties: { type: string }
+        expires_at: { $ref: '#/components/schemas/Timestamp' }
+        status: { type: string, enum: [created, uploaded, scanning, available, quarantined, expired, failed] }
+    EvidenceLink:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [evidence_version_id, target_type, target_id, purpose, status]
+          properties:
+            evidence_version_id: { $ref: '#/components/schemas/Id' }
+            target_type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+            target_id: { $ref: '#/components/schemas/Id' }
+            purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
+            status: { type: string, enum: [active, superseded, removed] }
+    EvidenceRequest:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [control_instance_id, title, acceptance_criteria, requested_from_ids, due_at, classification, status]
+          properties:
+            control_instance_id: { $ref: '#/components/schemas/Id' }
+            title: { type: string }
+            acceptance_criteria: { type: string }
+            requested_from_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            due_at: { $ref: '#/components/schemas/Timestamp' }
+            recurrence: { $ref: '#/components/schemas/Frequency' }
+            classification: { $ref: '#/components/schemas/Classification' }
+            status: { type: string, enum: [draft, open, submitted, in_review, accepted, rejected, expired, cancelled, superseded] }
+            current_version_id: { $ref: '#/components/schemas/NullableId' }
+    EvidenceVersion:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [evidence_asset_id, version_no, source_type, source_system, collected_at, submitted_at, digest, classification, expires_at, scan_status]
+          properties:
+            evidence_asset_id: { $ref: '#/components/schemas/Id' }
+            version_no: { type: integer, minimum: 1 }
+            source_type: { type: string }
+            managed_artifact_id: { $ref: '#/components/schemas/NullableId' }
+            external_uri:
+              oneOf:
+                - $ref: '#/components/schemas/AllowedUri'
+                - type: 'null'
+            source_system: { type: string }
+            collected_at: { $ref: '#/components/schemas/Timestamp' }
+            submitted_at: { $ref: '#/components/schemas/Timestamp' }
+            source_version: { type: string }
+            digest: { $ref: '#/components/schemas/Digest' }
+            classification: { $ref: '#/components/schemas/Classification' }
+            expires_at: { $ref: '#/components/schemas/Timestamp' }
+            submitted_by: { $ref: '#/components/schemas/Id' }
+            scan_status: { type: string, enum: [not_applicable, pending, clean, quarantined, rejected] }
+    ReviewDecision:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [evidence_version_id, verdict, rationale, reviewer_id, reviewed_at]
+          properties:
+            evidence_version_id: { $ref: '#/components/schemas/Id' }
+            verdict: { type: string, enum: [accepted, rejected, needs_information] }
+            rationale: { type: string }
+            finding_summary: { type: string }
+            reviewer_id: { $ref: '#/components/schemas/Id' }
+            approved_by: { $ref: '#/components/schemas/NullableId' }
+            reviewed_at: { $ref: '#/components/schemas/Timestamp' }
+    TestDefinition:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [control_instance_id, method, expected_condition, population, sample_rule, frequency, pass_rule, status]
+          properties:
+            control_instance_id: { $ref: '#/components/schemas/Id' }
+            method: { type: string, enum: [inspection, inquiry, observation, automated_check, hybrid] }
+            expected_condition: { type: string }
+            population: { type: string }
+            sample_rule: { type: string }
+            frequency: { $ref: '#/components/schemas/Frequency' }
+            pass_rule: { type: string }
+            exclusions: { type: string }
+            evidence_request_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            status: { type: string, enum: [draft, approved, active, retired] }
+    TestRun:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [test_definition_id, result, executed_at, executed_by, conclusion]
+          properties:
+            test_definition_id: { $ref: '#/components/schemas/Id' }
+            result: { type: string, enum: [passed, failed, error, inconclusive, cancelled] }
+            executed_at: { $ref: '#/components/schemas/Timestamp' }
+            executed_by: { $ref: '#/components/schemas/Id' }
+            conclusion: { type: string }
+            sample_reference: { type: string }
+            evidence_version_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            exclusion_applied: { type: boolean }
+    Issue:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [control_instance_id, source, severity, title, description, owner_id, due_at, status]
+          properties:
+            control_instance_id: { $ref: '#/components/schemas/Id' }
+            source: { type: string, enum: [evidence_review, test_run, manual, integration_candidate, framework_change] }
+            source_record_id: { $ref: '#/components/schemas/NullableId' }
+            severity: { type: string, enum: [critical, high, medium, low] }
+            title: { type: string }
+            description: { type: string }
+            root_cause: { type: string }
+            owner_id: { $ref: '#/components/schemas/Id' }
+            due_at: { $ref: '#/components/schemas/Timestamp' }
+            status: { type: string, enum: [open, triaged, in_remediation, awaiting_validation, awaiting_retest, closed, withdrawn] }
+            closed_at:
+              oneOf:
+                - $ref: '#/components/schemas/Timestamp'
+                - type: 'null'
+    RemediationTask:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [issue_id, title, action_plan, owner_id, due_at, status]
+          properties:
+            issue_id: { $ref: '#/components/schemas/Id' }
+            title: { type: string }
+            action_plan: { type: string }
+            verification_plan: { type: string }
+            owner_id: { $ref: '#/components/schemas/Id' }
+            due_at: { $ref: '#/components/schemas/Timestamp' }
+            status: { type: string, enum: [open, in_progress, blocked, ready_for_validation, completed, cancelled] }
+    Exception:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [issue_id, control_instance_id, risk_rationale, compensating_controls, expiry_at, review_at, status]
+          properties:
+            issue_id: { $ref: '#/components/schemas/Id' }
+            control_instance_id: { $ref: '#/components/schemas/Id' }
+            risk_rationale: { type: string }
+            compensating_controls: { type: string }
+            residual_risk: { type: string, enum: [high, medium, low] }
+            approver_id: { $ref: '#/components/schemas/NullableId' }
+            expiry_at: { $ref: '#/components/schemas/Timestamp' }
+            review_at: { $ref: '#/components/schemas/Timestamp' }
+            status: { type: string, enum: [proposed, pending_approval, active, renewal_pending, expired, rejected, withdrawn, closed] }
+            supersedes_id: { $ref: '#/components/schemas/NullableId' }
+    Retest:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [issue_id, test_definition_id, outcome, executed_at, executed_by, conclusion]
+          properties:
+            issue_id: { $ref: '#/components/schemas/Id' }
+            test_definition_id: { $ref: '#/components/schemas/Id' }
+            outcome: { type: string, enum: [passed, failed, inconclusive] }
+            executed_at: { $ref: '#/components/schemas/Timestamp' }
+            executed_by: { $ref: '#/components/schemas/Id' }
+            conclusion: { type: string }
+            evidence_version_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+    ReleaseChange:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [to_release_id, change_type, source_diff_summary, status]
+          properties:
+            from_release_id: { $ref: '#/components/schemas/NullableId' }
+            to_release_id: { $ref: '#/components/schemas/Id' }
+            change_type: { type: string, enum: [added, modified, removed, renumbered, scope_changed] }
+            source_diff_summary: { type: string }
+            status: { type: string, enum: [identified, reviewed, actioned] }
+    ImpactReview:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [release_change_id, impacted_resource_type, impacted_resource_id, assignee_id, due_at, status]
+          properties:
+            release_change_id: { $ref: '#/components/schemas/Id' }
+            impacted_resource_type: { type: string, enum: [mapping_assertion, common_control, control_instance, evidence_request, test_definition] }
+            impacted_resource_id: { $ref: '#/components/schemas/Id' }
+            assignee_id: { $ref: '#/components/schemas/Id' }
+            due_at: { $ref: '#/components/schemas/Timestamp' }
+            status: { type: string, enum: [open, in_review, resolved, escalated, dismissed] }
+            resolution: { type: string }
+            rationale: { type: string }
+    Task:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [type, subject_type, subject_id, assignee_id, due_at, status]
+          properties:
+            type: { type: string, enum: [evidence_review, remediation, exception_review, retest, impact_review, approval] }
+            subject_type: { type: string }
+            subject_id: { $ref: '#/components/schemas/Id' }
+            assignee_id: { $ref: '#/components/schemas/Id' }
+            due_at: { $ref: '#/components/schemas/Timestamp' }
+            status: { type: string, enum: [open, in_progress, blocked, completed, cancelled] }
+    Notification:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [task_id, channel, status]
+          properties:
+            task_id: { $ref: '#/components/schemas/Id' }
+            channel: { type: string, enum: [in_app, email, webhook] }
+            status: { type: string, enum: [pending, delivered, failed, muted] }
+            delivered_at:
+              oneOf:
+                - $ref: '#/components/schemas/Timestamp'
+                - type: 'null'
+    NotificationPreference:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [subject_id, in_app_enabled, email_enabled, digest_frequency, muted_task_types]
+          properties:
+            subject_id: { $ref: '#/components/schemas/Id' }
+            in_app_enabled: { type: boolean }
+            email_enabled: { type: boolean }
+            digest_frequency: { type: string, enum: [immediate, daily, weekly, disabled] }
+            muted_task_types: { type: array, items: { type: string } }
+    ExportSelection:
+      type: object
+      additionalProperties: false
+      properties:
+        organization_scope_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        framework_release_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        evidence_asset_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        issue_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        as_of:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+    ExportJob:
+      allOf:
+        - $ref: '#/components/schemas/AsyncJob'
+        - type: object
+          properties:
+            format: { type: string, enum: [csv, xlsx, pdf] }
+            manifest_digest:
+              oneOf:
+                - $ref: '#/components/schemas/Digest'
+                - type: 'null'
+            download_uri:
+              oneOf:
+                - $ref: '#/components/schemas/AllowedUri'
+                - type: 'null'
+    AuditEvent:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [actor_id, action, resource_type, resource_id, authorization_decision, occurred_at, event_digest, previous_event_digest]
+          properties:
+            actor_id: { $ref: '#/components/schemas/Id' }
+            action: { type: string }
+            resource_type: { type: string }
+            resource_id: { $ref: '#/components/schemas/Id' }
+            authorization_decision: { type: string, enum: [allowed, denied] }
+            authorization_reason_code: { type: string }
+            occurred_at: { $ref: '#/components/schemas/Timestamp' }
+            correlation_id: { type: string, format: uuid }
+            before_digest: { $ref: '#/components/schemas/Digest' }
+            after_digest: { $ref: '#/components/schemas/Digest' }
+            event_digest: { $ref: '#/components/schemas/Digest' }
+            previous_event_digest: { $ref: '#/components/schemas/Digest' }
+    AuditSelection:
+      type: object
+      additionalProperties: false
+      required: [organization_scope_ids]
+      properties:
+        organization_scope_ids: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Id' } }
+        framework_release_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        include_audit_events: { type: boolean, default: true }
+    AuditPackage:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [title, as_of, selection, classification_ceiling, expiry_at, recipient_purpose, status]
+          properties:
+            title: { type: string }
+            as_of: { $ref: '#/components/schemas/Timestamp' }
+            selection: { $ref: '#/components/schemas/AuditSelection' }
+            classification_ceiling: { $ref: '#/components/schemas/Classification' }
+            expiry_at: { $ref: '#/components/schemas/Timestamp' }
+            recipient_purpose: { type: string }
+            status: { type: string, enum: [requested, building, sealed, expired, revoked, failed] }
+            manifest_digest:
+              oneOf:
+                - $ref: '#/components/schemas/Digest'
+                - type: 'null'
+            download_uri:
+              oneOf:
+                - $ref: '#/components/schemas/AllowedUri'
+                - type: 'null'
+    IntegrationConnection:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [provider, name, allowed_read_scopes, status]
+          properties:
+            provider: { type: string }
+            name: { type: string }
+            allowed_read_scopes: { type: array, items: { type: string } }
+            allowed_resource_patterns: { type: array, items: { type: string } }
+            secret_reference: { type: string, writeOnly: true }
+            status: { type: string, enum: [pending, active, degraded, revoked, disabled] }
+            last_success_at:
+              oneOf:
+                - $ref: '#/components/schemas/Timestamp'
+                - type: 'null'
+            last_error_code:
+              oneOf:
+                - type: string
+                - type: 'null'
+    CandidateCollection:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [connection_id, external_id, source_uri, observed_at, collector_version, raw_reference_digest, classification, candidate_type, status]
+          properties:
+            connection_id: { $ref: '#/components/schemas/Id' }
+            external_id: { type: string }
+            source_uri: { $ref: '#/components/schemas/AllowedUri' }
+            observed_at: { $ref: '#/components/schemas/Timestamp' }
+            collector_version: { type: string }
+            raw_reference_digest: { $ref: '#/components/schemas/Digest' }
+            classification: { $ref: '#/components/schemas/Classification' }
+            candidate_type: { type: string, enum: [evidence, finding, asset_state] }
+            payload_reference: { type: string }
+            status: { type: string, enum: [received, triaged, accepted_as_draft, rejected, expired] }
+    WebhookSubscription:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [destination_uri, event_types, status]
+          properties:
+            destination_uri: { $ref: '#/components/schemas/WebhookUri' }
+            event_types: { type: array, items: { type: string } }
+            status: { type: string, enum: [active, paused, disabled] }
+            failure_count: { type: integer, minimum: 0 }
+            last_delivery_at:
+              oneOf:
+                - $ref: '#/components/schemas/Timestamp'
+                - type: 'null'
+    AIProposal:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [purpose, source_record_ids, requested_action_type, classification_ceiling, status, model_version, prompt_template_version, output_digest]
+          properties:
+            purpose: { type: string, enum: [draft_task, draft_evidence_request, draft_mapping_rationale] }
+            source_record_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            requested_action_type: { type: string, enum: [draft_task, draft_record] }
+            classification_ceiling: { $ref: '#/components/schemas/Classification' }
+            status: { type: string, enum: [queued, generated, accepted, rejected, expired, failed] }
+            model_version: { type: string }
+            prompt_template_version: { type: string }
+            cited_source_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            output_digest: { $ref: '#/components/schemas/Digest' }
+            expires_at: { $ref: '#/components/schemas/Timestamp' }
+    AIProposalAcceptance:
+      type: object
+      required: [proposal_id, draft_resource_type, draft_resource_id]
+      properties:
+        proposal_id: { $ref: '#/components/schemas/Id' }
+        draft_resource_type: { type: string, enum: [task, evidence_request, mapping_assertion] }
+        draft_resource_id: { $ref: '#/components/schemas/Id' }
+    AsyncJob:
+      type: object
+      required: [id, type, status, submitted_at]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        type: { type: string }
+        status: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+        submitted_at: { $ref: '#/components/schemas/Timestamp' }
+        result_resource_id: { $ref: '#/components/schemas/NullableId' }
+    DashboardOverview:
+      type: object
+      required: [as_of, coverage, control_catalog, evidence_due, high_critical_risk, alert_queues, recent_activity]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        coverage: { $ref: '#/components/schemas/CoverageMetricSet' }
+        control_catalog:
+          type: object
+          required: [total, common, enhancement, local]
+          properties:
+            total: { type: integer, minimum: 0 }
+            common: { type: integer, minimum: 0 }
+            enhancement: { type: integer, minimum: 0 }
+            local: { type: integer, minimum: 0 }
+        evidence_due:
+          type: object
+          required: [total, overdue, due_within_3_days]
+          properties:
+            total: { type: integer, minimum: 0 }
+            overdue: { type: integer, minimum: 0 }
+            due_within_3_days: { type: integer, minimum: 0 }
+        high_critical_risk:
+          type: object
+          required: [open_issues, active_exceptions, exceptions_expiring_within_30_days]
+          properties:
+            open_issues: { type: integer, minimum: 0 }
+            active_exceptions: { type: integer, minimum: 0 }
+            exceptions_expiring_within_30_days: { type: integer, minimum: 0 }
+        alert_queues: { $ref: '#/components/schemas/OperationalQueues' }
+        recent_activity:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/ActivityEvent' }
+    CoverageTrend:
+      type: object
+      required: [calculation_version, points]
+      properties:
+        calculation_version: { type: string }
+        points:
+          type: array
+          items:
+            type: object
+            required: [period_start, period_end, coverage, evidence_ready]
+            properties:
+              period_start: { type: string, format: date }
+              period_end: { type: string, format: date }
+              coverage: { $ref: '#/components/schemas/CoverageMetricSet' }
+              evidence_ready: { $ref: '#/components/schemas/CoverageMetricSet' }
+    ActivityEvent:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [occurred_at, actor_id, verb, subject_type, subject_id, summary]
+          properties:
+            occurred_at: { $ref: '#/components/schemas/Timestamp' }
+            actor_id: { $ref: '#/components/schemas/Id' }
+            verb: { type: string }
+            subject_type: { type: string }
+            subject_id: { $ref: '#/components/schemas/Id' }
+            summary: { type: string }
+    OperationalQueues:
+      type: object
+      required: [as_of, queues]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        queues:
+          type: array
+          items:
+            type: object
+            required: [type, count, href]
+            properties:
+              type: { type: string, enum: [evidence_review_due, remediation_overdue, exception_expiring, retest_due, impact_review_due] }
+              count: { type: integer, minimum: 0 }
+              href: { type: string, format: uri-reference }
+    CoverageMetricSet:
+      type: object
+      required: [as_of, calculation_version, metrics]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        calculation_version: { type: string }
+        metrics:
+          type: array
+          items:
+            type: object
+            required: [name, numerator, denominator, excluded_count, exclusions]
+            properties:
+              name: { type: string }
+              numerator: { type: integer, minimum: 0 }
+              denominator: { type: integer, minimum: 0 }
+              excluded_count: { type: integer, minimum: 0 }
+              exclusions: { type: array, items: { type: string } }
+              note: { type: string }
+    TimelineEvent:
+      type: object
+      required: [id, type, occurred_at, subject_type, subject_id, summary]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        type: { type: string }
+        occurred_at: { $ref: '#/components/schemas/Timestamp' }
+        subject_type: { type: string }
+        subject_id: { $ref: '#/components/schemas/Id' }
+        summary: { type: string }
+        actor_id: { $ref: '#/components/schemas/NullableId' }
+    CloudEvent:
+      type: object
+      additionalProperties: true
+      required: [specversion, id, source, type, subject, time, data]
+      properties:
+        specversion: { type: string, const: '1.0' }
+        id: { type: string, format: uuid }
+        source: { type: string, format: uri }
+        type: { type: string }
+        subject: { type: string }
+        time: { $ref: '#/components/schemas/Timestamp' }
+        datacontenttype: { type: string, const: application/json }
+        data:
+          type: object
+          required: [tenant_correlation_id, resource_type, resource_id, event_digest]
+          properties:
+            tenant_correlation_id: { type: string, format: uuid }
+            resource_type: { type: string }
+            resource_id: { $ref: '#/components/schemas/Id' }
+            event_digest: { $ref: '#/components/schemas/Digest' }
+    Problem:
+      type: object
+      required: [type, title, status, code, instance]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        detail: { type: string }
+        instance: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field: { type: string }
+              reason: { type: string }
+    OrganizationScopePage:
+      $ref: '#/components/schemas/PageOrganizationScope'
+    FrameworkPage:
+      $ref: '#/components/schemas/PageFramework'
+    FrameworkReleasePage:
+      $ref: '#/components/schemas/PageFrameworkRelease'
+    RequirementPage:
+      $ref: '#/components/schemas/PageRequirement'
+    MappingAssertionPage:
+      $ref: '#/components/schemas/PageMappingAssertion'
+    CommonControlPage:
+      $ref: '#/components/schemas/PageCommonControl'
+    ControlInstancePage:
+      $ref: '#/components/schemas/PageControlInstance'
+    ApplicabilityDecisionPage:
+      $ref: '#/components/schemas/PageApplicabilityDecision'
+    EvidenceAssetPage:
+      $ref: '#/components/schemas/PageEvidenceAsset'
+    EvidenceRequestPage:
+      $ref: '#/components/schemas/PageEvidenceRequest'
+    EvidenceVersionPage:
+      $ref: '#/components/schemas/PageEvidenceVersion'
+    EvidenceLinkPage:
+      $ref: '#/components/schemas/PageEvidenceLink'
+    ReviewDecisionPage:
+      $ref: '#/components/schemas/PageReviewDecision'
+    TestDefinitionPage:
+      $ref: '#/components/schemas/PageTestDefinition'
+    TestRunPage:
+      $ref: '#/components/schemas/PageTestRun'
+    IssuePage:
+      $ref: '#/components/schemas/PageIssue'
+    RemediationTaskPage:
+      $ref: '#/components/schemas/PageRemediationTask'
+    ExceptionPage:
+      $ref: '#/components/schemas/PageException'
+    RetestPage:
+      $ref: '#/components/schemas/PageRetest'
+    ReleaseChangePage:
+      $ref: '#/components/schemas/PageReleaseChange'
+    ImpactReviewPage:
+      $ref: '#/components/schemas/PageImpactReview'
+    TaskPage:
+      $ref: '#/components/schemas/PageTask'
+    NotificationPage:
+      $ref: '#/components/schemas/PageNotification'
+    AuditEventPage:
+      $ref: '#/components/schemas/PageAuditEvent'
+    AuditPackagePage:
+      $ref: '#/components/schemas/PageAuditPackage'
+    IntegrationConnectionPage:
+      $ref: '#/components/schemas/PageIntegrationConnection'
+    CandidateCollectionPage:
+      $ref: '#/components/schemas/PageCandidateCollection'
+    WebhookSubscriptionPage:
+      $ref: '#/components/schemas/PageWebhookSubscription'
+    AIProposalPage:
+      $ref: '#/components/schemas/PageAIProposal'
+    ActivityEventPage:
+      $ref: '#/components/schemas/PageActivityEvent'
+    TimelineEventPage:
+      $ref: '#/components/schemas/PageTimelineEvent'
+    PageMeta:
+      type: object
+      required: [next_cursor, limit]
+      properties:
+        next_cursor:
+          oneOf:
+            - type: string
+            - type: 'null'
+        limit: { type: integer }
+        total_estimate:
+          oneOf:
+            - type: integer
+            - type: 'null'
+    PageOrganizationScope:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/OrganizationScope' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageFramework:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Framework' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageFrameworkRelease:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/FrameworkRelease' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageRequirement:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Requirement' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageMappingAssertion:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/MappingAssertion' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageCommonControl:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/CommonControl' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageControlInstance:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ControlInstance' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageApplicabilityDecision:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ApplicabilityDecision' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageEvidenceAsset:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/EvidenceAsset' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageEvidenceRequest:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/EvidenceRequest' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageEvidenceVersion:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/EvidenceVersion' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageEvidenceLink:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/EvidenceLink' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageReviewDecision:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ReviewDecision' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageTestDefinition:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/TestDefinition' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageTestRun:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/TestRun' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageIssue:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Issue' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageRemediationTask:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/RemediationTask' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageException:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Exception' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageRetest:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Retest' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageReleaseChange:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ReleaseChange' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageImpactReview:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ImpactReview' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageTask:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Task' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageNotification:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Notification' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageAuditEvent:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageAuditPackage:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/AuditPackage' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageIntegrationConnection:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/IntegrationConnection' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageCandidateCollection:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/CandidateCollection' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageWebhookSubscription:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/WebhookSubscription' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageAIProposal:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/AIProposal' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageActivityEvent:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ActivityEvent' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageTimelineEvent:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/TimelineEvent' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
