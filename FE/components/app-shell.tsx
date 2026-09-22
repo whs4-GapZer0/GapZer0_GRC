@@ -10,10 +10,11 @@ import {
   MoreHorizontal,
   Search,
   Settings2,
+  ShieldCheck,
   UsersRound,
 } from "lucide-react";
 
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
   Breadcrumb,
@@ -61,23 +62,41 @@ const workspaceNavigation = [
   { label: "Workspace settings", icon: Settings2 },
 ] as const;
 
+function WorkspaceMark() {
+  return (
+    <span className="workspace-mark" aria-hidden="true">
+      <svg viewBox="0 0 42 42">
+        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V9l13-5Z" fill="#7FB94D" />
+        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V4Z" fill="#31B59F" />
+        <path d="M4.5 13.5c7.4 1.2 14.5-.4 21.4-6.5" fill="none" stroke="#fff" strokeLinecap="round" strokeWidth="2.7" />
+      </svg>
+    </span>
+  );
+}
+
 export function AppShell({ children, current, title }: AppShellProps) {
   return (
-    <SidebarProvider style={{ "--sidebar-width": "20rem", "--sidebar-width-icon": "4.4rem" } as CSSProperties}>
-      <Sidebar collapsible="icon" className="border-r-0 [--sidebar-width:20rem]">
-        <SidebarHeader className="px-3 pb-4 pt-4">
+    <SidebarProvider style={{ "--sidebar-width": "16.5rem", "--sidebar-width-icon": "4.4rem" } as CSSProperties}>
+      <Sidebar collapsible="icon" className="border-r-0">
+        <SidebarHeader className="gap-3 px-3 pb-2 pt-4">
           <div className="brand-lockup">
-            <span className="brand-symbol" aria-hidden="true">
-              <svg viewBox="0 0 42 42">
-                <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V9l13-5Z" fill="#7FB94D" />
-                <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V4Z" fill="#31B59F" />
-                <path d="M4.5 13.5c7.4 1.2 14.5-.4 21.4-6.5" fill="none" stroke="#fff" strokeLinecap="round" strokeWidth="2.7" />
-              </svg>
-            </span>
+            <Avatar className="brand-image is-compact">
+              <AvatarImage src="/favicon.svg" alt="" />
+              <AvatarFallback className="bg-primary text-primary-foreground"><ShieldCheck aria-hidden="true" /></AvatarFallback>
+            </Avatar>
             <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-              <strong>GapZer0 GRC</strong>
-              <span>governance · risk ·<br />compliance</span>
+              <strong>GapZer0</strong>
+              <span>GRC OPERATIONS</span>
             </div>
+          </div>
+          <div className="workspace-switcher group-data-[collapsible=icon]:hidden">
+            <Avatar size="sm" className="workspace-avatar rounded-md">
+              <WorkspaceMark />
+            </Avatar>
+            <span className="min-w-0 flex-1 text-left">
+              <strong>GapZer0 Demo</strong>
+              <small>Primary workspace</small>
+            </span>
           </div>
         </SidebarHeader>
         <SidebarContent className="px-2">

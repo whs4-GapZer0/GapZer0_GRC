@@ -96,19 +96,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
-.brand-lockup { display: flex; min-height: 5.25rem; align-items: flex-start; gap: 1.6rem; padding: 0.45rem 0.75rem 0.7rem; }
+.brand-lockup { display: flex; height: 3rem; align-items: center; gap: 0.55rem; padding: 0 0.4rem; }
 .brand-lockup strong, .brand-lockup span { display: block; }
-.brand-lockup strong { color: white; font-size: 1.72rem; line-height: 1.1; letter-spacing: -0.045em; white-space: nowrap; }
-.brand-lockup span { margin-top: 0.36rem; color: rgb(255 255 255 / 48%); font-size: 0.78rem; font-weight: 750; letter-spacing: 0.15em; line-height: 1.55; }
-.brand-symbol { display: grid; width: 3.8rem; height: 3.8rem; flex: 0 0 auto; place-items: center; }
+.brand-lockup strong { color: white; font-size: 1.08rem; letter-spacing: -0.03em; }
+.brand-lockup span { margin-top: 0.08rem; color: rgb(255 255 255 / 42%); font-size: 0.63rem; font-weight: 700; letter-spacing: 0.13em; }
+.brand-symbol { display: grid; width: 2.5rem; height: 2.5rem; flex: 0 0 auto; place-items: center; }
 .brand-symbol.is-compact { width: 2.1rem; height: 2.1rem; }
 .brand-symbol svg { width: 100%; height: 100%; }
 .brand-image { width: 2.5rem; height: 2.5rem; border-radius: 0.65rem; }
 .brand-image.is-compact { width: 2.6rem; height: 2.6rem; }
 .brand-image [data-slot="avatar-image"] { object-fit: cover; }
-
-[data-sidebar="sidebar"][data-collapsible="icon"] .brand-lockup { min-height: 3rem; padding: 0.2rem; }
-[data-sidebar="sidebar"][data-collapsible="icon"] .brand-lockup .brand-symbol { width: 2.4rem; height: 2.4rem; }
 
 .workspace-switcher {
   display: flex;
@@ -128,6 +125,8 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .workspace-switcher small { margin-top: 0.16rem; color: rgb(255 255 255 / 44%); font-size: 0.69rem; }
 .workspace-avatar, .user-avatar { display: grid; flex: 0 0 auto; place-items: center; font-weight: 750; }
 .workspace-avatar { width: 2rem; height: 2rem; border-radius: 0.45rem; color: #527a2f; font-size: 0.7rem; }
+.workspace-mark { display: grid; width: 1.65rem; height: 1.65rem; place-items: center; }
+.workspace-mark svg { width: 100%; height: 100%; }
 .workspace-avatar .brand-symbol, .workspace-avatar .brand-symbol.is-compact { width: 100%; height: 100%; }
 .user-avatar { width: 2rem; height: 2rem; border-radius: 50%; background: var(--brand-teal); color: white; font-size: 0.77rem; }
 

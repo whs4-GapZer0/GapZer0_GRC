@@ -31,6 +31,7 @@ import {
 import {
   Avatar,
   AvatarFallback,
+  AvatarImage,
 } from "@/components/ui/avatar";
 import {
   Badge,
@@ -219,6 +220,29 @@ function BrandMark({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function BrandImage({ compact = false }: { compact?: boolean }) {
+  return (
+    <Avatar className={compact ? "brand-image is-compact" : "brand-image"}>
+      <AvatarImage src="/favicon.svg" alt="" />
+      <AvatarFallback className="bg-sidebar text-xs font-bold text-white">GZ</AvatarFallback>
+    </Avatar>
+  );
+}
+
+function WorkspaceSwitcher() {
+  return (
+    <div className="workspace-switcher group-data-[collapsible=icon]:hidden">
+      <Avatar size="sm" className="workspace-avatar rounded-md">
+        <BrandMark compact />
+      </Avatar>
+      <span className="min-w-0 flex-1 text-left">
+        <strong>GapZer0 Demo</strong>
+        <small>Primary workspace</small>
+      </span>
+    </div>
+  );
+}
+
 function SectionHeading({
   eyebrow,
   title,
@@ -241,15 +265,16 @@ function SectionHeading({
 
 function DashboardSidebar() {
   return (
-    <Sidebar collapsible="icon" className="border-r-0 [--sidebar-width:20rem]">
-      <SidebarHeader className="px-3 pb-4 pt-4">
+    <Sidebar collapsible="icon" className="border-r-0">
+      <SidebarHeader className="gap-3 px-3 pb-2 pt-4">
         <div className="brand-lockup">
-          <BrandMark />
+          <BrandImage compact />
           <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-            <strong>GapZer0 GRC</strong>
-            <span>governance · risk ·<br />compliance</span>
+            <strong>GapZer0</strong>
+            <span>GRC OPERATIONS</span>
           </div>
         </div>
+        <WorkspaceSwitcher />
       </SidebarHeader>
 
       <SidebarContent className="px-2">
@@ -582,7 +607,7 @@ function TaskQueueCard() {
 
 export default function Home() {
   const sidebarStyles = {
-    "--sidebar-width": "20rem",
+    "--sidebar-width": "16.5rem",
     "--sidebar-width-icon": "4.4rem",
   } as CSSProperties;
 
