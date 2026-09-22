@@ -1,6 +1,6 @@
 # GapZer0 GRC 운영 대시보드 디자인 시스템 및 인계 기준
 
-이 문서는 GapZer0 GRC 운영 대시보드의 단일 디자인 시스템 기준입니다. 화면을 추가하거나 수정할 때는 이 문서와 grc-operations-dashboard/components/ui/의 컴포넌트 계약을 함께 따른다.
+이 문서는 GapZer0 GRC 운영 대시보드의 단일 디자인 시스템 기준입니다. 화면을 추가하거나 수정할 때는 이 문서와 FE/components/ui/의 컴포넌트 계약을 함께 따른다.
 
 ## 제품 범위와 기술 기준
 
@@ -42,7 +42,7 @@ Button은 서버 상태를 바꾸는 액션에, a href는 실제 URL 이동에 �
 
 ## 토큰과 표면
 
-app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
+FE/app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
 
 | 토큰군 | 용도 | GapZer0 적용 |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
 
 ## 타이포그래피
 
-운영 UI의 기본 글꼴은 **Pretendard Variable**이다. app/layout.tsx에서 Pretendard의 동적 서브셋 웹폰트를 v1.3.9로 고정해 로드하고, --font-sans에 한국어·시스템 폴백을 둔다. 이 값은 최신이라는 주장이 아니라 재현 가능한 고정 자산 버전이다.
+운영 UI의 기본 글꼴은 **Pretendard Variable**이다. FE/app/layout.tsx에서 Pretendard의 동적 서브셋 웹폰트를 v1.3.9로 고정해 로드하고, --font-sans에 한국어·시스템 폴백을 둔다. 이 값은 최신이라는 주장이 아니라 재현 가능한 고정 자산 버전이다.
 
 | 역할 | 권장 크기 / 행간 | 굵기 | 용도 |
 | --- | --- | --- | --- |
@@ -96,10 +96,10 @@ app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
 
 ## 페이지 구현 계약
 
-- app/page.tsx는 화면 데이터 타입, 섹션 컴포넌트, Shadcn 조합만 담당한다.
-- 색상 토큰·반응형 배치·컴포넌트별 시각 오버라이드는 app/globals.css에 둔다. Shadcn의 data-slot과 의미 토큰을 우선해 스타일 범위를 좁힌다.
+- FE/app/ 아래 페이지는 화면 데이터 타입, 섹션 컴포넌트, Shadcn 조합만 담당한다.
+- 색상 토큰·반응형 배치·컴포넌트별 시각 오버라이드는 FE/app/globals.css에 둔다. Shadcn의 data-slot과 의미 토큰을 우선해 스타일 범위를 좁힌다.
 - 데이터 배열은 향후 API DTO로 교체한다. API 연결 전 샘플 상태는 화면에 SAMPLE DATA 배지로 명확히 표시한다.
-- 새 화면은 components/ui의 기존 컴포넌트를 재사용한다. 여러 페이지에 공통인 제품 패턴은 components에 별도 TypeScript 컴포넌트로 올리고 app/page.tsx에 복제하지 않는다.
+- 새 화면은 FE/components/ui의 기존 컴포넌트를 재사용한다. 여러 페이지에 공통인 제품 패턴은 FE/components에 별도 TypeScript 컴포넌트로 올리고 app/page.tsx에 복제하지 않는다.
 
 ## 후속 개발 연결점
 
