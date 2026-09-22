@@ -99,6 +99,14 @@ button, a { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
+/* Line tabs are a single navigation rail, never a row of individual controls. */
+[data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 .task-overview-donut {
   background: conic-gradient(
     var(--chart-1) 0 var(--task-evidence-end),
