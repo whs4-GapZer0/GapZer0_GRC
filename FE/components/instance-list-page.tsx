@@ -4,9 +4,7 @@ import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
-import { StatusBadge } from "@/components/status-badge";
-import { instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
-import { Badge } from "@/components/ui/badge";
+import { commonControls, instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -26,29 +24,36 @@ function coverage(instance: InstanceSummary) {
 }
 
 function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
+  const lowRate = [...instance.domainRates].sort((left, right) => left.rate - right.rate)[0];
+  const failedControls = instance.failControls.map((id) => ({
+    id,
+    title: commonControls.find((control) => control.id === id)?.title ?? "검토가 필요한 통제",
+  }));
+
   return (
-    <section className="border-t bg-muted/30 px-4 py-4 sm:px-6" aria-label={`${instance.name} 통제 준수 요약`}>
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
+    <section className="border-t bg-muted/20 px-4 py-5 sm:px-6" aria-label={`${instance.name} 통제 준수 요약`}>
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(18rem,.7fr)]">
         <div className="min-w-0">
-          <h3 className="font-semibold">도메인별 준수율</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"><h3 className="font-semibold">도메인별 준수율</h3><p className="text-xs text-muted-foreground">Security Domain 15개 · 최저 {lowRate.name} {lowRate.rate}%</p></div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
             {instance.domainRates.map((domain) => (
-              <div key={domain.name} className="grid grid-cols-[minmax(7rem,1fr)_minmax(6rem,1fr)_auto] items-center gap-3 text-sm">
-                <span>{domain.name}</span>
-                <Progress value={domain.rate} aria-label={`${domain.name} 준수율 ${domain.rate}%`} />
-                <strong>{domain.rate}%</strong>
+              <div key={domain.name} className="rounded-md border border-border/70 bg-background/70 px-3 py-2.5">
+                <div className="flex items-start justify-between gap-2 text-xs"><span className="min-w-0 leading-4 text-muted-foreground">{domain.name}</span><strong className="shrink-0 text-foreground">{domain.rate}%</strong></div>
+                <Progress className="mt-2 h-1.5" value={domain.rate} aria-label={`${domain.name} 준수율 ${domain.rate}%`} />
               </div>
             ))}
           </div>
         </div>
         <div className="min-w-0">
-          <h3 className="font-semibold">Fail 상위 5개</h3>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {instance.failControls.map((control) => <Badge key={control} variant="outline" className="font-mono">{control}</Badge>)}
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="font-semibold">Fail 상위 5개</h3>
+            <Button asChild className="h-auto shrink-0 px-0" variant="link">
+              <a href={`/instances/${instance.slug}`}>전체 보기 <ChevronRight aria-hidden="true" /></a>
+            </Button>
           </div>
-          <Button asChild variant="link" className="mt-2 h-auto px-0">
-            <a href={`/instances/${instance.slug}`}>전체 보기 <ChevronRight aria-hidden="true" /></a>
-          </Button>
+          <div className="mt-3 space-y-2">
+            {failedControls.map((control) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={`/instances/${instance.slug}/controls/${control.id.toLowerCase()}`} key={control.id}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-0.5 block truncate text-sm font-medium">{control.title}</span></a>)}
+          </div>
         </div>
       </div>
     </section>
@@ -104,9 +109,8 @@ export function InstanceListPage() {
       </section>
       <section className="mt-4 overflow-hidden rounded-lg border bg-card" aria-labelledby="instance-table-title">
         <div className="sr-only" id="instance-table-title">조직 범위 인스턴스 목록</div>
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader><TableRow><TableHead>이름</TableHead><TableHead>유형</TableHead><TableHead>담당</TableHead><TableHead>적용 통제</TableHead><TableHead>준수율</TableHead><TableHead>미결 이슈</TableHead></TableRow></TableHeader>
+        <Table>
+            <TableHeader><TableRow><TableHead className="w-[34%]">이름</TableHead><TableHead className="w-[12%]">유형</TableHead><TableHead className="w-[14%]">담당</TableHead><TableHead className="w-[16%]">적용 통제</TableHead><TableHead className="w-[24%]">준수율</TableHead></TableRow></TableHeader>
               {filteredInstances.map((instance) => (
                 <Collapsible key={instance.id} open={openRows[instance.id] ?? false} onOpenChange={(open) => setOpenRows((rows) => ({ ...rows, [instance.id]: open }))} asChild>
                   <TableBody>
@@ -120,15 +124,13 @@ export function InstanceListPage() {
                       <TableCell>{instance.type}</TableCell><TableCell>{instance.owner}</TableCell>
                       <TableCell>{instance.appliedControls} / {instance.totalControls}</TableCell>
                       <TableCell><span className="font-semibold">{coverage(instance)}%</span><span className="ml-1 text-sm text-muted-foreground">({instance.compliantControls}/{instance.appliedControls})</span></TableCell>
-                      <TableCell>{instance.openIssues > 0 ? <StatusBadge status={`${instance.openIssues}건 확인 필요`} /> : "0"}</TableCell>
                     </TableRow>
-                    <CollapsibleContent asChild><TableRow><TableCell colSpan={6} className="p-0"><ExpandedInstanceSummary instance={instance} /></TableCell></TableRow></CollapsibleContent>
+                    <CollapsibleContent asChild><TableRow><TableCell colSpan={5} className="p-0"><ExpandedInstanceSummary instance={instance} /></TableCell></TableRow></CollapsibleContent>
                   </TableBody>
                 </Collapsible>
               ))}
-              {filteredInstances.length === 0 ? <TableBody><TableRow><TableCell colSpan={6} className="py-12 text-center text-muted-foreground">조건에 맞는 인스턴스가 없습니다.</TableCell></TableRow></TableBody> : null}
+              {filteredInstances.length === 0 ? <TableBody><TableRow><TableCell colSpan={5} className="py-12 text-center text-muted-foreground">조건에 맞는 인스턴스가 없습니다.</TableCell></TableRow></TableBody> : null}
           </Table>
-        </div>
       </section>
       <Card className="mt-4"><CardHeader><CardTitle>운영 기준</CardTitle><CardDescription>Coverage는 적용 상태인 Control만 분모에 포함합니다. 비적용 Control은 준수율 계산에서 제외됩니다.</CardDescription></CardHeader><CardContent className="text-sm text-muted-foreground">행 이름을 선택하면 해당 조직 범위의 통제 관리 페이지로 이동합니다.</CardContent></Card>
     </>

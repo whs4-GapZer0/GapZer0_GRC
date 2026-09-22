@@ -51,7 +51,7 @@ type AppShellProps = {
 
 const programNavigation = [
   { id: "overview", href: "/", label: "운영 개요", icon: LayoutDashboard },
-  { id: "common-controls", href: "/controls", label: "Common controls", icon: BookOpenCheck },
+  { id: "common-controls", href: "/controls", label: "프레임워크 항목", icon: BookOpenCheck },
   { id: "instances", href: "/instances", label: "통제 인스턴스", icon: Boxes },
   { id: "evidence", href: "/evidence", label: "증적 관리", icon: FileCheck2 },
   { id: "improvements", href: "/improvements", label: "개선·예외", icon: AlertTriangle },

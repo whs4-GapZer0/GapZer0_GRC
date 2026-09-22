@@ -75,12 +75,12 @@ export const instances: InstanceSummary[] = [
     compliantControls: 76,
     openIssues: 5,
     domainRates: [
-      { name: "Governance", rate: 80 },
-      { name: "IAM", rate: 60 },
-      { name: "정보보호", rate: 52 },
-      { name: "운영 보안", rate: 41 },
+      { name: "Governance", rate: 82 }, { name: "Asset management", rate: 75 }, { name: "IAM", rate: 60 }, { name: "Human resource security", rate: 54 },
+      { name: "Information protection", rate: 47 }, { name: "Info. security assurance", rate: 68 }, { name: "Legal and compliance", rate: 71 }, { name: "Secure configuration", rate: 38 },
+      { name: "Supplier relationships", rate: 22 }, { name: "Continuity", rate: 30 }, { name: "Application security", rate: 41 }, { name: "System & network security", rate: 44 },
+      { name: "Physical security", rate: 12 }, { name: "Threat & vulnerability", rate: 26 }, { name: "Info. security event mgmt", rate: 18 },
     ],
-    failControls: ["GV.OC-01", "PR.AA-05", "ID.RA-02", "DE.CM-03", "RC.RP-01"],
+    failControls: ["GZ-GOV-002", "GZ-GOV-003", "GZ-GOV-005", "GZ-GOV-006", "GZ-GOV-012"],
   },
   {
     id: "INS-OC-01",
@@ -196,23 +196,25 @@ export const actionRecords: ActionRecord[] = [
   { id: "EXC-01", kind: "예외", control: "공용계정 제거", instance: "해외 법인 C", source: "위험수용", owner: "CISO", due: "만료", status: "재검토 필요", rationale: "현장 장비 운영상 공용계정이 잔존해 연장 또는 개선 재개를 결정해야 합니다.", history: "2026-08-20 승인 · 2026-09-22 만료" },
 ];
 
-// Sentinel의 Framework_기초안 Control Catalog에서 화면에 노출하는 대표 레코드입니다.
+// Framework_v0.1 시트의 Control ID·명칭·운영 문장에 맞춘 대표 레코드입니다.
 // 카탈로그 통계(120/76/29/15)는 원본과 동일하고, 목록은 목업에서 즉시 탐색 가능한 표본입니다.
 export const commonControls: CommonControl[] = [
-  { id: "FRM-005", title: "전략 결과 검토·방향 조정", summary: "위험관리 전략의 결과가 검토되어 방향 조정에 활용됨.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.4.2, 1.1.1", nistCsf: "GV.OV-01", generatedInstances: 4 },
-  { id: "FRM-016", title: "조직 미션-위험관리 방향 연계", summary: "조직의 미션이 이해되고 사이버보안 위험관리의 방향을 제시함.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.4, 1.1.1, 1.2.3", nistCsf: "GV.OC-01", generatedInstances: 3 },
-  { id: "FRM-022", title: "하드웨어 자산 인벤토리 유지", summary: "하드웨어 자산 인벤토리가 유지됨.", controlClass: "Common", domain: "Asset management", owner: "정보자산 관리책임자 / IT 운영부서", ismsP: "1.2.1, 2.1.3", nistCsf: "ID.AM-01", generatedInstances: 4 },
-  { id: "FRM-029", title: "승인된 네트워크 통신·데이터 흐름 표현 유지", summary: "조직의 네트워크 통신과 내·외부 데이터 흐름이 표현·관리됨.", controlClass: "Enhancement", domain: "Asset management", owner: "정보자산 관리책임자 / IT 운영부서", ismsP: "1.2.2, 2.6.1", nistCsf: "ID.AM-03", generatedInstances: 3 },
-  { id: "FRM-031", title: "신뢰할 수 있는 백업 확보와 데이터 복구 가능성 보장", summary: "백업을 보호하고 유지관리하며 복구 테스트를 수행함.", controlClass: "Common", domain: "Continuity", owner: "업무연속성·재해복구 책임자", ismsP: "2.9.3", nistCsf: "PR.DS-11", generatedInstances: 4 },
-  { id: "FRM-039", title: "복구 진행상황의 지속적 전달", summary: "복구 활동과 운영 역량의 복원 진행 상황을 이해관계자에게 전달함.", controlClass: "Enhancement", domain: "Continuity", owner: "업무연속성·재해복구 책임자", ismsP: "2.11.1, 2.11.5, 2.12.1", nistCsf: "RC.CO-03", generatedInstances: 2 },
-  { id: "FRM-045", title: "Identity 및 Credential Lifecycle의 적절한 관리", summary: "사용자·서비스·장비의 Identity와 Credential을 조직적으로 관리함.", controlClass: "Common", domain: "Identity and access management", owner: "IAM / IT 운영 책임자", ismsP: "2.5.1, 2.5.2, 2.5.4, 2.5.5, 2.7.2", nistCsf: "PR.AA-01", generatedInstances: 4 },
-  { id: "FRM-057", title: "위험관리 성과 평가·검토", summary: "조직의 사이버보안 성과가 측정·평가됨.", controlClass: "Common", domain: "Information security assurance", owner: "정보보호 관리체계 책임자 / 내부감사", ismsP: "1.4.2, 1.3.3", nistCsf: "GV.OV-03", generatedInstances: 4 },
-  { id: "FRM-080", title: "이벤트 분석 접근방식", summary: "잠재적으로 부정적인 이벤트를 분석해 보안상 의미를 파악함.", controlClass: "Enhancement", domain: "Information security event management", owner: "보안관제·사고대응 책임자", ismsP: "2.11.3, 2.9.5, 2.11.5", nistCsf: "DE.AE-02", generatedInstances: 3 },
-  { id: "FRM-088", title: "마케팅 목적의 개인정보 수집·이용", summary: "마케팅 목적 개인정보 이용의 별도 동의와 철회권을 보장함.", controlClass: "Local", domain: "Legal and compliance", owner: "개인정보보호책임자(CPO) / 개인정보보호 담당부서", ismsP: "3.1.7", nistCsf: "N/A", generatedInstances: 2 },
-  { id: "FRM-104", title: "공급자·제3자 관계 체결 전 계획·실사 수행", summary: "공급자·파트너 선정 전 계획과 실사를 수행함.", controlClass: "Common", domain: "Supplier relationships security", owner: "구매·계약 / 공급자 위험관리 책임자", ismsP: "2.3.2", nistCsf: "GV.SC-06", generatedInstances: 3 },
-  { id: "FRM-111", title: "Critical Suppliers 정의", summary: "핵심 공급자를 조달 전에 평가함.", controlClass: "Enhancement", domain: "Supplier relationships security", owner: "구매·계약 / 공급자 위험관리 책임자", ismsP: "2.3.1, 2.3.2", nistCsf: "ID.RA-10", generatedInstances: 2 },
-  { id: "FRM-116", title: "자산 취약점 식별·검증·기록", summary: "자산의 취약점을 식별·검증·기록함.", controlClass: "Common", domain: "Threat and vulnerability management", owner: "취약점·위협정보 관리 책임자", ismsP: "2.8.2, 2.11.2", nistCsf: "ID.RA-01", generatedInstances: 4 },
-  { id: "FRM-122", title: "CTI 수집·관리 및 이벤트 분석 통합", summary: "위협 인텔리전스를 수집하고 이벤트 분석에 관련 맥락을 통합함.", controlClass: "Enhancement", domain: "Threat and vulnerability management", owner: "취약점·위협정보 관리 책임자", ismsP: "2.11.1, 2.11.2, 2.11.3", nistCsf: "ID.RA-02, DE.AE-07", generatedInstances: 3 },
+  { id: "GZ-GOV-001", title: "전략 결과 검토·방향 조정", summary: "조직은 전략 결과를 검토·방향 조정하기 위한 관리체계 점검과 경영진 참여의 정책·절차·기술적 조치를 수립·이행한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.4.2, 1.1.1", nistCsf: "GV.OV-01", generatedInstances: 4 },
+  { id: "GZ-GOV-002", title: "조직 맥락 기반 사이버보안 정책 수립·시행", summary: "조직은 맥락 기반 사이버보안 정책을 수립·전달·시행하고, 정책과 시행문서의 승인·전달·개정 이력을 관리한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.5, 2.1.1", nistCsf: "GV.PO-01", generatedInstances: 4 },
+  { id: "GZ-GOV-003", title: "변화 반영 정책 검토·갱신·시행", summary: "조직은 대내외 환경 변화에 따라 정책과 시행문서를 정기 검토하고 필요한 제·개정과 이력관리를 수행한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "2.1.1", nistCsf: "GV.PO-02", generatedInstances: 4 },
+  { id: "GZ-GOV-004", title: "위험관리 목표 수립·합의", summary: "조직은 위험관리 목표를 수립하고 경영진과 주요 이해관계자 간 합의·승인·변경 이력을 관리한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3, 1.1.1", nistCsf: "GV.RM-01", generatedInstances: 4 },
+  { id: "GZ-GOV-005", title: "위험선호도·위험허용치 관리", summary: "조직은 위험선호도와 위험허용치를 문서화하고 승인권자와 합의하여 정기적으로 재검토한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-02", generatedInstances: 4 },
+  { id: "GZ-GOV-006", title: "위험 대응 방향 수립·전달", summary: "조직은 식별·평가된 위험에 대해 수용·회피·전가·감소 등 대응방식을 선택하고 책임자·승인기준·이행계획을 정해 전달한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.4", nistCsf: "GV.RM-04", generatedInstances: 4 },
+  { id: "GZ-GOV-007", title: "내·외부 위험정보 보고·공유체계 수립", summary: "조직은 내·외부 사이버보안 위험정보를 수집·평가하고 필요한 이해관계자에게 정해진 보고·공유체계로 전달한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.3, 1.3.2, 2.3.2", nistCsf: "GV.RM-05", generatedInstances: 4 },
+  { id: "GZ-GOV-008", title: "위험 산정·기록·분류·우선순위 표준화", summary: "조직은 위험 산정·문서화·분류·우선순위화를 위한 표준 방법을 수립하고 위험관리 운영기록에 일관되게 적용한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-06", generatedInstances: 4 },
+  { id: "GZ-GOV-009", title: "경영진 책임성과 위험 인식 문화 조성", summary: "조직은 경영진의 정보보호 책임과 의사결정 역할을 문서화하고 인식제고·교육훈련의 운영성과를 검토한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.1, 1.1.2, 2.2.4", nistCsf: "GV.RR-01", generatedInstances: 4 },
+  { id: "GZ-GOV-010", title: "위험관리 역할·책임·권한 관리", summary: "조직은 위험관리의 역할·책임·권한을 통제 책임 주체와 협업 부서별로 정의·전달·관리한다.", controlClass: "Common", domain: "Governance", owner: "정보보호 최고책임자(CISO) / 각 통제 책임부서장", ismsP: "1.1.3, 2.1.2, 1.1.2", nistCsf: "GV.RR-02", generatedInstances: 4 },
+  { id: "GZ-GOV-011", title: "위험 전략에 상응하는 자원 할당", summary: "최고경영자와 경영진은 사이버보안 위험전략에 필요한 예산·인력·기술 자원을 승인·할당하고 운영성과를 정기 검토한다.", controlClass: "Common", domain: "Governance", owner: "최고경영자(CEO) / 경영진", ismsP: "1.1.6", nistCsf: "GV.RR-03", generatedInstances: 4 },
+  { id: "GZ-GOV-012", title: "조직 미션-위험관리 방향 연계", summary: "조직은 미션을 위험관리 전략·우선순위에 반영하는 연계 절차를 정의하고 운영 결과를 검토해 개선계획과 Target Profile을 갱신한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.4, 1.1.1, 1.2.3", nistCsf: "GV.OC-01", generatedInstances: 4 },
+  { id: "GZ-GOV-013", title: "이해관계자 식별 및 요구사항 반영", summary: "조직은 내·외부 이해관계자를 식별하고 사이버보안 관련 요구사항과 기대를 위험관리 의사결정에 반영한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.5, 1.4.1", nistCsf: "GV.OC-02", generatedInstances: 4 },
+  { id: "GZ-GOV-014", title: "외부 이해관계자 기대 파악·소통", summary: "조직은 외부 이해관계자가 의존하는 핵심 목표·역량·서비스를 파악하고 승인된 절차에 따라 정기적으로 소통한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.2, 1.1.4, 2.12.1", nistCsf: "GV.OC-04", generatedInstances: 4 },
+  { id: "GZ-GOV-015", title: "위험 전략 검토 및 조정", summary: "조직은 조직·기술·법령 변화 또는 성과 검토 결과에 따라 위험관리 전략의 목표·우선순위·자원배분·대응 방향을 조정하고 기록한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.4.2, 1.4.3", nistCsf: "GV.OV-02", generatedInstances: 4 },
+  { id: "GZ-GOV-016", title: "사이버보안 위험관리 활동·결과의 ERM 통합", summary: "조직은 사이버보안 위험을 전사 위험등록부에 포함하고 평가·수용·경영진 보고·개선조치를 동일한 ERM 주기로 관리한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-03", generatedInstances: 4 },
 ];
 
 export function findInstance(slug: string): InstanceSummary {
@@ -220,5 +222,5 @@ export function findInstance(slug: string): InstanceSummary {
 }
 
 export function findCommonControl(controlId: string): CommonControl {
-  return commonControls.find((control) => control.id === controlId) ?? commonControls[0];
+  return commonControls.find((control) => control.id.toLowerCase() === controlId.toLowerCase()) ?? commonControls[0];
 }

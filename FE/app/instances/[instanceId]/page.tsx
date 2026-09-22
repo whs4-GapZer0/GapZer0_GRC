@@ -1,5 +1,8 @@
+"use client";
+
 /* eslint-disable @next/next/no-html-link-for-pages */
 import { ArrowLeft, Download, FileArchive, Plus } from "lucide-react";
+import { useParams } from "next/navigation";
 
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
@@ -21,17 +24,17 @@ const domainRates: DomainRate[] = [
 ];
 
 const controls: ControlRow[] = [
-  { id: "GV.OC-01", name: "자산 인벤토리", domain: "Governance", result: "통과", testedAt: "09/28", evidence: 2, owner: "김대리" },
-  { id: "PR.AA-05", name: "권한 검토", domain: "IAM", result: "개선 필요", testedAt: "09/29", evidence: 1, owner: "박과장" },
-  { id: "ID.RA-02", name: "취약점 스캔", domain: "위협·취약점", result: "미시험", testedAt: "—", evidence: 0, owner: "—" },
-  { id: "PR.DS-01", name: "암호화 설정", domain: "정보보호", result: "통과", testedAt: "09/20", evidence: 3, owner: "김대리" },
-  { id: "DE.CM-03", name: "로그 모니터링", domain: "보안 이벤트", result: "확인 대기", testedAt: "09/15", evidence: 1, owner: "이과장" },
-  { id: "RC.RP-01", name: "백업 복구 절차", domain: "연속성", result: "개선 필요", testedAt: "09/10", evidence: 0, owner: "박과장" },
+  { id: "GZ-GOV-001", name: "전략 결과 검토·방향 조정", domain: "Governance", result: "통과", testedAt: "09/28", evidence: 2, owner: "김대리" },
+  { id: "GZ-GOV-002", name: "조직 맥락 기반 사이버보안 정책 수립·시행", domain: "Governance", result: "개선 필요", testedAt: "09/29", evidence: 1, owner: "박과장" },
+  { id: "GZ-GOV-003", name: "변화 반영 정책 검토·갱신·시행", domain: "Governance", result: "미시험", testedAt: "—", evidence: 0, owner: "—" },
+  { id: "GZ-GOV-004", name: "위험관리 목표 수립·합의", domain: "Governance", result: "통과", testedAt: "09/20", evidence: 3, owner: "김대리" },
+  { id: "GZ-GOV-005", name: "위험선호도·위험허용치 관리", domain: "Governance", result: "확인 대기", testedAt: "09/15", evidence: 1, owner: "이과장" },
+  { id: "GZ-GOV-006", name: "위험 대응 방향 수립·전달", domain: "Governance", result: "개선 필요", testedAt: "09/10", evidence: 0, owner: "박과장" },
 ];
 
-export default async function InstanceManagementPage({ params }: { params: Promise<{ instanceId: string }> }) {
-  const { instanceId } = await params;
-  const instance = findInstance(instanceId);
+export default function InstanceManagementPage() {
+  const routeParams = useParams<{ instanceId?: string }>();
+  const instance = findInstance(routeParams?.instanceId ?? "customer-service-a");
   const coverage = Math.round((instance.compliantControls / instance.appliedControls) * 100);
 
   return (
@@ -43,9 +46,9 @@ export default async function InstanceManagementPage({ params }: { params: Promi
         actions={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/instances"><ArrowLeft aria-hidden="true" /> 목록으로</a></Button><Button type="button" variant="outline"><FileArchive aria-hidden="true" /> 감사 패키지 생성</Button><Button type="button"><Plus aria-hidden="true" /> 통제 적용</Button></div>}
       />
       <section className="grid gap-4 md:grid-cols-3" aria-label="인스턴스 준수 요약">
-        <Card><CardHeader className="pb-2"><CardDescription>Coverage</CardDescription><CardTitle className="text-3xl">{coverage}% <span className="text-base font-medium text-muted-foreground">({instance.compliantControls}/{instance.appliedControls})</span></CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">적용 Control만 분모에 포함</CardContent></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Overdue</CardDescription><CardTitle className="text-3xl">{instance.openIssues}건</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">확인 또는 조치 기한 경과</CardContent></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Fail</CardDescription><CardTitle className="text-3xl">{instance.failControls.length + 3}건</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">개선 또는 예외 검토가 필요한 시험</CardContent></Card>
+        <Card className="gap-2 py-5"><CardHeader className="gap-1 px-5 pb-0"><CardDescription>Coverage</CardDescription><CardTitle className="text-3xl">{coverage}% <span className="text-base font-medium text-muted-foreground">({instance.compliantControls}/{instance.appliedControls})</span></CardTitle></CardHeader><CardContent className="px-5 pt-0 text-sm text-muted-foreground">적용 Control만 분모에 포함</CardContent></Card>
+        <Card className="gap-2 py-5"><CardHeader className="gap-1 px-5 pb-0"><CardDescription>Overdue</CardDescription><CardTitle className="text-3xl">{instance.openIssues}건</CardTitle></CardHeader><CardContent className="px-5 pt-0 text-sm text-muted-foreground">확인 또는 조치 기한 경과</CardContent></Card>
+        <Card className="gap-2 py-5"><CardHeader className="gap-1 px-5 pb-0"><CardDescription>Fail</CardDescription><CardTitle className="text-3xl">{instance.failControls.length + 3}건</CardTitle></CardHeader><CardContent className="px-5 pt-0 text-sm text-muted-foreground">개선 또는 예외 검토가 필요한 시험</CardContent></Card>
       </section>
       <section className="mt-6 rounded-lg border bg-card p-5" aria-labelledby="domain-coverage-title">
         <div className="flex items-start justify-between gap-3"><div><h2 id="domain-coverage-title" className="font-semibold">도메인별 준수율</h2><p className="mt-1 text-sm text-muted-foreground">Security Domain 15개 · 적용 Control 기준</p></div><Badge variant="secondary">FRAMEWORK v0.1</Badge></div>
@@ -55,9 +58,13 @@ export default async function InstanceManagementPage({ params }: { params: Promi
       </section>
       <section className="mt-6 overflow-hidden rounded-lg border bg-card" aria-labelledby="control-table-title">
         <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between"><div><h2 id="control-table-title" className="font-semibold">Common Control</h2><p className="mt-1 text-sm text-muted-foreground">행을 선택하면 통제 인스턴스 상세의 검증·재시험 탭으로 이동합니다.</p></div><Button type="button" variant="outline"><Download aria-hidden="true" /> 최신 증적 내보내기</Button></div>
-        <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Common Control</TableHead><TableHead>도메인</TableHead><TableHead>최신 판정</TableHead><TableHead>최근 시험일</TableHead><TableHead>증적</TableHead><TableHead>담당</TableHead></TableRow></TableHeader><TableBody>
-          {controls.map((control) => <TableRow key={control.id}><TableCell><Button asChild variant="link" className="h-auto p-0 text-left font-medium text-foreground"><a href={`/instances/${instance.slug}/controls/${control.id.toLocaleLowerCase()}`}><span className="font-mono text-xs text-muted-foreground">{control.id}</span><br />{control.name}</a></Button></TableCell><TableCell>{control.domain}</TableCell><TableCell><StatusBadge status={control.result} /></TableCell><TableCell>{control.testedAt}</TableCell><TableCell>{control.evidence}</TableCell><TableCell>{control.owner}</TableCell></TableRow>)}
-        </TableBody></Table></div>
+        <Table>
+          <colgroup><col className="w-[31%]" /><col className="w-[16%]" /><col className="w-[18%]" /><col className="w-[13%]" /><col className="w-[7%]" /><col className="w-[15%]" /></colgroup>
+          <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">Common Control</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">도메인</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최신 판정</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최근 시험일</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">증적</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">담당</TableHead></TableRow></TableHeader>
+          <TableBody>
+            {controls.map((control) => <TableRow key={control.id}><TableCell className="px-4 py-4 align-middle"><Button asChild variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline"><a className="block min-w-0" href={`/instances/${instance.slug}/controls/${control.id.toLocaleLowerCase()}`}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-1 block font-semibold leading-5">{control.name}</span></a></Button></TableCell><TableCell className="px-4 py-4 align-middle text-sm leading-5">{control.domain}</TableCell><TableCell className="px-4 py-4 align-middle"><StatusBadge status={control.result} /></TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.testedAt}</TableCell><TableCell className="px-4 py-4 text-center align-middle text-sm">{control.evidence}</TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.owner}</TableCell></TableRow>)}
+          </TableBody>
+        </Table>
       </section>
     </AppShell>
   );

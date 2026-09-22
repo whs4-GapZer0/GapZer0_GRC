@@ -33,9 +33,41 @@ export function EvidenceManagementPage() {
         <Select value={status} onValueChange={(value) => setStatus(value as EvidenceStatusFilter)}><SelectTrigger aria-label="검토 상태 필터"><SelectValue /></SelectTrigger><SelectContent>{(["전체", "확인 대기", "확인 완료", "만료"] as EvidenceStatusFilter[]).map((item) => <SelectItem key={item} value={item}>{item === "전체" ? "검토 상태 전체" : item}</SelectItem>)}</SelectContent></Select>
         <div className="relative flex-1"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden="true" /><Input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="증적명 검색" aria-label="증적명 검색" /></div>
       </section>
-      <section className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,.55fr)]">
-        <div className="overflow-hidden rounded-lg border bg-card"><div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>증적</TableHead><TableHead>조직 범위</TableHead><TableHead>최신 버전</TableHead><TableHead>사용 가능</TableHead><TableHead>상태</TableHead><TableHead>제출자</TableHead></TableRow></TableHeader><TableBody>{records.map((record) => <TableRow key={record.id} data-state={selected.id === record.id ? "selected" : undefined}><TableCell><Button type="button" variant="link" className="h-auto p-0 text-left font-medium text-foreground" onClick={() => setSelected(record)}>{record.title}<span className="ml-2 font-mono text-xs text-muted-foreground">{record.id}</span></Button></TableCell><TableCell>{record.scope}</TableCell><TableCell>{record.latestVersion}</TableCell><TableCell>{record.usableVersion}</TableCell><TableCell><StatusBadge status={record.status} /></TableCell><TableCell>{record.submitter}</TableCell></TableRow>)}{records.length === 0 ? <TableRow><TableCell colSpan={6} className="py-12 text-center text-muted-foreground">조건에 맞는 증적이 없습니다.</TableCell></TableRow> : null}</TableBody></Table></div></div>
-        <aside aria-label="선택한 증적 상세"><Card><CardHeader><CardDescription>{selected.id} · {selected.scope}</CardDescription><CardTitle>{selected.title}</CardTitle></CardHeader><CardContent className="space-y-5"><div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-muted-foreground">제출자</p><p className="mt-1 font-medium">{selected.submitter}</p></div><div><p className="text-muted-foreground">검토자</p><p className="mt-1 font-medium">{selected.reviewer}</p></div><div><p className="text-muted-foreground">수집 방식</p><p className="mt-1 font-medium">{selected.source}</p></div><div><p className="text-muted-foreground">유효 기한</p><p className="mt-1 font-medium">{selected.validUntil}</p></div></div><div><h2 className="text-sm font-semibold">버전 이력</h2><div className="mt-2 space-y-2">{selected.versions.map((version) => <div key={version.version} className="rounded-md border p-3 text-sm"><div className="flex justify-between gap-2"><strong>{version.version}</strong><StatusBadge status={version.status} /></div><p className="mt-1 text-muted-foreground">{version.submittedAt} · {version.submitter}</p></div>)}</div></div><div><h2 className="text-sm font-semibold">연결 Control</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">{selected.controls.join(" · ")}</p></div><Button type="button" className="w-full" onClick={() => setNotice(`${selected.title}의 검증 요청을 ${selected.reviewer}에게 보냈습니다.`)}><Send aria-hidden="true" /> 검증 요청</Button></CardContent></Card></aside>
+      <section className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(20rem,.6fr)]">
+        <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
+          <Table>
+            <colgroup>
+              <col className="w-[44%]" />
+              <col className="w-[23%]" />
+              <col className="w-[20%]" />
+              <col className="w-[13%]" />
+            </colgroup>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">증적</TableHead>
+                <TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">조직 범위</TableHead>
+                <TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">상태</TableHead>
+                <TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">제출자</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {records.map((record) => (
+                <TableRow key={record.id} data-state={selected.id === record.id ? "selected" : undefined}>
+                  <TableCell className="h-[76px] px-4 py-0 align-middle">
+                    <Button type="button" variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline" onClick={() => setSelected(record)}>
+                      <span className="min-w-0"><span className="block truncate font-semibold">{record.title}</span><span className="mt-1 block font-mono text-xs text-muted-foreground">{record.id} · {record.latestVersion} / 사용 {record.usableVersion}</span></span>
+                    </Button>
+                  </TableCell>
+                  <TableCell className="h-[76px] px-4 py-0 align-middle text-sm leading-5">{record.scope}</TableCell>
+                  <TableCell className="h-[76px] px-4 py-0 align-middle"><StatusBadge status={record.status} /></TableCell>
+                  <TableCell className="h-[76px] px-4 py-0 align-middle text-sm">{record.submitter}</TableCell>
+                </TableRow>
+              ))}
+              {records.length === 0 ? <TableRow><TableCell colSpan={4} className="py-12 text-center text-muted-foreground">조건에 맞는 증적이 없습니다.</TableCell></TableRow> : null}
+            </TableBody>
+          </Table>
+        </div>
+        <aside aria-label="선택한 증적 상세" className="xl:sticky xl:top-4"><Card><CardHeader><CardDescription>{selected.id} · {selected.scope}</CardDescription><CardTitle>{selected.title}</CardTitle></CardHeader><CardContent className="space-y-5"><div className="grid grid-cols-2 gap-3 text-sm"><div><p className="text-muted-foreground">제출자</p><p className="mt-1 font-medium">{selected.submitter}</p></div><div><p className="text-muted-foreground">검토자</p><p className="mt-1 font-medium">{selected.reviewer}</p></div><div><p className="text-muted-foreground">수집 방식</p><p className="mt-1 font-medium">{selected.source}</p></div><div><p className="text-muted-foreground">유효 기한</p><p className="mt-1 font-medium">{selected.validUntil}</p></div></div><div><h2 className="text-sm font-semibold">버전 이력</h2><div className="mt-2 space-y-2">{selected.versions.map((version) => <div key={version.version} className="rounded-md border p-3 text-sm"><div className="flex justify-between gap-2"><strong>{version.version}</strong><StatusBadge status={version.status} /></div><p className="mt-1 text-muted-foreground">{version.submittedAt} · {version.submitter}</p></div>)}</div></div><div><h2 className="text-sm font-semibold">연결 Control</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">{selected.controls.join(" · ")}</p></div><Button type="button" className="w-full" onClick={() => setNotice(`${selected.title}의 검증 요청을 ${selected.reviewer}에게 보냈습니다.`)}><Send aria-hidden="true" /> 검증 요청</Button></CardContent></Card></aside>
       </section>
       <Dialog open={uploadOpen} onOpenChange={setUploadOpen}><DialogContent><DialogHeader><DialogTitle>증적 업로드</DialogTitle><DialogDescription>제출 범위와 증적명을 확인한 뒤 새 버전을 등록합니다.</DialogDescription></DialogHeader><div className="grid gap-3 py-2"><Input defaultValue={selected.scope} aria-label="제출 범위" /><Input placeholder="증적명" aria-label="증적명" /><Input type="file" aria-label="증적 파일" /></div><DialogFooter><Button type="button" variant="outline" onClick={() => setUploadOpen(false)}>취소</Button><Button type="button" onClick={() => { setUploadOpen(false); setNotice("증적 업로드 초안을 등록했습니다."); }}>업로드 초안 등록</Button></DialogFooter></DialogContent></Dialog>
     </>

@@ -147,7 +147,7 @@ type FrameworkClass = {
 
 const primaryNav: NavigationItem[] = [
   { label: "운영 개요", icon: LayoutDashboard, href: "/", active: true },
-  { label: "Common controls", icon: BookOpenCheck, href: "/controls" },
+  { label: "프레임워크 항목", icon: BookOpenCheck, href: "/controls" },
   { label: "통제 인스턴스", icon: Boxes, href: "/instances" },
   { label: "증적 관리", icon: FileCheck2, href: "/evidence" },
   { label: "개선·예외", icon: AlertTriangle, href: "/improvements" },
@@ -205,7 +205,7 @@ const automationItems: AutomationItem[] = [
 
 const frameworkClasses: FrameworkClass[] = [
   { label: "Common", count: 76, percentage: 62.8, tone: "common" },
-  { label: "Enhancement", count: 30, percentage: 24.8, tone: "enhancement" },
+  { label: "Enhancement", count: 29, percentage: 24.2, tone: "enhancement" },
   { label: "Local", count: 15, percentage: 12.4, tone: "local" },
 ];
 
@@ -488,7 +488,7 @@ function FrameworkCompositionCard() {
         title="Framework composition"
         action={<Badge variant="outline" className="release-count">121 controls</Badge>}
       />
-      <div className="class-breakdown" aria-label="Common 76, Enhancement 30, Local 15">
+      <div className="class-breakdown" aria-label="Common 76, Enhancement 29, Local 15">
         {frameworkClasses.map((item) => (
           <div className="class-breakdown-item" key={item.label}>
             <div>
@@ -614,10 +614,6 @@ export default function Home() {
 
             <TaskQueueCard />
 
-            <footer className="dashboard-footer">
-              <span>GapZer0 GRC workspace · UI draft</span>
-              <span>UI values marked as sample data</span>
-            </footer>
           </main>
         </SidebarInset>
       </SidebarProvider>

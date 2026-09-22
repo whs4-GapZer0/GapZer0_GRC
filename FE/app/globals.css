@@ -216,7 +216,7 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .panel-kicker { font-size: 0.6rem; }
 .text-link { display: inline-flex; align-items: center; gap: 0.25rem; color: #268b79; font-size: 0.67rem; font-weight: 750; }
 .text-link svg { width: 0.82rem; height: 0.82rem; }
-.attention-panel { padding-bottom: 0; }
+.attention-panel { align-self: start; padding-bottom: 0; }
 .attention-list { margin-top: 0.85rem; }
 .attention-item { display: grid; width: 100%; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.65rem; border-top: 1px solid #edf0ed; padding: 0.75rem 0; text-align: left; }
 .attention-item:hover strong { color: #237d6d; }
