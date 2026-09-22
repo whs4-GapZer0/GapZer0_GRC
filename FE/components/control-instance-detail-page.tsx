@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
+import { useLayoutEffect, useState, type CSSProperties } from "react";
 import { useParams } from "next/navigation";
 import { AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, ClipboardCheck, FilePlus2, FileUp, FlaskConical, Send, ShieldAlert, Upload } from "lucide-react";
 
@@ -42,13 +42,67 @@ const taskCards: TaskCard[] = [
   { key: "history", tone: "history", title: "이력", count: 4, badge: "기록됨", detail: "2026-09-18 증적 검토 승인", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
 ];
 
-function TaskSummaryCard({ card, side, position }: { card: TaskCard; side: "left" | "right"; position: "upper" | "lower" }) {
-  return <Card className="task-summary-card gap-0 py-0" data-position={position} data-side={side} data-tone={card.tone}>
+function TaskSummaryCard({ card, side }: { card: TaskCard; side: "left" | "right" }) {
+  return <Card className="task-summary-card gap-0 py-0" data-side={side} data-task-summary={card.key} data-tone={card.tone}>
     <CardContent className="p-3">
       <h3 className="text-sm font-semibold">{card.title}</h3>
       <p className="mt-1.5 text-xs leading-5 text-muted-foreground"><Bot className="task-tone-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">AI Copilot</span> · {card.compactSummary}</p>
     </CardContent>
   </Card>;
+}
+
+type TaskConnector = { key: TaskKey; path: string; x: number; y: number };
+type TaskConnectorLayout = { connectors: TaskConnector[]; height: number; width: number };
+
+const connectorAngles: Record<TaskKey, number> = {
+  evidence: 52,
+  test: 142,
+  issue: 222,
+  history: 314,
+};
+
+function TaskConnectorLayer({ mapElement }: { mapElement: HTMLDivElement | null }) {
+  const [layout, setLayout] = useState<TaskConnectorLayout>({ connectors: [], height: 1, width: 1 });
+
+  useLayoutEffect(() => {
+    if (!mapElement) return;
+
+    const updateConnectors = () => {
+      const mapRect = mapElement.getBoundingClientRect();
+      const donut = mapElement.querySelector<HTMLElement>(".task-overview-donut");
+      if (!donut || !mapRect.width || !mapRect.height) return;
+
+      const donutRect = donut.getBoundingClientRect();
+      const centerX = donutRect.left - mapRect.left + donutRect.width / 2;
+      const centerY = donutRect.top - mapRect.top + donutRect.height / 2;
+      const radius = donutRect.width / 2;
+      const nextConnectors = Array.from(mapElement.querySelectorAll<HTMLElement>("[data-task-summary]")).flatMap((summary) => {
+        const key = summary.dataset.taskSummary as TaskKey | undefined;
+        const side = summary.dataset.side;
+        if (!key || (side !== "left" && side !== "right")) return [];
+
+        const summaryRect = summary.getBoundingClientRect();
+        const angle = (connectorAngles[key] * Math.PI) / 180;
+        const x = centerX + Math.sin(angle) * (radius + 4);
+        const y = centerY - Math.cos(angle) * (radius + 4);
+        const targetX = side === "left" ? summaryRect.right - mapRect.left : summaryRect.left - mapRect.left;
+        const targetY = summaryRect.top - mapRect.top + summaryRect.height / 2;
+        const bendX = side === "left" ? Math.min(x - 28, targetX + 28) : Math.max(x + 28, targetX - 28);
+        return [{ key, x, y, path: `M ${x} ${y} H ${bendX} V ${targetY} H ${targetX}` }];
+      });
+      setLayout({ connectors: nextConnectors, height: mapRect.height, width: mapRect.width });
+    };
+
+    const observer = new ResizeObserver(updateConnectors);
+    observer.observe(mapElement);
+    mapElement.querySelectorAll<HTMLElement>(".task-overview-donut, [data-task-summary]").forEach((element) => observer.observe(element));
+    const frame = requestAnimationFrame(updateConnectors);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
+  }, [mapElement]);
+
+  return <svg aria-hidden="true" className="task-connector-layer hidden xl:block" height="100%" preserveAspectRatio="none" viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%">
+    {layout.connectors.map((connector) => <g data-tone={connector.key} key={connector.key}><path className="task-connector-path" d={connector.path} /><circle className="task-connector-dot" cx={connector.x} cy={connector.y} r="5" /></g>)}
+  </svg>;
 }
 
 function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChange: (tab: TaskKey) => void }) {
@@ -63,13 +117,15 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
   const displayCode = controlId.replace(/^GZ-/, "");
   const leftSummaries = [taskCards.find((card) => card.key === "history")!, taskCards.find((card) => card.key === "issue")!];
   const rightSummaries = taskCards.filter((card) => card.key === "evidence" || card.key === "test");
+  const [mapElement, setMapElement] = useState<HTMLDivElement | null>(null);
 
   return <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-start">
     <section aria-label="운영 작업 현황 도넛" className="min-w-0 pt-1">
       <h2 className="mb-5 text-center text-base font-semibold tracking-[-0.015em]">Task overview</h2>
-      <div className="task-overview-map grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-12">
+      <div className="task-overview-map grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-12" ref={setMapElement}>
+        <TaskConnectorLayer mapElement={mapElement} />
         <div className="order-2 grid gap-4 xl:order-1 xl:h-60 xl:content-between">
-          {leftSummaries.map((card, index) => <TaskSummaryCard card={card} key={card.key} position={index === 0 ? "upper" : "lower"} side="left" />)}
+          {leftSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="left" />)}
         </div>
         <div className="task-overview-donut order-1 mx-auto grid size-56 shrink-0 place-items-center rounded-full p-6 shadow-sm xl:order-2" style={donutStyle}>
           <div className="grid size-full place-items-center rounded-full bg-background text-center">
@@ -77,7 +133,7 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
           </div>
         </div>
         <div className="order-3 grid gap-4 xl:h-60 xl:content-between">
-          {rightSummaries.map((card, index) => <TaskSummaryCard card={card} key={card.key} position={index === 0 ? "upper" : "lower"} side="right" />)}
+          {rightSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="right" />)}
         </div>
       </div>
     </section>
@@ -102,7 +158,7 @@ export function ControlInstanceDetailPage() {
   const routeParams = useParams<{ instanceId?: string; controlId?: string }>();
   const instance = findInstance(routeParams?.instanceId ?? "customer-service-a");
   const control = findCommonControl(routeParams?.controlId ?? "GZ-GOV-001");
-  const [activeTab, setActiveTab] = useState("test");
+  const [activeTab, setActiveTab] = useState("overview");
   const [requestOpen, setRequestOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [notice, setNotice] = useState("");

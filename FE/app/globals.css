@@ -132,24 +132,16 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 
 .task-tone-icon { color: var(--task-tone); }
 
-@media (min-width: 1280px) {
-  .task-overview-map { --task-connector-length: 3rem; --task-connector-offset: 1rem; }
-  .task-overview-map { isolation: isolate; }
-  .task-summary-card { position: relative; z-index: 1; }
-  .task-summary-card::after,
-  .task-summary-card::before { position: absolute; z-index: -1; top: 50%; display: block; content: ""; }
-  .task-summary-card::after { width: var(--task-connector-length); height: var(--task-connector-offset); opacity: 0.68; }
-  .task-summary-card::before { width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: var(--task-tone); box-shadow: 0 0 0 4px color-mix(in oklab, var(--task-tone) 15%, transparent); }
-  .task-summary-card[data-side="left"]::after { left: 100%; border-right: 1px solid var(--task-tone); }
-  .task-summary-card[data-side="right"]::after { right: 100%; border-left: 1px solid var(--task-tone); }
-  .task-summary-card[data-position="upper"]::after { border-top: 1px solid var(--task-tone); }
-  .task-summary-card[data-position="lower"]::after { top: calc(50% - var(--task-connector-offset)); border-bottom: 1px solid var(--task-tone); }
-  .task-summary-card[data-side="left"][data-position="upper"]::before { left: calc(100% + var(--task-connector-length)); top: calc(50% + var(--task-connector-offset)); transform: translate(-50%, -50%); }
-  .task-summary-card[data-side="left"][data-position="lower"]::before { left: calc(100% + var(--task-connector-length)); top: calc(50% - var(--task-connector-offset)); transform: translate(-50%, -50%); }
-  .task-summary-card[data-side="right"][data-position="upper"]::before { right: calc(100% + var(--task-connector-length)); top: calc(50% + var(--task-connector-offset)); transform: translate(50%, -50%); }
-  .task-summary-card[data-side="right"][data-position="lower"]::before { right: calc(100% + var(--task-connector-length)); top: calc(50% - var(--task-connector-offset)); transform: translate(50%, -50%); }
-  .task-overview-donut { position: relative; z-index: 2; }
-}
+.task-overview-map { isolation: isolate; position: relative; }
+.task-summary-card { position: relative; z-index: 2; }
+.task-overview-donut { position: relative; z-index: 2; }
+.task-connector-layer { inset: 0; pointer-events: none; position: absolute; z-index: 1; }
+.task-connector-layer g[data-tone="evidence"] { color: var(--chart-1); }
+.task-connector-layer g[data-tone="test"] { color: var(--chart-2); }
+.task-connector-layer g[data-tone="issue"] { color: var(--chart-3); }
+.task-connector-layer g[data-tone="history"] { color: var(--chart-5); }
+.task-connector-path { fill: none; opacity: 0.72; stroke: currentColor; stroke-width: 1.25; }
+.task-connector-dot { fill: currentColor; opacity: 0.9; }
 
 .operation-notice { border-color: color-mix(in oklab, var(--primary) 30%, var(--border)); background: color-mix(in oklab, var(--primary) 9%, var(--card)); }
 .remediation-warning { border-color: color-mix(in oklab, var(--chart-3) 35%, var(--border)); background: color-mix(in oklab, var(--chart-3) 10%, var(--card)); }
