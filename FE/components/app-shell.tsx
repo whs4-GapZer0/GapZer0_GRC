@@ -10,11 +10,11 @@ import {
   MoreHorizontal,
   Search,
   Settings2,
-  ShieldCheck,
   UsersRound,
 } from "lucide-react";
 
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { BrandMark } from "@/components/brand-mark";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { WorkspaceBreadcrumbName, WorkspaceSwitcher } from "@/components/workspace-switcher";
 import {
@@ -69,10 +69,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
       <Sidebar collapsible="icon" className="border-r-0">
         <SidebarHeader className="gap-3 px-3 pb-2 pt-4">
           <div className="brand-lockup">
-            <Avatar className="brand-image is-compact">
-              <AvatarImage src="/favicon.svg" alt="" />
-              <AvatarFallback className="bg-primary text-primary-foreground"><ShieldCheck aria-hidden="true" /></AvatarFallback>
-            </Avatar>
+            <BrandMark compact />
             <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
               <strong>GapZer0</strong>
               <span>GRC OPERATIONS</span>

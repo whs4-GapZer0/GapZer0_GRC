@@ -31,8 +31,8 @@ import {
 import {
   Avatar,
   AvatarFallback,
-  AvatarImage,
 } from "@/components/ui/avatar";
+import { BrandMark } from "@/components/brand-mark";
 import {
   Badge,
 } from "@/components/ui/badge";
@@ -209,15 +209,6 @@ const frameworkClasses: FrameworkClass[] = [
   { label: "Local", count: 15, percentage: 12.4, tone: "local" },
 ];
 
-function BrandImage({ compact = false }: { compact?: boolean }) {
-  return (
-    <Avatar className={compact ? "brand-image is-compact" : "brand-image"}>
-      <AvatarImage src="/favicon.svg" alt="" />
-      <AvatarFallback className="bg-sidebar text-xs font-bold text-white">GZ</AvatarFallback>
-    </Avatar>
-  );
-}
-
 function SectionHeading({
   eyebrow,
   title,
@@ -243,7 +234,7 @@ function DashboardSidebar() {
     <Sidebar collapsible="icon" className="border-r-0">
       <SidebarHeader className="gap-3 px-3 pb-2 pt-4">
         <div className="brand-lockup">
-          <BrandImage compact />
+          <BrandMark compact />
           <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
             <strong>GapZer0</strong>
             <span>GRC OPERATIONS</span>
