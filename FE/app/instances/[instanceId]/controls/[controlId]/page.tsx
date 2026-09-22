@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { ArrowLeft, ClipboardCheck, FileUp, History, ShieldCheck, TriangleAlert } from "lucide-react";
 
 import { AppShell } from "@/components/app-shell";
@@ -21,7 +20,7 @@ export default async function ControlInstanceDetailPage({ params }: { params: Pr
         eyebrow="통제 인스턴스 상세"
         title={`${normalizedControl} · 전략 결과 검토·방향 조정`}
         description="정보보호 전략·정책, 위험등록부 및 경영진 검토 기록이 정기적으로 확인·갱신되는지 검토합니다."
-        actions={<div className="flex flex-wrap gap-2"><Badge variant="secondary">{instance.id}</Badge><Badge variant="outline">{instance.name}</Badge><Button asChild variant="outline"><Link href={`/instances/${instance.slug}`} prefetch={false}><ArrowLeft aria-hidden="true" /> 인스턴스 관리</Link></Button></div>}
+        actions={<div className="flex flex-wrap gap-2"><Badge variant="secondary">{instance.id}</Badge><Badge variant="outline">{instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.slug}`}><ArrowLeft aria-hidden="true" /> 인스턴스 관리</a></Button></div>}
       />
       <section className="grid gap-4 md:grid-cols-3" aria-label="통제 상태 요약">
         <Card><CardHeader className="pb-2"><CardDescription>증적</CardDescription><CardTitle>3건 승인됨</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">마지막 업로드 2026-09-18 · 김대리</CardContent></Card>

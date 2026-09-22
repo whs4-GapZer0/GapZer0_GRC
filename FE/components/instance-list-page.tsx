@@ -1,12 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -28,8 +28,8 @@ function coverage(instance: InstanceSummary) {
 function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
   return (
     <section className="border-t bg-muted/30 px-4 py-4 sm:px-6" aria-label={`${instance.name} 통제 준수 요약`}>
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <div>
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="min-w-0">
           <h3 className="font-semibold">도메인별 준수율</h3>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {instance.domainRates.map((domain) => (
@@ -41,11 +41,13 @@ function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
             ))}
           </div>
         </div>
-        <div>
+        <div className="min-w-0">
           <h3 className="font-semibold">Fail 상위 5개</h3>
-          <p className="mt-2 font-mono text-sm text-muted-foreground">{instance.failControls.join(", ")}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {instance.failControls.map((control) => <Badge key={control} variant="outline" className="font-mono">{control}</Badge>)}
+          </div>
           <Button asChild variant="link" className="mt-2 h-auto px-0">
-            <Link href={`/instances/${instance.slug}`} prefetch={false}>전체 보기 <ChevronRight aria-hidden="true" /></Link>
+            <a href={`/instances/${instance.slug}`}>전체 보기 <ChevronRight aria-hidden="true" /></a>
           </Button>
         </div>
       </div>
@@ -112,7 +114,7 @@ export function InstanceListPage() {
                       <TableCell className="min-w-48">
                         <div className="flex items-center gap-1">
                           <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label={`${instance.name} 요약 ${openRows[instance.id] ? "접기" : "펼치기"}`}><ChevronDown className={`transition-transform ${openRows[instance.id] ? "rotate-180" : ""}`} aria-hidden="true" /></Button></CollapsibleTrigger>
-                          <Button asChild variant="link" className="h-auto p-0 font-semibold text-foreground"><Link href={`/instances/${instance.slug}`} prefetch={false}>{instance.name}</Link></Button>
+                          <Button asChild variant="link" className="h-auto p-0 font-semibold text-foreground"><a href={`/instances/${instance.slug}`}>{instance.name}</a></Button>
                         </div>
                       </TableCell>
                       <TableCell>{instance.type}</TableCell><TableCell>{instance.owner}</TableCell>
