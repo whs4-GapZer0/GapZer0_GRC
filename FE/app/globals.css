@@ -134,9 +134,10 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 
 @media (min-width: 1280px) {
   .task-overview-map { --task-connector-length: 3rem; --task-connector-offset: 1rem; }
+  .task-overview-map { isolation: isolate; }
   .task-summary-card { position: relative; z-index: 1; }
   .task-summary-card::after,
-  .task-summary-card::before { position: absolute; top: 50%; display: block; content: ""; }
+  .task-summary-card::before { position: absolute; z-index: -1; top: 50%; display: block; content: ""; }
   .task-summary-card::after { width: var(--task-connector-length); height: var(--task-connector-offset); opacity: 0.68; }
   .task-summary-card::before { width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: var(--task-tone); box-shadow: 0 0 0 4px color-mix(in oklab, var(--task-tone) 15%, transparent); }
   .task-summary-card[data-side="left"]::after { left: 100%; border-right: 1px solid var(--task-tone); }
@@ -147,6 +148,7 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   .task-summary-card[data-side="left"][data-position="lower"]::before { left: calc(100% + var(--task-connector-length)); top: calc(50% - var(--task-connector-offset)); transform: translate(-50%, -50%); }
   .task-summary-card[data-side="right"][data-position="upper"]::before { right: calc(100% + var(--task-connector-length)); top: calc(50% + var(--task-connector-offset)); transform: translate(50%, -50%); }
   .task-summary-card[data-side="right"][data-position="lower"]::before { right: calc(100% + var(--task-connector-length)); top: calc(50% - var(--task-connector-offset)); transform: translate(50%, -50%); }
+  .task-overview-donut { position: relative; z-index: 2; }
 }
 
 .operation-notice { border-color: color-mix(in oklab, var(--primary) 30%, var(--border)); background: color-mix(in oklab, var(--primary) 9%, var(--card)); }

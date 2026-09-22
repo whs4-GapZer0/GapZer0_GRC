@@ -7,7 +7,7 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, ClipboardCheck
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -32,15 +32,14 @@ type TaskCard = {
   count: number;
   badge: string;
   detail: string;
-  action: string;
   compactSummary: string;
 };
 
 const taskCards: TaskCard[] = [
-  { key: "evidence", tone: "evidence", title: "증적", count: 3, badge: "동기화 권고", detail: "마지막 업로드 2026-09-18", action: "증적 요청", compactSummary: "증적 3건 · 5일 경과되어 동기화 또는 재업로드가 필요합니다." },
-  { key: "test", tone: "test", title: "검증", count: 3, badge: "보완 요청", detail: "EVD-2403 보완 필요 · 다음 2026-09-26", action: "검증 기록", compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다." },
-  { key: "issue", tone: "issue", title: "개선", count: 1, badge: "개선 우선", detail: "WRN-3103 · 개선 요청 우선", action: "개선과제", compactSummary: "경고 1건 · 개선 요청 또는 예외 검토가 필요합니다." },
-  { key: "history", tone: "history", title: "이력", count: 4, badge: "기록됨", detail: "2026-09-18 증적 검토 승인", action: "이력 보기", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
+  { key: "evidence", tone: "evidence", title: "증적", count: 3, badge: "동기화 권고", detail: "마지막 업로드 2026-09-18", compactSummary: "증적 3건 · 5일 경과되어 동기화 또는 재업로드가 필요합니다." },
+  { key: "test", tone: "test", title: "검증", count: 3, badge: "보완 요청", detail: "EVD-2403 보완 필요 · 다음 2026-09-26", compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다." },
+  { key: "issue", tone: "issue", title: "개선", count: 1, badge: "개선 우선", detail: "WRN-3103 · 개선 요청 우선", compactSummary: "경고 1건 · 개선 요청 또는 예외 검토가 필요합니다." },
+  { key: "history", tone: "history", title: "이력", count: 4, badge: "기록됨", detail: "2026-09-18 증적 검토 승인", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
 ];
 
 function TaskSummaryCard({ card, side, position }: { card: TaskCard; side: "left" | "right"; position: "upper" | "lower" }) {
@@ -65,8 +64,8 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
   const leftSummaries = [taskCards.find((card) => card.key === "history")!, taskCards.find((card) => card.key === "issue")!];
   const rightSummaries = taskCards.filter((card) => card.key === "evidence" || card.key === "test");
 
-  return <div className="grid gap-8 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,.85fr)] xl:items-center">
-    <section aria-label="운영 작업 현황 도넛" className="min-w-0 py-4">
+  return <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-start">
+    <section aria-label="운영 작업 현황 도넛" className="min-w-0 pt-1">
       <h2 className="mb-5 text-center text-base font-semibold tracking-[-0.015em]">Task overview</h2>
       <div className="task-overview-map grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-12">
         <div className="order-2 grid gap-4 xl:order-1 xl:h-60 xl:content-between">
@@ -82,18 +81,19 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
         </div>
       </div>
     </section>
-    <aside aria-label="운영 작업 카드" className="grid gap-3">
-      {taskCards.map((card) => {
-        const ActionIcon = card.key === "test" ? FlaskConical : card.key === "issue" ? FilePlus2 : card.key === "history" ? ArrowRight : Send;
+    <aside aria-label="운영 작업" className="xl:w-80">
+      <Card className="gap-0 py-0">
+        <CardHeader className="px-3 pt-3 pb-2"><CardTitle className="text-sm">운영 작업</CardTitle><CardDescription className="text-xs">항목을 선택해 상세 작업으로 이동합니다.</CardDescription></CardHeader>
+        <CardContent className="grid gap-1 px-2 pb-2">
+          {taskCards.map((card) => {
         const badgeVariant = card.key === "evidence" ? "secondary" : card.key === "issue" ? "destructive" : "outline";
-        return <Card className="gap-0 overflow-hidden py-0" key={card.key}>
-          <CardHeader className="px-4 pt-4 pb-3">
-            <div className="flex items-center justify-between gap-3"><CardTitle className="text-base">{card.title}</CardTitle><div className="flex items-center gap-1.5"><Badge variant={badgeVariant}>{card.badge}</Badge><Button aria-label={`${card.title} 탭 열기`} onClick={() => onTabChange(card.key)} size="icon-sm" type="button" variant="ghost"><ArrowRight aria-hidden="true" /></Button></div></div>
-            <CardDescription className="text-xs font-medium leading-5">{card.detail}</CardDescription>
-          </CardHeader>
-          <CardFooter className="justify-end px-4 pt-0 pb-4"><Button onClick={() => onTabChange(card.key)} size="sm" type="button" variant="outline"><ActionIcon aria-hidden="true" /> {card.action}</Button></CardFooter>
-        </Card>;
-      })}
+            return <button aria-label={`${card.title} 작업 열기`} className="group grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" key={card.key} onClick={() => onTabChange(card.key)} type="button">
+              <span className="min-w-0"><span className="block text-sm font-semibold">{card.title}</span><span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{card.detail}</span></span>
+              <span className="flex items-center gap-1.5"><Badge variant={badgeVariant}>{card.badge}</Badge><ArrowRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5" aria-hidden="true" /></span>
+            </button>;
+          })}
+        </CardContent>
+      </Card>
     </aside>
   </div>;
 }
