@@ -7,7 +7,6 @@ import {
   ClipboardCheck,
   FileCheck2,
   LayoutDashboard,
-  LifeBuoy,
   MoreHorizontal,
   Search,
   Settings2,
@@ -16,7 +15,6 @@ import {
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -45,13 +43,13 @@ import {
 
 type AppShellProps = {
   children: ReactNode;
-  current: "overview" | "instances" | "evidence" | "improvements";
+  current: "overview" | "common-controls" | "instances" | "evidence" | "improvements";
   title: string;
 };
 
 const programNavigation = [
   { id: "overview", href: "/", label: "운영 개요", icon: LayoutDashboard },
-  { id: "common-controls", href: "/instances", label: "Common controls", icon: BookOpenCheck },
+  { id: "common-controls", href: "/controls", label: "Common controls", icon: BookOpenCheck },
   { id: "instances", href: "/instances", label: "통제 인스턴스", icon: Boxes },
   { id: "evidence", href: "/evidence", label: "증적 관리", icon: FileCheck2 },
   { id: "improvements", href: "/improvements", label: "개선·예외", icon: AlertTriangle },
@@ -125,13 +123,6 @@ export function AppShell({ children, current, title }: AppShellProps) {
         </SidebarContent>
         <SidebarFooter className="px-3 pb-4">
           <SidebarSeparator />
-          <Card className="support-card gap-0 border-0 bg-transparent py-0 text-inherit shadow-none group-data-[collapsible=icon]:hidden">
-            <LifeBuoy className="size-[1.1rem]" />
-            <div>
-              <strong>PoC onboarding</strong>
-              <span>Setup is 64% complete</span>
-            </div>
-          </Card>
           <div className="user-row">
             <Avatar className="user-avatar">
               <AvatarFallback className="bg-transparent text-inherit">홍</AvatarFallback>

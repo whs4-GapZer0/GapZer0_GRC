@@ -18,7 +18,6 @@ import {
   FileCheck2,
   FileClock,
   LayoutDashboard,
-  LifeBuoy,
   Link2,
   MoreHorizontal,
   Search,
@@ -146,7 +145,7 @@ type FrameworkClass = {
 
 const primaryNav: NavigationItem[] = [
   { label: "운영 개요", icon: LayoutDashboard, href: "/", active: true },
-  { label: "Common controls", icon: BookOpenCheck, href: "/instances" },
+  { label: "Common controls", icon: BookOpenCheck, href: "/controls" },
   { label: "통제 인스턴스", icon: Boxes, href: "/instances" },
   { label: "증적 관리", icon: FileCheck2, href: "/evidence" },
   { label: "개선·예외", icon: AlertTriangle, href: "/improvements" },
@@ -289,14 +288,6 @@ function DashboardSidebar() {
       </SidebarContent>
 
       <SidebarFooter className="px-3 pb-4">
-        <Card className="support-card gap-0 border-0 bg-transparent py-0 text-inherit shadow-none group-data-[collapsible=icon]:hidden">
-          <LifeBuoy className="size-[1.1rem]" />
-          <div>
-            <strong>PoC onboarding</strong>
-            <span>Setup is 64% complete</span>
-          </div>
-          <ArrowUpRight className="size-4" />
-        </Card>
         <div className="user-row">
           <Avatar className="user-avatar">
             <AvatarFallback className="bg-transparent text-inherit">홍</AvatarFallback>

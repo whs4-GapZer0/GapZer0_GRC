@@ -1,4 +1,4 @@
-import Link from "next/link";
+/* eslint-disable @next/next/no-html-link-for-pages */
 import { ArrowLeft, Download, FileArchive, Plus } from "lucide-react";
 
 import { AppShell } from "@/components/app-shell";
@@ -40,7 +40,7 @@ export default async function InstanceManagementPage({ params }: { params: Promi
         eyebrow="INSTANCE CONTROL MANAGEMENT"
         title={instance.name}
         description={`${instance.type} · 담당 ${instance.owner} · 생성일 2026.03.02`}
-        actions={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link href="/instances" prefetch={false}><ArrowLeft aria-hidden="true" /> 목록으로</Link></Button><Button type="button" variant="outline"><FileArchive aria-hidden="true" /> 감사 패키지 생성</Button><Button type="button"><Plus aria-hidden="true" /> 통제 적용</Button></div>}
+        actions={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/instances"><ArrowLeft aria-hidden="true" /> 목록으로</a></Button><Button type="button" variant="outline"><FileArchive aria-hidden="true" /> 감사 패키지 생성</Button><Button type="button"><Plus aria-hidden="true" /> 통제 적용</Button></div>}
       />
       <section className="grid gap-4 md:grid-cols-3" aria-label="인스턴스 준수 요약">
         <Card><CardHeader className="pb-2"><CardDescription>Coverage</CardDescription><CardTitle className="text-3xl">{coverage}% <span className="text-base font-medium text-muted-foreground">({instance.compliantControls}/{instance.appliedControls})</span></CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">적용 Control만 분모에 포함</CardContent></Card>
