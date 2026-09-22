@@ -416,6 +416,40 @@
     .donut-legend { flex: 1; display: grid; gap: 10px; }
     .donut-line { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11px; }
     .donut-line strong { color: var(--ink); }
+    .instance-compliance-page { display: grid; gap: 16px; }
+    .instance-compliance-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+    .instance-compliance-back { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; color: var(--muted); background: transparent; font-size: 11px; font-weight: 720; }
+    .instance-compliance-back:hover { color: var(--violet); }
+    .instance-compliance-title { margin: 10px 0 0; color: var(--ink); font-size: 25px; letter-spacing: -.05em; }
+    .instance-compliance-meta { display: flex; gap: 12px; margin: 7px 0 0; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+    .instance-compliance-meta strong { color: var(--ink); }
+    .instance-compliance-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .instance-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .instance-summary-stat { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+    .instance-summary-label { color: var(--muted-2); font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    .instance-summary-value { display: flex; align-items: baseline; gap: 5px; margin-top: 7px; color: var(--ink); font-size: 25px; font-weight: 800; letter-spacing: -.055em; }
+    .instance-summary-value span { color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: 0; }
+    .instance-summary-stat.overdue .instance-summary-value { color: var(--amber); }
+    .instance-summary-stat.fail .instance-summary-value { color: var(--red); }
+    .instance-domain-card { padding: 18px; }
+    .instance-domain-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .instance-domain-card h2 { margin: 0; color: var(--ink); font-size: 13px; letter-spacing: -.02em; }
+    .instance-domain-card p { margin: 0; color: var(--muted-2); font-size: 10px; }
+    .instance-domain-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 34px; row-gap: 10px; }
+    .instance-domain-row { display: grid; grid-template-columns: minmax(118px, 1fr) minmax(90px, 1.45fr) 35px; align-items: center; gap: 9px; min-width: 0; }
+    .instance-domain-name { overflow: hidden; color: var(--ink); font-size: 10px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .instance-domain-progress { height: 6px; overflow: hidden; border-radius: 99px; background: #eef0f4; }
+    .instance-domain-progress span { display: block; height: 100%; border-radius: inherit; background: #28738e; }
+    .instance-domain-rate { color: var(--muted); font-size: 10px; text-align: right; }
+    .instance-control-table-card { overflow: hidden; }
+    .instance-control-toolbar { padding: 14px 18px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .instance-control-toolbar .filter-input { flex: 1; min-width: 180px; }
+    .instance-control-id { display: block; color: var(--muted-2); font-size: 9px; font-weight: 800; letter-spacing: .07em; }
+    .instance-control-name { display: block; margin-top: 2px; color: var(--ink); font-size: 12px; font-weight: 730; }
+    .instance-control-table-card th { padding: 10px 14px; }
+    .instance-control-table-card td { padding: 11px 14px; }
+    .instance-control-table-card table { min-width: 810px; }
+    .instance-compliance-note { padding: 0 18px 15px; color: var(--muted-2); font-size: 10px; }
     /*
       daisyUI component layer: the shared card, button, badge, alert, stats,
       tabs, and progress primitives keep the static prototype consistent while
@@ -727,6 +761,9 @@
       .content { padding-left: 18px; padding-right: 18px; }
       .page-heading { display: block; }
       .heading-actions { justify-content: flex-start; margin-top: 14px; }
+      .instance-compliance-heading { display: block; }
+      .instance-compliance-actions { justify-content: flex-start; margin-top: 14px; }
+      .instance-summary-grid, .instance-domain-grid { grid-template-columns: 1fr; }
       .test-definition .card-header, .test-evidence-panel .card-header { display: block; }
       .test-definition .card-header .btn, .test-evidence-panel .card-header .btn { margin-top: 12px; }
     }
@@ -798,6 +835,9 @@
         instanceDetail: false,
         selectedInstanceControl: null,
         instanceDetailTab: 'Overview',
+        instanceDomainFilter: '전체 도메인',
+        instanceVerdictFilter: '전체 판정',
+        instanceControlQuery: '',
         selectedEvidence: null,
         selectedIssueTab: 'remediation',
         aiOpen: false,
@@ -1388,6 +1428,48 @@
         return pageHeading('Instance detail · RPT-01', '인스턴스 상세', item.name + ' · ' + item.type + ' · ' + item.scope + ' · ' + item.framework, actionButton('인스턴스 목록', 'back-instances', 'btn', 'arrow') + actionButton('관리 현황 내보내기', 'export', 'btn', 'download') + actionButton('감사 패키지 생성', 'open-audit', 'btn-primary', 'audit')) +
           '<section class="card section-card"><div class="view-header"><div class="view-heading"><div class="view-icon">' + icon('building') + '</div><div><h2>' + item.name + '</h2><p>인스턴스 운영 상태와 연결된 Common Control을 관리합니다.</p><div class="view-stat-row"><span class="small-stat"><strong>' + item.coverage + '%</strong> coverage</span><span class="small-stat"><strong>64</strong> controls</span><span class="small-stat"><strong>6</strong> evidence due</span></div></div></div><div class="heading-actions">' + statusPill(item.status) + '</div></div><div class="drawer-tabs">' + tabs + '</div></section>' + body;
       }
+      function instanceComplianceDashboard(name) {
+        var item = instances.find(function (instance) { return instance.name === name; }) || instances[2];
+        var isCustomerService = item.name === 'Customer Service A';
+        var displayName = isCustomerService ? '고객 서비스 A' : item.name;
+        var summary = isCustomerService
+          ? { coverage: 68, applied: 76, total: 112, overdue: 5, fail: 8, owner: '김대리', created: '2026.03.02', type: '서비스' }
+          : { coverage: item.coverage, applied: item.controls, total: item.controls + 18, overdue: 3, fail: 4, owner: item.owner, created: '2026.02.18', type: item.type };
+        var domainRates = [
+          ['Governance', 82], ['Asset management', 75], ['IAM', 60], ['Human resource security', 54], ['Information protection', 47], ['Info. security assurance', 68], ['Legal and compliance', 71], ['Secure configuration', 38], ['Supplier relationships', 22], ['Continuity', 30], ['Application security', 41], ['System & network security', 44], ['Physical security', 12], ['Threat & vuln. management', 26], ['Info. security event mgmt', 18]
+        ];
+        var domainOptions = domainRates.map(function (domain) { return domain[0]; });
+        var owners = ['김대리', '박과장', '이과장', '김대리', '최대리'];
+        var controlRows = scopedControlRows(item).map(function (row, index) {
+          var isApplicable = index !== 9 && index !== 11;
+          var verdict = isApplicable ? row.test : '비적용';
+          return Object.assign({}, row, {
+            applicability: isApplicable ? '적용' : '비적용',
+            verdict: verdict,
+            evidenceCount: isApplicable ? (index % 4) + (verdict === 'Fail' ? 0 : 1) : 0,
+            assignee: isApplicable ? owners[index % owners.length] : '—'
+          });
+        });
+        var query = state.instanceControlQuery.trim().toLowerCase();
+        var filteredRows = controlRows.filter(function (row) {
+          var domainMatch = state.instanceDomainFilter === '전체 도메인' || row.domain === state.instanceDomainFilter;
+          var verdictLabel = row.verdict === 'Pending' ? '미시험' : row.verdict;
+          var verdictMatch = state.instanceVerdictFilter === '전체 판정' || verdictLabel === state.instanceVerdictFilter;
+          var queryMatch = !query || (row.id + ' ' + row.name + ' ' + row.domain).toLowerCase().indexOf(query) >= 0;
+          return domainMatch && verdictMatch && queryMatch;
+        });
+        var tableRows = filteredRows.map(function (row) {
+          var lastTest = row.applicability === '적용' ? row.lastTest.slice(5).replace('-', '/') : '—';
+          var verdict = row.verdict === '비적용' ? tag('비적용') : (row.verdict === 'Pending' ? '<span class="status-pill status-neutral">미시험</span>' : localizedStatusPill(row.verdict));
+          return '<tr class="clickable-row" data-action="open-control" data-control="' + row.id + '"><td><span class="instance-control-id">' + row.id + '</span><span class="instance-control-name">' + icon('chevron') + row.name + '</span></td><td>' + row.domain + '</td><td>' + verdict + '</td><td>' + lastTest + '</td><td>' + row.evidenceCount + '</td><td>' + row.assignee + '</td></tr>';
+        }).join('') || '<tr><td colspan="6"><div class="empty-state">조건에 맞는 Common Control이 없습니다.</div></td></tr>';
+        return '<div class="instance-compliance-page">' +
+          '<header class="instance-compliance-heading"><div><button class="instance-compliance-back" data-action="back-instances">' + icon('arrow') + '목록으로</button><h1 class="instance-compliance-title">' + displayName + '</h1><div class="instance-compliance-meta"><span>유형 <strong>' + summary.type + '</strong></span><span>담당자 <strong>' + summary.owner + '</strong></span><span>생성일 <strong>' + summary.created + '</strong></span></div></div><div class="instance-compliance-actions"><button class="btn" data-action="export-instance-audit">' + icon('audit') + '감사 패키지 생성</button></div></header>' +
+          '<section class="instance-summary-grid"><article class="instance-summary-stat"><div class="instance-summary-label">Coverage</div><div class="instance-summary-value">' + summary.coverage + '% <span>(' + summary.applied + '/' + summary.total + ')</span></div></article><article class="instance-summary-stat overdue"><div class="instance-summary-label">Overdue</div><div class="instance-summary-value">' + summary.overdue + '<span>건</span></div></article><article class="instance-summary-stat fail"><div class="instance-summary-label">Fail</div><div class="instance-summary-value">' + summary.fail + '<span>건</span></div></article></section>' +
+          '<section class="card instance-domain-card"><div class="instance-domain-card-head"><div><h2>도메인별 준수율</h2><p>Security Domain 15종 · 적용 통제 기준</p></div><span class="tag violet">15 domains</span></div><div class="instance-domain-grid">' + domainRates.map(function (domain) { return '<div class="instance-domain-row"><span class="instance-domain-name">' + domain[0] + '</span><div class="instance-domain-progress"><span style="width:' + domain[1] + '%"></span></div><span class="instance-domain-rate">' + domain[1] + '%</span></div>'; }).join('') + '</div></section>' +
+          '<section class="card instance-control-table-card"><div class="instance-control-toolbar"><select class="filter-select" id="instance-domain-filter"><option>전체 도메인</option>' + domainOptions.map(function (domain) { return '<option>' + domain + '</option>'; }).join('') + '</select><select class="filter-select" id="instance-verdict-filter"><option>전체 판정</option><option>Pass</option><option>Fail</option><option>Partial</option><option>미시험</option><option>비적용</option></select><input class="filter-input" id="instance-control-search" value="' + state.instanceControlQuery + '" placeholder="통제명 검색"></div><div class="table-wrap"><table><thead><tr><th>COMMON CONTROL</th><th>도메인</th><th>최신 판정</th><th>최근 시험일</th><th>증적</th><th>담당</th></tr></thead><tbody>' + tableRows + '</tbody></table></div><div class="table-footer"><span>적용 ' + summary.applied + '개 / 전체 ' + summary.total + '개 · 비적용은 Coverage 분모에서 제외</span><button class="text-link" data-action="showToast">전체 보기 ' + icon('arrow') + '</button></div><div class="instance-compliance-note">행 클릭 시 해당 통제 인스턴스 상세로 이동하며, 검증·재시험 탭을 기본으로 엽니다. 감사 패키지는 선택 인스턴스의 최신 증적과 시험 결과 스냅샷만 내보냅니다.</div></section>' +
+          '</div>';
+      }
       function legacyInstanceControlDetail(name, controlId) {
         var item = instances.find(function (i) { return i.name === name; }) || instances[1];
         var row = scopedControlRows(item).find(function (i) { return i.id === controlId; }) || scopedControlRows(item)[0];
@@ -1521,7 +1603,7 @@
         else if (state.view === 'controls') html = controlsView();
         else if (state.view === 'control-detail') html = commonControlDetail();
         else if (state.view === 'generated-instances') html = generatedInstancesView();
-        else if (state.view === 'instances') html = state.selectedInstance && state.instanceDetail ? (state.selectedInstanceControl ? instanceControlDetail(state.selectedInstance, state.selectedInstanceControl) : instanceDetail(state.selectedInstance)) : instancesView();
+        else if (state.view === 'instances') html = state.selectedInstance && state.instanceDetail ? (state.selectedInstanceControl ? instanceControlDetail(state.selectedInstance, state.selectedInstanceControl) : instanceComplianceDashboard(state.selectedInstance)) : instancesView();
         else if (state.view === 'evidence') html = evidenceView();
         else if (state.view === 'tests') html = testsView();
         else if (state.view === 'improvements') html = improvementsView();
@@ -1536,6 +1618,10 @@
         var controlClass = document.getElementById('control-class');
         if (domain) domain.value = state.controlDomain;
         if (controlClass) controlClass.value = state.controlClass;
+        var instanceDomain = document.getElementById('instance-domain-filter');
+        var instanceVerdict = document.getElementById('instance-verdict-filter');
+        if (instanceDomain) instanceDomain.value = state.instanceDomainFilter;
+        if (instanceVerdict) instanceVerdict.value = state.instanceVerdictFilter;
       }
       function controlDrawer() {
         var row = controls.find(function (item) { return item.id === state.selectedControl; }) || controls[0];
@@ -1602,6 +1688,12 @@
       function openModal(name) { state.modal = name; renderContent(); }
       function navigate(view) {
         state.view = view;
+        if (view === 'instances') {
+          state.selectedInstance = null;
+          state.instanceDetail = false;
+          state.selectedInstanceControl = null;
+          state.instanceDetailTab = 'Overview';
+        }
         if (view !== 'instances') state.instanceDetail = false;
         if (view !== 'instances') state.selectedInstanceControl = null;
         if (view !== 'control-detail' && view !== 'generated-instances') state.selectedControl = null;
@@ -1626,7 +1718,7 @@
         else if (action === 'control-tab') { state.controlTab = target.getAttribute('data-tab'); renderContent(); }
         else if (action === 'issue-tab') { state.selectedIssueTab = target.getAttribute('data-tab'); renderContent(); }
         else if (action === 'clear-filters') { state.query = ''; state.controlDomain = 'All domains'; state.controlClass = 'All classes'; renderContent(); }
-        else if (action === 'open-control') { if (state.view === 'instances' && state.instanceDetail) { state.selectedInstanceControl = target.getAttribute('data-control') || 'FRM-005'; state.instanceDetailTab = 'Overview'; renderShellRoot(); } else { state.selectedControl = target.getAttribute('data-control') || 'FRM-005'; state.controlDetailTab = 'Overview'; state.view = 'control-detail'; state.instanceDetail = false; renderShellRoot(); } }
+        else if (action === 'open-control') { if (state.view === 'instances' && state.instanceDetail) { state.selectedInstanceControl = target.getAttribute('data-control') || 'GZ-GOV-001'; state.instanceDetailTab = 'Test&Review'; renderShellRoot(); } else { state.selectedControl = target.getAttribute('data-control') || 'FRM-005'; state.controlDetailTab = 'Overview'; state.view = 'control-detail'; state.instanceDetail = false; renderShellRoot(); } }
         else if (action === 'close-control') { state.selectedControl = null; navigate('controls'); }
         else if (action === 'control-detail-tab') { state.controlDetailTab = target.getAttribute('data-tab'); renderContent(); }
         else if (action === 'instance-detail-tab') { state.instanceDetailTab = target.getAttribute('data-tab'); renderContent(); }
@@ -1634,6 +1726,7 @@
         else if (action === 'back-instance-controls') { state.selectedInstanceControl = null; state.instanceDetailTab = 'Overview'; renderShellRoot(); }
         else if (action === 'back-instances') { state.instanceDetail = false; state.selectedInstanceControl = null; state.instanceDetailTab = 'Overview'; navigate('instances'); }
         else if (action === 'open-audit') openModal('audit');
+        else if (action === 'export-instance-audit') showToast('선택한 통제의 최신 증적·시험 결과 스냅샷을 감사 패키지로 준비했습니다.', 'download');
         else if (action === 'open-evidence-request') openModal('evidence');
         else if (action === 'open-evidence-upload') { state.selectedEvidence = null; openModal('evidence-upload'); }
         else if (action === 'open-evidence-review') { state.selectedEvidence = target.getAttribute('data-evidence'); openModal('evidence-review'); }
@@ -1657,14 +1750,17 @@
         }
       });
       document.addEventListener('input', function (event) {
-        if (event.target.id === 'global-search' || event.target.id === 'control-search') {
+        if (event.target.id === 'global-search' || event.target.id === 'control-search' || event.target.id === 'instance-control-search') {
           state.query = event.target.value;
           if (event.target.id === 'control-search') renderContent();
+          if (event.target.id === 'instance-control-search') { state.instanceControlQuery = event.target.value; renderContent(); }
         }
       });
       document.addEventListener('change', function (event) {
         if (event.target.id === 'control-domain') { state.controlDomain = event.target.value; renderContent(); }
         if (event.target.id === 'control-class') { state.controlClass = event.target.value; renderContent(); }
+        if (event.target.id === 'instance-domain-filter') { state.instanceDomainFilter = event.target.value; renderContent(); }
+        if (event.target.id === 'instance-verdict-filter') { state.instanceVerdictFilter = event.target.value; renderContent(); }
       });
       renderShellRoot();
     })();
