@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { Bell, Boxes, FileCheck2, LayoutDashboard, Search, ShieldCheck, TriangleAlert } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Breadcrumb,
@@ -43,20 +42,41 @@ const navigation = [
   { id: "improvements", href: "/improvements", label: "개선·예외", icon: TriangleAlert },
 ] as const;
 
+function WorkspaceMark() {
+  return (
+    <span className="workspace-mark" aria-hidden="true">
+      <svg viewBox="0 0 42 42">
+        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V9l13-5Z" fill="#7FB94D" />
+        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V4Z" fill="#31B59F" />
+        <path d="M4.5 13.5c7.4 1.2 14.5-.4 21.4-6.5" fill="none" stroke="#fff" strokeLinecap="round" strokeWidth="2.7" />
+      </svg>
+    </span>
+  );
+}
+
 export function AppShell({ children, current, title }: AppShellProps) {
   return (
     <SidebarProvider>
       <Sidebar collapsible="icon">
         <SidebarHeader>
           <div className="brand-lockup">
-            <Avatar className="brand-symbol rounded-lg">
+            <Avatar className="brand-image is-compact">
               <AvatarImage src="/favicon.svg" alt="" />
               <AvatarFallback className="bg-primary text-primary-foreground"><ShieldCheck aria-hidden="true" /></AvatarFallback>
             </Avatar>
             <div>
-              <strong>GapZer0 GRC</strong>
-              <span>governance · risk · compliance</span>
+              <strong>GapZer0</strong>
+              <span>GRC OPERATIONS</span>
             </div>
+          </div>
+          <div className="workspace-switcher group-data-[collapsible=icon]:hidden">
+            <Avatar size="sm" className="workspace-avatar rounded-md">
+              <WorkspaceMark />
+            </Avatar>
+            <span className="min-w-0 flex-1 text-left">
+              <strong>GapZer0 Demo</strong>
+              <small>Primary workspace</small>
+            </span>
           </div>
         </SidebarHeader>
         <SidebarContent>
@@ -118,7 +138,6 @@ export function AppShell({ children, current, title }: AppShellProps) {
             <Button type="button" variant="outline" size="icon" aria-label="알림">
               <Bell aria-hidden="true" />
             </Button>
-            <Badge variant="secondary" className="sample-badge">SAMPLE DATA</Badge>
           </div>
         </header>
         <main className="dashboard-shell">{children}</main>

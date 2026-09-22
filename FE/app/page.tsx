@@ -4,7 +4,6 @@ import { ArrowRight, FileCheck2, Layers3, TriangleAlert } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -22,7 +21,6 @@ export default function OverviewPage() {
         eyebrow="GRC OPERATIONS"
         title="운영 개요"
         description="조직 범위별 통제 준수, 증적 수명주기와 개선·예외 상태를 한 화면에서 확인합니다."
-        actions={<Badge variant="secondary">SAMPLE DATA</Badge>}
       />
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(20rem,.65fr)]" aria-label="운영 준비 상태">
         <Card className="bg-sidebar text-sidebar-foreground">
