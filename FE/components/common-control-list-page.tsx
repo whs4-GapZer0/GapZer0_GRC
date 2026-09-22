@@ -6,6 +6,7 @@ import { RotateCcw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
@@ -24,6 +25,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { commonControls, instances, type ControlClass } from "@/lib/grc-mock-data";
+import { frameworkControlDetails } from "@/lib/framework-control-details";
 import { useRouter, useSearchParams } from "next/navigation";
 
 const classSummary: Array<{ id: "전체" | ControlClass; label: string; count: number; description: string }> = [
@@ -48,6 +50,7 @@ export function CommonControlListPage() {
     return requestedControlId ? commonControls.find((control) => control.id.toLowerCase() === requestedControlId.toLowerCase()) ?? null : null;
   }, [searchParams]);
   const activeControl = selectedControl ?? requestedControl;
+  const activeControlDetail = activeControl ? frameworkControlDetails[activeControl.id] : undefined;
 
   const visibleControls = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -176,7 +179,7 @@ export function CommonControlListPage() {
 
       <Sheet open={detailOpen || Boolean(requestedControl)} onOpenChange={(open) => { setDetailOpen(open); if (!open && requestedControl) router.replace("/controls"); }}>
         <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-xl" side="right">
-          {activeControl ? <>
+          {activeControl && activeControlDetail ? <>
             <SheetHeader className="border-b px-6 py-6 pr-12">
               <SheetDescription className="font-mono text-xs">{activeControl.id}</SheetDescription>
               <SheetTitle className="mt-1 text-xl leading-7">{activeControl.title}</SheetTitle>
@@ -184,7 +187,51 @@ export function CommonControlListPage() {
             </SheetHeader>
             <div className="space-y-6 px-6 py-6">
               <section><h2 className="text-sm font-semibold">Control Statement</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">{activeControl.summary}</p></section>
-              <section className="grid grid-cols-2 gap-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Security Domain</p><p className="mt-1 text-sm font-medium">{activeControl.domain}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">Control Owner</p><p className="mt-1 text-sm font-medium">{activeControl.owner}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">ISMS-P</p><p className="mt-1 font-mono text-sm">{activeControl.ismsP}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">NIST CSF</p><p className="mt-1 font-mono text-sm">{activeControl.nistCsf}</p></div></section>
+              <section aria-labelledby="control-application-title">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 className="text-sm font-semibold" id="control-application-title">적용 및 책임</h2>
+                  <span className="text-xs text-muted-foreground">Framework v0.1 기준</span>
+                </div>
+                <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border bg-muted/30 p-3 sm:col-span-2">
+                    <dt className="text-xs text-muted-foreground">적용 조건</dt>
+                    <dd className="mt-1 text-sm leading-6">{activeControlDetail.applicability}</dd>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <dt className="text-xs text-muted-foreground">Control Owner</dt>
+                    <dd className="mt-1 text-sm font-medium leading-6">{activeControlDetail.owner}</dd>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <dt className="text-xs text-muted-foreground">Stakeholders</dt>
+                    <dd className="mt-1 text-sm leading-6">{activeControlDetail.stakeholders}</dd>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <dt className="text-xs text-muted-foreground">매핑된 ISMS-P 항목</dt>
+                    <dd className="mt-1 font-mono text-sm">{activeControlDetail.ismsP}</dd>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <dt className="text-xs text-muted-foreground">매핑된 CSF 항목</dt>
+                    <dd className="mt-1 font-mono text-sm">{activeControlDetail.nistCsf}</dd>
+                  </div>
+                </dl>
+              </section>
+              <section aria-labelledby="control-operation-title">
+                <h2 className="text-sm font-semibold" id="control-operation-title">운영·평가 기준</h2>
+                <Accordion className="mt-3 rounded-lg border px-3" defaultValue={["implementation-guide"]} type="multiple">
+                  <AccordionItem value="implementation-guide">
+                    <AccordionTrigger className="text-sm font-medium hover:no-underline">Implementation Guide</AccordionTrigger>
+                    <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.implementationGuide}</AccordionContent>
+                  </AccordionItem>
+                  <AccordionItem value="assessment-questions">
+                    <AccordionTrigger className="text-sm font-medium hover:no-underline">Assessment Questions</AccordionTrigger>
+                    <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.assessmentQuestions}</AccordionContent>
+                  </AccordionItem>
+                  <AccordionItem className="border-b-0" value="evidence">
+                    <AccordionTrigger className="text-sm font-medium hover:no-underline">Evidence</AccordionTrigger>
+                    <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.evidence}</AccordionContent>
+                  </AccordionItem>
+                </Accordion>
+              </section>
               <section><div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">생성된 인스턴스</h2><span className="text-xs text-muted-foreground">{activeControl.generatedInstances}개 적용</span></div><div className="mt-3 space-y-2">{instances.slice(0, activeControl.generatedInstances).map((instance) => <a className="block rounded-lg border px-3 py-3 transition-colors hover:border-primary/50 hover:bg-accent" href={`/instances/${instance.slug}`} key={instance.id}><p className="text-sm font-medium">{instance.name}</p><p className="mt-1 text-xs text-muted-foreground">{instance.id} · {instance.type} · 담당 {instance.owner}</p></a>)}</div></section>
             </div>
             <SheetFooter className="border-t bg-background px-6 py-4"><Button className="w-full" onClick={() => { setDetailOpen(false); if (requestedControl) router.replace("/controls"); }} type="button">목록에서 계속 탐색</Button></SheetFooter>
