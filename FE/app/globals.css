@@ -109,6 +109,7 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 
 .workspace-switcher {
   display: flex;
+  width: 100%;
   min-height: 3.5rem;
   align-items: center;
   gap: 0.7rem;
@@ -120,14 +121,22 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   transition: background 150ms ease;
 }
 .workspace-switcher:hover { background: #454846; }
+.workspace-switcher:focus-visible { outline-color: var(--brand-lime); outline-offset: 2px; }
 .workspace-switcher strong, .workspace-switcher small { display: block; }
 .workspace-switcher strong { overflow: hidden; font-size: 0.84rem; text-overflow: ellipsis; }
 .workspace-switcher small { margin-top: 0.16rem; color: rgb(255 255 255 / 44%); font-size: 0.69rem; }
+.workspace-switcher-icon { color: rgb(255 255 255 / 44%); }
 .workspace-avatar, .user-avatar { display: grid; flex: 0 0 auto; place-items: center; font-weight: 750; }
 .workspace-avatar { width: 2rem; height: 2rem; border-radius: 0.45rem; color: #527a2f; font-size: 0.7rem; }
 .workspace-mark { display: grid; width: 1.65rem; height: 1.65rem; place-items: center; }
 .workspace-mark svg { width: 100%; height: 100%; }
 .workspace-avatar .brand-symbol, .workspace-avatar .brand-symbol.is-compact { width: 100%; height: 100%; }
+.workspace-menu { min-width: 15rem; }
+.workspace-option { min-height: 3.75rem; gap: 0.65rem; padding: 0.6rem; }
+.workspace-option strong, .workspace-option small { display: block; }
+.workspace-option strong { overflow: hidden; color: #333a36; font-size: 0.82rem; font-weight: 700; text-overflow: ellipsis; }
+.workspace-option small { margin-top: 0.12rem; color: #7a837e; font-size: 0.68rem; }
+.workspace-option.is-active { background: #edf6f3; }
 .user-avatar { width: 2rem; height: 2rem; border-radius: 50%; background: var(--brand-teal); color: white; font-size: 0.77rem; }
 
 [data-sidebar="group-label"] { color: rgb(255 255 255 / 34%); font-size: 0.64rem; font-weight: 800; letter-spacing: 0.13em; }

@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { WorkspaceBreadcrumbName, WorkspaceSwitcher } from "@/components/workspace-switcher";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -208,38 +209,12 @@ const frameworkClasses: FrameworkClass[] = [
   { label: "Local", count: 15, percentage: 12.4, tone: "local" },
 ];
 
-function BrandMark({ compact = false }: { compact?: boolean }) {
-  return (
-    <span className={compact ? "brand-symbol is-compact" : "brand-symbol"} aria-hidden="true">
-      <svg viewBox="0 0 42 42">
-        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V9l13-5Z" fill="#7FB94D" />
-        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V4Z" fill="#31B59F" />
-        <path d="M4.5 13.5c7.4 1.2 14.5-.4 21.4-6.5" fill="none" stroke="#fff" strokeLinecap="round" strokeWidth="2.7" />
-      </svg>
-    </span>
-  );
-}
-
 function BrandImage({ compact = false }: { compact?: boolean }) {
   return (
     <Avatar className={compact ? "brand-image is-compact" : "brand-image"}>
       <AvatarImage src="/favicon.svg" alt="" />
       <AvatarFallback className="bg-sidebar text-xs font-bold text-white">GZ</AvatarFallback>
     </Avatar>
-  );
-}
-
-function WorkspaceSwitcher() {
-  return (
-    <div className="workspace-switcher group-data-[collapsible=icon]:hidden">
-      <Avatar size="sm" className="workspace-avatar rounded-md">
-        <BrandMark compact />
-      </Avatar>
-      <span className="min-w-0 flex-1 text-left">
-        <strong>GapZer0 Demo</strong>
-        <small>Primary workspace</small>
-      </span>
-    </div>
   );
 }
 
@@ -337,7 +312,7 @@ function Topbar() {
         <Breadcrumb>
           <BreadcrumbList>
             <BreadcrumbItem>
-              <span>GapZer0 Demo</span>
+              <WorkspaceBreadcrumbName />
             </BreadcrumbItem>
             <BreadcrumbSeparator />
             <BreadcrumbItem>

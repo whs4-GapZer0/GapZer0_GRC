@@ -16,6 +16,7 @@ import {
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { WorkspaceBreadcrumbName, WorkspaceSwitcher } from "@/components/workspace-switcher";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -62,18 +63,6 @@ const workspaceNavigation = [
   { label: "Workspace settings", icon: Settings2 },
 ] as const;
 
-function WorkspaceMark() {
-  return (
-    <span className="workspace-mark" aria-hidden="true">
-      <svg viewBox="0 0 42 42">
-        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V9l13-5Z" fill="#7FB94D" />
-        <path d="M21 4 34 9v10c0 8.4-5.2 15.4-13 19-7.8-3.6-13-10.6-13-19V4Z" fill="#31B59F" />
-        <path d="M4.5 13.5c7.4 1.2 14.5-.4 21.4-6.5" fill="none" stroke="#fff" strokeLinecap="round" strokeWidth="2.7" />
-      </svg>
-    </span>
-  );
-}
-
 export function AppShell({ children, current, title }: AppShellProps) {
   return (
     <SidebarProvider style={{ "--sidebar-width": "16.5rem", "--sidebar-width-icon": "4.4rem" } as CSSProperties}>
@@ -89,15 +78,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
               <span>GRC OPERATIONS</span>
             </div>
           </div>
-          <div className="workspace-switcher group-data-[collapsible=icon]:hidden">
-            <Avatar size="sm" className="workspace-avatar rounded-md">
-              <WorkspaceMark />
-            </Avatar>
-            <span className="min-w-0 flex-1 text-left">
-              <strong>GapZer0 Demo</strong>
-              <small>Primary workspace</small>
-            </span>
-          </div>
+          <WorkspaceSwitcher />
         </SidebarHeader>
         <SidebarContent className="px-2">
           <SidebarGroup>
@@ -161,7 +142,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
             <SidebarTrigger className="md:hidden" aria-label="탐색 메뉴 열기" />
             <Breadcrumb>
               <BreadcrumbList>
-                <BreadcrumbItem>GapZer0 Demo</BreadcrumbItem>
+                <BreadcrumbItem><WorkspaceBreadcrumbName /></BreadcrumbItem>
                 <BreadcrumbSeparator />
                 <BreadcrumbItem>
                   <BreadcrumbPage>{title}</BreadcrumbPage>
