@@ -103,6 +103,9 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .brand-symbol { display: grid; width: 2.5rem; height: 2.5rem; flex: 0 0 auto; place-items: center; }
 .brand-symbol.is-compact { width: 2.1rem; height: 2.1rem; }
 .brand-symbol svg { width: 100%; height: 100%; }
+.brand-image { width: 2.5rem; height: 2.5rem; border-radius: 0.65rem; }
+.brand-image.is-compact { width: 2.1rem; height: 2.1rem; }
+.brand-image [data-slot="avatar-image"] { object-fit: cover; }
 
 .workspace-switcher {
   display: flex;
@@ -121,7 +124,8 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .workspace-switcher strong { overflow: hidden; font-size: 0.84rem; text-overflow: ellipsis; }
 .workspace-switcher small { margin-top: 0.16rem; color: rgb(255 255 255 / 44%); font-size: 0.69rem; }
 .workspace-avatar, .user-avatar { display: grid; flex: 0 0 auto; place-items: center; font-weight: 750; }
-.workspace-avatar { width: 2rem; height: 2rem; border-radius: 0.45rem; background: #edf7e5; color: #527a2f; font-size: 0.7rem; }
+.workspace-avatar { width: 2rem; height: 2rem; border-radius: 0.45rem; color: #527a2f; font-size: 0.7rem; }
+.workspace-avatar .brand-symbol, .workspace-avatar .brand-symbol.is-compact { width: 100%; height: 100%; }
 .user-avatar { width: 2rem; height: 2rem; border-radius: 50%; background: var(--brand-teal); color: white; font-size: 0.77rem; }
 
 [data-sidebar="group-label"] { color: rgb(255 255 255 / 34%); font-size: 0.64rem; font-weight: 800; letter-spacing: 0.13em; }
@@ -163,7 +167,6 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .icon-button { position: relative; display: grid; width: 2.2rem; height: 2.2rem; place-items: center; border: 1px solid #dce1dc; background: white; color: #68706c; }
 .icon-button svg { width: 1rem; height: 1rem; }
 .icon-button span { position: absolute; top: 0.45rem; right: 0.45rem; width: 0.38rem; height: 0.38rem; border: 1px solid white; border-radius: 50%; background: #cf4e45; }
-.sample-badge { border: 1px solid #dce3d8; background: #f5f8f1; padding: 0.38rem 0.55rem; color: #708360; font-size: 0.6rem; font-weight: 800; letter-spacing: 0.08em; }
 
 .dashboard-shell { width: 100%; max-width: 96rem; margin: 0 auto; padding: 2rem; }
 .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem; margin-bottom: 1.35rem; }
@@ -331,7 +334,6 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   .topbar-context > span, .topbar-context > svg { display: none; }
   .search-button { min-width: auto; width: 2.2rem; padding: 0; justify-content: center; }
   .search-button kbd { display: none; }
-  .sample-badge { display: none; }
   .dashboard-shell { padding: 1.35rem 1rem 2rem; }
   .page-heading { display: block; }
   .heading-actions { margin-top: 0.9rem; justify-content: space-between; }

@@ -33,6 +33,7 @@ import {
 import {
   Avatar,
   AvatarFallback,
+  AvatarImage,
 } from "@/components/ui/avatar";
 import {
   Badge,
@@ -222,6 +223,15 @@ function BrandMark({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function BrandImage({ compact = false }: { compact?: boolean }) {
+  return (
+    <Avatar className={compact ? "brand-image is-compact" : "brand-image"}>
+      <AvatarImage src="/favicon.svg" alt="" />
+      <AvatarFallback className="bg-sidebar text-xs font-bold text-white">GZ</AvatarFallback>
+    </Avatar>
+  );
+}
+
 function SectionHeading({
   eyebrow,
   title,
@@ -253,7 +263,7 @@ function WorkspaceSwitcher() {
           aria-label="워크스페이스 선택"
         >
           <Avatar size="sm" className="workspace-avatar rounded-md">
-            <AvatarFallback className="bg-transparent text-inherit">GZ</AvatarFallback>
+            <BrandMark compact />
           </Avatar>
           <span className="min-w-0 flex-1 text-left">
             <strong>GapZer0 Demo</strong>
@@ -277,7 +287,7 @@ function DashboardSidebar() {
     <Sidebar collapsible="icon" className="border-r-0">
       <SidebarHeader className="gap-3 px-3 pb-2 pt-4">
         <div className="brand-lockup">
-          <BrandMark compact />
+          <BrandImage compact />
           <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
             <strong>GapZer0</strong>
             <span>GRC OPERATIONS</span>
@@ -379,7 +389,6 @@ function Topbar() {
           </TooltipTrigger>
           <TooltipContent>확인이 필요한 알림 1건</TooltipContent>
         </Tooltip>
-        <Badge variant="secondary" className="sample-badge">SAMPLE DATA</Badge>
       </div>
     </header>
   );
