@@ -54,6 +54,26 @@ Control Instance 상세는 기존의 단순 탭을 아래 목적 중심 체인�
 4. 개선·예외: 이슈, 시정조치, 보완통제, 위험 수용, 만료·재승인
 5. 이력: 변경자·시각·이전/이후 값·근거·상관관계를 갖는 불변 감사 이력
 
+#### 2.2.1 Instance 관리 화면의 준수율 계약
+
+화면에서 `Coverage`라고 표기하는 값은 이 명세에서 **통제 준수율**이다. 범위별 통제 인스턴스의 최신 시험 판정으로 계산하며, 프론트엔드가 목록을 조합하거나 반올림 규칙을 자체 적용하지 않는다.
+
+- 분모는 최신 적용 결정이 `applicable`인 Control Instance 수다. `not_applicable`, `partially_applicable`, `pending_review`, `retired`는 분모에서 제외하고, 응답의 `excluded_by_applicability`에 사유별 건수를 함께 반환한다.
+- 분자는 분모 중 최신 유효 시험 판정이 `passed`인 건수다. 시험이 없는 건은 `untested`, 최신 판정이 실패인 건은 `failed`로 별도 반환한다. 승인된 예외는 Pass로 바꾸지 않으며 예외 건수로 별도 표시한다.
+- 모든 집계에는 `as_of`, `calculation_version`, numerator, denominator, excluded_count를 포함한다. 따라서 화면은 예시의 `68% (76/112)`를 재현할 수 있고, 계산 기준 변경도 추적할 수 있다.
+- 범위 확장 요약은 활성 보안 도메인 전체를 반환한다. 현재 15개 도메인은 0건인 도메인도 생략하지 않으며, 2단 배치는 클라이언트 표현 책임이다.
+
+새 Organization Scope를 만들면 서버는 생성 시점의 published Common Control마다 해당 scope의 Control Instance를 하나씩 만들고 초기 적용 상태를 `applicable`로 설정한다. `(organization_scope_id, common_control_id)`는 유일해야 하며, 생성 응답은 모든 초기 인스턴스가 준비된 뒤에만 성공으로 반환한다. 이후 해당하지 않는 통제는 append-only Applicability Decision으로 `not_applicable`으로 바꾼다.
+
+#### 2.2.2 공유 증적과 고정 증적 참조
+
+Evidence Asset은 여러 Control Instance에서 재사용하는 논리 증적이고 Evidence Version은 변경 불가능한 제출본이다. 통제에 연결하는 참조는 두 가지다.
+
+- `rolling` 연결은 Asset에 연결한다. 새 버전이 검토 완료·유효 상태가 되면 모든 연결 통제에서 새 **사용 가능 버전**을 조회한다.
+- `snapshot` 연결은 특정 Evidence Version에 연결한다. 시험, 검토, 감사 패키지에 이미 사용된 v4는 v5가 제출·승인되어도 바뀌지 않는다.
+
+Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 들어 v5가 `pending_review`이고 v4가 `accepted`·유효이면 `latest_version=v5`, `usable_version=v4`다. 스캔이 clean이고 독립 검토에서 accepted이며 기준 시각에 유효한 버전만 usable이 될 수 있다.
+
 ### 2.3 불변성·동시성
 
 | 대상 | 변경 방식 |
@@ -73,12 +93,12 @@ Control Instance 상세는 기존의 단순 탭을 아래 목적 중심 체인�
 | Framework Release | draft → review → published → superseded |
 | Mapping Assertion | draft → review → approved 또는 rejected → superseded |
 | Applicability Decision | pending → applicable 또는 not_applicable → reviewed |
-| Evidence Version | pending_upload → uploaded → scanning → available 또는 quarantined → reviewed |
-| Evidence Request | open → submitted → under_review → accepted 또는 rejected → overdue |
-| Test Run | planned → running → passed 또는 failed 또는 blocked |
-| Issue | open → in_progress → pending_retest → resolved 또는 closed |
+| Evidence Version | pending_upload → uploaded → scanning → available → pending_review → accepted 또는 rejected / needs_information; quarantined·rejected scan은 검토 불가 |
+| Evidence Request | draft → open → submitted → in_review → accepted 또는 rejected / cancelled. 기한 초과는 상태 전이가 아닌 서버 계산 `due_state=overdue` |
+| Test Run | planned → running → passed 또는 failed 또는 blocked. failed 자체는 개선과제·예외를 자동 생성하지 않음 |
+| Improvement Issue | open → in_progress → pending_retest → closed. 재시험 failed는 in_progress로, closed는 passing retest가 있을 때만 가능 |
 | Remediation | planned → in_progress → awaiting_validation → verified 또는 cancelled |
-| Exception | draft → pending_approval → active → expiring → expired 또는 rejected 또는 revoked |
+| Exception | requested → pending_approval → approved → expired → under_review → (새 승인 revision) 또는 remediation_resumed 또는 closed; pending_approval → rejected |
 | Export Job | queued → running → completed 또는 failed 또는 expired |
 
 서버는 상태 건너뛰기, 만료된 예외의 재활성화, 종료된 이슈에 미검증 시정조치를 연결하는 요청을 409 Conflict로 거부한다.
@@ -158,19 +178,19 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 | 리소스 | 필수 핵심 속성 | 구현 유의점 |
 | --- | --- | --- |
-| OrganizationScope | id, type, parent_id, name, lifecycle_status | 법인·서비스·시스템 계층, 권한 범위의 기준 |
+| OrganizationScope | id, type, parent_id, name, owner, lifecycle_status, instance_summary | 법인·서비스·시스템 계층, 권한 범위와 Instance 목록 행의 기준 |
 | Framework / Release | id, publisher, version, status, source_uri, content_hash | 발행본 불변 |
 | Requirement | id, release_id, reference, text, domain | 규정의 원자 단위 |
 | MappingAssertion | requirement_id, control_id, mapping_type, rationale, evidence_refs, status | 주장과 증명을 분리 |
 | CommonControl | control_code, control_class, objective, requirements, owner_policy | Common/Enhancement/Local 구분 |
-| ControlInstance | control_id, scope_id, applicability, owner, frequency, coverage | 화면의 통제 인스턴스 중심 모델 |
-| EvidenceAsset / Version | asset_id, version, source, checksum, scan_status, classification | 파일 본문과 버전 메타데이터 분리 |
-| EvidenceLink | evidence_version_id, target_type, target_id, purpose | 증적을 Control/Test/Issue에 재사용 |
+| ControlInstance | control_id, scope_id, applicability, owner, frequency, latest_judgment, evidence_count | 화면의 통제 인스턴스 중심 모델 |
+| EvidenceAsset / Version | asset_id, latest_version, usable_version, version, source, checksum, scan_status, review_status, classification | 파일 본문과 버전 메타데이터 분리, 최신·사용 가능 버전 분리 |
+| EvidenceLink | evidence_asset_id, link_mode, evidence_version_id?, target_type, target_id, purpose | rolling 또는 snapshot 방식으로 증적을 Control/Test/Issue에 재사용 |
 | EvidenceRequest | instance_id, due_at, request_policy, submissions, outcome | 기한·검토 흐름의 원천 |
 | TestDefinition / Run | method, criteria, sample_policy, executor, result | 정의와 실제 실행을 분리 |
-| Issue / Remediation / Retest | severity, root_cause, action, validation, result | 실패에서 종결까지 추적 |
-| Exception | reason, risk_acceptance, compensating_controls, expires_at, approvers | 반드시 만료·재승인 |
-| AuditEvent / Package | actor, action, before_after, reason, hash_chain | 불변 감사 체인·감사 패키지 |
+| Issue / Remediation / Retest | severity, root_cause, action, validation, result, workstream | 실패에서 종결까지 추적; 개선/예외 전환을 구분 |
+| Exception | reason, risk_acceptance, compensating_controls, expires_at, approvers, resolution | 반드시 만료·재승인, 개선 재개 또는 종결 근거 |
+| AuditEvent / Package | actor, action, before_after, reason, hash_chain, snapshot_manifest | 불변 감사 체인·선택 시점 감사 패키지 |
 
 ## 7. API 목록
 
@@ -184,6 +204,8 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET/POST | /organization-scopes | 범위 목록/생성 |
 | GET/PATCH | /organization-scopes/{scopeId} | 범위 상세/수정 |
 | GET | /organization-scopes/{scopeId}/overview | 인스턴스 상세 상단 요약 |
+| GET | /organization-scopes/{scopeId}/control-instances | 해당 scope의 Common Control 등록부; 도메인·최신 판정·검색 필터 지원 |
+| GET | /organization-scopes/{scopeId}/control-summary | 행 확장용 도메인별 준수율과 Fail 상위 5개 |
 | GET | /dashboard/overview | coverage, 통제, 증적, 위험 요약 |
 | GET | /dashboard/coverage-trend | 기간별 coverage 추세 |
 | GET | /dashboard/queues | 기한 임박 증적·시험·예외·조치 대기열 |
@@ -191,6 +213,8 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET | /activity | 권한 범위의 최근 활동 |
 
 대시보드는 프론트엔드가 여러 목록을 조합해 계산하지 않는다. 서버가 권한·보존·필터 조건을 적용한 집계와 기준 시각 as_of를 반환한다.
+
+`GET /organization-scopes`는 `type`, `owner_id`, `q`, `include=instance_summary`를 지원한다. Instance 관리 화면에서는 `instance_summary`를 포함해 적용 통제 수, 통제 준수율, 미결 이슈 수를 한 번에 읽는다. 행을 펼칠 때만 `control-summary`를 호출한다. 이 응답은 활성 도메인 전체와 최신 Fail 상위 5개를 반환하며, UI가 15개 도메인을 두 열로 배치하는 방식은 API 계약에 고정하지 않는다.
 
 ### 7.2 프레임워크·요구사항·매핑·공통 통제
 
@@ -219,7 +243,9 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | POST | /control-instances/{instanceId}/applicability-decisions | 적용·비적용 결정 기안 |
 | GET | /control-instances/{instanceId}/timeline | 전 영역을 묶은 감사 타임라인 |
 
-적용 결정의 비적용 사유는 자유 텍스트만으로 끝나지 않는다. 적용 범위, 배제 근거, 검토자, 검토일, 재검토 기한, 영향받는 요구사항과 잔여 위험을 가진다.
+Scope 상세의 기본 탭은 Test & Review다. 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 `control_instance_id`를 함께 반환해 행 선택 시 `/control-instances/{instanceId}`로 이동할 수 있다. `GET /control-instances/{instanceId}/timeline`은 Evidence·Test·Issue 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
+
+적용 결정의 비적용 사유는 자유 텍스트만으로 끝나지 않는다. 적용 범위, 배제 근거, 검토자, 검토일, 재검토 기한, 영향받는 요구사항과 잔여 위험을 가진다. `applicable` 외 상태는 Instance 화면의 준수율 분모에서 제외되며, 사용자는 새 Applicability Decision으로만 비적용으로 변경할 수 있다.
 
 ### 7.4 증적 수명주기
 
@@ -228,6 +254,8 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET/POST | /evidence-assets | 증적 자산 목록/등록 |
 | GET | /evidence-assets/{assetId} | 자산 상세 |
 | GET/POST | /evidence-assets/{assetId}/versions | 버전 조회/외부 참조 버전 추가 |
+| GET | /evidence-assets/{assetId}/usages | 연결된 통제·시험·요청과 rolling/snapshot 참조 조회 |
+| POST | /evidence-assets/{assetId}/collections | connector 증적의 지금 수집 실행 |
 | POST | /evidence-upload-sessions | 파일 업로드 세션·서명 URL 생성 |
 | POST | /evidence-upload-sessions/{sessionId}/finalize | 체크섬 확정·스캔 대기 전환 |
 | GET/POST | /evidence-links | 자산 버전을 통제·시험·이슈에 연결 |
@@ -235,8 +263,11 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET/PATCH | /evidence-requests/{requestId} | 요청 상세/기한 등 수정 |
 | POST | /evidence-requests/{requestId}/submissions | 증적 제출 |
 | POST | /evidence-versions/{versionId}/reviews | 검토 결론 기록 |
+| POST | /evidence-versions/{versionId}/downloads | 권한·분류·스캔 상태 확인 후 단기 다운로드 URL 발급 |
 
-수동 PDF/JSON/DOCX/XLSX/ZIP 업로드와 자동 수집 결과는 같은 EvidenceAsset 모델로 수렴한다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드·AI 활용이 금지된다.
+증적 관리 목록은 권한 있는 조직 범위만 조회하며 `organization_scope_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `control_instance_id`를 통해 해당 통제의 Evidence 탭으로 이동한다.
+
+수동 PDF/JSON/DOCX/XLSX/ZIP 업로드와 자동 수집 결과는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 독립 검토가 accepted가 되기 전까지 바뀌지 않는다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드·AI 활용이 금지된다.
 
 ### 7.5 시험, 이슈, 개선, 예외
 
@@ -245,6 +276,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET/POST | /test-definitions | 반복 가능한 시험 정의 |
 | POST | /test-definitions/{definitionId}/approve | 시험 정의 승인 |
 | GET/POST | /test-runs | 시험 실행 조회/생성 |
+| POST | /test-runs/{testRunId}/failure-assessments | Fail 후 사람의 개선과제/예외/조치 없음 판정 기록 |
 | GET/POST | /issues | 이슈 목록/등록 |
 | GET/PATCH | /issues/{issueId} | 이슈 상세/수정 |
 | POST | /issues/{issueId}/remediations | 시정조치 생성 |
@@ -253,8 +285,22 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | POST | /issues/{issueId}/close | 검증 후 종결 |
 | POST | /exceptions/{exceptionId}/approve | 독립 승인 |
 | POST | /exceptions/{exceptionId}/renew | 새 기간의 갱신 기안 |
+| GET | /exceptions | 예외 관리 탭의 전역 목록·만료 임박 필터 |
+| GET | /exceptions/{exceptionId} | 예외 상세 패널 |
+| POST | /exceptions/{exceptionId}/resume-remediation | 만료/재검토 예외에서 개선과제로 복귀 |
+| POST | /exceptions/{exceptionId}/close | 더 이상 필요 없는 예외의 종결 기록 |
 
-이슈 종결은 담당자가 버튼을 누르는 것으로 완료되지 않는다. 연결된 시정조치가 verified 상태이고, 필요한 재시험이 passed이며, 예외가 active이면 해당 예외의 만료·승인·보완통제가 유효한지 확인해야 한다.
+개선과제 탭은 `GET /issues`를 사용하고, Issues 탭은 같은 endpoint에 `control_instance_id` 필터를 적용해 재사용한다. 예외 탭은 `GET /exceptions`를 사용한다. 두 목록 모두 담당자·기한·상태·연결 Control Instance 요약을 반환하므로 오른쪽 상세 패널은 목록을 재조합하지 않는다.
+
+Test Run이 `failed`가 되어도 서버는 Issue를 자동 생성하지 않는다. 권한 있는 사용자가 `POST /test-runs/{testRunId}/failure-assessments`로 아래 중 하나를 명시적으로 판정해야 한다.
+
+- `create_improvement_issue`: 실패 근거와 담당자·기한으로 개선과제를 생성한다.
+- `propose_exception`: 동일한 실패 근거에서 Issue와 예외 신청을 원자적으로 생성해 예외 결재로 보낸다. 예외 승인 전에도 Pass로 계산하지 않는다.
+- `no_follow_up`: 오탐, 중복 또는 범위 제외 등 조치하지 않는 이유와 검토자를 불변 기록으로 남긴다.
+
+따라서 클라이언트는 `createIssue(controlInstanceId, testId)` 같은 임의 함수를 호출하지 않는다. 실패 처리와 후속 생성은 위 HTTP API 및 request/response 계약으로만 처리한다.
+
+이슈 종결은 담당자가 버튼을 누르는 것으로 완료되지 않는다. `GET /issues`와 `GET /issues/{issueId}`는 `closure_eligibility.can_close`, `passing_retest_id`, `blockers`를 반환한다. 연결 시정조치가 verified이고 해당 이슈의 최신 재시험이 passed일 때만 `can_close=true`이며, 그때만 UI가 `[종결]`을 활성화한다. 승인된 예외는 일시적 위험 수용일 뿐 Pass나 이슈 종결 근거가 될 수 없다. 재시험이 failed면 이슈는 `in_progress`로 돌아간다. 예외 신청·반려·만료·재검토·연장·개선 재개·종결은 모두 append-only 감사 이벤트와 원 이슈의 `workstream` 변경을 남긴다.
 
 ### 7.6 변경 영향, 작업, 알림, 감사·내보내기
 
@@ -266,12 +312,12 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET | /notifications | 사용자 알림 inbox |
 | GET/PUT | /notification-preferences | 이벤트·채널·빈도 설정 |
 | GET | /notification-dispatches | 발송 이력과 실패 원인 |
-| POST | /exports | 비동기 감사 패키지/CSV/PDF 내보내기 |
+| POST | /exports | 비동기 일반 보고서/CSV/PDF 내보내기 |
 | GET | /audit-events | 필터 가능한 불변 감사 이벤트 |
 | GET/POST | /audit-packages | 감사 패키지 목록/생성 |
 | GET | /audit-packages/{packageId} | 패키지 준비 상태·다운로드 권한 |
 
-대용량 내보내기는 202 Accepted와 ExportJob을 반환한다. 결과 파일은 만료되는 최소 권한 URL로만 제공하고, 대상 범위·분류·생성자·다운로드 이벤트를 감사한다.
+감사 패키지는 감사인 포털·질의응답을 포함하지 않는다. 선택한 `control_instance_ids`의 기준 시각(`as_of`) 이전 최신 사용 가능 증적 버전과 최신 시험 실행 결과를 freeze하여 manifest와 함께 묶는 export 범위다. `POST /audit-packages`는 202과 package id를 반환하고, sealed 이후 최신 증적·시험이 바뀌어도 manifest는 변하지 않는다. 결과 파일은 만료되는 최소 권한 URL로만 제공하고, 대상 범위·분류·생성자·다운로드 이벤트를 감사한다.
 
 ### 7.7 연동, 웹훅, AI
 
@@ -303,16 +349,18 @@ AI Proposal은 model version, prompt template version, input evidence version id
 3. finalize가 체크섬·크기·MIME를 확정하고 scanning 상태로 바꾼다.
 4. 스캔 통과 후에만 Evidence Version을 Evidence Link로 연결할 수 있다.
 5. Reviewer가 accept/reject/needs_changes 결론과 코멘트를 기록한다.
-6. 필요한 경우 동일 자산 버전을 다른 통제 인스턴스와 시험에 재사용하되, 연결 목적과 재사용 근거를 기록한다.
+6. accepted·유효 버전만 Asset의 usable_version으로 승격한다. 최신 제출본이 pending_review여도 직전 usable_version은 유지한다.
+7. 필요한 경우 Asset을 rolling 방식으로 다른 통제 인스턴스에 재사용하고, 시험·기존 검토·감사 패키지에는 특정 버전을 snapshot으로 연결한다. 연결 목적과 재사용 근거를 기록한다.
 
 ### 8.3 실패, 개선, 재시험, 예외
 
-1. Test Run 실패 또는 검토 반려가 Issue를 생성하거나 기존 이슈에 연결한다.
-2. Control Owner가 Remediation과 완료 기준을 등록한다.
-3. 위험을 일시적으로 수용해야 하면 Exception에 만료일, 수용자, 보완통제, 근거를 기안한다.
-4. 독립 Approver가 예외를 승인한다.
-5. 조치가 완료되면 Retest를 실행하고 결과 증적을 연결한다.
-6. 모든 종결 조건이 충족된 경우에만 이슈를 close한다.
+1. Test Run 실패 또는 증적 검토 반려는 원본 결과만 기록한다. 서버는 Issue를 자동 생성하지 않는다.
+2. Control Owner 또는 Reviewer가 failure assessment API로 개선과제 생성, 예외 신청 또는 조치 없음(근거 필수)을 명시적으로 선택한다.
+3. 개선과제로 판정되면 Control Owner가 Remediation과 완료 기준을 등록하고 Issue를 `in_progress`로 전환한다.
+4. 예외로 판정되면 서버는 Issue와 pending-approval Exception을 원자적으로 만들고, 독립 Approver가 승인하거나 반려한다. 반려되면 원 Issue는 개선 workstream으로 돌아간다.
+5. 만료된 예외는 재검토 후 새 revision으로 연장하거나, 개선을 재개하거나, 더 이상 필요 없는 경우 근거와 함께 종결한다.
+6. 조치가 완료되면 Issue를 `pending_retest`로 전환해 Retest를 실행하고 결과 증적을 snapshot으로 연결한다. Retest failed는 `in_progress`로 되돌린다.
+7. 서버가 `closure_eligibility.can_close=true`를 반환한 경우에만 `[종결]`을 활성화하고 Issue close API를 허용한다.
 
 ## 9. 비기능·보안 수용 기준
 
@@ -356,6 +404,7 @@ AI Proposal은 model version, prompt template version, input evidence version id
 | 예외 결재선 | 위험·데이터 분류·범위별 다단계 승인 | 보안/리스크 |
 | 자동 수집 최소 권한 | 읽기 전용, 공급자별 별도 서비스 계정 | 플랫폼/보안 |
 | 감사 패키지 포맷 | 범위·기간·프레임워크별 PDF/CSV/증적 manifest | 감사/제품 |
+| 통제 준수율 | 최신 적용 결정이 applicable인 통제만 분모, 최신 유효 시험 passed만 분자; 예외는 Pass로 계산하지 않음 | GRC/감사 |
 | AI 허용 데이터 | 분류별 masking·전송 금지·보존·모델 제공자 기준 | 보안/법무 |
 
 이 정책값을 소스 코드 enum이나 화면 상수로 고정하지 않는다. 버전이 있는 Policy Set으로 관리하고, 정책 변경도 감사 이벤트에 남긴다.
@@ -380,4 +429,3 @@ AI Proposal은 model version, prompt template version, input evidence version id
 - 기계 판독 API 계약: [gapzero-openapi-v1.yaml](./gapzero-openapi-v1.yaml)
 - 구현 우선순위: P0의 테넌트·범위·통제·인스턴스·증적·시험·이슈·예외·감사부터 세로 슬라이스로 제공
 - 첫 E2E 시나리오: 프레임워크 변경 → 통제 인스턴스 영향 검토 → 증적 업로드/검토 → 시험 실패 → 시정조치/재시험 → 감사 패키지 생성
-

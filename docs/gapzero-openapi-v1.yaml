@@ -67,6 +67,16 @@ paths:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Q'
+        - name: type
+          in: query
+          schema: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+        - name: owner_id
+          in: query
+          schema: { $ref: '#/components/schemas/Id' }
+        - name: include
+          in: query
+          description: Use instance_summary for the Instance management list; summaries are permission-filtered and calculated server-side.
+          schema: { type: string, enum: [instance_summary] }
       responses:
         '200':
           $ref: '#/components/responses/OrganizationScopeList'
@@ -75,7 +85,7 @@ paths:
     post:
       tags: [Organization]
       operationId: createOrganizationScope
-      summary: Create an organization scope
+      summary: Create an organization scope and synchronously provision one applicable Control Instance for every published Common Control
       x-required-roles: [tenant_admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -129,6 +139,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrganizationScopeOverview'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /organization-scopes/{scopeId}/control-instances:
+    parameters:
+      - $ref: '#/components/parameters/ScopeId'
+    get:
+      tags: [Organization, Controls]
+      operationId: listOrganizationScopeControlRegister
+      summary: List the Common Control register for one scope with the fields needed by the Instance detail screen
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - name: domain
+          in: query
+          schema: { type: string }
+        - name: latest_judgment
+          in: query
+          schema: { type: string, enum: [passed, failed, untested, blocked, inconclusive] }
+      responses:
+        '200':
+          $ref: '#/components/responses/ScopeControlRegister'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /organization-scopes/{scopeId}/control-summary:
+    parameters:
+      - $ref: '#/components/parameters/ScopeId'
+    get:
+      tags: [Organization, Controls, Operations]
+      operationId: getOrganizationScopeControlSummary
+      summary: Return all active security domains and the five highest-priority latest failures for an expanded Instance list row
+      responses:
+        '200':
+          description: The domain list includes zero-count active domains; two-column layout remains a client concern.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationScopeControlSummary'
         '404':
           $ref: '#/components/responses/NotFound'
   /frameworks:
@@ -503,6 +551,19 @@ paths:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Q'
         - $ref: '#/components/parameters/Status'
+        - name: organization_scope_id
+          in: query
+          description: Restrict the library to assets used by a permitted organization scope.
+          schema: { $ref: '#/components/schemas/Id' }
+        - name: source_type
+          in: query
+          schema: { type: string, enum: [manual_upload, connector, shared_drive, external_link, generated_report, other] }
+        - name: review_status
+          in: query
+          schema: { type: string, enum: [pending_review, accepted, rejected, needs_information, no_version] }
+        - name: validity_status
+          in: query
+          schema: { type: string, enum: [valid, expiring, expired, no_expiry, no_usable_version] }
       responses:
         '200':
           $ref: '#/components/responses/EvidenceAssetList'
@@ -588,6 +649,45 @@ paths:
           $ref: '#/components/responses/EvidenceVersionCreated'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /evidence-assets/{assetId}/usages:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceAssetId'
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceAssetUsages
+      summary: List control, request, test, and issue usages across all versions without hiding rolling versus snapshot semantics
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceAssetUsageList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /evidence-assets/{assetId}/collections:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceAssetId'
+    post:
+      tags: [Evidence, Integrations]
+      operationId: collectEvidenceAssetNow
+      summary: Start a new collection only for an Evidence Asset configured with a connector source
+      x-lifecycle: P1
+      x-required-roles: [control_owner, evidence_submitter]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Collection queued; a failed collection never replaces the usable version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceCollectionJob'
+        '409':
+          description: Asset is not connector-configured or another collection is already active.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /evidence-links:
     get:
       tags: [Evidence]
@@ -595,6 +695,9 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
+        - name: evidence_asset_id
+          in: query
+          schema: { $ref: '#/components/schemas/Id' }
         - name: evidence_version_id
           in: query
           schema: { $ref: '#/components/schemas/Id' }
@@ -632,6 +735,10 @@ paths:
         - $ref: '#/components/parameters/Status'
         - $ref: '#/components/parameters/InstanceFilter'
         - $ref: '#/components/parameters/DueBefore'
+        - name: due_state
+          in: query
+          description: Computed from due_at and request completion, not an independently mutable workflow status.
+          schema: { type: string, enum: [on_time, overdue] }
       responses:
         '200':
           $ref: '#/components/responses/EvidenceRequestList'
@@ -685,7 +792,7 @@ paths:
     post:
       tags: [Evidence]
       operationId: attachEvidenceRequestSubmission
-      summary: Attach an approved EvidenceVersion to this request without copying the library asset
+      summary: Attach a scanned EvidenceVersion to this request without copying the library asset; acceptance remains a separate review decision
       x-required-roles: [evidence_submitter, control_owner]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -723,6 +830,31 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /evidence-versions/{versionId}/downloads:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceVersionId'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceVersionDownload
+      summary: Issue a short-lived download URL only after authorization, classification, and scan-state checks
+      x-required-roles: [evidence_reader, reviewer, auditor]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Authorized single-version download grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceDownloadGrant'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Version is not clean or is quarantined.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /test-definitions:
     get:
       tags: [Tests]
@@ -796,11 +928,38 @@ paths:
         $ref: '#/components/requestBodies/CreateTestRun'
       responses:
         '201':
-          description: Immutable test result created
+          description: Immutable test result created. A failed result does not create an Issue or Exception automatically.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TestRun'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /test-runs/{testRunId}/failure-assessments:
+    parameters:
+      - $ref: '#/components/parameters/TestRunId'
+    post:
+      tags: [Tests, Issues]
+      operationId: assessFailedTestRun
+      summary: "Record the human decision after a failed test: create an improvement issue, propose an exception, or document no follow-up"
+      x-required-roles: [control_owner, reviewer, tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateFailureAssessment'
+      responses:
+        '201':
+          description: Immutable assessment. Exception proposals create the Issue and pending exception atomically.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FailureAssessment'
+        '409':
+          description: The referenced test run is not failed or was already assessed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '422':
           $ref: '#/components/responses/ValidationError'
   /issues:
@@ -814,12 +973,16 @@ paths:
         - $ref: '#/components/parameters/OwnerFilter'
         - $ref: '#/components/parameters/InstanceFilter'
         - $ref: '#/components/parameters/DueBefore'
+        - name: workstream
+          in: query
+          schema: { type: string, enum: [remediation, exception_review] }
       responses:
         '200':
           $ref: '#/components/responses/IssueList'
     post:
       tags: [Issues]
-      operationId: createIssue
+      operationId: createIssueRecord
+      summary: Create a manual or evidence-review Issue. Failed test follow-up must use failure-assessments instead.
       x-required-roles: [control_owner, reviewer, tester]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -908,6 +1071,36 @@ paths:
                 $ref: '#/components/schemas/Exception'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /exceptions:
+    get:
+      tags: [Issues]
+      operationId: listExceptions
+      summary: List exceptions across the caller's permitted organization scopes for the Risks & exceptions page
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/InstanceFilter'
+        - name: expiry_before
+          in: query
+          schema: { type: string, format: date-time }
+        - name: expiry_state
+          in: query
+          schema: { type: string, enum: [active, expiring_within_7_days, expired] }
+      responses:
+        '200':
+          $ref: '#/components/responses/ExceptionList'
+  /exceptions/{exceptionId}:
+    parameters:
+      - $ref: '#/components/parameters/ExceptionId'
+    get:
+      tags: [Issues]
+      operationId: getException
+      responses:
+        '200':
+          $ref: '#/components/responses/Exception'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /exceptions/{exceptionId}/approve:
     parameters:
       - $ref: '#/components/parameters/ExceptionId'
@@ -923,7 +1116,7 @@ paths:
         $ref: '#/components/requestBodies/ApprovalDecision'
       responses:
         '200':
-          description: Active or rejected exception
+          description: Approved or rejected exception
           content:
             application/json:
               schema:
@@ -952,6 +1145,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Exception'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /exceptions/{exceptionId}/resume-remediation:
+    parameters:
+      - $ref: '#/components/parameters/ExceptionId'
+    post:
+      tags: [Issues]
+      operationId: resumeExceptionRemediation
+      summary: Close an expired or under-review exception by returning its linked Issue to the remediation workstream
+      x-required-roles: [control_owner, issue_manager]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ResumeExceptionRemediation'
+      responses:
+        '200':
+          description: Exception is closed as remediation resumed; linked Issue is in_progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExceptionResolution'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /exceptions/{exceptionId}/close:
+    parameters:
+      - $ref: '#/components/parameters/ExceptionId'
+    post:
+      tags: [Issues]
+      operationId: closeException
+      summary: Record why an exception is no longer required; this action never marks its linked control compliant
+      x-required-roles: [control_owner, issue_manager]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CloseException'
+      responses:
+        '200':
+          $ref: '#/components/responses/Exception'
         '409':
           $ref: '#/components/responses/Conflict'
   /issues/{issueId}/retests:
@@ -997,7 +1230,7 @@ paths:
         '200':
           $ref: '#/components/responses/Issue'
         '409':
-          description: No passing retest or active approved exception
+          description: Latest retest is not passed or one or more remediation tasks are not verified
           content:
             application/problem+json:
               schema:
@@ -1611,6 +1844,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Id'
+    TestRunId:
+      name: testRunId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
     IssueId:
       name: issueId
       in: path
@@ -1928,12 +2167,23 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [evidence_version_id, target_type, target_id, purpose]
+            required: [evidence_asset_id, link_mode, target_type, target_id, purpose]
             properties:
-              evidence_version_id: { $ref: '#/components/schemas/Id' }
+              evidence_asset_id: { $ref: '#/components/schemas/Id' }
+              link_mode: { type: string, enum: [rolling, snapshot] }
+              evidence_version_id: { $ref: '#/components/schemas/NullableId' }
               target_type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
               target_id: { $ref: '#/components/schemas/Id' }
               purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
+            oneOf:
+              - required: [link_mode]
+                properties:
+                  link_mode: { const: rolling }
+                  evidence_version_id: { const: null }
+              - required: [link_mode, evidence_version_id]
+                properties:
+                  link_mode: { const: snapshot }
+                  evidence_version_id: { $ref: '#/components/schemas/Id' }
     AttachEvidenceSubmission:
       required: true
       content:
@@ -1989,7 +2239,7 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [source_type, source_system, collected_at, digest, classification, expires_at]
+            required: [source_type, source_system, collected_at, digest, classification]
             properties:
               source_type: { type: string, enum: [document, report, ticket, system_snapshot, external_link, other] }
               external_uri: { $ref: '#/components/schemas/AllowedUri' }
@@ -1999,7 +2249,7 @@ components:
               source_version: { type: string, maxLength: 300 }
               digest: { $ref: '#/components/schemas/Digest' }
               classification: { $ref: '#/components/schemas/Classification' }
-              expires_at: { type: string, format: date-time }
+              expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
               submission_note: { type: string, maxLength: 5000 }
             oneOf:
               - required: [external_uri]
@@ -2016,7 +2266,6 @@ components:
               verdict: { type: string, enum: [accepted, rejected, needs_information] }
               rationale: { type: string, minLength: 1, maxLength: 10000 }
               finding_summary: { type: string, maxLength: 5000 }
-              create_issue: { type: boolean, default: false }
     CreateTestDefinition:
       required: true
       content:
@@ -2055,6 +2304,31 @@ components:
                 type: array
                 items: { $ref: '#/components/schemas/Id' }
               exclusion_applied: { type: boolean, default: false }
+    CreateFailureAssessment:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [decision, rationale]
+            properties:
+              decision: { type: string, enum: [create_improvement_issue, propose_exception, no_follow_up] }
+              rationale: { type: string, minLength: 1, maxLength: 10000 }
+              issue:
+                $ref: '#/components/schemas/FailureAssessmentIssueInput'
+              exception:
+                $ref: '#/components/schemas/FailureAssessmentExceptionInput'
+            oneOf:
+              - required: [decision, issue]
+                properties:
+                  decision: { const: create_improvement_issue }
+              - required: [decision, issue, exception]
+                properties:
+                  decision: { const: propose_exception }
+              - required: [decision]
+                properties:
+                  decision: { const: no_follow_up }
     CreateIssue:
       required: true
       content:
@@ -2065,7 +2339,7 @@ components:
             required: [control_instance_id, source, severity, title, description, owner_id, due_at]
             properties:
               control_instance_id: { $ref: '#/components/schemas/Id' }
-              source: { type: string, enum: [evidence_review, test_run, manual, integration_candidate, framework_change] }
+              source: { type: string, enum: [evidence_review, manual, integration_candidate, framework_change] }
               source_record_id: { $ref: '#/components/schemas/NullableId' }
               severity: { type: string, enum: [critical, high, medium, low] }
               title: { type: string, minLength: 1, maxLength: 300 }
@@ -2085,7 +2359,7 @@ components:
               owner_id: { $ref: '#/components/schemas/Id' }
               due_at: { type: string, format: date-time }
               root_cause: { type: string, maxLength: 10000 }
-              status: { type: string, enum: [triaged, in_remediation, awaiting_validation, awaiting_retest, withdrawn] }
+              status: { type: string, enum: [in_progress, pending_retest] }
     CreateRemediationTask:
       required: true
       content:
@@ -2107,8 +2381,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [risk_rationale, compensating_controls, expiry_at, review_at]
+            required: [exception_type, risk_rationale, compensating_controls, expiry_at, review_at]
             properties:
+              exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
               risk_rationale: { type: string, minLength: 1, maxLength: 10000 }
               compensating_controls: { type: string, minLength: 1, maxLength: 10000 }
               expiry_at: { type: string, format: date-time }
@@ -2121,12 +2396,33 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [risk_rationale, compensating_controls, requested_expiry_at, requested_review_at]
+            required: [exception_type, risk_rationale, compensating_controls, requested_expiry_at, requested_review_at]
             properties:
+              exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
               risk_rationale: { type: string, minLength: 1, maxLength: 10000 }
               compensating_controls: { type: string, minLength: 1, maxLength: 10000 }
               requested_expiry_at: { type: string, format: date-time }
               requested_review_at: { type: string, format: date-time }
+    ResumeExceptionRemediation:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [rationale]
+            properties:
+              rationale: { type: string, minLength: 1, maxLength: 5000 }
+    CloseException:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [rationale]
+            properties:
+              rationale: { type: string, minLength: 1, maxLength: 5000 }
     CreateRetest:
       required: true
       content:
@@ -2150,11 +2446,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [closure_basis, rationale]
+            required: [retest_id, rationale]
             properties:
-              closure_basis: { type: string, enum: [passing_retest, approved_active_exception] }
-              retest_id: { $ref: '#/components/schemas/NullableId' }
-              exception_id: { $ref: '#/components/schemas/NullableId' }
+              retest_id: { $ref: '#/components/schemas/Id' }
               rationale: { type: string, minLength: 1, maxLength: 5000 }
     PatchImpactReview:
       required: true
@@ -2336,7 +2630,7 @@ components:
       content:
         application/json: { schema: { $ref: '#/components/schemas/OrganizationScope' } }
     OrganizationScopeCreated:
-      description: Organization scope created
+      description: Organization scope created after its initial Common Control instances have been provisioned
       headers:
         ETag: { $ref: '#/components/headers/ETag' }
         Location: { $ref: '#/components/headers/Location' }
@@ -2346,6 +2640,10 @@ components:
       description: Paged organization scopes
       content:
         application/json: { schema: { $ref: '#/components/schemas/OrganizationScopePage' } }
+    ScopeControlRegister:
+      description: Paged control register for an Organization Scope detail page
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ScopeControlRegister' } }
     FrameworkList:
       description: Paged frameworks
       content:
@@ -2430,9 +2728,9 @@ components:
       content:
         application/json: { schema: { $ref: '#/components/schemas/EvidenceAsset' } }
     EvidenceAssetList:
-      description: Paged reusable Evidence Library assets
+      description: Paged Evidence Library rows with latest and usable version summaries
       content:
-        application/json: { schema: { $ref: '#/components/schemas/EvidenceAssetPage' } }
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceLibraryItemPage' } }
     EvidenceLinkCreated:
       description: Immutable evidence context link created
       headers:
@@ -2443,6 +2741,10 @@ components:
       description: Paged evidence context links
       content:
         application/json: { schema: { $ref: '#/components/schemas/EvidenceLinkPage' } }
+    EvidenceAssetUsageList:
+      description: Paged usages of an Evidence Asset across versions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceAssetUsagePage' } }
     EvidenceRequest:
       description: Evidence request
       headers:
@@ -2513,6 +2815,12 @@ components:
       description: Exceptions
       content:
         application/json: { schema: { $ref: '#/components/schemas/ExceptionPage' } }
+    Exception:
+      description: Exception
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Exception' } }
     RetestList:
       description: Retests
       content:
@@ -2613,6 +2921,10 @@ components:
     Timestamp:
       type: string
       format: date-time
+    NullableTimestamp:
+      oneOf:
+        - $ref: '#/components/schemas/Timestamp'
+        - type: 'null'
     AllowedUri:
       type: string
       format: uri
@@ -2656,6 +2968,12 @@ components:
             organization_scope_grants: { type: array, items: { $ref: '#/components/schemas/Id' } }
             clearance: { $ref: '#/components/schemas/Classification' }
             token_expires_at: { $ref: '#/components/schemas/Timestamp' }
+    ActorReference:
+      type: object
+      required: [id, display_name]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        display_name: { type: string }
     OrganizationScope:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -2666,10 +2984,19 @@ components:
             type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
             parent_id: { $ref: '#/components/schemas/NullableId' }
             owner_id: { $ref: '#/components/schemas/Id' }
+            owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
             status: { type: string, enum: [active, retired] }
+            instance_summary:
+              allOf:
+                - $ref: '#/components/schemas/OrganizationScopeInstanceSummary'
+              readOnly: true
+            initial_provisioning:
+              allOf:
+                - $ref: '#/components/schemas/ScopeInitialProvisioning'
+              readOnly: true
     OrganizationScopeOverview:
       type: object
-      required: [organization_scope, as_of, linked_control_instances, coverage, evidence, tests, issues, next_review_window]
+      required: [organization_scope, as_of, linked_control_instances, coverage, compliance, evidence, tests, issues, next_review_window]
       properties:
         organization_scope: { $ref: '#/components/schemas/OrganizationScope' }
         as_of: { $ref: '#/components/schemas/Timestamp' }
@@ -2682,6 +3009,7 @@ components:
             needs_attention: { type: integer, minimum: 0 }
             testing: { type: integer, minimum: 0 }
         coverage: { $ref: '#/components/schemas/CoverageMetricSet' }
+        compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
         evidence:
           type: object
           required: [due, overdue, approved]
@@ -2710,6 +3038,113 @@ components:
           properties:
             due_before: { $ref: '#/components/schemas/Timestamp' }
             control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+    OrganizationScopeInstanceSummary:
+      type: object
+      required: [as_of, total_common_controls, provisioned_control_instances, applicable_controls, not_applicable_controls, compliance, open_issues]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        total_common_controls: { type: integer, minimum: 0 }
+        provisioned_control_instances: { type: integer, minimum: 0 }
+        applicable_controls: { type: integer, minimum: 0 }
+        not_applicable_controls: { type: integer, minimum: 0 }
+        compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
+        open_issues: { type: integer, minimum: 0 }
+    ScopeInitialProvisioning:
+      type: object
+      required: [status, published_common_control_count, provisioned_control_instance_count, completed_at]
+      properties:
+        status: { type: string, const: completed }
+        published_common_control_count: { type: integer, minimum: 0 }
+        provisioned_control_instance_count: { type: integer, minimum: 0 }
+        completed_at: { $ref: '#/components/schemas/Timestamp' }
+    ScopeComplianceMetric:
+      type: object
+      required: [as_of, calculation_version, numerator, denominator, excluded_count, excluded_by_applicability, passed, failed, untested, approved_exceptions]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        calculation_version: { type: string }
+        numerator:
+          type: integer
+          minimum: 0
+          description: Applicable controls whose latest effective test judgment is passed.
+        denominator:
+          type: integer
+          minimum: 0
+          description: Only Control Instances whose latest applicability decision is applicable.
+        excluded_count: { type: integer, minimum: 0 }
+        excluded_by_applicability:
+          type: object
+          required: [not_applicable, partially_applicable, pending_review, retired]
+          properties:
+            not_applicable: { type: integer, minimum: 0 }
+            partially_applicable: { type: integer, minimum: 0 }
+            pending_review: { type: integer, minimum: 0 }
+            retired: { type: integer, minimum: 0 }
+        passed: { type: integer, minimum: 0 }
+        failed: { type: integer, minimum: 0 }
+        untested: { type: integer, minimum: 0 }
+        approved_exceptions:
+          type: integer
+          minimum: 0
+          description: Reported separately and never added to numerator.
+    OrganizationScopeControlSummary:
+      type: object
+      required: [organization_scope_id, as_of, compliance, domains, top_failures]
+      properties:
+        organization_scope_id: { $ref: '#/components/schemas/Id' }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
+        domains:
+          type: array
+          description: Every active domain, including domains with zero applicable controls.
+          items: { $ref: '#/components/schemas/DomainComplianceSummary' }
+        top_failures:
+          type: array
+          maxItems: 5
+          items: { $ref: '#/components/schemas/ScopeFailureSummary' }
+    DomainComplianceSummary:
+      type: object
+      required: [domain, display_order, compliance]
+      properties:
+        domain: { type: string }
+        display_order: { type: integer, minimum: 0 }
+        compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
+    ScopeFailureSummary:
+      type: object
+      required: [control_instance_id, common_control, latest_judgment, priority]
+      properties:
+        control_instance_id: { $ref: '#/components/schemas/Id' }
+        common_control: { $ref: '#/components/schemas/CommonControlReference' }
+        latest_judgment: { type: string, const: failed }
+        priority: { type: integer, minimum: 1 }
+    CommonControlReference:
+      type: object
+      required: [id, control_key, title, domain]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        control_key: { type: string }
+        title: { type: string }
+        domain: { type: string }
+    ScopeControlRegister:
+      type: object
+      required: [organization_scope_id, as_of, compliance, data, page]
+      properties:
+        organization_scope_id: { $ref: '#/components/schemas/Id' }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
+        data: { type: array, items: { $ref: '#/components/schemas/ScopeControlRegisterRow' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    ScopeControlRegisterRow:
+      type: object
+      required: [control_instance_id, common_control, owner, applicability_state, latest_judgment, latest_tested_at, evidence_count]
+      properties:
+        control_instance_id: { $ref: '#/components/schemas/Id' }
+        common_control: { $ref: '#/components/schemas/CommonControlReference' }
+        owner: { $ref: '#/components/schemas/ActorReference' }
+        applicability_state: { type: string, enum: [pending_review, applicable, partially_applicable, not_applicable, retired] }
+        latest_judgment: { type: string, enum: [passed, failed, untested, blocked, inconclusive] }
+        latest_tested_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        evidence_count: { type: integer, minimum: 0 }
     Framework:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -2852,7 +3287,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [asset_key, title, media_type, source_type, owner_id, classification, retention_policy_id, status]
+          required: [asset_key, title, media_type, source_type, owner_id, classification, retention_policy_id, status, latest_version_id, usable_version_id, active_usage_count]
           properties:
             asset_key: { type: string }
             title: { type: string }
@@ -2862,7 +3297,44 @@ components:
             classification: { $ref: '#/components/schemas/Classification' }
             retention_policy_id: { $ref: '#/components/schemas/Id' }
             status: { type: string, enum: [active, archived, quarantined] }
-            current_version_id: { $ref: '#/components/schemas/NullableId' }
+            latest_version_id:
+              allOf:
+                - $ref: '#/components/schemas/NullableId'
+              description: Most recently submitted version, including a pending or rejected version.
+            usable_version_id:
+              allOf:
+                - $ref: '#/components/schemas/NullableId'
+              description: Most recent clean, accepted, and currently valid version; rolling links resolve to this version.
+            active_usage_count: { type: integer, minimum: 0 }
+            collection_status:
+              oneOf:
+                - $ref: '#/components/schemas/EvidenceCollectionStatus'
+                - type: 'null'
+    EvidenceVersionSummary:
+      type: object
+      required: [id, version_no, review_status, validity_status, expires_at, submitted_at, submitted_by]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        version_no: { type: integer, minimum: 1 }
+        review_status: { type: string, enum: [pending_review, accepted, rejected, needs_information] }
+        validity_status: { type: string, enum: [valid, expiring, expired, no_expiry] }
+        expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        submitted_at: { $ref: '#/components/schemas/Timestamp' }
+        submitted_by: { $ref: '#/components/schemas/ActorReference' }
+    EvidenceLibraryItem:
+      allOf:
+        - $ref: '#/components/schemas/EvidenceAsset'
+        - type: object
+          required: [latest_version, usable_version]
+          properties:
+            latest_version:
+              oneOf:
+                - $ref: '#/components/schemas/EvidenceVersionSummary'
+                - type: 'null'
+            usable_version:
+              oneOf:
+                - $ref: '#/components/schemas/EvidenceVersionSummary'
+                - type: 'null'
     EvidenceUploadSession:
       type: object
       required: [id, upload_uri, required_headers, expires_at, status]
@@ -2878,13 +3350,29 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [evidence_version_id, target_type, target_id, purpose, status]
+          required: [evidence_asset_id, link_mode, target_type, target_id, purpose, status]
           properties:
-            evidence_version_id: { $ref: '#/components/schemas/Id' }
+            evidence_asset_id: { $ref: '#/components/schemas/Id' }
+            link_mode: { type: string, enum: [rolling, snapshot] }
+            evidence_version_id: { $ref: '#/components/schemas/NullableId' }
+            resolved_usable_version_id: { $ref: '#/components/schemas/NullableId' }
             target_type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
             target_id: { $ref: '#/components/schemas/Id' }
             purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
             status: { type: string, enum: [active, superseded, removed] }
+    EvidenceAssetUsage:
+      type: object
+      required: [evidence_link, target]
+      properties:
+        evidence_link: { $ref: '#/components/schemas/EvidenceLink' }
+        target:
+          type: object
+          required: [type, id, display_name]
+          properties:
+            type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+            id: { $ref: '#/components/schemas/Id' }
+            display_name: { type: string }
+            control_instance_id: { $ref: '#/components/schemas/NullableId' }
     EvidenceRequest:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -2898,13 +3386,14 @@ components:
             due_at: { $ref: '#/components/schemas/Timestamp' }
             recurrence: { $ref: '#/components/schemas/Frequency' }
             classification: { $ref: '#/components/schemas/Classification' }
-            status: { type: string, enum: [draft, open, submitted, in_review, accepted, rejected, expired, cancelled, superseded] }
+            status: { type: string, enum: [draft, open, submitted, in_review, accepted, rejected, cancelled, superseded] }
+            due_state: { type: string, enum: [on_time, overdue] }
             current_version_id: { $ref: '#/components/schemas/NullableId' }
     EvidenceVersion:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [evidence_asset_id, version_no, source_type, source_system, collected_at, submitted_at, digest, classification, expires_at, scan_status]
+          required: [evidence_asset_id, version_no, source_type, source_system, collected_at, submitted_at, digest, classification, expires_at, scan_status, review_status, validity_status]
           properties:
             evidence_asset_id: { $ref: '#/components/schemas/Id' }
             version_no: { type: integer, minimum: 1 }
@@ -2920,9 +3409,11 @@ components:
             source_version: { type: string }
             digest: { $ref: '#/components/schemas/Digest' }
             classification: { $ref: '#/components/schemas/Classification' }
-            expires_at: { $ref: '#/components/schemas/Timestamp' }
+            expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
             submitted_by: { $ref: '#/components/schemas/Id' }
             scan_status: { type: string, enum: [not_applicable, pending, clean, quarantined, rejected] }
+            review_status: { type: string, enum: [pending_review, accepted, rejected, needs_information] }
+            validity_status: { type: string, enum: [valid, expiring, expired, no_expiry] }
     ReviewDecision:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -2936,6 +3427,35 @@ components:
             reviewer_id: { $ref: '#/components/schemas/Id' }
             approved_by: { $ref: '#/components/schemas/NullableId' }
             reviewed_at: { $ref: '#/components/schemas/Timestamp' }
+    EvidenceCollectionStatus:
+      type: object
+      required: [state, last_attempt_at]
+      properties:
+        state: { type: string, enum: [idle, queued, running, succeeded, failed] }
+        last_attempt_at: { $ref: '#/components/schemas/Timestamp' }
+        last_success_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        failure_code:
+          oneOf:
+            - type: string
+            - type: 'null'
+        failure_message:
+          oneOf:
+            - type: string
+            - type: 'null'
+    EvidenceCollectionJob:
+      allOf:
+        - $ref: '#/components/schemas/AsyncJob'
+        - type: object
+          required: [evidence_asset_id]
+          properties:
+            evidence_asset_id: { $ref: '#/components/schemas/Id' }
+    EvidenceDownloadGrant:
+      type: object
+      required: [evidence_version_id, download_uri, expires_at]
+      properties:
+        evidence_version_id: { $ref: '#/components/schemas/Id' }
+        download_uri: { $ref: '#/components/schemas/AllowedUri' }
+        expires_at: { $ref: '#/components/schemas/Timestamp' }
     TestDefinition:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -2970,9 +3490,10 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_instance_id, source, severity, title, description, owner_id, due_at, status]
+          required: [control_instance_id, source, severity, title, description, owner_id, due_at, status, workstream, closure_eligibility]
           properties:
             control_instance_id: { $ref: '#/components/schemas/Id' }
+            control_instance: { $ref: '#/components/schemas/IssueControlInstanceReference', readOnly: true }
             source: { type: string, enum: [evidence_review, test_run, manual, integration_candidate, framework_change] }
             source_record_id: { $ref: '#/components/schemas/NullableId' }
             severity: { type: string, enum: [critical, high, medium, low] }
@@ -2980,8 +3501,11 @@ components:
             description: { type: string }
             root_cause: { type: string }
             owner_id: { $ref: '#/components/schemas/Id' }
+            owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
             due_at: { $ref: '#/components/schemas/Timestamp' }
-            status: { type: string, enum: [open, triaged, in_remediation, awaiting_validation, awaiting_retest, closed, withdrawn] }
+            status: { type: string, enum: [open, in_progress, pending_retest, closed] }
+            workstream: { type: string, enum: [remediation, exception_review] }
+            closure_eligibility: { $ref: '#/components/schemas/IssueClosureEligibility' }
             closed_at:
               oneOf:
                 - $ref: '#/components/schemas/Timestamp'
@@ -2998,23 +3522,93 @@ components:
             verification_plan: { type: string }
             owner_id: { $ref: '#/components/schemas/Id' }
             due_at: { $ref: '#/components/schemas/Timestamp' }
-            status: { type: string, enum: [open, in_progress, blocked, ready_for_validation, completed, cancelled] }
+            status: { type: string, enum: [open, in_progress, blocked, ready_for_validation, verified, cancelled] }
+    IssueControlInstanceReference:
+      type: object
+      required: [id, name, organization_scope_name, common_control]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        organization_scope_name: { type: string }
+        common_control: { $ref: '#/components/schemas/CommonControlReference' }
     Exception:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [issue_id, control_instance_id, risk_rationale, compensating_controls, expiry_at, review_at, status]
+          required: [issue_id, control_instance_id, exception_type, risk_rationale, compensating_controls, expiry_at, review_at, status]
           properties:
             issue_id: { $ref: '#/components/schemas/Id' }
             control_instance_id: { $ref: '#/components/schemas/Id' }
+            control_instance: { $ref: '#/components/schemas/IssueControlInstanceReference', readOnly: true }
+            exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
             risk_rationale: { type: string }
             compensating_controls: { type: string }
             residual_risk: { type: string, enum: [high, medium, low] }
             approver_id: { $ref: '#/components/schemas/NullableId' }
+            approver:
+              oneOf:
+                - $ref: '#/components/schemas/ActorReference'
+                - type: 'null'
             expiry_at: { $ref: '#/components/schemas/Timestamp' }
             review_at: { $ref: '#/components/schemas/Timestamp' }
-            status: { type: string, enum: [proposed, pending_approval, active, renewal_pending, expired, rejected, withdrawn, closed] }
+            status: { type: string, enum: [requested, pending_approval, approved, expired, under_review, rejected, closed] }
+            expiry_state: { type: string, enum: [active, expiring_within_7_days, expired] }
+            closure_reason:
+              oneOf:
+                - type: string
+                - type: 'null'
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
+    IssueClosureEligibility:
+      type: object
+      required: [can_close, passing_retest_id, blockers]
+      properties:
+        can_close: { type: boolean }
+        passing_retest_id: { $ref: '#/components/schemas/NullableId' }
+        blockers:
+          type: array
+          items:
+            type: string
+            enum: [no_passing_retest, latest_retest_not_passed, remediation_not_verified, issue_not_in_pending_retest, exception_workstream_active]
+    FailureAssessmentIssueInput:
+      type: object
+      additionalProperties: false
+      required: [severity, title, description, owner_id, due_at]
+      properties:
+        severity: { type: string, enum: [critical, high, medium, low] }
+        title: { type: string, minLength: 1, maxLength: 300 }
+        description: { type: string, minLength: 1, maxLength: 10000 }
+        owner_id: { $ref: '#/components/schemas/Id' }
+        due_at: { $ref: '#/components/schemas/Timestamp' }
+    FailureAssessmentExceptionInput:
+      type: object
+      additionalProperties: false
+      required: [exception_type, risk_rationale, compensating_controls, expiry_at, review_at]
+      properties:
+        exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
+        risk_rationale: { type: string, minLength: 1, maxLength: 10000 }
+        compensating_controls: { type: string, minLength: 1, maxLength: 10000 }
+        expiry_at: { $ref: '#/components/schemas/Timestamp' }
+        review_at: { $ref: '#/components/schemas/Timestamp' }
+        residual_risk: { type: string, enum: [high, medium, low] }
+    FailureAssessment:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [test_run_id, decision, rationale, assessed_by, assessed_at]
+          properties:
+            test_run_id: { $ref: '#/components/schemas/Id' }
+            decision: { type: string, enum: [create_improvement_issue, propose_exception, no_follow_up] }
+            rationale: { type: string }
+            assessed_by: { $ref: '#/components/schemas/Id' }
+            assessed_at: { $ref: '#/components/schemas/Timestamp' }
+            issue_id: { $ref: '#/components/schemas/NullableId' }
+            exception_id: { $ref: '#/components/schemas/NullableId' }
+    ExceptionResolution:
+      type: object
+      required: [exception, issue]
+      properties:
+        exception: { $ref: '#/components/schemas/Exception' }
+        issue: { $ref: '#/components/schemas/Issue' }
     Retest:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -3142,12 +3736,30 @@ components:
         organization_scope_ids: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Id' } }
         framework_release_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        evidence_version_policy:
+          type: string
+          enum: [latest_accepted_valid_at_as_of]
+          default: latest_accepted_valid_at_as_of
+        test_run_policy:
+          type: string
+          enum: [latest_executed_at_or_before_as_of]
+          default: latest_executed_at_or_before_as_of
+        include_evidence_artifacts: { type: boolean, default: true }
         include_audit_events: { type: boolean, default: true }
+    AuditSnapshotManifest:
+      type: object
+      required: [as_of, control_instance_ids, evidence_version_ids, test_run_ids, digest]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        evidence_version_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        test_run_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        digest: { $ref: '#/components/schemas/Digest' }
     AuditPackage:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [title, as_of, selection, classification_ceiling, expiry_at, recipient_purpose, status]
+          required: [title, as_of, selection, classification_ceiling, expiry_at, recipient_purpose, status, snapshot_manifest]
           properties:
             title: { type: string }
             as_of: { $ref: '#/components/schemas/Timestamp' }
@@ -3156,6 +3768,10 @@ components:
             expiry_at: { $ref: '#/components/schemas/Timestamp' }
             recipient_purpose: { type: string }
             status: { type: string, enum: [requested, building, sealed, expired, revoked, failed] }
+            snapshot_manifest:
+              oneOf:
+                - $ref: '#/components/schemas/AuditSnapshotManifest'
+                - type: 'null'
             manifest_digest:
               oneOf:
                 - $ref: '#/components/schemas/Digest'
@@ -3340,15 +3956,27 @@ components:
               note: { type: string }
     TimelineEvent:
       type: object
-      required: [id, type, occurred_at, subject_type, subject_id, summary]
+      required: [id, type, occurred_at, subject_type, subject_id, summary, actor]
       properties:
         id: { $ref: '#/components/schemas/Id' }
-        type: { type: string }
+        type: { type: string, enum: [evidence_submitted, evidence_reviewed, test_completed, failure_assessed, issue_created, issue_workstream_changed, issue_status_changed, remediation_status_changed, retest_completed, exception_status_changed] }
         occurred_at: { $ref: '#/components/schemas/Timestamp' }
         subject_type: { type: string }
         subject_id: { $ref: '#/components/schemas/Id' }
         summary: { type: string }
         actor_id: { $ref: '#/components/schemas/NullableId' }
+        actor:
+          oneOf:
+            - $ref: '#/components/schemas/ActorReference'
+            - type: 'null'
+        transition:
+          oneOf:
+            - type: object
+              required: [from, to]
+              properties:
+                from: { type: string }
+                to: { type: string }
+            - type: 'null'
     CloudEvent:
       type: object
       additionalProperties: true
@@ -3405,12 +4033,16 @@ components:
       $ref: '#/components/schemas/PageApplicabilityDecision'
     EvidenceAssetPage:
       $ref: '#/components/schemas/PageEvidenceAsset'
+    EvidenceLibraryItemPage:
+      $ref: '#/components/schemas/PageEvidenceLibraryItem'
     EvidenceRequestPage:
       $ref: '#/components/schemas/PageEvidenceRequest'
     EvidenceVersionPage:
       $ref: '#/components/schemas/PageEvidenceVersion'
     EvidenceLinkPage:
       $ref: '#/components/schemas/PageEvidenceLink'
+    EvidenceAssetUsagePage:
+      $ref: '#/components/schemas/PageEvidenceAssetUsage'
     ReviewDecisionPage:
       $ref: '#/components/schemas/PageReviewDecision'
     TestDefinitionPage:
@@ -3516,6 +4148,12 @@ components:
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/EvidenceAsset' } }
         page: { $ref: '#/components/schemas/PageMeta' }
+    PageEvidenceLibraryItem:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/EvidenceLibraryItem' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
     PageEvidenceRequest:
       type: object
       required: [data, page]
@@ -3533,6 +4171,12 @@ components:
       required: [data, page]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/EvidenceLink' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageEvidenceAssetUsage:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/EvidenceAssetUsage' } }
         page: { $ref: '#/components/schemas/PageMeta' }
     PageReviewDecision:
       type: object
