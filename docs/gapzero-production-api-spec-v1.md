@@ -107,10 +107,10 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 
 ### 4.1 기본 규칙
 
-- Base URL: https://api.gapzero.example.com/v1
+- Base URL: https://api.gapzero.example.com/api/v1
 - 콘텐츠 유형: application/json; charset=utf-8
 - 시간: RFC 3339 UTC 문자열
-- 식별자: URL-safe opaque string. 화면 코드(FRM-080, INS-GP-01 등)와 내부 id를 혼동하지 않는다.
+- 식별자: API ID는 12자리 숫자 문자열이다. 화면에 보이는 통제 코드와 조직명은 ID가 아니다.
 - 페이지네이션: cursor 기반. 목록 응답은 data, next_cursor, has_more를 포함한다.
 - 필터: 허용 필드만 서버가 화이트리스트로 처리한다.
 - 정렬: sort=field:asc 또는 sort=field:desc. 명시되지 않으면 updated_at:desc.
@@ -140,6 +140,40 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
     }
 
 대표 상태 코드는 400(형식 오류), 401(인증 실패), 403(권한 부족), 404(테넌트 내 미존재), 409(업무 규칙 충돌), 412(ETag 충돌), 422(검증 실패), 429(제한 초과), 503(일시 장애)다.
+
+### 4.4 숫자형 ID 규칙
+
+API ID는 `RR TTTT SSSSSS` 형태의 12자리 숫자 문자열이다. 공백 없이 전송하며, JavaScript에서 큰 수가 바뀌지 않게 JSON에서도 숫자가 아닌 문자열로 보낸다.
+
+| 자리 | 뜻 | 예시 |
+| --- | --- | --- |
+| `RR` | 리소스 종류 | `03` 조직 범위, `08` 공통 통제, `09` 통제 인스턴스 |
+| `TTTT` | 테넌트 번호 | `0001` |
+| `SSSSSS` | 같은 종류 안의 순번 | `000001` |
+
+- 조직 범위: `030001000001`
+- 공통 통제: `080001000001`
+- 통제 인스턴스: `090001000001`
+
+`RR` 값은 API 서버만 발급한다. v1에서 중요한 범주는 `01` 사용자·주체, `03` 조직 범위, `04` 프레임워크, `05` 프레임워크 발행본, `06` 요구사항, `07` 매핑 주장, `08` 공통 통제, `09` 통제 인스턴스, `11` 증적 자산, `12` 증적 버전, `13` 증적 요청, `14` 증적 링크, `15` 시험 정의, `16` 시험 실행, `18` 이슈, `19` 시정조치, `20` 예외, `21` 재시험, `22` 감사 패키지다. 새 종류는 이 표와 OpenAPI schema를 먼저 갱신한 뒤에만 추가한다.
+
+사람이 읽는 이름과 코드는 별도 필드로 둔다. 예를 들어 `고객 서비스 A`와 `GZ-GOV-001`은 화면 표시와 검색에 쓰고, URL이나 API의 리소스 식별자로 쓰지 않는다. 화면의 조직 범위 주소는 `/instances/030001000001`, 통제 인스턴스 상세 주소는 `/control-instances/090001000001`처럼 한 개의 숫자 ID만 사용한다. `/instances/customer-service-a/controls/gz-gov-001` 같은 중첩 주소는 사용하지 않는다.
+
+### 4.5 리소스 관계와 ID 사용 규칙
+
+ID는 부모 값을 물려받지 않는다. 조직 범위, 공통 통제, 통제 인스턴스, 증적 자산과 증적 버전은 각각 자기 12자리 ID를 가진다. 관계는 다음의 별도 필드와 전용 API로만 표현한다.
+
+| 관계 | 서버가 보관하는 연결 | 화면이 쓰는 API |
+| --- | --- | --- |
+| 공통 통제 → 생성된 통제 인스턴스 | `ControlInstance.common_control_id` | `GET /common-controls/{controlId}/control-instances` |
+| 조직 범위 → 통제 인스턴스 | `ControlInstance.organization_scope_id` | `GET /organization-scopes/{scopeId}/control-instances` |
+| 통제 인스턴스 → 증적 | `EvidenceLink`의 통제 인스턴스 참조 | `GET/POST /control-instances/{instanceId}/evidence-links` |
+| 통제 인스턴스 → 증적 요청 | `EvidenceRequest.control_instance_id` | `POST /control-instances/{instanceId}/evidence-requests` |
+
+- `GET /common-controls/{controlId}/control-instances`는 각 행의 `control_instance_id`, 조직 범위 요약, 담당자, 적용 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 인스턴스”는 이 응답만 사용한다.
+- 상세 화면은 `control_instance_id` 하나로 `GET /control-instances/{instanceId}`를 호출한다. 이 응답은 `common_control_id`, `organization_scope_id`와 읽기 전용 요약을 함께 반환하므로 화면이 이름·코드에서 URL을 조합하지 않는다.
+- 새 파일 증적은 자산 생성 → 업로드·스캔 → 불변 버전 생성 → `POST /control-instances/{instanceId}/evidence-links` 순서로 연결한다. 이미 있는 증적 자산을 재사용할 때도 마지막 전용 링크 API만 호출한다. `instanceId`는 경로에서 확정하므로 본문에 다시 넣지 않는다.
+- 서버는 관계 대상의 ID 종류, 같은 테넌트인지, 접근 범위와 상태를 모두 검증한다. ID의 테넌트 자리나 숫자 패턴은 인가 수단이 아니며, `X-Organization-Id`와 토큰 권한 검증을 대체하지 않는다.
 
 ## 5. 인증, 권한, 개인정보
 
@@ -231,8 +265,9 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | POST | /mapping-assertions/{mappingId}/approve | 독립 승인 |
 | GET/POST | /common-controls | 공통 통제 목록/생성 |
 | GET/PATCH | /common-controls/{controlId} | 통제 상세/수정 |
+| GET | /common-controls/{controlId}/control-instances | 해당 공통 통제에서 생성된 인스턴스 목록 |
 
-공통 통제 목록은 control_class, 보안 도메인, 담당자, 프레임워크별 매핑, 생성된 인스턴스 수를 포함한다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
+공통 통제 목록은 control_class, 보안 도메인, 담당자, 프레임워크별 매핑, 생성된 인스턴스 수를 포함한다. 상세의 “생성된 인스턴스”는 별도 관계 API가 반환한 실제 Control Instance만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 
 ### 7.3 통제 인스턴스와 적용 결정
 
@@ -242,8 +277,10 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET/PATCH | /control-instances/{instanceId} | 상세/운영 메타데이터 수정 |
 | POST | /control-instances/{instanceId}/applicability-decisions | 적용·비적용 결정 기안 |
 | GET | /control-instances/{instanceId}/timeline | 전 영역을 묶은 감사 타임라인 |
+| GET/POST | /control-instances/{instanceId}/evidence-links | 이 인스턴스에 연결된 증적 조회/연결 |
+| POST | /control-instances/{instanceId}/evidence-requests | 이 인스턴스 기준 증적 요청 생성 |
 
-Scope 상세의 기본 탭은 Test & Review다. 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 `control_instance_id`를 함께 반환해 행 선택 시 `/control-instances/{instanceId}`로 이동할 수 있다. `GET /control-instances/{instanceId}/timeline`은 Evidence·Test·Issue 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
+Scope 상세의 기본 탭은 Test & Review다. 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `control_instance_id`를 함께 반환한다. 화면은 이 값으로 `/control-instances/{instanceId}`로 이동한다. `GET /control-instances/{instanceId}/timeline`은 Evidence·Test·Issue 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
 
 적용 결정의 비적용 사유는 자유 텍스트만으로 끝나지 않는다. 적용 범위, 배제 근거, 검토자, 검토일, 재검토 기한, 영향받는 요구사항과 잔여 위험을 가진다. `applicable` 외 상태는 Instance 화면의 준수율 분모에서 제외되며, 사용자는 새 Applicability Decision으로만 비적용으로 변경할 수 있다.
 
@@ -258,14 +295,14 @@ Scope 상세의 기본 탭은 Test & Review다. 등록부 행에는 Common Contr
 | POST | /evidence-assets/{assetId}/collections | connector 증적의 지금 수집 실행 |
 | POST | /evidence-upload-sessions | 파일 업로드 세션·서명 URL 생성 |
 | POST | /evidence-upload-sessions/{sessionId}/finalize | 체크섬 확정·스캔 대기 전환 |
-| GET/POST | /evidence-links | 자산 버전을 통제·시험·이슈에 연결 |
+| GET/POST | /evidence-links | 자산 버전을 시험·이슈 등 비(非)통제 인스턴스 대상에 연결 |
 | GET/POST | /evidence-requests | 증적 요청 목록/생성 |
 | GET/PATCH | /evidence-requests/{requestId} | 요청 상세/기한 등 수정 |
 | POST | /evidence-requests/{requestId}/submissions | 증적 제출 |
 | POST | /evidence-versions/{versionId}/reviews | 검토 결론 기록 |
 | POST | /evidence-versions/{versionId}/downloads | 권한·분류·스캔 상태 확인 후 단기 다운로드 URL 발급 |
 
-증적 관리 목록은 권한 있는 조직 범위만 조회하며 `organization_scope_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `control_instance_id`를 통해 해당 통제의 Evidence 탭으로 이동한다.
+증적 관리 목록은 권한 있는 조직 범위만 조회하며 `organization_scope_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `control_instance_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 통제 상세의 Evidence 탭은 `GET /control-instances/{instanceId}/evidence-links`를 사용하므로, 화면이 범용 `target_type`과 `target_id`를 직접 조합하지 않는다.
 
 수동 PDF/JSON/DOCX/XLSX/ZIP 업로드와 자동 수집 결과는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 독립 검토가 accepted가 되기 전까지 바뀌지 않는다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드·AI 활용이 금지된다.
 
@@ -420,6 +457,7 @@ AI Proposal은 model version, prompt template version, input evidence version id
 | 개인정보 보호 | 접근 로그, 암호화, 안전조치, 불필요 정보 파기·분리 요구를 증적 보관·접근 모델에 반영 | [개인정보 보호법](https://www.law.go.kr/법령/개인정보보호법), [시행령](https://www.law.go.kr/법령/개인정보보호법시행령) |
 | API 인가 | 객체·기능·속성 수준 인가와 대량 노출 방지 | [OWASP API Security Top 10 2023](https://owasp.org/API-Security/editions/2023/en/0x11-t10/) |
 | API 계약 | OpenAPI 3.1.1, OAuth 보안 관행, 이벤트 상호운용 | [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html), [OAuth 2.0 Security BCP](https://www.rfc-editor.org/rfc/rfc9700), [CloudEvents](https://cloudevents.io/) |
+| 관계·증적 모델 | 자원 관계를 API 계약에 명시하고, 통제 구현·평가 결과·증적·개선 흐름을 분리 | [Microsoft Graph Navigation Property](https://github.com/microsoft/api-guidelines/blob/vNext/graph/patterns/navigation-property.md), [NIST OSCAL Layers and Models](https://pages.nist.gov/OSCAL/learn/concepts/layer/), [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html) |
 
 한계: 라이브 사이트는 동작·문구·정보구조를 확인하기 위한 기준일 뿐 백엔드 데이터 모델이나 권한 규칙의 증거는 아니다. 법령 적용, 보존기간, 위험 수용 결재선, 공급자별 연동 권한은 고객 조직의 법무·보안·감사 책임자가 확정해야 한다.
 

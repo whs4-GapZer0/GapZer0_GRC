@@ -7,7 +7,7 @@ import { useParams } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
-import { findInstance } from "@/lib/grc-mock-data";
+import { controlInstancePath, findInstance } from "@/lib/grc-mock-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,7 +34,7 @@ const controls: ControlRow[] = [
 
 export default function InstanceManagementPage() {
   const routeParams = useParams<{ instanceId?: string }>();
-  const instance = findInstance(routeParams?.instanceId ?? "customer-service-a");
+  const instance = findInstance(routeParams?.instanceId ?? "030001000001");
   const coverage = Math.round((instance.compliantControls / instance.appliedControls) * 100);
 
   return (
@@ -62,7 +62,7 @@ export default function InstanceManagementPage() {
           <colgroup><col className="w-[31%]" /><col className="w-[16%]" /><col className="w-[18%]" /><col className="w-[13%]" /><col className="w-[7%]" /><col className="w-[15%]" /></colgroup>
           <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">Common Control</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">도메인</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최신 판정</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최근 시험일</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">증적</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">담당</TableHead></TableRow></TableHeader>
           <TableBody>
-            {controls.map((control) => <TableRow key={control.id}><TableCell className="px-4 py-4 align-middle"><Button asChild variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline"><a className="block min-w-0" href={`/instances/${instance.slug}/controls/${control.id.toLocaleLowerCase()}`}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-1 block font-semibold leading-5">{control.name}</span></a></Button></TableCell><TableCell className="px-4 py-4 align-middle text-sm leading-5">{control.domain}</TableCell><TableCell className="px-4 py-4 align-middle"><StatusBadge status={control.result} /></TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.testedAt}</TableCell><TableCell className="px-4 py-4 text-center align-middle text-sm">{control.evidence}</TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.owner}</TableCell></TableRow>)}
+            {controls.map((control) => <TableRow key={control.id}><TableCell className="px-4 py-4 align-middle"><Button asChild variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline"><a className="block min-w-0" href={controlInstancePath(instance.id, control.id)}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-1 block font-semibold leading-5">{control.name}</span></a></Button></TableCell><TableCell className="px-4 py-4 align-middle text-sm leading-5">{control.domain}</TableCell><TableCell className="px-4 py-4 align-middle"><StatusBadge status={control.result} /></TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.testedAt}</TableCell><TableCell className="px-4 py-4 text-center align-middle text-sm">{control.evidence}</TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.owner}</TableCell></TableRow>)}
           </TableBody>
         </Table>
       </section>

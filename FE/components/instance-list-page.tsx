@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
-import { commonControls, instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
+import { commonControls, controlInstancePath, instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -48,11 +48,11 @@ function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
           <div className="flex items-center justify-between gap-3">
             <h3 className="font-semibold">Fail 상위 5개</h3>
             <Button asChild className="h-auto shrink-0 px-0" variant="link">
-              <a href={`/instances/${instance.slug}`}>전체 보기 <ChevronRight aria-hidden="true" /></a>
+              <a href={`/instances/${instance.id}`}>전체 보기 <ChevronRight aria-hidden="true" /></a>
             </Button>
           </div>
           <div className="mt-3 space-y-2">
-            {failedControls.map((control) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={`/instances/${instance.slug}/controls/${control.id.toLowerCase()}`} key={control.id}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-0.5 block truncate text-sm font-medium">{control.title}</span></a>)}
+            {failedControls.map((control) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={controlInstancePath(instance.id, control.id)} key={control.id}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-0.5 block truncate text-sm font-medium">{control.title}</span></a>)}
           </div>
         </div>
       </div>
@@ -118,7 +118,7 @@ export function InstanceListPage() {
                       <TableCell className="min-w-48">
                         <div className="flex items-center gap-1">
                           <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label={`${instance.name} 요약 ${openRows[instance.id] ? "접기" : "펼치기"}`}><ChevronDown className={`transition-transform ${openRows[instance.id] ? "rotate-180" : ""}`} aria-hidden="true" /></Button></CollapsibleTrigger>
-                          <Button asChild variant="link" className="h-auto p-0 font-semibold text-foreground"><a href={`/instances/${instance.slug}`}>{instance.name}</a></Button>
+                          <Button asChild variant="link" className="h-auto p-0 font-semibold text-foreground"><a href={`/instances/${instance.id}`}>{instance.name}</a></Button>
                         </div>
                       </TableCell>
                       <TableCell>{instance.type}</TableCell><TableCell>{instance.owner}</TableCell>

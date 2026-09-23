@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { findCommonControl, findInstance } from "@/lib/grc-mock-data";
+import { findControlInstance } from "@/lib/grc-mock-data";
 
 const evidenceRecords = [
   { id: "EVD-2401", title: "정보보호 전략·정책", file: "security-strategy-policy-v3.pdf", uploader: "김대리", submittedAt: "2026-09-18", review: "확인 완료", result: "통과", retest: "—", rationale: "승인본과 최신 개정 이력이 확인되었습니다." },
@@ -155,9 +155,8 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
 }
 
 export function ControlInstanceDetailPage() {
-  const routeParams = useParams<{ instanceId?: string; controlId?: string }>();
-  const instance = findInstance(routeParams?.instanceId ?? "customer-service-a");
-  const control = findCommonControl(routeParams?.controlId ?? "GZ-GOV-001");
+  const routeParams = useParams<{ instanceId?: string }>();
+  const { instance, control } = findControlInstance(routeParams?.instanceId ?? "090001000001");
   const [activeTab, setActiveTab] = useState("overview");
   const [requestOpen, setRequestOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -168,7 +167,7 @@ export function ControlInstanceDetailPage() {
     <section className="operation-detail-header rounded-xl border bg-card shadow-xs">
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0"><p className="eyebrow">통제 인스턴스 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.statement}</p></div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.slug}`}><ArrowLeft aria-hidden="true" /> 인스턴스 관리</a></Button></div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.id}`}><ArrowLeft aria-hidden="true" /> 인스턴스 관리</a></Button></div>
       </div>
     </section>
 

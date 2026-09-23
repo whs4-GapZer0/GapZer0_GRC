@@ -8,7 +8,6 @@ export type DomainRate = {
 
 export type InstanceSummary = {
   id: string;
-  slug: string;
   name: string;
   type: InstanceType;
   owner: string;
@@ -65,8 +64,7 @@ export type CommonControl = {
 
 export const instances: InstanceSummary[] = [
   {
-    id: "INS-CS-01",
-    slug: "customer-service-a",
+    id: "030001000001",
     name: "고객 서비스 A",
     type: "서비스",
     owner: "김대리",
@@ -83,8 +81,7 @@ export const instances: InstanceSummary[] = [
     failControls: ["GZ-GOV-002", "GZ-GOV-003", "GZ-GOV-005", "GZ-GOV-006", "GZ-GOV-012"],
   },
   {
-    id: "INS-OC-01",
-    slug: "overseas-corporation-c",
+    id: "030001000002",
     name: "해외 법인 C",
     type: "법인",
     owner: "이과장",
@@ -101,8 +98,7 @@ export const instances: InstanceSummary[] = [
     failControls: ["PR.AA-05", "ID.RA-02", "PR.DS-01", "DE.CM-03", "RC.RP-01"],
   },
   {
-    id: "INS-HS-01",
-    slug: "hq-security-platform",
+    id: "030001000003",
     name: "본사 보안 플랫폼",
     type: "법인",
     owner: "육은서",
@@ -119,8 +115,7 @@ export const instances: InstanceSummary[] = [
     failControls: ["PR.AA-05", "DE.CM-03"],
   },
   {
-    id: "INS-AW-01",
-    slug: "aws-production-platform",
+    id: "030001000004",
     name: "AWS 운영 플랫폼",
     type: "시스템",
     owner: "재윤 이",
@@ -217,10 +212,46 @@ export const commonControls: CommonControl[] = [
   { id: "GZ-GOV-016", title: "사이버보안 위험관리 활동·결과의 ERM 통합", summary: "조직은 사이버보안 위험을 전사 위험등록부에 포함하고 평가·수용·경영진 보고·개선조치를 동일한 ERM 주기로 관리한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-03", generatedInstances: 4 },
 ];
 
-export function findInstance(slug: string): InstanceSummary {
-  return instances.find((instance) => instance.slug === slug) ?? instances[0];
+export type ControlInstanceRoute = {
+  id: string;
+  scopeId: string;
+  controlCode: string;
+};
+
+const controlInstanceRoutes: ControlInstanceRoute[] = instances.flatMap((instance, scopeIndex) =>
+  commonControls.map((control, controlIndex) => ({
+    id: `090001${String(scopeIndex * commonControls.length + controlIndex + 1).padStart(6, "0")}`,
+    scopeId: instance.id,
+    controlCode: control.id,
+  })),
+);
+
+export function findInstance(id: string): InstanceSummary {
+  return instances.find((instance) => instance.id === id) ?? instances[0];
 }
 
 export function findCommonControl(controlId: string): CommonControl {
   return commonControls.find((control) => control.id.toLowerCase() === controlId.toLowerCase()) ?? commonControls[0];
+}
+
+export function controlInstancePath(scopeId: string, controlCode: string): string {
+  const route = controlInstanceRoutes.find((item) => item.scopeId === scopeId && item.controlCode === controlCode);
+  return route ? `/control-instances/${route.id}` : `/instances/${scopeId}`;
+}
+
+export function controlInstancesForCommonControl(controlCode: string) {
+  return controlInstanceRoutes
+    .filter((route) => route.controlCode === controlCode)
+    .map((route) => ({
+      ...route,
+      scope: findInstance(route.scopeId),
+    }));
+}
+
+export function findControlInstance(instanceId: string) {
+  const route = controlInstanceRoutes.find((item) => item.id === instanceId) ?? controlInstanceRoutes[0];
+  return {
+    instance: findInstance(route.scopeId),
+    control: findCommonControl(route.controlCode),
+  };
 }
