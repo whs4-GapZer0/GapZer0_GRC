@@ -212,13 +212,13 @@ export const commonControls: CommonControl[] = [
   { id: "GZ-GOV-016", title: "사이버보안 위험관리 활동·결과의 ERM 통합", summary: "조직은 사이버보안 위험을 전사 위험등록부에 포함하고 평가·수용·경영진 보고·개선조치를 동일한 ERM 주기로 관리한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-03", generatedInstances: 4 },
 ];
 
-export type ControlInstanceRoute = {
+export type ControlItemRoute = {
   id: string;
   scopeId: string;
   controlCode: string;
 };
 
-const controlInstanceRoutes: ControlInstanceRoute[] = instances.flatMap((instance, scopeIndex) =>
+const controlItemRoutes: ControlItemRoute[] = instances.flatMap((instance, scopeIndex) =>
   commonControls.map((control, controlIndex) => ({
     id: `090001${String(scopeIndex * commonControls.length + controlIndex + 1).padStart(6, "0")}`,
     scopeId: instance.id,
@@ -234,13 +234,13 @@ export function findCommonControl(controlId: string): CommonControl {
   return commonControls.find((control) => control.id.toLowerCase() === controlId.toLowerCase()) ?? commonControls[0];
 }
 
-export function controlInstancePath(scopeId: string, controlCode: string): string {
-  const route = controlInstanceRoutes.find((item) => item.scopeId === scopeId && item.controlCode === controlCode);
-  return route ? `/control-instances/${route.id}` : `/instances/${scopeId}`;
+export function controlItemPath(scopeId: string, controlCode: string): string {
+  const route = controlItemRoutes.find((item) => item.scopeId === scopeId && item.controlCode === controlCode);
+  return route ? `/control-items/${route.id}` : `/instances/${scopeId}`;
 }
 
-export function controlInstancesForCommonControl(controlCode: string) {
-  return controlInstanceRoutes
+export function controlItemsForCommonControl(controlCode: string) {
+  return controlItemRoutes
     .filter((route) => route.controlCode === controlCode)
     .map((route) => ({
       ...route,
@@ -248,8 +248,8 @@ export function controlInstancesForCommonControl(controlCode: string) {
     }));
 }
 
-export function findControlInstance(instanceId: string) {
-  const route = controlInstanceRoutes.find((item) => item.id === instanceId) ?? controlInstanceRoutes[0];
+export function findControlItem(itemId: string) {
+  const route = controlItemRoutes.find((item) => item.id === itemId) ?? controlItemRoutes[0];
   return {
     instance: findInstance(route.scopeId),
     control: findCommonControl(route.controlCode),

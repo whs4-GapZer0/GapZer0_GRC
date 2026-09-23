@@ -7,7 +7,7 @@ import { useParams } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
-import { controlInstancePath, findInstance } from "@/lib/grc-mock-data";
+import { controlItemPath, findInstance } from "@/lib/grc-mock-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -57,12 +57,12 @@ export default function InstanceManagementPage() {
         </div>
       </section>
       <section className="mt-6 overflow-hidden rounded-lg border bg-card" aria-labelledby="control-table-title">
-        <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between"><div><h2 id="control-table-title" className="font-semibold">Common Control</h2><p className="mt-1 text-sm text-muted-foreground">행을 선택하면 통제 인스턴스 상세의 검증·재시험 탭으로 이동합니다.</p></div><Button type="button" variant="outline"><Download aria-hidden="true" /> 최신 증적 내보내기</Button></div>
+        <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between"><div><h2 id="control-table-title" className="font-semibold">Common Control</h2><p className="mt-1 text-sm text-muted-foreground">행을 선택하면 통제 항목 상세의 검증·재시험 탭으로 이동합니다.</p></div><Button type="button" variant="outline"><Download aria-hidden="true" /> 최신 증적 내보내기</Button></div>
         <Table>
           <colgroup><col className="w-[31%]" /><col className="w-[16%]" /><col className="w-[18%]" /><col className="w-[13%]" /><col className="w-[7%]" /><col className="w-[15%]" /></colgroup>
           <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">Common Control</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">도메인</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최신 판정</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최근 시험일</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">증적</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">담당</TableHead></TableRow></TableHeader>
           <TableBody>
-            {controls.map((control) => <TableRow key={control.id}><TableCell className="px-4 py-4 align-middle"><Button asChild variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline"><a className="block min-w-0" href={controlInstancePath(instance.id, control.id)}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-1 block font-semibold leading-5">{control.name}</span></a></Button></TableCell><TableCell className="px-4 py-4 align-middle text-sm leading-5">{control.domain}</TableCell><TableCell className="px-4 py-4 align-middle"><StatusBadge status={control.result} /></TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.testedAt}</TableCell><TableCell className="px-4 py-4 text-center align-middle text-sm">{control.evidence}</TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.owner}</TableCell></TableRow>)}
+            {controls.map((control) => <TableRow key={control.id}><TableCell className="px-4 py-4 align-middle"><Button asChild variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline"><a className="block min-w-0" href={controlItemPath(instance.id, control.id)}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-1 block font-semibold leading-5">{control.name}</span></a></Button></TableCell><TableCell className="px-4 py-4 align-middle text-sm leading-5">{control.domain}</TableCell><TableCell className="px-4 py-4 align-middle"><StatusBadge status={control.result} /></TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.testedAt}</TableCell><TableCell className="px-4 py-4 text-center align-middle text-sm">{control.evidence}</TableCell><TableCell className="px-4 py-4 align-middle text-sm">{control.owner}</TableCell></TableRow>)}
           </TableBody>
         </Table>
       </section>

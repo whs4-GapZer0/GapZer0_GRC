@@ -105,7 +105,7 @@ FE/app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
 
 1. primaryNav, workspaceNav를 실제 라우트로 연결하고 탐색용 항목은 Link 의미론을 사용한다.
 2. healthMetrics, domains, actionItems, automationItems를 API 응답 타입으로 분리한다.
-3. Framework release 비교 API로 영향받는 Control Instance 수와 목록을 표시한다.
+3. Framework release 비교 API로 영향받는 Control Item 수와 목록을 표시한다.
 4. 검색 Button에 Command를 연결해 Common Control·Instance·Evidence 통합 검색을 제공한다.
 5. 권한 모델 확정 후 워크스페이스 역할별 메뉴와 행동의 노출 범위를 적용한다.
 

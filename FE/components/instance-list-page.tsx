@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
-import { commonControls, controlInstancePath, instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
+import { commonControls, controlItemPath, instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -52,7 +52,7 @@ function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
             </Button>
           </div>
           <div className="mt-3 space-y-2">
-            {failedControls.map((control) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={controlInstancePath(instance.id, control.id)} key={control.id}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-0.5 block truncate text-sm font-medium">{control.title}</span></a>)}
+            {failedControls.map((control) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={controlItemPath(instance.id, control.id)} key={control.id}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-0.5 block truncate text-sm font-medium">{control.title}</span></a>)}
           </div>
         </div>
       </div>

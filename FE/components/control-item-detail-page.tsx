@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { findControlInstance } from "@/lib/grc-mock-data";
+import { findControlItem } from "@/lib/grc-mock-data";
 
 const evidenceRecords = [
   { id: "EVD-2401", title: "정보보호 전략·정책", file: "security-strategy-policy-v3.pdf", uploader: "김대리", submittedAt: "2026-09-18", review: "확인 완료", result: "통과", retest: "—", rationale: "승인본과 최신 개정 이력이 확인되었습니다." },
@@ -129,7 +129,7 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
         </div>
         <div className="task-overview-donut order-1 mx-auto grid size-56 shrink-0 place-items-center rounded-full p-6 shadow-sm xl:order-2" style={donutStyle}>
           <div className="grid size-full place-items-center rounded-full bg-background text-center">
-            <div><p className="font-mono text-2xl font-semibold tracking-tight">{displayCode}</p><p className="mt-1 text-xs font-medium tracking-[0.12em] text-muted-foreground uppercase">통제 인스턴스</p></div>
+            <div><p className="font-mono text-2xl font-semibold tracking-tight">{displayCode}</p><p className="mt-1 text-xs font-medium tracking-[0.12em] text-muted-foreground uppercase">통제 항목</p></div>
           </div>
         </div>
         <div className="order-3 grid gap-4 xl:h-60 xl:content-between">
@@ -154,9 +154,9 @@ function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChan
   </div>;
 }
 
-export function ControlInstanceDetailPage() {
-  const routeParams = useParams<{ instanceId?: string }>();
-  const { instance, control } = findControlInstance(routeParams?.instanceId ?? "090001000001");
+export function ControlItemDetailPage() {
+  const routeParams = useParams<{ itemId?: string }>();
+  const { instance, control } = findControlItem(routeParams?.itemId ?? "090001000001");
   const [activeTab, setActiveTab] = useState("overview");
   const [requestOpen, setRequestOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -166,15 +166,15 @@ export function ControlInstanceDetailPage() {
   return <div className="space-y-5">
     <section className="operation-detail-header rounded-xl border bg-card shadow-xs">
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0"><p className="eyebrow">통제 인스턴스 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.statement}</p></div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.id}`}><ArrowLeft aria-hidden="true" /> 인스턴스 관리</a></Button></div>
+        <div className="min-w-0"><p className="eyebrow">통제 항목 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.statement}</p></div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.id}`}><ArrowLeft aria-hidden="true" /> 조직 범위 관리</a></Button></div>
       </div>
     </section>
 
     {notice ? <div className="operation-notice flex items-center gap-2 rounded-lg border px-4 py-3 text-sm" role="status"><CheckCircle2 className="size-4 text-primary" aria-hidden="true" />{notice}</div> : null}
 
     <Tabs className="gap-5" onValueChange={setActiveTab} value={activeTab}>
-      <TabsList aria-label="통제 인스턴스 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
+      <TabsList aria-label="통제 항목 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="overview">개요</TabsTrigger>
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="evidence">증적</TabsTrigger>
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="test">검증·재시험</TabsTrigger>
@@ -185,7 +185,7 @@ export function ControlInstanceDetailPage() {
       <TabsContent className="mt-0" value="overview"><TaskOverview controlId={control.id} onTabChange={setActiveTab} /></TabsContent>
 
       <TabsContent className="mt-0" value="evidence"><div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(19rem,.65fr)]">
-        <Card><CardHeader className="gap-3 border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>증적·검토</CardTitle><CardDescription className="mt-1">제출자, 파일, 검토 상태를 이 통제 인스턴스 기준으로 관리합니다.</CardDescription></div><div className="flex gap-2"><Button onClick={() => setRequestOpen(true)} size="sm" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button><Button onClick={() => setUploadOpen(true)} size="sm"><FileUp aria-hidden="true" /> 증적 업로드</Button></div></div></CardHeader><CardContent className="divide-y p-0">
+        <Card><CardHeader className="gap-3 border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>증적·검토</CardTitle><CardDescription className="mt-1">제출자, 파일, 검토 상태를 이 통제 항목 기준으로 관리합니다.</CardDescription></div><div className="flex gap-2"><Button onClick={() => setRequestOpen(true)} size="sm" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button><Button onClick={() => setUploadOpen(true)} size="sm"><FileUp aria-hidden="true" /> 증적 업로드</Button></div></div></CardHeader><CardContent className="divide-y p-0">
           {evidenceRecords.map((record) => <article className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between" key={record.id}><div className="min-w-0"><p className="font-medium">{record.title}</p><p className="mt-1 truncate font-mono text-xs text-muted-foreground">{record.file}</p><p className="mt-2 text-sm text-muted-foreground">{record.id} · 제출자 {record.uploader} · {record.submittedAt}</p></div><div className="flex shrink-0 items-center gap-2"><StatusBadge status={record.review} /><Button onClick={() => submitNotice(`${record.id}의 검증 요청을 담당 검토자에게 보냈습니다.`)} size="sm" variant="outline"><ClipboardCheck aria-hidden="true" /> 검증 요청</Button></div></article>)}
         </CardContent></Card>
         <Card><CardHeader><CardTitle>증적 변경 이력</CardTitle><CardDescription>추가·교체·검토 요청 순서를 커밋 단위로 보존합니다.</CardDescription></CardHeader><CardContent className="space-y-3">{evidenceRecords.map((record, index) => <article className="rounded-lg border p-3" key={record.id}><div className="flex items-center gap-2"><code className="rounded bg-muted px-1.5 py-0.5 text-xs">{["f3ad91b", "b92dc47", "7ea40f2"][index]}</code><strong className="text-sm">{["증적 추가 및 제출", "증적 교체 후 검증 대기", "검토 기록 추가"][index]}</strong></div><p className="mt-2 text-sm text-muted-foreground">{record.file}</p><p className="mt-2 text-xs text-muted-foreground">{record.submittedAt} · {record.uploader} · {record.id}</p></article>)}</CardContent></Card>
@@ -207,7 +207,7 @@ export function ControlInstanceDetailPage() {
       ].map(([hash, title, copy, meta], index) => <article className={index === 0 ? "relative" : "relative mt-5"} key={hash}><span className="absolute -left-[1.56rem] top-1.5 size-2.5 rounded-full bg-primary ring-4 ring-card" /><div className="flex flex-wrap items-center gap-2"><code className="rounded bg-muted px-1.5 py-0.5 text-xs">{hash}</code><strong>{title}</strong></div><p className="mt-2 text-sm text-muted-foreground">{copy}</p><p className="mt-1 text-xs text-muted-foreground">{meta}</p></article>)}</div></CardContent></Card></TabsContent>
     </Tabs>
 
-    <Dialog open={requestOpen} onOpenChange={setRequestOpen}><DialogContent><DialogHeader><DialogTitle>증적 요청</DialogTitle><DialogDescription>이 인스턴스에 소속된 담당자에게 필요한 증적과 기한을 지정합니다.</DialogDescription></DialogHeader><div className="grid gap-3 py-2"><Input aria-label="요청 증적" defaultValue="KPI/KRI 변경 승인 근거" /><Select defaultValue={instance.owner}><SelectTrigger aria-label="증적 담당자 지정" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={instance.owner}>{instance.owner} · 인스턴스 담당</SelectItem><SelectItem value="박과장">박과장 · 운영 담당</SelectItem><SelectItem value="육은서">육은서 · 검토 담당</SelectItem></SelectContent></Select><Input aria-label="요청 기한" defaultValue="2026-09-24" type="date" /></div><DialogFooter><Button onClick={() => setRequestOpen(false)} variant="outline">취소</Button><Button onClick={() => { setRequestOpen(false); submitNotice(`${instance.owner}에게 증적 요청을 보냈습니다.`); }}><Send aria-hidden="true" /> 요청 보내기</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={requestOpen} onOpenChange={setRequestOpen}><DialogContent><DialogHeader><DialogTitle>증적 요청</DialogTitle><DialogDescription>이 조직 범위의 담당자에게 필요한 증적과 기한을 지정합니다.</DialogDescription></DialogHeader><div className="grid gap-3 py-2"><Input aria-label="요청 증적" defaultValue="KPI/KRI 변경 승인 근거" /><Select defaultValue={instance.owner}><SelectTrigger aria-label="증적 담당자 지정" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={instance.owner}>{instance.owner} · 조직 범위 담당</SelectItem><SelectItem value="박과장">박과장 · 운영 담당</SelectItem><SelectItem value="육은서">육은서 · 검토 담당</SelectItem></SelectContent></Select><Input aria-label="요청 기한" defaultValue="2026-09-24" type="date" /></div><DialogFooter><Button onClick={() => setRequestOpen(false)} variant="outline">취소</Button><Button onClick={() => { setRequestOpen(false); submitNotice(`${instance.owner}에게 증적 요청을 보냈습니다.`); }}><Send aria-hidden="true" /> 요청 보내기</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={uploadOpen} onOpenChange={setUploadOpen}><DialogContent><DialogHeader><DialogTitle>증적 업로드</DialogTitle><DialogDescription>파일과 함께 사람이 확인한 세부 체크리스트를 남깁니다.</DialogDescription></DialogHeader><div className="grid gap-4 py-2"><Input aria-label="증적 파일" type="file" /><div className="rounded-lg border p-3"><p className="text-sm font-medium">제출 전 체크리스트</p><Label className="mt-3"><Checkbox id="latest-evidence" /> 최신 승인본 또는 최신 운영기록입니다.</Label><Label className="mt-2"><Checkbox id="scope-evidence" /> 적용 범위와 담당자가 식별됩니다.</Label><Label className="mt-2"><Checkbox id="linkage-evidence" /> 변경·예외·개선조치 연결 여부를 확인했습니다.</Label></div></div><DialogFooter><Button onClick={() => setUploadOpen(false)} variant="outline">취소</Button><Button onClick={() => { setUploadOpen(false); submitNotice("증적 업로드 초안을 등록했습니다."); }}><Upload aria-hidden="true" /> 업로드 초안 등록</Button></DialogFooter></DialogContent></Dialog>
   </div>;
 }

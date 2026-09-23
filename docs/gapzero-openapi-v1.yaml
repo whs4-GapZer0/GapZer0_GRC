@@ -24,7 +24,7 @@ tags:
   - name: Mappings
     description: 요구사항과 공통 통제 간의 매핑 주장과 독립 승인을 관리합니다.
   - name: Controls
-    description: 공통 통제, 통제 인스턴스, 적용 결정과 이력을 관리합니다.
+    description: 공통 통제, 통제 항목, 적용 결정과 이력을 관리합니다.
   - name: Evidence
     description: 증적 자산, 파일 버전, 요청, 제출과 검토를 관리합니다.
   - name: Tests
@@ -85,7 +85,7 @@ paths:
     post:
       tags: [Organization]
       operationId: createOrganizationScope
-      summary: Create an organization scope and synchronously provision one applicable Control Instance for every published Common Control
+      summary: Create an organization scope and synchronously provision one applicable Control Item for every published Common Control
       x-required-roles: [tenant_admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -141,7 +141,7 @@ paths:
                 $ref: '#/components/schemas/OrganizationScopeOverview'
         '404':
           $ref: '#/components/responses/NotFound'
-  /organization-scopes/{scopeId}/control-instances:
+  /organization-scopes/{scopeId}/control-items:
     parameters:
       - $ref: '#/components/parameters/ScopeId'
     get:
@@ -440,13 +440,13 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
-  /common-controls/{controlId}/control-instances:
+  /common-controls/{controlId}/control-items:
     parameters:
       - $ref: '#/components/parameters/ControlId'
     get:
       tags: [Controls]
-      operationId: listCommonControlInstances
-      summary: List the actual Control Instances generated from one Common Control
+      operationId: listCommonControlItems
+      summary: List the actual Control Items generated from one Common Control
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -454,11 +454,11 @@ paths:
         - $ref: '#/components/parameters/OwnerFilter'
       responses:
         '200':
-          $ref: '#/components/responses/CommonControlInstanceList'
-  /control-instances:
+          $ref: '#/components/responses/CommonControlItemList'
+  /control-items:
     get:
       tags: [Controls]
-      operationId: listControlInstances
+      operationId: listControlItems
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -470,53 +470,53 @@ paths:
         - $ref: '#/components/parameters/DueBefore'
       responses:
         '200':
-          $ref: '#/components/responses/ControlInstanceList'
+          $ref: '#/components/responses/ControlItemList'
     post:
       tags: [Controls]
-      operationId: createControlInstance
+      operationId: createControlItem
       x-required-roles: [control_owner, tenant_admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
-        $ref: '#/components/requestBodies/CreateControlInstance'
+        $ref: '#/components/requestBodies/CreateControlItem'
       responses:
         '201':
-          $ref: '#/components/responses/ControlInstanceCreated'
+          $ref: '#/components/responses/ControlItemCreated'
         '403':
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
-  /control-instances/{instanceId}:
+  /control-items/{itemId}:
     parameters:
-      - $ref: '#/components/parameters/InstanceId'
+      - $ref: '#/components/parameters/ItemId'
     get:
       tags: [Controls]
-      operationId: getControlInstance
+      operationId: getControlItem
       responses:
         '200':
-          $ref: '#/components/responses/ControlInstance'
+          $ref: '#/components/responses/ControlItem'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
       tags: [Controls]
-      operationId: patchControlInstance
+      operationId: patchControlItem
       summary: Updates mutable working fields only; workflow state is action-only
       x-required-roles: [control_owner, tenant_admin]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
-        $ref: '#/components/requestBodies/PatchControlInstance'
+        $ref: '#/components/requestBodies/PatchControlItem'
       responses:
         '200':
-          $ref: '#/components/responses/ControlInstance'
+          $ref: '#/components/responses/ControlItem'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/ValidationError'
-  /control-instances/{instanceId}/applicability-decisions:
+  /control-items/{itemId}/applicability-decisions:
     parameters:
-      - $ref: '#/components/parameters/InstanceId'
+      - $ref: '#/components/parameters/ItemId'
     get:
       tags: [Controls]
       operationId: listApplicabilityDecisions
@@ -544,12 +544,12 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
-  /control-instances/{instanceId}/timeline:
+  /control-items/{itemId}/timeline:
     parameters:
-      - $ref: '#/components/parameters/InstanceId'
+      - $ref: '#/components/parameters/ItemId'
     get:
       tags: [Controls]
-      operationId: getControlInstanceTimeline
+      operationId: getControlItemTimeline
       summary: Return paged, read-only lineage across evidence, reviews, tests, issues, and release impacts
       parameters:
         - $ref: '#/components/parameters/Cursor'
@@ -557,13 +557,13 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/TimelineList'
-  /control-instances/{instanceId}/evidence-links:
+  /control-items/{itemId}/evidence-links:
     parameters:
-      - $ref: '#/components/parameters/InstanceId'
+      - $ref: '#/components/parameters/ItemId'
     get:
       tags: [Evidence, Controls]
-      operationId: listControlInstanceEvidenceLinks
-      summary: List evidence linked to one Control Instance with resolved asset and version summaries
+      operationId: listControlItemEvidenceLinks
+      summary: List evidence linked to one Control Item with resolved asset and version summaries
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -575,35 +575,35 @@ paths:
           schema: { type: string, enum: [valid, expiring, expired, no_expiry, no_usable_version] }
       responses:
         '200':
-          $ref: '#/components/responses/ControlInstanceEvidenceLinkList'
+          $ref: '#/components/responses/ControlItemEvidenceLinkList'
     post:
       tags: [Evidence, Controls]
-      operationId: createControlInstanceEvidenceLink
-      summary: Link an existing Evidence Asset or immutable version to this Control Instance
+      operationId: createControlItemEvidenceLink
+      summary: Link an existing Evidence Asset or immutable version to this Control Item
       x-required-roles: [evidence_submitter, control_owner, reviewer, tester]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
-        $ref: '#/components/requestBodies/CreateControlInstanceEvidenceLink'
+        $ref: '#/components/requestBodies/CreateControlItemEvidenceLink'
       responses:
         '201':
-          $ref: '#/components/responses/EvidenceLinkCreated'
+          $ref: '#/components/responses/ControlItemEvidenceLinkCreated'
         '403':
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
-  /control-instances/{instanceId}/evidence-requests:
+  /control-items/{itemId}/evidence-requests:
     parameters:
-      - $ref: '#/components/parameters/InstanceId'
+      - $ref: '#/components/parameters/ItemId'
     post:
       tags: [Evidence, Controls]
-      operationId: createControlInstanceEvidenceRequest
-      summary: Create an Evidence Request already bound to this Control Instance
+      operationId: createControlItemEvidenceRequest
+      summary: Create an Evidence Request already bound to this Control Item
       x-required-roles: [control_owner, evidence_requester]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
-        $ref: '#/components/requestBodies/CreateControlInstanceEvidenceRequest'
+        $ref: '#/components/requestBodies/CreateControlItemEvidenceRequest'
       responses:
         '201':
           $ref: '#/components/responses/EvidenceRequestCreated'
@@ -773,7 +773,7 @@ paths:
           schema: { $ref: '#/components/schemas/Id' }
         - name: target_type
           in: query
-          schema: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+          schema: { type: string, enum: [test_definition, test_run, issue, evidence_request] }
         - name: target_id
           in: query
           schema: { $ref: '#/components/schemas/Id' }
@@ -1824,7 +1824,7 @@ components:
       schema:
         $ref: '#/components/schemas/CommonControlId'
     InstanceFilter:
-      name: control_instance_id
+      name: control_item_id
       in: query
       schema:
         $ref: '#/components/schemas/Id'
@@ -1883,12 +1883,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/CommonControlId'
-    InstanceId:
-      name: instanceId
+    ItemId:
+      name: itemId
       in: path
       required: true
       schema:
-        $ref: '#/components/schemas/ControlInstanceId'
+        $ref: '#/components/schemas/ControlItemId'
     EvidenceRequestId:
       name: requestId
       in: path
@@ -2149,7 +2149,7 @@ components:
               responsible_role: { type: string, maxLength: 100 }
               implementation_guidance: { type: string, maxLength: 10000 }
               assessment_question: { type: string, maxLength: 5000 }
-    CreateControlInstance:
+    CreateControlItem:
       required: true
       content:
         application/json:
@@ -2164,7 +2164,7 @@ components:
               frequency: { $ref: '#/components/schemas/Frequency' }
               name: { type: string, maxLength: 200 }
               operational_note: { type: string, maxLength: 5000 }
-    PatchControlInstance:
+    PatchControlItem:
       required: true
       content:
         application/json:
@@ -2259,7 +2259,7 @@ components:
                 properties:
                   link_mode: { const: snapshot }
                   evidence_version_id: { $ref: '#/components/schemas/Id' }
-    CreateControlInstanceEvidenceLink:
+    CreateControlItemEvidenceLink:
       required: true
       content:
         application/json:
@@ -2299,9 +2299,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [control_instance_id, title, acceptance_criteria, requested_from_ids, due_at, classification]
+            required: [control_item_id, title, acceptance_criteria, requested_from_ids, due_at, classification]
             properties:
-              control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+              control_item_id: { $ref: '#/components/schemas/ControlItemId' }
               title: { type: string, minLength: 1, maxLength: 300 }
               acceptance_criteria: { type: string, minLength: 1, maxLength: 10000 }
               requested_from_ids:
@@ -2311,7 +2311,7 @@ components:
               due_at: { type: string, format: date-time }
               recurrence: { $ref: '#/components/schemas/Frequency' }
               classification: { $ref: '#/components/schemas/Classification' }
-    CreateControlInstanceEvidenceRequest:
+    CreateControlItemEvidenceRequest:
       required: true
       content:
         application/json:
@@ -2388,9 +2388,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [control_instance_id, method, expected_condition, population, sample_rule, frequency, pass_rule]
+            required: [control_item_id, method, expected_condition, population, sample_rule, frequency, pass_rule]
             properties:
-              control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+              control_item_id: { $ref: '#/components/schemas/ControlItemId' }
               method: { type: string, enum: [inspection, inquiry, observation, automated_check, hybrid] }
               expected_condition: { type: string, minLength: 1, maxLength: 10000 }
               population: { type: string, minLength: 1, maxLength: 5000 }
@@ -2451,9 +2451,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [control_instance_id, source, severity, title, description, owner_id, due_at]
+            required: [control_item_id, source, severity, title, description, owner_id, due_at]
             properties:
-              control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+              control_item_id: { $ref: '#/components/schemas/ControlItemId' }
               source: { type: string, enum: [evidence_review, manual, integration_candidate, framework_change] }
               source_record_id: { $ref: '#/components/schemas/NullableId' }
               severity: { type: string, enum: [critical, high, medium, low] }
@@ -2613,7 +2613,7 @@ components:
             additionalProperties: false
             required: [subject_type, subject_id, recipient_ids, channel, reason]
             properties:
-              subject_type: { type: string, enum: [task, control_instance, evidence_request, issue, exception, impact_review] }
+              subject_type: { type: string, enum: [task, control_item, evidence_request, issue, exception, impact_review] }
               subject_id: { $ref: '#/components/schemas/Id' }
               recipient_ids:
                 type: array
@@ -2707,7 +2707,7 @@ components:
                 maxItems: 30
                 items:
                   type: string
-                  enum: [control_instance.changed, evidence.reviewed, issue.changed, exception.expiring, impact_review.created, audit_package.sealed]
+                  enum: [control_item.changed, evidence.reviewed, issue.changed, exception.expiring, impact_review.created, audit_package.sealed]
               signing_key_reference: { type: string, pattern: '^smref_[A-Za-z0-9_-]{8,200}$' }
     CreateAIProposal:
       required: true
@@ -2745,7 +2745,7 @@ components:
       content:
         application/json: { schema: { $ref: '#/components/schemas/OrganizationScope' } }
     OrganizationScopeCreated:
-      description: Organization scope created after its initial Common Control instances have been provisioned
+      description: Organization scope created after its initial Common Control items have been provisioned
       headers:
         ETag: { $ref: '#/components/headers/ETag' }
         Location: { $ref: '#/components/headers/Location' }
@@ -2804,27 +2804,27 @@ components:
       description: Paged common controls
       content:
         application/json: { schema: { $ref: '#/components/schemas/CommonControlPage' } }
-    CommonControlInstanceList:
-      description: Paged Control Instances generated from one Common Control
+    CommonControlItemList:
+      description: Paged Control Items generated from one Common Control
       content:
-        application/json: { schema: { $ref: '#/components/schemas/CommonControlInstancePage' } }
-    ControlInstance:
-      description: Organization control instance
+        application/json: { schema: { $ref: '#/components/schemas/CommonControlItemPage' } }
+    ControlItem:
+      description: Organization control item
       headers:
         ETag: { $ref: '#/components/headers/ETag' }
       content:
-        application/json: { schema: { $ref: '#/components/schemas/ControlInstance' } }
-    ControlInstanceCreated:
-      description: Control instance created
+        application/json: { schema: { $ref: '#/components/schemas/ControlItem' } }
+    ControlItemCreated:
+      description: Control item created
       headers:
         ETag: { $ref: '#/components/headers/ETag' }
         Location: { $ref: '#/components/headers/Location' }
       content:
-        application/json: { schema: { $ref: '#/components/schemas/ControlInstance' } }
-    ControlInstanceList:
-      description: Paged control instances
+        application/json: { schema: { $ref: '#/components/schemas/ControlItem' } }
+    ControlItemList:
+      description: Paged control items
       content:
-        application/json: { schema: { $ref: '#/components/schemas/ControlInstancePage' } }
+        application/json: { schema: { $ref: '#/components/schemas/ControlItemPage' } }
     ApplicabilityDecisionList:
       description: Append-only applicability decisions
       content:
@@ -2856,14 +2856,20 @@ components:
         Location: { $ref: '#/components/headers/Location' }
       content:
         application/json: { schema: { $ref: '#/components/schemas/EvidenceLink' } }
+    ControlItemEvidenceLinkCreated:
+      description: Immutable evidence link for one Control Item
+      headers:
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ControlItemEvidenceLink' } }
     EvidenceLinkList:
       description: Paged evidence context links
       content:
         application/json: { schema: { $ref: '#/components/schemas/EvidenceLinkPage' } }
-    ControlInstanceEvidenceLinkList:
-      description: Paged evidence links for one Control Instance, including asset and usable-version summaries
+    ControlItemEvidenceLinkList:
+      description: Paged evidence links for one Control Item, including asset and usable-version summaries
       content:
-        application/json: { schema: { $ref: '#/components/schemas/ControlInstanceEvidenceLinkPage' } }
+        application/json: { schema: { $ref: '#/components/schemas/ControlItemEvidenceLinkPage' } }
     EvidenceAssetUsageList:
       description: Paged usages of an Evidence Asset across versions
       content:
@@ -3049,10 +3055,10 @@ components:
       pattern: '^08[0-9]{10}$'
       description: Twelve-digit numeric Common Control ID. Keep as a JSON string.
       example: '080001000001'
-    ControlInstanceId:
+    ControlItemId:
       type: string
       pattern: '^09[0-9]{10}$'
-      description: Twelve-digit numeric Control Instance ID. Keep as a JSON string.
+      description: Twelve-digit numeric Control Item ID. Keep as a JSON string.
       example: '090001000001'
     NullableId:
       oneOf:
@@ -3137,11 +3143,11 @@ components:
               readOnly: true
     OrganizationScopeOverview:
       type: object
-      required: [organization_scope, as_of, linked_control_instances, coverage, compliance, evidence, tests, issues, next_review_window]
+      required: [organization_scope, as_of, linked_control_items, coverage, compliance, evidence, tests, issues, next_review_window]
       properties:
         organization_scope: { $ref: '#/components/schemas/OrganizationScope' }
         as_of: { $ref: '#/components/schemas/Timestamp' }
-        linked_control_instances:
+        linked_control_items:
           type: object
           required: [total, healthy, needs_attention, testing]
           properties:
@@ -3175,28 +3181,28 @@ components:
             active_exceptions: { type: integer, minimum: 0 }
         next_review_window:
           type: object
-          required: [due_before, control_instance_ids]
+          required: [due_before, control_item_ids]
           properties:
             due_before: { $ref: '#/components/schemas/Timestamp' }
-            control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            control_item_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
     OrganizationScopeInstanceSummary:
       type: object
-      required: [as_of, total_common_controls, provisioned_control_instances, applicable_controls, not_applicable_controls, compliance, open_issues]
+      required: [as_of, total_common_controls, provisioned_control_items, applicable_controls, not_applicable_controls, compliance, open_issues]
       properties:
         as_of: { $ref: '#/components/schemas/Timestamp' }
         total_common_controls: { type: integer, minimum: 0 }
-        provisioned_control_instances: { type: integer, minimum: 0 }
+        provisioned_control_items: { type: integer, minimum: 0 }
         applicable_controls: { type: integer, minimum: 0 }
         not_applicable_controls: { type: integer, minimum: 0 }
         compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
         open_issues: { type: integer, minimum: 0 }
     ScopeInitialProvisioning:
       type: object
-      required: [status, published_common_control_count, provisioned_control_instance_count, completed_at]
+      required: [status, published_common_control_count, provisioned_control_item_count, completed_at]
       properties:
         status: { type: string, const: completed }
         published_common_control_count: { type: integer, minimum: 0 }
-        provisioned_control_instance_count: { type: integer, minimum: 0 }
+        provisioned_control_item_count: { type: integer, minimum: 0 }
         completed_at: { $ref: '#/components/schemas/Timestamp' }
     ScopeComplianceMetric:
       type: object
@@ -3211,7 +3217,7 @@ components:
         denominator:
           type: integer
           minimum: 0
-          description: Only Control Instances whose latest applicability decision is applicable.
+          description: Only Control Items whose latest applicability decision is applicable.
         excluded_count: { type: integer, minimum: 0 }
         excluded_by_applicability:
           type: object
@@ -3252,9 +3258,9 @@ components:
         compliance: { $ref: '#/components/schemas/ScopeComplianceMetric' }
     ScopeFailureSummary:
       type: object
-      required: [control_instance_id, common_control, latest_judgment, priority]
+      required: [control_item_id, common_control, latest_judgment, priority]
       properties:
-        control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+        control_item_id: { $ref: '#/components/schemas/ControlItemId' }
         common_control: { $ref: '#/components/schemas/CommonControlReference' }
         latest_judgment: { type: string, const: failed }
         priority: { type: integer, minimum: 1 }
@@ -3284,9 +3290,9 @@ components:
         page: { $ref: '#/components/schemas/PageMeta' }
     ScopeControlRegisterRow:
       type: object
-      required: [control_instance_id, common_control, owner, applicability_state, latest_judgment, latest_tested_at, evidence_count]
+      required: [control_item_id, common_control, owner, applicability_state, latest_judgment, latest_tested_at, evidence_count]
       properties:
-        control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+        control_item_id: { $ref: '#/components/schemas/ControlItemId' }
         common_control: { $ref: '#/components/schemas/CommonControlReference' }
         owner: { $ref: '#/components/schemas/ActorReference' }
         applicability_state: { type: string, enum: [pending_review, applicable, partially_applicable, not_applicable, retired] }
@@ -3398,17 +3404,17 @@ components:
             mapping_assertion_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
             status: { type: string, enum: [draft, approved, published, retired] }
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
-            control_instance_counts:
+            control_item_counts:
               allOf:
-                - $ref: '#/components/schemas/ControlInstanceCounts'
+                - $ref: '#/components/schemas/ControlItemCounts'
               readOnly: true
-    ControlInstance:
+    ControlItem:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
           required: [common_control_id, organization_scope_id, owner_id, frequency, applicability_state, operational_state]
           properties:
-            id: { $ref: '#/components/schemas/ControlInstanceId' }
+            id: { $ref: '#/components/schemas/ControlItemId' }
             common_control_id: { $ref: '#/components/schemas/CommonControlId' }
             organization_scope_id: { $ref: '#/components/schemas/OrganizationScopeId' }
             common_control: { $ref: '#/components/schemas/CommonControlReference', readOnly: true }
@@ -3426,7 +3432,7 @@ components:
                 - type: 'null'
             evidence_link_count: { type: integer, minimum: 0, readOnly: true }
             latest_judgment: { type: string, enum: [passed, failed, untested, blocked, inconclusive], readOnly: true }
-    ControlInstanceCounts:
+    ControlItemCounts:
       type: object
       required: [total, applicable, partially_applicable, not_applicable, pending_review, retired]
       properties:
@@ -3436,11 +3442,11 @@ components:
         not_applicable: { type: integer, minimum: 0 }
         pending_review: { type: integer, minimum: 0 }
         retired: { type: integer, minimum: 0 }
-    CommonControlInstanceRow:
+    CommonControlItemRow:
       type: object
-      required: [control_instance_id, organization_scope, owner, applicability_state, operational_state, latest_judgment, evidence_link_count]
+      required: [control_item_id, organization_scope, owner, applicability_state, operational_state, latest_judgment, evidence_link_count]
       properties:
-        control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+        control_item_id: { $ref: '#/components/schemas/ControlItemId' }
         organization_scope: { $ref: '#/components/schemas/OrganizationScopeReference' }
         owner: { $ref: '#/components/schemas/ActorReference' }
         applicability_state: { type: string, enum: [pending_review, applicable, partially_applicable, not_applicable, retired] }
@@ -3451,9 +3457,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_instance_id, decision, rationale, scope_statement, decided_by, effective_at, next_review_at]
+          required: [control_item_id, decision, rationale, scope_statement, decided_by, effective_at, next_review_at]
           properties:
-            control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+            control_item_id: { $ref: '#/components/schemas/ControlItemId' }
             decision: { type: string, enum: [applicable, partially_applicable, not_applicable, retired] }
             rationale: { type: string }
             scope_statement: { type: string }
@@ -3535,15 +3541,36 @@ components:
             link_mode: { type: string, enum: [rolling, snapshot] }
             evidence_version_id: { $ref: '#/components/schemas/NullableId' }
             resolved_usable_version_id: { $ref: '#/components/schemas/NullableId' }
-            target_type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+            target_type: { type: string, enum: [test_definition, test_run, issue, evidence_request] }
             target_id: { $ref: '#/components/schemas/Id' }
             purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
             status: { type: string, enum: [active, superseded, removed] }
-    ControlInstanceEvidenceLinkItem:
+    ControlItemEvidenceLink:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [control_item_id, evidence_asset_id, link_mode, purpose, status]
+          properties:
+            control_item_id: { $ref: '#/components/schemas/ControlItemId' }
+            evidence_asset_id: { $ref: '#/components/schemas/Id' }
+            link_mode: { type: string, enum: [rolling, snapshot] }
+            evidence_version_id: { $ref: '#/components/schemas/NullableId' }
+            resolved_usable_version_id: { $ref: '#/components/schemas/NullableId' }
+            purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
+            status: { type: string, enum: [active, superseded, removed] }
+      oneOf:
+        - properties:
+            link_mode: { const: rolling }
+            evidence_version_id: { const: null }
+        - required: [evidence_version_id]
+          properties:
+            link_mode: { const: snapshot }
+            evidence_version_id: { $ref: '#/components/schemas/Id' }
+    ControlItemEvidenceLinkItem:
       type: object
       required: [evidence_link, evidence_asset, latest_version, usable_version]
       properties:
-        evidence_link: { $ref: '#/components/schemas/EvidenceLink' }
+        evidence_link: { $ref: '#/components/schemas/ControlItemEvidenceLink' }
         evidence_asset: { $ref: '#/components/schemas/EvidenceAsset' }
         latest_version:
           oneOf:
@@ -3557,25 +3584,29 @@ components:
       type: object
       required: [evidence_link, target]
       properties:
-        evidence_link: { $ref: '#/components/schemas/EvidenceLink' }
+        evidence_link: { $ref: '#/components/schemas/EvidenceUsageLink' }
         target:
           type: object
           required: [type, id, display_name]
           properties:
-            type: { type: string, enum: [control_instance, test_definition, test_run, issue, evidence_request] }
+            type: { type: string, enum: [control_item, test_definition, test_run, issue, evidence_request] }
             id: { $ref: '#/components/schemas/Id' }
             display_name: { type: string }
-            control_instance_id:
+            control_item_id:
               oneOf:
-                - $ref: '#/components/schemas/ControlInstanceId'
+                - $ref: '#/components/schemas/ControlItemId'
                 - type: 'null'
+    EvidenceUsageLink:
+      oneOf:
+        - $ref: '#/components/schemas/ControlItemEvidenceLink'
+        - $ref: '#/components/schemas/EvidenceLink'
     EvidenceRequest:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_instance_id, title, acceptance_criteria, requested_from_ids, due_at, classification, status]
+          required: [control_item_id, title, acceptance_criteria, requested_from_ids, due_at, classification, status]
           properties:
-            control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+            control_item_id: { $ref: '#/components/schemas/ControlItemId' }
             title: { type: string }
             acceptance_criteria: { type: string }
             requested_from_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
@@ -3656,9 +3687,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_instance_id, method, expected_condition, population, sample_rule, frequency, pass_rule, status]
+          required: [control_item_id, method, expected_condition, population, sample_rule, frequency, pass_rule, status]
           properties:
-            control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
+            control_item_id: { $ref: '#/components/schemas/ControlItemId' }
             method: { type: string, enum: [inspection, inquiry, observation, automated_check, hybrid] }
             expected_condition: { type: string }
             population: { type: string }
@@ -3686,10 +3717,10 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_instance_id, source, severity, title, description, owner_id, due_at, status, workstream, closure_eligibility]
+          required: [control_item_id, source, severity, title, description, owner_id, due_at, status, workstream, closure_eligibility]
           properties:
-            control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
-            control_instance: { $ref: '#/components/schemas/IssueControlInstanceReference', readOnly: true }
+            control_item_id: { $ref: '#/components/schemas/ControlItemId' }
+            control_item: { $ref: '#/components/schemas/IssueControlItemReference', readOnly: true }
             source: { type: string, enum: [evidence_review, test_run, manual, integration_candidate, framework_change] }
             source_record_id: { $ref: '#/components/schemas/NullableId' }
             severity: { type: string, enum: [critical, high, medium, low] }
@@ -3719,11 +3750,11 @@ components:
             owner_id: { $ref: '#/components/schemas/Id' }
             due_at: { $ref: '#/components/schemas/Timestamp' }
             status: { type: string, enum: [open, in_progress, blocked, ready_for_validation, verified, cancelled] }
-    IssueControlInstanceReference:
+    IssueControlItemReference:
       type: object
       required: [id, name, organization_scope_name, common_control]
       properties:
-        id: { $ref: '#/components/schemas/ControlInstanceId' }
+        id: { $ref: '#/components/schemas/ControlItemId' }
         name: { type: string }
         organization_scope_name: { type: string }
         common_control: { $ref: '#/components/schemas/CommonControlReference' }
@@ -3731,11 +3762,11 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [issue_id, control_instance_id, exception_type, risk_rationale, compensating_controls, expiry_at, review_at, status]
+          required: [issue_id, control_item_id, exception_type, risk_rationale, compensating_controls, expiry_at, review_at, status]
           properties:
             issue_id: { $ref: '#/components/schemas/Id' }
-            control_instance_id: { $ref: '#/components/schemas/ControlInstanceId' }
-            control_instance: { $ref: '#/components/schemas/IssueControlInstanceReference', readOnly: true }
+            control_item_id: { $ref: '#/components/schemas/ControlItemId' }
+            control_item: { $ref: '#/components/schemas/IssueControlItemReference', readOnly: true }
             exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
             risk_rationale: { type: string }
             compensating_controls: { type: string }
@@ -3836,7 +3867,7 @@ components:
           required: [release_change_id, impacted_resource_type, impacted_resource_id, assignee_id, due_at, status]
           properties:
             release_change_id: { $ref: '#/components/schemas/Id' }
-            impacted_resource_type: { type: string, enum: [mapping_assertion, common_control, control_instance, evidence_request, test_definition] }
+            impacted_resource_type: { type: string, enum: [mapping_assertion, common_control, control_item, evidence_request, test_definition] }
             impacted_resource_id: { $ref: '#/components/schemas/Id' }
             assignee_id: { $ref: '#/components/schemas/Id' }
             due_at: { $ref: '#/components/schemas/Timestamp' }
@@ -3885,7 +3916,7 @@ components:
       properties:
         organization_scope_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         framework_release_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
-        control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        control_item_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         evidence_asset_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         issue_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         as_of:
@@ -3931,7 +3962,7 @@ components:
       properties:
         organization_scope_ids: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Id' } }
         framework_release_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
-        control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        control_item_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         evidence_version_policy:
           type: string
           enum: [latest_accepted_valid_at_as_of]
@@ -3944,10 +3975,10 @@ components:
         include_audit_events: { type: boolean, default: true }
     AuditSnapshotManifest:
       type: object
-      required: [as_of, control_instance_ids, evidence_version_ids, test_run_ids, digest]
+      required: [as_of, control_item_ids, evidence_version_ids, test_run_ids, digest]
       properties:
         as_of: { $ref: '#/components/schemas/Timestamp' }
-        control_instance_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        control_item_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         evidence_version_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         test_run_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
         digest: { $ref: '#/components/schemas/Digest' }
@@ -4223,10 +4254,10 @@ components:
       $ref: '#/components/schemas/PageMappingAssertion'
     CommonControlPage:
       $ref: '#/components/schemas/PageCommonControl'
-    CommonControlInstancePage:
-      $ref: '#/components/schemas/PageCommonControlInstance'
-    ControlInstancePage:
-      $ref: '#/components/schemas/PageControlInstance'
+    CommonControlItemPage:
+      $ref: '#/components/schemas/PageCommonControlItem'
+    ControlItemPage:
+      $ref: '#/components/schemas/PageControlItem'
     ApplicabilityDecisionPage:
       $ref: '#/components/schemas/PageApplicabilityDecision'
     EvidenceAssetPage:
@@ -4239,8 +4270,8 @@ components:
       $ref: '#/components/schemas/PageEvidenceVersion'
     EvidenceLinkPage:
       $ref: '#/components/schemas/PageEvidenceLink'
-    ControlInstanceEvidenceLinkPage:
-      $ref: '#/components/schemas/PageControlInstanceEvidenceLink'
+    ControlItemEvidenceLinkPage:
+      $ref: '#/components/schemas/PageControlItemEvidenceLink'
     EvidenceAssetUsagePage:
       $ref: '#/components/schemas/PageEvidenceAssetUsage'
     ReviewDecisionPage:
@@ -4330,17 +4361,17 @@ components:
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/CommonControl' } }
         page: { $ref: '#/components/schemas/PageMeta' }
-    PageCommonControlInstance:
+    PageCommonControlItem:
       type: object
       required: [data, page]
       properties:
-        data: { type: array, items: { $ref: '#/components/schemas/CommonControlInstanceRow' } }
+        data: { type: array, items: { $ref: '#/components/schemas/CommonControlItemRow' } }
         page: { $ref: '#/components/schemas/PageMeta' }
-    PageControlInstance:
+    PageControlItem:
       type: object
       required: [data, page]
       properties:
-        data: { type: array, items: { $ref: '#/components/schemas/ControlInstance' } }
+        data: { type: array, items: { $ref: '#/components/schemas/ControlItem' } }
         page: { $ref: '#/components/schemas/PageMeta' }
     PageApplicabilityDecision:
       type: object
@@ -4378,11 +4409,11 @@ components:
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/EvidenceLink' } }
         page: { $ref: '#/components/schemas/PageMeta' }
-    PageControlInstanceEvidenceLink:
+    PageControlItemEvidenceLink:
       type: object
       required: [data, page]
       properties:
-        data: { type: array, items: { $ref: '#/components/schemas/ControlInstanceEvidenceLinkItem' } }
+        data: { type: array, items: { $ref: '#/components/schemas/ControlItemEvidenceLinkItem' } }
         page: { $ref: '#/components/schemas/PageMeta' }
     PageEvidenceAssetUsage:
       type: object
