@@ -20,9 +20,7 @@ tags:
   - name: Organization
     description: 조직·서비스·시스템 범위와 범위별 요약을 관리합니다.
   - name: Frameworks
-    description: 프레임워크, 발행본, 요구사항과 변경점을 관리합니다.
-  - name: Mappings
-    description: 요구사항과 공통 통제 간의 매핑 주장과 독립 승인을 관리합니다.
+    description: 자동 동기화된 GapZer0 Framework 발행본과 변경점을 조회합니다.
   - name: Controls
     description: 공통 통제, 통제 항목, 적용 결정과 이력을 관리합니다.
   - name: Evidence
@@ -229,109 +227,6 @@ paths:
           $ref: '#/components/responses/FrameworkRelease'
         '404':
           $ref: '#/components/responses/NotFound'
-  /requirements:
-    get:
-      tags: [Frameworks]
-      operationId: listRequirements
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/ReleaseFilter'
-        - $ref: '#/components/parameters/Q'
-      responses:
-        '200':
-          $ref: '#/components/responses/RequirementList'
-    post:
-      tags: [Frameworks]
-      operationId: createRequirement
-      x-required-roles: [framework_curator]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/CreateRequirement'
-      responses:
-        '201':
-          description: Requirement created in a non-published release
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Requirement'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-  /mapping-assertions:
-    get:
-      tags: [Mappings]
-      operationId: listMappingAssertions
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Status'
-        - $ref: '#/components/parameters/ReleaseFilter'
-      responses:
-        '200':
-          $ref: '#/components/responses/MappingAssertionList'
-    post:
-      tags: [Mappings]
-      operationId: createMappingAssertion
-      x-required-roles: [mapping_author]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/CreateMappingAssertion'
-      responses:
-        '201':
-          description: Draft mapping assertion created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MappingAssertion'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-  /mapping-assertions/{mappingId}:
-    parameters:
-      - $ref: '#/components/parameters/MappingId'
-    get:
-      tags: [Mappings]
-      operationId: getMappingAssertion
-      responses:
-        '200':
-          $ref: '#/components/responses/MappingAssertion'
-        '404':
-          $ref: '#/components/responses/NotFound'
-    patch:
-      tags: [Mappings]
-      operationId: patchDraftMappingAssertion
-      x-required-roles: [mapping_author]
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/PatchMappingAssertion'
-      responses:
-        '200':
-          $ref: '#/components/responses/MappingAssertion'
-        '412':
-          $ref: '#/components/responses/PreconditionFailed'
-  /mapping-assertions/{mappingId}/approve:
-    parameters:
-      - $ref: '#/components/parameters/MappingId'
-    post:
-      tags: [Mappings]
-      operationId: approveMappingAssertion
-      x-required-roles: [mapping_reviewer]
-      x-separation-of-duties: author cannot approve
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/ApprovalDecision'
-      responses:
-        '200':
-          $ref: '#/components/responses/MappingAssertion'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '412':
-          $ref: '#/components/responses/PreconditionFailed'
   /common-controls:
     get:
       tags: [Controls]
@@ -1287,7 +1182,7 @@ paths:
     patch:
       tags: [Change Management]
       operationId: resolveImpactReview
-      x-required-roles: [control_owner, mapping_author, framework_curator]
+      x-required-roles: [control_owner, framework_curator]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1820,12 +1715,6 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Id'
-    MappingId:
-      name: mappingId
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/Id'
     ControlId:
       name: controlId
       in: path
@@ -1955,61 +1844,6 @@ components:
               title: { type: string, maxLength: 200 }
               authority: { type: string, maxLength: 200 }
               source_license_note: { type: string, maxLength: 1000 }
-    CreateRequirement:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [framework_release_id, external_id, atomic_level, original_text, source_location, normal_form]
-            properties:
-              framework_release_id: { $ref: '#/components/schemas/Id' }
-              external_id: { type: string, maxLength: 200 }
-              atomic_level: { type: string, enum: [csf_subcategory, isms_p_criterion, law_article_paragraph_item, other] }
-              original_text: { type: string, minLength: 1, maxLength: 20000 }
-              source_location: { type: string, minLength: 1, maxLength: 500 }
-              domain: { type: string, maxLength: 100 }
-              normal_form: { $ref: '#/components/schemas/NormalForm' }
-              scope_evidence_note: { type: string, maxLength: 5000 }
-    CreateMappingAssertion:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [source_requirement_id, target_requirement_id, relationship, grade, rationale, residual_requirement]
-            properties:
-              source_requirement_id: { $ref: '#/components/schemas/Id' }
-              target_requirement_id: { $ref: '#/components/schemas/Id' }
-              relationship: { $ref: '#/components/schemas/MappingRelationship' }
-              grade: { $ref: '#/components/schemas/MappingGrade' }
-              rationale: { $ref: '#/components/schemas/MappingRationale' }
-              residual_requirement: { type: string, maxLength: 5000 }
-              cited_source_locations:
-                type: array
-                minItems: 1
-                maxItems: 20
-                items: { type: string, maxLength: 500 }
-    PatchMappingAssertion:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            minProperties: 1
-            properties:
-              relationship: { $ref: '#/components/schemas/MappingRelationship' }
-              grade: { $ref: '#/components/schemas/MappingGrade' }
-              rationale: { $ref: '#/components/schemas/MappingRationale' }
-              residual_requirement: { type: string, maxLength: 5000 }
-              cited_source_locations:
-                type: array
-                minItems: 1
-                maxItems: 20
-                items: { type: string, maxLength: 500 }
     ApprovalDecision:
       required: true
       content:
@@ -2028,7 +1862,7 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [control_key, control_class, title, domain, objective, statement, responsible_role, assessment_question, mapping_assertion_ids]
+            required: [control_key, control_class, title, domain, objective, statement, responsible_role, assessment_question, mapped_isms_p_items, mapped_csf_items]
             properties:
               control_key: { type: string, pattern: '^CC-[A-Z0-9_-]{3,64}$' }
               legacy_display_key: { type: string, pattern: '^FRM-[A-Z0-9_-]{3,64}$' }
@@ -2041,10 +1875,14 @@ components:
               responsible_role: { type: string, maxLength: 100 }
               implementation_guidance: { type: string, maxLength: 10000 }
               assessment_question: { type: string, minLength: 1, maxLength: 5000 }
-              mapping_assertion_ids:
+              mapped_isms_p_items:
                 type: array
                 minItems: 1
-                items: { $ref: '#/components/schemas/Id' }
+                items: { type: string, maxLength: 200 }
+              mapped_csf_items:
+                type: array
+                minItems: 1
+                items: { type: string, maxLength: 200 }
     PatchCommonControl:
       required: true
       content:
@@ -2061,6 +1899,14 @@ components:
               responsible_role: { type: string, maxLength: 100 }
               implementation_guidance: { type: string, maxLength: 10000 }
               assessment_question: { type: string, maxLength: 5000 }
+              mapped_isms_p_items:
+                type: array
+                minItems: 1
+                items: { type: string, maxLength: 200 }
+              mapped_csf_items:
+                type: array
+                minItems: 1
+                items: { type: string, maxLength: 200 }
     CreateInstanceControl:
       required: true
       content:
@@ -2685,20 +2531,6 @@ components:
       description: Paged framework releases
       content:
         application/json: { schema: { $ref: '#/components/schemas/FrameworkReleasePage' } }
-    RequirementList:
-      description: Paged requirements
-      content:
-        application/json: { schema: { $ref: '#/components/schemas/RequirementPage' } }
-    MappingAssertion:
-      description: Mapping assertion
-      headers:
-        ETag: { $ref: '#/components/headers/ETag' }
-      content:
-        application/json: { schema: { $ref: '#/components/schemas/MappingAssertion' } }
-    MappingAssertionList:
-      description: Paged mapping assertions
-      content:
-        application/json: { schema: { $ref: '#/components/schemas/MappingAssertionPage' } }
     CommonControl:
       description: Common control version
       headers:
@@ -3229,69 +3061,11 @@ components:
             change_summary: { type: string }
             status: { type: string, enum: [draft, review, published, superseded, archived] }
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
-    NormalForm:
-      type: object
-      additionalProperties: false
-      required: [subject, action, object, security_objective]
-      properties:
-        subject: { type: string, maxLength: 500 }
-        action: { type: string, maxLength: 500 }
-        object: { type: string, maxLength: 500 }
-        security_objective: { type: string, maxLength: 1000 }
-    Requirement:
-      allOf:
-        - $ref: '#/components/schemas/ResourceMeta'
-        - type: object
-          required: [framework_release_id, external_id, atomic_level, original_text, source_location, normal_form]
-          properties:
-            framework_release_id: { $ref: '#/components/schemas/Id' }
-            external_id: { type: string }
-            atomic_level: { type: string, enum: [csf_subcategory, isms_p_criterion, law_article_paragraph_item, other] }
-            original_text: { type: string }
-            source_location: { type: string }
-            domain: { type: string }
-            normal_form: { $ref: '#/components/schemas/NormalForm' }
-            scope_evidence_note: { type: string }
-    MappingRelationship:
-      type: string
-      enum: [equivalent, supports, partially_addresses, governance_legal_register, operational_control, contract_supplier, scope_only]
-    MappingGrade:
-      type: string
-      enum: [direct, partial, related, not_applicable]
-    MappingRationale:
-      type: object
-      additionalProperties: false
-      required: [objective_overlap, activity_overlap, scope_difference, conclusion]
-      properties:
-        objective_overlap: { type: string, minLength: 1, maxLength: 5000 }
-        activity_overlap: { type: string, minLength: 1, maxLength: 5000 }
-        scope_difference: { type: string, minLength: 1, maxLength: 5000 }
-        conclusion: { type: string, minLength: 1, maxLength: 5000 }
-    MappingAssertion:
-      allOf:
-        - $ref: '#/components/schemas/ResourceMeta'
-        - type: object
-          required: [source_requirement_id, target_requirement_id, relationship, grade, rationale, residual_requirement, status, author_id]
-          properties:
-            source_requirement_id: { $ref: '#/components/schemas/Id' }
-            target_requirement_id: { $ref: '#/components/schemas/Id' }
-            relationship: { $ref: '#/components/schemas/MappingRelationship' }
-            grade: { $ref: '#/components/schemas/MappingGrade' }
-            rationale: { $ref: '#/components/schemas/MappingRationale' }
-            residual_requirement: { type: string }
-            cited_source_locations: { type: array, items: { type: string } }
-            status: { type: string, enum: [draft, approved, rejected, superseded] }
-            author_id: { $ref: '#/components/schemas/Id' }
-            reviewer_id: { $ref: '#/components/schemas/NullableId' }
-            reviewed_at:
-              oneOf:
-                - $ref: '#/components/schemas/Timestamp'
-                - type: 'null'
     CommonControl:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_key, control_class, version, title, domain, objective, statement, responsible_role, assessment_question, mapping_assertion_ids, status]
+          required: [control_key, control_class, version, title, domain, objective, statement, responsible_role, assessment_question, mapped_isms_p_items, mapped_csf_items, status]
           properties:
             id: { $ref: '#/components/schemas/CommonControlId' }
             control_key: { type: string }
@@ -3306,7 +3080,8 @@ components:
             responsible_role: { type: string }
             implementation_guidance: { type: string }
             assessment_question: { type: string }
-            mapping_assertion_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+            mapped_isms_p_items: { type: array, items: { type: string } }
+            mapped_csf_items: { type: array, items: { type: string } }
             status: { type: string, enum: [draft, approved, published, retired] }
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
             instance_control_counts:
@@ -3772,7 +3547,7 @@ components:
           required: [release_change_id, impacted_resource_type, impacted_resource_id, assignee_id, due_at, status]
           properties:
             release_change_id: { $ref: '#/components/schemas/Id' }
-            impacted_resource_type: { type: string, enum: [mapping_assertion, common_control, instance_control, evidence_request, test_definition] }
+            impacted_resource_type: { type: string, enum: [common_control, instance_control, evidence_request, test_definition] }
             impacted_resource_id: { $ref: '#/components/schemas/Id' }
             assignee_id: { $ref: '#/components/schemas/Id' }
             due_at: { $ref: '#/components/schemas/Timestamp' }
@@ -3983,7 +3758,7 @@ components:
       required: [proposal_id, draft_resource_type, draft_resource_id]
       properties:
         proposal_id: { $ref: '#/components/schemas/Id' }
-        draft_resource_type: { type: string, enum: [task, evidence_request, mapping_assertion] }
+        draft_resource_type: { type: string, enum: [task, evidence_request] }
         draft_resource_id: { $ref: '#/components/schemas/Id' }
     AsyncJob:
       type: object
@@ -4153,10 +3928,6 @@ components:
       $ref: '#/components/schemas/PageFramework'
     FrameworkReleasePage:
       $ref: '#/components/schemas/PageFrameworkRelease'
-    RequirementPage:
-      $ref: '#/components/schemas/PageRequirement'
-    MappingAssertionPage:
-      $ref: '#/components/schemas/PageMappingAssertion'
     CommonControlPage:
       $ref: '#/components/schemas/PageCommonControl'
     CommonInstanceControlPage:
@@ -4247,18 +4018,6 @@ components:
       required: [data, page]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/FrameworkRelease' } }
-        page: { $ref: '#/components/schemas/PageMeta' }
-    PageRequirement:
-      type: object
-      required: [data, page]
-      properties:
-        data: { type: array, items: { $ref: '#/components/schemas/Requirement' } }
-        page: { $ref: '#/components/schemas/PageMeta' }
-    PageMappingAssertion:
-      type: object
-      required: [data, page]
-      properties:
-        data: { type: array, items: { $ref: '#/components/schemas/MappingAssertion' } }
         page: { $ref: '#/components/schemas/PageMeta' }
     PageCommonControl:
       type: object

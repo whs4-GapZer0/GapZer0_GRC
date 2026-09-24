@@ -17,7 +17,7 @@
 | 화면/기능 | 실제 제품 책임 | 우선순위 |
 | --- | --- | --- |
 | 홈 대시보드 | coverage, 통제 수, 증적 기한, 고위험 이슈, 추세, 대기열, 활동을 권한 범위 내에서 집계 | P0 |
-| Common Control 목록 | 프레임워크 요구사항을 재사용 통제로 정규화하고 Common/Enhancement/Local 분류 및 매핑 근거 제공 | P0 |
+| Common Control 목록 | 자동 동기화된 프레임워크 통제를 Common/Enhancement/Local로 분류하고 ISMS-P·CSF 매핑 필드를 제공 | P0 |
 | 인스턴스 목록·상세 | 조직/서비스/시스템 범위별 적용 결정, 증적, 검토, 시험, 이슈, 예외, 이력을 하나의 감사 체인으로 제공 | P0 |
 | 증적 관리 | 수동 파일 업로드와 AWS·Okta·GitHub 등 자동 수집을 함께 지원, 파일 버전·검토·재사용·악성코드 검사 관리 | P0 |
 | 개선·예외 | 시정조치, 재시험, 위험 수용, 보완통제, 만료와 재승인 관리 | P0 |
@@ -33,14 +33,11 @@
 
 ## 2. 핵심 도메인 규칙
 
-### 2.1 매핑 무결성
+### 2.1 프레임워크 카탈로그 무결성
 
-- GapZer0 Framework Release는 자동 동기화 작업이 생성·버전 관리·발행하며, 외부 API는 조회만 제공한다. 발행 후에는 원문, 버전, 해시, 요구사항 관계를 변경할 수 없다.
-- Requirement는 특정 release에만 속한다.
-- Mapping Assertion은 요구사항과 Common Control의 관계, 방향, 매핑 유형(Direct/Partial/Related/Gap), 근거, 제안자·검토자·승인자를 모두 기록한다.
-- 하나의 통제가 여러 요구사항을 충족할 수 있고, 하나의 요구사항이 여러 통제와 함께 충족될 수 있다. 단일 매핑으로 충족 여부를 자동 확정하지 않는다.
-- Partial 또는 Related 매핑은 보완 통제 또는 잔여 요구사항을 필수로 둔다.
-- 승인된 매핑을 수정하려면 기존 레코드를 덮어쓰지 않고 새 draft와 감사 이벤트를 생성한다.
+- GapZer0 Framework Release는 자동 동기화 작업이 생성·버전 관리·발행하며, 외부 API는 조회만 제공한다. 발행 후에는 원문, 버전, 해시와 Common Control 카탈로그를 변경할 수 없다.
+- 각 Common Control은 자동 동기화된 카탈로그 행이며, ISMS-P와 CSF 매핑 값을 해당 통제의 필드로 함께 가진다. Requirement와 Mapping Assertion은 독립 API 리소스로 노출하지 않는다.
+- Common/Enhancement/Local 분류, Control Statement, 적용 조건, 담당자, 구현 가이드, 평가 질문과 증적 요구사항은 같은 카탈로그 행에서 관리한다.
 
 ### 2.2 공통 통제·통제 항목 관계
 
@@ -80,7 +77,7 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 | --- | --- |
 | Framework Release, Audit Event, 시험 실행 결과, 승인된 결론 | append-only |
 | Evidence Asset | 파일 본문 교체 금지. 새 Evidence Version 생성 |
-| 승인된 매핑·예외·적용 결정 | 후속 버전 또는 새 상태 전이 |
+| 승인된 예외·적용 결정 | 후속 버전 또는 새 상태 전이 |
 | 일반 수정 가능 리소스 | If-Match ETag 조건부 갱신 |
 | 모든 쓰기 요청 | Idempotency-Key 필수 |
 
@@ -91,7 +88,6 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 | 리소스 | 허용 상태 |
 | --- | --- |
 | Framework Release | draft → review → published → superseded |
-| Mapping Assertion | draft → review → approved 또는 rejected → superseded |
 | Applicability Decision | pending → applicable 또는 not_applicable → reviewed |
 | Evidence Version | pending_upload → uploaded → scanning → available → pending_review → accepted 또는 rejected / needs_information; quarantined·rejected scan은 검토 불가 |
 | Evidence Request | draft → open → submitted → in_review → accepted 또는 rejected / cancelled. 기한 초과는 상태 전이가 아닌 서버 계산 `due_state=overdue` |
@@ -155,7 +151,7 @@ API ID는 `RR TTTT SSSSSS` 형태의 12자리 숫자 문자열이다. 공백 없
 - 공통 통제: `080001000001`
 - 통제 항목: `090001000001`
 
-`RR` 값은 API 서버만 발급한다. v1에서 중요한 범주는 `01` 사용자·주체, `03` 조직 범위, `04` 프레임워크, `05` 프레임워크 발행본, `06` 요구사항, `07` 매핑 주장, `08` 공통 통제, `09` 통제 항목, `11` 증적 자산, `12` 증적 버전, `13` 증적 요청, `14` 증적 링크, `15` 시험 정의, `16` 시험 실행, `18` 이슈, `19` 시정조치, `20` 예외, `21` 재시험, `22` 감사 패키지다. 새 종류는 이 표와 OpenAPI schema를 먼저 갱신한 뒤에만 추가한다.
+`RR` 값은 API 서버만 발급한다. v1에서 중요한 범주는 `01` 사용자·주체, `03` 조직 범위, `04` 프레임워크, `05` 프레임워크 발행본, `08` 공통 통제, `09` 통제 항목, `11` 증적 자산, `12` 증적 버전, `13` 증적 요청, `14` 증적 링크, `15` 시험 정의, `16` 시험 실행, `18` 이슈, `19` 시정조치, `20` 예외, `21` 재시험, `22` 감사 패키지다. 새 종류는 이 표와 OpenAPI schema를 먼저 갱신한 뒤에만 추가한다.
 
 사람이 읽는 이름과 코드는 별도 필드로 둔다. 예를 들어 `고객 서비스 A`와 `GZ-GOV-001`은 화면 표시와 검색에 쓰고, URL이나 API의 리소스 식별자로 쓰지 않는다. 화면의 인스턴스 주소는 `/instances/030001000001`, 통제 항목 상세 주소는 `/instance-controls/090001000001`처럼 한 개의 숫자 ID만 사용한다. `/instances/customer-service-a/controls/gz-gov-001` 같은 중첩 주소는 사용하지 않는다.
 
@@ -204,11 +200,11 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | 역할 | 핵심 권한 | 금지/제약 |
 | --- | --- | --- |
 | Platform Admin | 테넌트·SSO·연동 정책 | 일반 검토자 대신 승인 불가 |
-| Framework Steward | 자동 release 검토, 요구사항·매핑 초안 | 자신의 매핑 단독 승인 불가 |
+| Framework Steward | 자동 release와 카탈로그 동기화 상태 검토 | 자동 생성된 카탈로그를 직접 발행할 수 없음 |
 | Control Owner | 통제 항목·증적 요청·개선 관리 | 범위 밖 열람 불가 |
 | Evidence Contributor | 지정 요청의 업로드·제출 | 검토·삭제·만료 연장 불가 |
 | Reviewer | 증적·시험 검토 | 본인이 제출한 대상 승인 불가 |
-| Approver | 매핑·예외·고위험 결재 | 본인이 기안한 대상 승인 불가 |
+| Approver | 예외·고위험 결재 | 본인이 기안한 대상 승인 불가 |
 | Auditor | 읽기·감사 패키지 생성 | 운영 데이터 변경 불가 |
 
 서버는 객체 존재를 숨겨야 할 경우 404를 반환한다. 역할 확인을 클라이언트 UI에만 두지 않는다.
@@ -227,9 +223,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | --- | --- | --- |
 | Instance | id, type, parent_id, name, owner, lifecycle_status, instance_summary | 법인·서비스·시스템 계층, 권한 범위와 Instance 목록 행의 기준 |
 | Framework / Release | id, publisher, version, status, source_uri, content_hash | 발행본 불변 |
-| Requirement | id, release_id, reference, text, domain | 규정의 원자 단위 |
-| MappingAssertion | requirement_id, control_id, mapping_type, rationale, evidence_refs, status | 주장과 증명을 분리 |
-| CommonControl | control_code, control_class, objective, requirements, owner_policy | Common/Enhancement/Local 구분 |
+| CommonControl | control_code, control_class, objective, mapped_isms_p_items, mapped_csf_items, owner_policy | 자동 동기화된 통제 카탈로그 행; Common/Enhancement/Local 구분 |
 | InstanceControl | common_control_id, instance_id, applicability, owner, frequency, latest_judgment, evidence_count | 화면의 통제 항목 중심 모델 |
 | EvidenceAsset / Version | asset_id, latest_version, usable_version, version, source, checksum, scan_status, review_status, classification | 파일 본문과 버전 메타데이터 분리, 최신·사용 가능 버전 분리 |
 | EvidenceLink | evidence_asset_id, link_mode, evidence_version_id?, target_type, target_id, purpose | rolling 또는 snapshot 방식으로 증적을 Control/Test/Issue에 재사용 |
@@ -263,7 +257,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 `GET /instances`는 `type`, `owner_id`, `q`, `include=instance_summary`를 지원한다. 인스턴스 관리 화면에서는 `instance_summary`를 포함해 적용 통제 수, 통제 준수율, 미결 이슈 수를 한 번에 읽는다. 행을 펼칠 때만 `control-summary`를 호출한다. 이 응답은 활성 도메인 전체와 최신 Fail 상위 5개를 반환하며, UI가 15개 도메인을 두 열로 배치하는 방식은 API 계약에 고정하지 않는다.
 
-### 7.2 프레임워크·요구사항·매핑·공통 통제
+### 7.2 프레임워크·공통 통제
 
 | 메서드 | 경로 | 용도 |
 | --- | --- | --- |
@@ -271,15 +265,11 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET | /frameworks/{frameworkId}/releases | 자동 생성된 release 목록 |
 | GET | /framework-releases/{releaseId} | release 상세 |
 | GET | /framework-releases/{releaseId}/changes | release 간 변경점 |
-| GET/POST | /requirements | 요구사항 목록/등록 |
-| GET/POST | /mapping-assertions | 매핑 목록/기안 |
-| GET/PATCH | /mapping-assertions/{mappingId} | 매핑 상세/수정 |
-| POST | /mapping-assertions/{mappingId}/approve | 독립 승인 |
 | GET/POST | /common-controls | 공통 통제 목록/생성 |
 | GET/PATCH | /common-controls/{controlId} | 통제 상세/수정 |
 | GET | /common-controls/{controlId}/instance-controls | 해당 공통 통제에서 생성된 통제 항목 목록 |
 
-공통 통제 목록은 control_class, 보안 도메인, 담당자, 프레임워크별 매핑, 생성된 통제 항목 수를 포함한다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
+공통 통제 목록은 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 
 ### 7.3 통제 항목과 적용 결정
 
@@ -384,12 +374,10 @@ AI Proposal은 model version, prompt template version, input evidence version id
 
 ### 8.1 프레임워크 변경부터 적용까지
 
-1. 자동 동기화 작업이 GapZer0 Framework release를 생성·버전 관리·발행하고 Requirement를 분해한다.
-2. Steward가 매핑 후보를 MappingAssertion으로 기안하고 근거·복합 충족 조건·gap을 첨부한다.
-3. 독립 Approver가 매핑을 승인하거나 반려한다.
-4. 새 release가 자동 발행되면 서버가 영향받는 Common Control과 Instance Control에 Impact Review를 만든다.
-5. Control Owner가 적용 결정을 내려 증적 요청·시험·작업을 생성한다.
-6. 감사 타임라인은 release → requirement → mapping → common control → instance control의 연결을 보존한다.
+1. 자동 동기화 작업이 GapZer0 Framework release를 생성·버전 관리·발행하고, 고정된 Common Control 카탈로그와 각 행의 ISMS-P·CSF 매핑을 반영한다.
+2. 새 release가 자동 발행되면 서버가 영향받는 Common Control과 Instance Control에 Impact Review를 만든다.
+3. Control Owner가 적용 결정을 내려 증적 요청·시험·작업을 생성한다.
+4. 감사 타임라인은 release → common control → instance control의 연결을 보존한다.
 
 ### 8.2 증적 업로드와 검토
 
@@ -465,7 +453,7 @@ AI Proposal은 model version, prompt template version, input evidence version id
 | 주제 | 설계 반영 | 근거 |
 | --- | --- | --- |
 | NIST CSF 2.0 | Current/Target Profile, gap/action plan, 참조 자료를 증적 자체로 오인하지 않는 모델 | [NIST CSF 2.0](https://www.nist.gov/cyberframework), [Organizational Profiles QSG](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.1302.ipd.pdf) |
-| ISMS-P | 한국 공인 관리체계 맥락의 프레임워크·통제 매핑 분리 | [KISA ISMS-P](https://isms.kisa.or.kr/main/ispims/notice/) |
+| ISMS-P | 자동 동기화된 Common Control 카탈로그의 ISMS-P 매핑 필드 기준 | [KISA ISMS-P](https://isms.kisa.or.kr/main/ispims/notice/) |
 | 개인정보 보호 | 접근 로그, 암호화, 안전조치, 불필요 정보 파기·분리 요구를 증적 보관·접근 모델에 반영 | [개인정보 보호법](https://www.law.go.kr/법령/개인정보보호법), [시행령](https://www.law.go.kr/법령/개인정보보호법시행령) |
 | API 인가 | 객체·기능·속성 수준 인가와 대량 노출 방지 | [OWASP API Security Top 10 2023](https://owasp.org/API-Security/editions/2023/en/0x11-t10/) |
 | API 계약 | OpenAPI 3.1.1, OAuth 보안 관행, 이벤트 상호운용 | [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html), [OAuth 2.0 Security BCP](https://www.rfc-editor.org/rfc/rfc9700), [CloudEvents](https://cloudevents.io/) |
