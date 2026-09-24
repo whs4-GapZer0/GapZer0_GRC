@@ -126,7 +126,7 @@ jobs:
           upsert_schedule \
             gapzero-auto-stop-rds \
             arn:aws:scheduler:::aws-sdk:rds:stopDBInstance \
-            "$(jq -cn --arg id "$RDS_IDENTIFIER" '{DBInstanceIdentifier: $id}')"
+            "$(jq -cn --arg id "$RDS_IDENTIFIER" '{DbInstanceIdentifier: $id}')"
 
       - name: Wait for Systems Manager and deploy the image
         env:
