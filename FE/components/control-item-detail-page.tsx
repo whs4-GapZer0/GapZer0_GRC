@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useState, type CSSProperties } from "react";
+import { useId, useState } from "react";
 import { useParams } from "next/navigation";
 import { AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, ClipboardCheck, FilePlus2, FileUp, FlaskConical, Send, ShieldAlert, Upload } from "lucide-react";
 
@@ -30,126 +30,241 @@ type TaskCard = {
   tone: TaskTone;
   title: string;
   count: number;
-  badge: string;
   detail: string;
   compactSummary: string;
 };
 
 const taskCards: TaskCard[] = [
-  { key: "evidence", tone: "evidence", title: "증적", count: 3, badge: "동기화 권고", detail: "마지막 업로드 2026-09-18", compactSummary: "증적 3건 · 5일 경과되어 동기화 또는 재업로드가 필요합니다." },
-  { key: "test", tone: "test", title: "검증", count: 3, badge: "보완 요청", detail: "EVD-2403 보완 필요 · 다음 2026-09-26", compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다." },
-  { key: "issue", tone: "issue", title: "개선", count: 1, badge: "개선 우선", detail: "WRN-3103 · 개선 요청 우선", compactSummary: "경고 1건 · 개선 요청 또는 예외 검토가 필요합니다." },
-  { key: "history", tone: "history", title: "이력", count: 4, badge: "기록됨", detail: "2026-09-18 증적 검토 승인", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
+  { key: "evidence", tone: "evidence", title: "증적", count: 3, detail: "마지막 업로드 2026-09-18", compactSummary: "증적 3건 · 5일 경과되어 동기화 또는 재업로드가 필요합니다." },
+  { key: "test", tone: "test", title: "검증", count: 3, detail: "EVD-2403 보완 필요 · 다음 2026-09-26", compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다." },
+  { key: "issue", tone: "issue", title: "개선", count: 1, detail: "WRN-3103 · 개선 요청 우선", compactSummary: "경고 1건 · 개선 요청 또는 예외 검토가 필요합니다." },
+  { key: "history", tone: "history", title: "이력", count: 4, detail: "2026-09-18 증적 검토 승인", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
 ];
 
-function TaskSummaryCard({ card, side }: { card: TaskCard; side: "left" | "right" }) {
-  return <Card className="task-summary-card gap-0 py-0" data-side={side} data-task-summary={card.key} data-tone={card.tone}>
-    <CardContent className="p-3">
-      <h3 className="text-sm font-semibold">{card.title}</h3>
-      <p className="mt-1.5 text-xs leading-5 text-muted-foreground"><Bot className="task-tone-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">AI Copilot</span> · {card.compactSummary}</p>
-    </CardContent>
-  </Card>;
-}
-
-type TaskConnector = { key: TaskKey; path: string; x: number; y: number };
-type TaskConnectorLayout = { connectors: TaskConnector[]; height: number; width: number };
-
-const connectorAngles: Record<TaskKey, number> = {
-  evidence: 52,
-  test: 142,
-  issue: 222,
-  history: 314,
+const donutColors: Record<TaskKey, { highlight: string; side: string; top: string }> = {
+  evidence: { highlight: "var(--task-evidence-highlight)", side: "var(--task-evidence-side)", top: "var(--task-evidence)" },
+  test: { highlight: "var(--task-test-highlight)", side: "var(--task-test-side)", top: "var(--task-test)" },
+  issue: { highlight: "var(--task-issue-highlight)", side: "var(--task-issue-side)", top: "var(--task-issue)" },
+  history: { highlight: "var(--task-history-highlight)", side: "var(--task-history-side)", top: "var(--task-history)" },
 };
 
-function TaskConnectorLayer({ mapElement }: { mapElement: HTMLDivElement | null }) {
-  const [layout, setLayout] = useState<TaskConnectorLayout>({ connectors: [], height: 1, width: 1 });
+type DonutSlice = { endAngle: number; key: TaskKey; startAngle: number };
 
-  useLayoutEffect(() => {
-    if (!mapElement) return;
+const DONUT_CENTER_X = 120;
+const DONUT_CENTER_Y = 105;
+const DONUT_DEPTH = 45;
+const DONUT_INNER_RADIUS = 60;
+const DONUT_OUTER_RADIUS = 104;
+const DONUT_PITCH = 38;
+const DONUT_YAW = -15;
+const DONUT_ROLL = -8;
+const DONUT_FRONT_START = 90 - DONUT_YAW;
+const DONUT_FRONT_END = 270 - DONUT_YAW;
 
-    const updateConnectors = () => {
-      const mapRect = mapElement.getBoundingClientRect();
-      const donut = mapElement.querySelector<HTMLElement>(".task-overview-donut");
-      if (!donut || !mapRect.width || !mapRect.height) return;
+function toRadians(degrees: number) {
+  return (degrees * Math.PI) / 180;
+}
 
-      const donutRect = donut.getBoundingClientRect();
-      const centerX = donutRect.left - mapRect.left + donutRect.width / 2;
-      const centerY = donutRect.top - mapRect.top + donutRect.height / 2;
-      const radius = donutRect.width / 2;
-      const nextConnectors = Array.from(mapElement.querySelectorAll<HTMLElement>("[data-task-summary]")).flatMap((summary) => {
-        const key = summary.dataset.taskSummary as TaskKey | undefined;
-        const side = summary.dataset.side;
-        if (!key || (side !== "left" && side !== "right")) return [];
+function donutPoint(angle: number, radius: number, depth = 0) {
+  const radians = (angle * Math.PI) / 180;
+  const yaw = toRadians(DONUT_YAW);
+  const roll = toRadians(DONUT_ROLL);
+  const pitch = toRadians(DONUT_PITCH);
+  const worldX = Math.sin(radians) * radius;
+  const worldY = -Math.cos(radians) * radius;
+  const yawX = (worldX * Math.cos(yaw)) - (worldY * Math.sin(yaw));
+  const yawY = (worldX * Math.sin(yaw)) + (worldY * Math.cos(yaw));
+  const projectedY = (yawY * Math.sin(pitch)) + (depth * Math.cos(pitch));
+  return {
+    x: DONUT_CENTER_X + (yawX * Math.cos(roll)) - (projectedY * Math.sin(roll)),
+    y: DONUT_CENTER_Y + (yawX * Math.sin(roll)) + (projectedY * Math.cos(roll)),
+  };
+}
 
-        const summaryRect = summary.getBoundingClientRect();
-        const angle = (connectorAngles[key] * Math.PI) / 180;
-        const x = centerX + Math.sin(angle) * (radius + 4);
-        const y = centerY - Math.cos(angle) * (radius + 4);
-        const targetX = side === "left" ? summaryRect.right - mapRect.left : summaryRect.left - mapRect.left;
-        const targetY = summaryRect.top - mapRect.top + summaryRect.height / 2;
-        const bendX = side === "left" ? Math.min(x - 28, targetX + 28) : Math.max(x + 28, targetX - 28);
-        return [{ key, x, y, path: `M ${x} ${y} H ${bendX} V ${targetY} H ${targetX}` }];
-      });
-      setLayout({ connectors: nextConnectors, height: mapRect.height, width: mapRect.width });
-    };
+function pointPath({ x, y }: { x: number; y: number }) {
+  return `${x.toFixed(2)} ${y.toFixed(2)}`;
+}
 
-    const observer = new ResizeObserver(updateConnectors);
-    observer.observe(mapElement);
-    mapElement.querySelectorAll<HTMLElement>(".task-overview-donut, [data-task-summary]").forEach((element) => observer.observe(element));
-    const frame = requestAnimationFrame(updateConnectors);
-    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
-  }, [mapElement]);
+function isFrontFacing(angle: number) {
+  return angle > DONUT_FRONT_START && angle < DONUT_FRONT_END;
+}
 
-  return <svg aria-hidden="true" className="task-connector-layer hidden xl:block" height="100%" preserveAspectRatio="none" viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%">
-    {layout.connectors.map((connector) => <g data-tone={connector.key} key={connector.key}><path className="task-connector-path" d={connector.path} /><circle className="task-connector-dot" cx={connector.x} cy={connector.y} r="5" /></g>)}
+function clippedArc(startAngle: number, endAngle: number, rangeStart: number, rangeEnd: number) {
+  const start = Math.max(startAngle, rangeStart);
+  const end = Math.min(endAngle, rangeEnd);
+  return end > start ? { end, start } : null;
+}
+
+function donutArcPoints(startAngle: number, endAngle: number, radius: number, depth = 0) {
+  const steps = Math.max(2, Math.ceil((endAngle - startAngle) / 2));
+  return Array.from({ length: steps + 1 }, (_, index) => donutPoint(startAngle + ((endAngle - startAngle) * index) / steps, radius, depth));
+}
+
+function closedPath(points: { x: number; y: number }[]) {
+  return `${points.map((point, index) => `${index === 0 ? "M" : "L"} ${pointPath(point)}`).join(" ")} Z`;
+}
+
+function openPath(points: { x: number; y: number }[]) {
+  return points.map((point, index) => `${index === 0 ? "M" : "L"} ${pointPath(point)}`).join(" ");
+}
+
+function donutTopPath(startAngle: number, endAngle: number) {
+  return closedPath([
+    ...donutArcPoints(startAngle, endAngle, DONUT_OUTER_RADIUS),
+    ...donutArcPoints(startAngle, endAngle, DONUT_INNER_RADIUS).reverse(),
+  ]);
+}
+
+function outerWallPath(startAngle: number, endAngle: number) {
+  const visibleArc = clippedArc(startAngle, endAngle, DONUT_FRONT_START, DONUT_FRONT_END);
+  if (!visibleArc) return null;
+
+  return closedPath([
+    ...donutArcPoints(visibleArc.start, visibleArc.end, DONUT_OUTER_RADIUS),
+    ...donutArcPoints(visibleArc.start, visibleArc.end, DONUT_OUTER_RADIUS, DONUT_DEPTH).reverse(),
+  ]);
+}
+
+function innerWallPaths(startAngle: number, endAngle: number) {
+  return [
+    clippedArc(startAngle, endAngle, 0, DONUT_FRONT_START),
+    clippedArc(startAngle, endAngle, DONUT_FRONT_END, 360),
+  ].flatMap((visibleArc) => visibleArc ? [closedPath([
+    ...donutArcPoints(visibleArc.start, visibleArc.end, DONUT_INNER_RADIUS),
+    ...donutArcPoints(visibleArc.start, visibleArc.end, DONUT_INNER_RADIUS, DONUT_DEPTH).reverse(),
+  ])] : []);
+}
+
+function radialWallPath(angle: number) {
+  if (!isFrontFacing(angle)) return null;
+  const outerTop = donutPoint(angle, DONUT_OUTER_RADIUS);
+  const innerTop = donutPoint(angle, DONUT_INNER_RADIUS);
+  const innerBottom = donutPoint(angle, DONUT_INNER_RADIUS, DONUT_DEPTH);
+  const outerBottom = donutPoint(angle, DONUT_OUTER_RADIUS, DONUT_DEPTH);
+  return `M ${pointPath(outerTop)} L ${pointPath(innerTop)} L ${pointPath(innerBottom)} L ${pointPath(outerBottom)} Z`;
+}
+
+function donutInnerRimPath() {
+  return openPath(donutArcPoints(0, 360, DONUT_INNER_RADIUS));
+}
+
+function donutHoverLabel(slice: DonutSlice) {
+  const midpoint = (slice.startAngle + slice.endAngle) / 2;
+  if (slice.key === "issue") {
+    const anchor = donutPoint(midpoint, DONUT_INNER_RADIUS + 1);
+    const elbow = donutPoint(midpoint, DONUT_INNER_RADIUS - 18);
+    const end = { x: elbow.x, y: Math.max(18, elbow.y - 14) };
+    return { anchor, elbow, end, textAnchor: "middle" as const, textX: end.x };
+  }
+
+  const depth = isFrontFacing(midpoint) ? DONUT_DEPTH : 0;
+  const anchor = donutPoint(midpoint, DONUT_OUTER_RADIUS + 3, depth);
+  const outwardPoint = donutPoint(midpoint, DONUT_OUTER_RADIUS + 24, depth);
+  const isRight = anchor.x >= DONUT_CENTER_X;
+  const elbow = { x: outwardPoint.x, y: outwardPoint.y };
+  const end = { x: isRight ? 252 : -12, y: elbow.y };
+  const textAnchor: "end" | "start" = isRight ? "end" : "start";
+  return { anchor, elbow, end, textAnchor, textX: end.x + (isRight ? -4 : 4) };
+}
+
+function TaskOverviewDonut({ activeTask, onTaskChange, onTaskSelect, slices }: {
+  activeTask: TaskKey | null;
+  onTaskChange: (task: TaskKey | null) => void;
+  onTaskSelect: (task: TaskKey) => void;
+  slices: DonutSlice[];
+}) {
+  const gradientPrefix = useId().replace(/:/g, "");
+
+  return <svg aria-label="운영 작업 현황 도넛. 조각을 선택하면 해당 작업으로 이동합니다." className="task-donut-svg" onPointerLeave={() => onTaskChange(null)} role="group" viewBox="0 0 240 240">
+    <defs>
+      {slices.map((slice) => {
+        const color = donutColors[slice.key];
+        return <linearGradient id={`${gradientPrefix}-${slice.key}`} key={slice.key} x1="72" x2="164" y1="26" y2="184">
+          <stop offset="0" stopColor={color.highlight} />
+          <stop offset="0.55" stopColor={color.top} />
+          <stop offset="1" stopColor={color.top} />
+        </linearGradient>;
+      })}
+      {slices.map((slice) => {
+        const color = donutColors[slice.key];
+        return <linearGradient gradientUnits="userSpaceOnUse" id={`${gradientPrefix}-${slice.key}-side`} key={`${slice.key}-side`} x1={DONUT_CENTER_X} x2={DONUT_CENTER_X} y1={DONUT_CENTER_Y} y2={DONUT_CENTER_Y + DONUT_DEPTH}>
+          <stop offset="0" stopColor={color.top} />
+          <stop offset="0.42" stopColor={color.side} />
+          <stop offset="1" stopColor={color.side} />
+        </linearGradient>;
+      })}
+    </defs>
+    <g className="task-donut-stage">
+      {slices.map((slice) => {
+        const wall = outerWallPath(slice.startAngle, slice.endAngle);
+        const innerWalls = innerWallPaths(slice.startAngle, slice.endAngle);
+        const color = donutColors[slice.key];
+        return <g className="task-donut-slice task-donut-wall" data-active={activeTask === slice.key} data-muted={activeTask !== null && activeTask !== slice.key} key={slice.key}>
+          {wall ? <path d={wall} fill={`url(#${gradientPrefix}-${slice.key}-side)`} /> : null}
+          {innerWalls.map((innerWall, index) => <path className="task-donut-inner-wall" d={innerWall} fill={color.side} key={`${slice.key}-inner-${index}`} />)}
+          {[slice.startAngle, slice.endAngle].map((angle) => {
+            const cap = radialWallPath(angle);
+            return cap ? <path d={cap} fill={`url(#${gradientPrefix}-${slice.key}-side)`} key={angle} /> : null;
+          })}
+        </g>;
+      })}
+      {slices.map((slice) => {
+        const card = taskCards.find((task) => task.key === slice.key)!;
+        return <path aria-label={`${card.title}: ${card.compactSummary}`} className="task-donut-slice task-donut-top" d={donutTopPath(slice.startAngle, slice.endAngle)} data-active={activeTask === slice.key} data-muted={activeTask !== null && activeTask !== slice.key} fill={`url(#${gradientPrefix}-${slice.key})`} key={slice.key} onBlur={() => onTaskChange(null)} onClick={() => onTaskSelect(slice.key)} onFocus={() => onTaskChange(slice.key)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onTaskSelect(slice.key); } }} onPointerEnter={() => onTaskChange(slice.key)} role="button" tabIndex={0} />;
+      })}
+      <path className="task-donut-inner-rim" d={donutInnerRimPath()} />
+      {activeTask ? (() => {
+        const slice = slices.find((item) => item.key === activeTask)!;
+        const card = taskCards.find((item) => item.key === activeTask)!;
+        const label = donutHoverLabel(slice);
+        const leaderPath = `M ${pointPath(label.anchor)} L ${pointPath(label.elbow)} L ${pointPath(label.end)}`;
+        return <g className="task-donut-hover-label" pointerEvents="none">
+          <path className="task-donut-hover-label-line" d={leaderPath} />
+          <circle cx={label.anchor.x} cy={label.anchor.y} r="1.35" />
+          <text textAnchor={label.textAnchor} x={label.textX} y={label.end.y - 2}>{card.count}건</text>
+        </g>;
+      })() : null}
+    </g>
   </svg>;
 }
 
-function TaskOverview({ controlId, onTabChange }: { controlId: string; onTabChange: (tab: TaskKey) => void }) {
-  const visualTotal = taskCards.reduce((sum, card) => sum + Math.max(card.count, 1), 0);
-  const [evidence, test, issue, history] = taskCards.map((card) => (Math.max(card.count, 1) / visualTotal) * 100);
-  const donutStyle = {
-    "--task-evidence-end": `${evidence.toFixed(2)}%`,
-    "--task-test-end": `${(evidence + test).toFixed(2)}%`,
-    "--task-issue-end": `${(evidence + test + issue).toFixed(2)}%`,
-    "--task-history-end": `${(evidence + test + issue + history).toFixed(2)}%`,
-  } as CSSProperties & Record<string, string>;
-  const displayCode = controlId.replace(/^GZ-/, "");
-  const leftSummaries = [taskCards.find((card) => card.key === "history")!, taskCards.find((card) => card.key === "issue")!];
-  const rightSummaries = taskCards.filter((card) => card.key === "evidence" || card.key === "test");
-  const [mapElement, setMapElement] = useState<HTMLDivElement | null>(null);
+function TaskOperationRow({ active, card, onActiveChange, onTabChange }: {
+  active: boolean;
+  card: TaskCard;
+  onActiveChange: (task: TaskKey | null) => void;
+  onTabChange: (task: TaskKey) => void;
+}) {
+  return <button aria-label={`${card.title} 작업 열기`} className="task-operation-row group w-full rounded-xl border bg-card px-3 py-3 text-left outline-none shadow-xs transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" data-active={active} data-tone={card.tone} onBlur={() => onActiveChange(null)} onClick={() => onTabChange(card.key)} onFocus={() => onActiveChange(card.key)} onPointerEnter={() => onActiveChange(card.key)} onPointerLeave={() => onActiveChange(null)} type="button">
+    <span className="flex items-start justify-between gap-3"><span className="flex min-w-0 items-center gap-2"><span className="task-operation-indicator size-2 shrink-0 rounded-full" /><span className="task-operation-title font-semibold">{card.title}</span></span><ArrowRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5" aria-hidden="true" /></span>
+    <span className="mt-2 block text-xs leading-5 text-muted-foreground"><Bot className="task-operation-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">AI Copilot</span> · {card.compactSummary}</span>
+    <span className="mt-1 block text-xs text-muted-foreground">{card.detail}</span>
+  </button>;
+}
 
-  return <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-start">
-    <section aria-label="운영 작업 현황 도넛" className="min-w-0 pt-1">
-      <h2 className="mb-5 text-center text-base font-semibold tracking-[-0.015em]">Task overview</h2>
-      <div className="task-overview-map grid items-center gap-4 xl:grid-cols-[minmax(8rem,1fr)_auto_minmax(8rem,1fr)] xl:gap-12" ref={setMapElement}>
-        <TaskConnectorLayer mapElement={mapElement} />
-        <div className="order-2 grid gap-4 xl:order-1 xl:h-60 xl:content-between">
-          {leftSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="left" />)}
-        </div>
-        <div className="task-overview-donut order-1 mx-auto grid size-56 shrink-0 place-items-center rounded-full p-6 shadow-sm xl:order-2" style={donutStyle}>
-          <div className="grid size-full place-items-center rounded-full bg-background text-center">
-            <div><p className="font-mono text-2xl font-semibold tracking-tight">{displayCode}</p><p className="mt-1 text-xs font-medium tracking-[0.12em] text-muted-foreground uppercase">통제 항목</p></div>
-          </div>
-        </div>
-        <div className="order-3 grid gap-4 xl:h-60 xl:content-between">
-          {rightSummaries.map((card) => <TaskSummaryCard card={card} key={card.key} side="right" />)}
+function TaskOverview({ controlCode, onTabChange }: { controlCode: string; onTabChange: (tab: TaskKey) => void }) {
+  const visualTotal = taskCards.reduce((sum, card) => sum + Math.max(card.count, 1), 0);
+  const donutSlices: DonutSlice[] = [];
+  let cursor = 0;
+  const sliceGap = 1.5;
+  for (const card of taskCards) {
+    const span = (Math.max(card.count, 1) / visualTotal) * 360;
+    donutSlices.push({ endAngle: cursor + span - (sliceGap / 2), key: card.key, startAngle: cursor + (sliceGap / 2) });
+    cursor += span;
+  }
+  const displayCode = controlCode.replace(/^GZ-/, "");
+  const [activeTask, setActiveTask] = useState<TaskKey | null>(null);
+
+  return <div className="task-overview-layout grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)] lg:gap-8 lg:items-start xl:gap-10">
+    <section aria-label="운영 작업 현황 도넛" className="min-w-0">
+      <h2 className="mb-2 text-center text-lg font-semibold tracking-[-0.02em]">{displayCode} 통제 현황</h2>
+      <div className="task-overview-stage grid min-h-[22rem] place-items-center px-4 py-5 sm:min-h-[27rem]">
+        <div className="task-overview-donut grid w-full max-w-[31rem] aspect-square place-items-center">
+          <TaskOverviewDonut activeTask={activeTask} onTaskChange={setActiveTask} onTaskSelect={onTabChange} slices={donutSlices} />
         </div>
       </div>
     </section>
-    <aside aria-label="운영 작업" className="xl:w-80">
-      <Card className="gap-0 py-0">
-        <CardHeader className="px-3 pt-3 pb-2"><CardTitle className="text-sm">운영 작업</CardTitle><CardDescription className="text-xs">항목을 선택해 상세 작업으로 이동합니다.</CardDescription></CardHeader>
-        <CardContent className="grid gap-1 px-2 pb-2">
-          {taskCards.map((card) => {
-        const badgeVariant = card.key === "evidence" ? "secondary" : card.key === "issue" ? "destructive" : "outline";
-            return <button aria-label={`${card.title} 작업 열기`} className="group grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" key={card.key} onClick={() => onTabChange(card.key)} type="button">
-              <span className="min-w-0"><span className="block text-sm font-semibold">{card.title}</span><span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{card.detail}</span></span>
-              <span className="flex items-center gap-1.5"><Badge variant={badgeVariant}>{card.badge}</Badge><ArrowRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5" aria-hidden="true" /></span>
-            </button>;
-          })}
-        </CardContent>
-      </Card>
+    <aside aria-label="세부 운영 작업" className="grid gap-2 lg:w-full lg:pt-4">
+      {taskCards.map((card) => <TaskOperationRow active={activeTask === card.key} card={card} key={card.key} onActiveChange={setActiveTask} onTabChange={onTabChange} />)}
     </aside>
   </div>;
 }
@@ -182,7 +297,7 @@ export function ControlItemDetailPage() {
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
       </TabsList>
 
-      <TabsContent className="mt-0" value="overview"><TaskOverview controlId={control.id} onTabChange={setActiveTab} /></TabsContent>
+      <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} /></TabsContent>
 
       <TabsContent className="mt-0" value="evidence"><div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(19rem,.65fr)]">
         <Card><CardHeader className="gap-3 border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>증적·검토</CardTitle><CardDescription className="mt-1">제출자, 파일, 검토 상태를 이 통제 항목 기준으로 관리합니다.</CardDescription></div><div className="flex gap-2"><Button onClick={() => setRequestOpen(true)} size="sm" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button><Button onClick={() => setUploadOpen(true)} size="sm"><FileUp aria-hidden="true" /> 증적 업로드</Button></div></div></CardHeader><CardContent className="divide-y p-0">
