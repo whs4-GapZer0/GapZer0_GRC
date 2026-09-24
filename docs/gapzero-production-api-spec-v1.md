@@ -163,11 +163,11 @@ ID는 부모 값을 물려받지 않는다. 조직 범위, 공통 통제, 통제
 | 공통 통제 → 생성된 통제 항목 | `InstanceControl.common_control_id` | `GET /framework-releases/{releaseId}/{controlId}/instance-controls` |
 | 인스턴스 → 통제 항목 | `InstanceControl.instance_id` | `GET /instances/{instanceId}/instance-controls` |
 | 통제 항목 → 증적 | `InstanceControlEvidenceLink.instance_control_id` | `GET/POST /instance-controls/{instanceControlId}/evidence-links` |
-| 통제 항목 → 증적 요청 | `EvidenceRequest.instance_control_id` | `POST /instance-controls/{instanceControlId}/evidence-requests` |
+| 통제 항목 → 증적 요청 | `EvidenceRequest.instance_control_id` | `GET/POST /instance-controls/{instanceControlId}/evidence-requests` |
 
 - `GET /framework-releases/{releaseId}/{controlId}/instance-controls`는 각 행의 `instance_control_id`, 조직 범위 요약, 담당자, 운영 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 통제 항목”는 이 응답만 사용한다.
 - 상세 화면은 `instance_control_id` 하나로 `GET /instance-controls/{instanceControlId}`를 호출한다. 이 응답은 `common_control_id`, `instance_id`와 읽기 전용 요약을 함께 반환하므로 화면이 이름·코드에서 URL을 조합하지 않는다.
-- 새 파일 증적은 자산 생성 → 업로드·스캔 → 불변 버전 생성 → `POST /instance-controls/{instanceControlId}/evidence-links` 순서로 연결한다. 이미 있는 증적 자산을 재사용할 때도 마지막 전용 링크 API만 호출한다. `instanceControlId`는 경로에서 확정하므로 본문에 다시 넣지 않는다.
+- 새 파일 증적은 `POST /instance-controls/{instanceControlId}/evidence-upload-sessions` → 서명 URL 업로드 → `POST /instance-controls/{instanceControlId}/evidence-upload-sessions/{sessionId}/finalize` 순서로 처리한다. 서버는 스캔 통과 뒤 Evidence Asset·불변 Version을 만들고 해당 통제 항목에 연결한다. 이미 있는 증적 자산을 재사용할 때만 `POST /instance-controls/{instanceControlId}/evidence-links`를 호출한다. `instanceControlId`는 경로에서 확정하므로 본문에 다시 넣지 않는다.
 - 서버는 관계 대상의 ID 종류, 같은 테넌트인지, 접근 범위와 상태를 모두 검증한다. ID의 테넌트 자리나 숫자 패턴은 인가 수단이 아니며, `X-Organization-Id`와 토큰 권한 검증을 대체하지 않는다.
 
 ### 4.6 증적 링크의 DB 무결성
@@ -275,6 +275,8 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | --- | --- | --- |
 | GET/PATCH | /instance-controls/{instanceControlId} | 상세/운영 메타데이터 수정 |
 | GET/POST | /instance-controls/{instanceControlId}/evidence-links | 이 통제 항목에 연결된 증적 조회/연결 |
+| POST | /instance-controls/{instanceControlId}/evidence-upload-sessions | 증적 탭 업로드 버튼의 파일 전송 세션·서명 URL 생성 |
+| POST | /instance-controls/{instanceControlId}/evidence-upload-sessions/{sessionId}/finalize | 업로드 체크섬 확정·스캔 시작·이 통제 항목 증적으로 연결 |
 | GET/POST | /instance-controls/{instanceControlId}/evidence-requests | 증적 탭의 요청·제출·검토 상태 목록/요청 생성 |
 | GET | /instance-controls/{instanceControlId}/verification | 검증·재시험 탭의 검증 정의·사이클·증적별 시험 결과 |
 | POST | /instance-controls/{instanceControlId}/verification-results | 검증·재시험 탭의 시험 결과 기록 |
@@ -282,7 +284,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | POST | /instance-controls/{instanceControlId}/verification-alerts/{alertId}/resolution | 경고를 개선과제·예외 또는 후속 조치 없음으로 처리 |
 | GET | /instance-controls/{instanceControlId}/timeline | 전 영역을 묶은 감사 타임라인 |
 
-Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. 검증·재시험 탭은 `GET /verification` 한 번으로 검증 정의, 현재 사이클, 증적별 판정·재시험 기한을 함께 읽고, 결과 기록만 `POST /verification-results`로 처리한다. 개선·예외 탭은 아직 개선과제나 예외가 아닌 미처리 검증 경고를 `GET /verification-alerts`로 표시한다. 카드의 개선과제 등록·예외 처리 버튼은 해당 alert의 `resolution`을 생성한다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
+Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. 증적 탭의 업로드 버튼은 하위 upload session을 만들고, 서명 URL 전송 후 같은 하위 `finalize`를 호출한다. 스캔이 통과하면 서버가 Evidence Asset·Version을 만들고 이 Instance Control에 연결한다. 검증·재시험 탭은 `GET /verification` 한 번으로 검증 정의, 현재 사이클, 증적별 판정·재시험 기한을 함께 읽고, 결과 기록만 `POST /verification-results`로 처리한다. 개선·예외 탭은 아직 개선과제나 예외가 아닌 미처리 검증 경고를 `GET /verification-alerts`로 표시한다. 카드의 개선과제 등록·예외 처리 버튼은 해당 alert의 `resolution`을 생성한다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
 
 ### 7.4 증적 수명주기
 
@@ -302,7 +304,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | POST | /evidence-versions/{versionId}/reviews | 검토 결론 기록 |
 | POST | /evidence-versions/{versionId}/downloads | 권한·분류·스캔 상태 확인 후 단기 다운로드 URL 발급 |
 
-증적 관리 목록은 권한 있는 인스턴스만 조회하며 `instance_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `instance_control_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 통제 상세의 Evidence 탭은 `GET /instance-controls/{instanceControlId}/evidence-links`를 사용하므로, 화면이 범용 `target_type`과 `target_id`를 직접 조합하지 않는다.
+증적 관리 목록은 권한 있는 인스턴스만 조회하며 `instance_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `instance_control_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 통제 상세의 Evidence 탭은 `evidence-links`, 하위 upload session, `evidence-requests`만 사용하므로 화면이 범용 `target_type`과 `target_id`를 직접 조합하지 않는다.
 
 수동 PDF/JSON/DOCX/XLSX/ZIP 업로드와 자동 수집 결과는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 독립 검토가 accepted가 되기 전까지 바뀌지 않는다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드·AI 활용이 금지된다.
 
@@ -379,7 +381,7 @@ AI Proposal은 model version, prompt template version, input evidence version id
 
 ### 8.2 증적 업로드와 검토
 
-1. Contributor가 Evidence Request 또는 자산 등록 화면에서 upload session을 요청한다.
+1. Contributor가 Instance Control 증적 탭, Evidence Request 또는 전역 자산 등록 화면에서 upload session을 요청한다.
 2. 클라이언트는 반환된 서명 URL에 파일을 전송한다.
 3. finalize가 체크섬·크기·MIME를 확정하고 scanning 상태로 바꾼다.
 4. 스캔 통과 후에만 Evidence Version을 Evidence Link로 연결할 수 있다.

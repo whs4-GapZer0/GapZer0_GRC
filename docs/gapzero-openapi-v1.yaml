@@ -331,6 +331,44 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /instance-controls/{instanceControlId}/evidence-upload-sessions:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Evidence, Controls]
+      operationId: createInstanceControlEvidenceUploadSession
+      summary: Start an upload session that will create and link evidence for this Instance Control
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceUploadSession'
+      responses:
+        '201':
+          description: Short-lived upload session bound to this Instance Control.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceUploadSession'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /instance-controls/{instanceControlId}/evidence-upload-sessions/{sessionId}/finalize:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+      - $ref: '#/components/parameters/EvidenceUploadSessionId'
+    post:
+      tags: [Evidence, Controls]
+      operationId: finalizeInstanceControlEvidenceUpload
+      summary: Verify an upload and create the linked evidence version for this Instance Control
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/FinalizeEvidenceUpload'
+      responses:
+        '202':
+          $ref: '#/components/responses/AsyncJobAccepted'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /instance-controls/{instanceControlId}/evidence-requests:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
