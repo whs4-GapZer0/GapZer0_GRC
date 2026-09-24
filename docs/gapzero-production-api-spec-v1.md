@@ -35,7 +35,7 @@
 
 ### 2.1 매핑 무결성
 
-- Framework Release는 발행 후 원문, 버전, 해시, 요구사항 관계를 변경할 수 없다.
+- GapZer0 Framework Release는 자동 동기화 작업이 생성·버전 관리·발행하며, 외부 API는 조회만 제공한다. 발행 후에는 원문, 버전, 해시, 요구사항 관계를 변경할 수 없다.
 - Requirement는 특정 release에만 속한다.
 - Mapping Assertion은 요구사항과 Common Control의 관계, 방향, 매핑 유형(Direct/Partial/Related/Gap), 근거, 제안자·검토자·승인자를 모두 기록한다.
 - 하나의 통제가 여러 요구사항을 충족할 수 있고, 하나의 요구사항이 여러 통제와 함께 충족될 수 있다. 단일 매핑으로 충족 여부를 자동 확정하지 않는다.
@@ -204,7 +204,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | 역할 | 핵심 권한 | 금지/제약 |
 | --- | --- | --- |
 | Platform Admin | 테넌트·SSO·연동 정책 | 일반 검토자 대신 승인 불가 |
-| Framework Steward | release·요구사항·매핑 초안 | 자신의 매핑 단독 승인 불가 |
+| Framework Steward | 자동 release 검토, 요구사항·매핑 초안 | 자신의 매핑 단독 승인 불가 |
 | Control Owner | 통제 항목·증적 요청·개선 관리 | 범위 밖 열람 불가 |
 | Evidence Contributor | 지정 요청의 업로드·제출 | 검토·삭제·만료 연장 불가 |
 | Reviewer | 증적·시험 검토 | 본인이 제출한 대상 승인 불가 |
@@ -268,9 +268,8 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | 메서드 | 경로 | 용도 |
 | --- | --- | --- |
 | GET/POST | /frameworks | 프레임워크 목록/등록 |
-| GET/POST | /frameworks/{frameworkId}/releases | release 목록/초안 생성 |
+| GET | /frameworks/{frameworkId}/releases | 자동 생성된 release 목록 |
 | GET | /framework-releases/{releaseId} | release 상세 |
-| POST | /framework-releases/{releaseId}/publish | review 통과 release 발행 |
 | GET | /framework-releases/{releaseId}/changes | release 간 변경점 |
 | GET/POST | /requirements | 요구사항 목록/등록 |
 | GET/POST | /mapping-assertions | 매핑 목록/기안 |
@@ -385,10 +384,10 @@ AI Proposal은 model version, prompt template version, input evidence version id
 
 ### 8.1 프레임워크 변경부터 적용까지
 
-1. Steward가 release 초안을 등록하고 Requirement를 분해한다.
-2. 매핑 후보를 MappingAssertion으로 기안하고 근거·복합 충족 조건·gap을 첨부한다.
+1. 자동 동기화 작업이 GapZer0 Framework release를 생성·버전 관리·발행하고 Requirement를 분해한다.
+2. Steward가 매핑 후보를 MappingAssertion으로 기안하고 근거·복합 충족 조건·gap을 첨부한다.
 3. 독립 Approver가 매핑을 승인하거나 반려한다.
-4. release를 publish하면 서버가 영향받는 Common Control과 Instance Control에 Impact Review를 만든다.
+4. 새 release가 자동 발행되면 서버가 영향받는 Common Control과 Instance Control에 Impact Review를 만든다.
 5. Control Owner가 적용 결정을 내려 증적 요청·시험·작업을 생성한다.
 6. 감사 타임라인은 release → requirement → mapping → common control → instance control의 연결을 보존한다.
 
@@ -425,7 +424,7 @@ AI Proposal은 model version, prompt template version, input evidence version id
 ### 9.2 보안 테스트
 
 - 조직 A의 토큰으로 조직 B의 id를 넣은 모든 객체 API가 데이터 없이 404 또는 403을 반환하는지 검증한다.
-- 담당자 변경, 예외 승인, 이슈 종결, release 발행에 대해 SoD를 우회할 수 없는지 검증한다.
+- 담당자 변경, 예외 승인, 이슈 종결, 자동 release 발행의 무결성에 대해 권한·상태 검증을 우회할 수 없는지 검증한다.
 - BOLA/IDOR, 기능 수준 인가, 속성 수준 인가, 과도한 데이터 노출, 페이지네이션 우회, mass assignment를 자동 테스트한다.
 - 업로드 파일의 확장자 위장, polyglot, ZIP bomb, 악성코드, 초과 크기, 체크섬 불일치, 스캔 미완료 접근을 테스트한다.
 - ETag 없는 변경, 오래된 ETag 변경, 같은 Idempotency-Key 재시도, 다른 payload의 키 재사용을 테스트한다.

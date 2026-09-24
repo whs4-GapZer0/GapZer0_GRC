@@ -218,19 +218,6 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/FrameworkReleaseList'
-    post:
-      tags: [Frameworks]
-      operationId: createFrameworkRelease
-      x-required-roles: [framework_curator]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/CreateFrameworkRelease'
-      responses:
-        '201':
-          $ref: '#/components/responses/FrameworkReleaseCreated'
-        '422':
-          $ref: '#/components/responses/ValidationError'
   /framework-releases/{releaseId}:
     parameters:
       - $ref: '#/components/parameters/ReleaseId'
@@ -242,44 +229,6 @@ paths:
           $ref: '#/components/responses/FrameworkRelease'
         '404':
           $ref: '#/components/responses/NotFound'
-    patch:
-      tags: [Frameworks]
-      operationId: patchDraftFrameworkRelease
-      summary: Patch a draft/review release only
-      x-required-roles: [framework_curator]
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/PatchFrameworkRelease'
-      responses:
-        '200':
-          $ref: '#/components/responses/FrameworkRelease'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '412':
-          $ref: '#/components/responses/PreconditionFailed'
-  /framework-releases/{releaseId}/publish:
-    parameters:
-      - $ref: '#/components/parameters/ReleaseId'
-    post:
-      tags: [Frameworks, Change Management]
-      operationId: publishFrameworkRelease
-      summary: Independently approve and publish a reviewed release
-      x-required-roles: [framework_approver]
-      x-separation-of-duties: creator and last-editor cannot approve
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/PublicationApproval'
-      responses:
-        '202':
-          $ref: '#/components/responses/AsyncJobAccepted'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '412':
-          $ref: '#/components/responses/PreconditionFailed'
   /requirements:
     get:
       tags: [Frameworks]
@@ -2006,43 +1955,6 @@ components:
               title: { type: string, maxLength: 200 }
               authority: { type: string, maxLength: 200 }
               source_license_note: { type: string, maxLength: 1000 }
-    CreateFrameworkRelease:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [version, source_uri, source_published_at, effective_at, content_digest]
-            properties:
-              version: { type: string, maxLength: 100 }
-              source_uri: { $ref: '#/components/schemas/AllowedUri' }
-              source_published_at: { type: string, format: date }
-              effective_at: { type: string, format: date }
-              content_digest: { $ref: '#/components/schemas/Digest' }
-              change_summary: { type: string, maxLength: 5000 }
-    PatchFrameworkRelease:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            minProperties: 1
-            properties:
-              change_summary: { type: string, maxLength: 5000 }
-              review_notes: { type: string, maxLength: 5000 }
-    PublicationApproval:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [decision, rationale]
-            properties:
-              decision: { type: string, enum: [approve, reject] }
-              rationale: { type: string, minLength: 1, maxLength: 5000 }
     CreateRequirement:
       required: true
       content:
@@ -2767,13 +2679,6 @@ components:
       description: Framework release
       headers:
         ETag: { $ref: '#/components/headers/ETag' }
-      content:
-        application/json: { schema: { $ref: '#/components/schemas/FrameworkRelease' } }
-    FrameworkReleaseCreated:
-      description: Draft framework release created
-      headers:
-        ETag: { $ref: '#/components/headers/ETag' }
-        Location: { $ref: '#/components/headers/Location' }
       content:
         application/json: { schema: { $ref: '#/components/schemas/FrameworkRelease' } }
     FrameworkReleaseList:
