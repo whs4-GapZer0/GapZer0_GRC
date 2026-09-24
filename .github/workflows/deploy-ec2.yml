@@ -66,14 +66,18 @@ jobs:
 
           registry="${{ steps.resources.outputs.account_id }}.dkr.ecr.${AWS_REGION}.amazonaws.com"
           app_image="$registry/$ECR_REPOSITORY:${GITHUB_SHA}"
+          api_image="$registry/$ECR_REPOSITORY:api-${GITHUB_SHA}"
           proxy_image="$registry/$ECR_REPOSITORY:nginx-${GITHUB_SHA}"
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "$registry"
           docker build --pull --tag "$app_image" ./FE
+          docker build --pull --file ./BE/Dockerfile --tag "$api_image" .
           docker build --pull --file ./FE/nginx.Dockerfile --tag "$proxy_image" ./FE
           docker push "$app_image"
+          docker push "$api_image"
           docker push "$proxy_image"
           echo "app_uri=$app_image" >> "$GITHUB_OUTPUT"
+          echo "api_uri=$api_image" >> "$GITHUB_OUTPUT"
           echo "proxy_uri=$proxy_image" >> "$GITHUB_OUTPUT"
 
       - name: Start resources and register one-hour stop schedules
@@ -137,6 +141,7 @@ jobs:
         env:
           INSTANCE_ID: ${{ steps.resources.outputs.instance_id }}
           IMAGE_URI: ${{ steps.image.outputs.app_uri }}
+          API_IMAGE_URI: ${{ steps.image.outputs.api_uri }}
           PROXY_IMAGE_URI: ${{ steps.image.outputs.proxy_uri }}
           TLS_CERT_B64: ${{ secrets.GAPZERO_TLS_CERT_B64 }}
           TLS_CA_BUNDLE_B64: ${{ secrets.GAPZERO_TLS_CA_BUNDLE_B64 }}
@@ -168,6 +173,7 @@ jobs:
             --arg region "$AWS_REGION" \
             --arg registry "$registry" \
             --arg image "$IMAGE_URI" \
+            --arg api_image "$API_IMAGE_URI" \
             --arg proxy_image "$PROXY_IMAGE_URI" \
             --arg certificate "$TLS_CERT_B64" \
             --arg ca_bundle "$TLS_CA_BUNDLE_B64" \
@@ -175,6 +181,7 @@ jobs:
             "set -euo pipefail",
             "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
             "docker pull \($image)",
+            "docker pull \($api_image)",
             "docker pull \($proxy_image)",
             "install -d -m 700 /opt/gapzero/tls",
             "printf %s \"\($certificate)\" | base64 --decode > /opt/gapzero/tls/certificate.crt",
@@ -185,9 +192,11 @@ jobs:
             "docker network inspect gapzero-network >/dev/null 2>&1 || docker network create gapzero-network",
             "docker rm -f gapzero-proxy || true",
             "docker rm -f gapzero-grc || true",
+            "docker rm -f gapzero-api || true",
+            "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped \($api_image)",
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
-            "docker ps --filter name=gapzero-grc --filter name=gapzero-proxy"
+            "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy"
           ]')"
           command_id="$(aws ssm send-command \
             --document-name AWS-RunShellScript \
