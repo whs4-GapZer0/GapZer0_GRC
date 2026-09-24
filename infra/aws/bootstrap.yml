@@ -10,6 +10,10 @@ Parameters:
     Type: String
     Default: main
     Description: Only this branch may assume the deployment role.
+  GitHubOidcSubject:
+    Type: String
+    Default: repo:whs4-GapZer0@331039235/GapZer0_GRC@1378313896:ref:refs/heads/main
+    Description: Immutable GitHub OIDC subject for the allowed repository and branch.
 
 Resources:
   GitHubActionsOidcProvider:
@@ -193,7 +197,9 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubRepository}:ref:refs/heads/${GitHubBranch}'
+                # This repository enables GitHub's immutable OIDC subject. It
+                # includes the stable owner and repository IDs, not just names.
+                token.actions.githubusercontent.com:sub: !Ref GitHubOidcSubject
       Policies:
         - PolicyName: DeployGapZer0Only
           PolicyDocument:
