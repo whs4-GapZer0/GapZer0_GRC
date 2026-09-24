@@ -28,12 +28,17 @@ Resources:
   WebSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: GapZer0 MVP HTTP only; administration uses Systems Manager.
+      GroupDescription: GapZer0 public HTTP and HTTPS; administration uses Systems Manager.
       SecurityGroupIngress:
-        - Description: Temporary public HTTP access until a domain and TLS endpoint are configured.
+        - Description: Public HTTP; the web proxy redirects requests to HTTPS.
           IpProtocol: tcp
           FromPort: 80
           ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: Public HTTPS for the GapZer0 web endpoint.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
           CidrIp: 0.0.0.0/0
       Tags:
         - Key: Name
@@ -114,6 +119,7 @@ Resources:
         - !GetAtt WebSecurityGroup.GroupId
       MetadataOptions:
         HttpTokens: required
+      PropagateTagsToVolumeOnCreation: true
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
           Ebs:

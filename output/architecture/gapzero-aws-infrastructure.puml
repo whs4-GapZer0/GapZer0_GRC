@@ -1,0 +1,81 @@
+@startuml gapzero-aws-infrastructure
+title GapZer0 AWS 인프라 구성 (서울 리전, ap-northeast-2)
+
+left to right direction
+skinparam shadowing false
+skinparam defaultFontName "Apple SD Gothic Neo"
+skinparam packageStyle rectangle
+skinparam ArrowColor #5A5A5A
+skinparam NoteBackgroundColor #FFF9C4
+skinparam NoteBorderColor #D6C26E
+
+actor "웹 사용자" as User
+cloud "내도메인.한국 DNS\nwhs4-gapzer0.kro.kr" as DNS #FFF3E0
+cloud "GitHub\nwhs4-GapZer0/GapZer0_GRC" as GitHub #F3E5F5
+cloud "ZeroSSL\n발급 TLS 인증서" as ZeroSSL #FFF8E1
+rectangle "GitHub Actions Secrets\nTLS 인증서·체인·개인키\n(암호화 저장)" as Secrets #FCE4EC
+
+package "AWS 계정 · ap-northeast-2 (Seoul)" #F7FBFF {
+  rectangle "Elastic IP\n고정 공인 IPv4" as EIP #E1F5FE
+
+  package "배포·운영 제어" #F3F0FF {
+    rectangle "GitHub Actions\n빌드·배포·1시간 중지 예약" as Actions #EDE7F6
+    rectangle "GitHub OIDC Provider" as OIDC #E8EAF6
+    rectangle "IAM Role\ngapzero-github-deploy" as DeployRole #FCE4EC
+    rectangle "Amazon ECR\ngapzero-grc\nimmutable images · scan on push" as ECR #FFF3E0
+    rectangle "AWS Systems Manager\nRunShellScript" as SSM #E0F2F1
+    rectangle "EventBridge Scheduler\nEC2/RDS 1회성 중지" as Scheduler #FFFDE7
+    rectangle "IAM Role\ngapzero-scheduler-stop" as StopRole #FCE4EC
+  }
+
+  package "웹 워크로드" #E3F2FD {
+    node "EC2 · gapzero-web\nt3.micro · Amazon Linux 2023\nIMDSv2 required" as EC2 #E1F5FE {
+      rectangle "Nginx reverse proxy\nHTTP :80 → HTTPS :443\nTLS 종료" as Proxy #E8F5E9
+      rectangle "GapZer0 app container\ninternal :3000" as App #E3F2FD
+    }
+    database "Encrypted EBS\nroot gp3 · 20 GiB" as EBS #ECEFF1
+  }
+
+  package "비공개 데이터 계층" #F1F8E9 {
+    database "Amazon RDS · gapzero-rds\nPostgreSQL · db.t3.micro\nencrypted gp3 · 20 GiB" as RDS #E8F5E9
+  }
+}
+
+User --> DNS : HTTPS URL 조회
+DNS --> EIP : A record
+EIP --> Proxy : TCP 80/443\n0.0.0.0/0 허용
+Proxy --> App : Docker network\nHTTP :3000
+EC2 --> EBS : encrypted root volume
+App --> RDS : PostgreSQL TCP 5432\nEC2 보안 그룹만 허용
+
+GitHub --> Actions : main push / manual run
+Actions --> OIDC : OIDC 인증
+OIDC --> DeployRole : AssumeRoleWithWebIdentity
+DeployRole --> ECR : 이미지 push 권한
+Actions --> ECR : 앱·프록시 이미지 push
+Actions --> SSM : AWS-RunShellScript
+SSM --> EC2 : 이미지 pull · 컨테이너 배포
+ECR --> EC2 : runtime role로 이미지 pull
+ZeroSSL --> Secrets : 발급 파일 전달
+Secrets --> Actions : 배포 시에만 주입
+Actions --> Scheduler : 정확히 1시간 뒤 중지 일정
+Scheduler --> StopRole : 역할 위임
+StopRole --> EC2 : stopInstances
+StopRole --> RDS : stopDBInstance
+
+note right of RDS
+  PubliclyAccessible: false
+  외부 인터넷 경로 없음
+  ERD/스키마는 아직 미구성
+end note
+
+note bottom of EC2
+  운영 접근은 SSH가 아닌 Systems Manager
+  EC2 보안 그룹: HTTP 80, HTTPS 443만 공개
+end note
+
+note bottom of Scheduler
+  중지 후에도 EBS·RDS 스토리지·EIP 등은
+  별도 과금될 수 있음
+end note
+@enduml
