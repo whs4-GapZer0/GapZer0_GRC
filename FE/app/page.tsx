@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   ChevronRight,
   CircleAlert,
-  ClipboardCheck,
   CloudCog,
   FileCheck2,
   FileClock,
@@ -21,10 +20,8 @@ import {
   Link2,
   MoreHorizontal,
   Search,
-  Settings2,
   ShieldCheck,
   Sparkles,
-  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 
@@ -68,7 +65,6 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarRail,
-  SidebarSeparator,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import {
@@ -151,12 +147,6 @@ const primaryNav: NavigationItem[] = [
   { label: "통제 항목", icon: Boxes, href: "/instances" },
   { label: "증적 관리", icon: FileCheck2, href: "/evidence" },
   { label: "개선·예외", icon: AlertTriangle, href: "/improvements" },
-];
-
-const workspaceNav: NavigationItem[] = [
-  { label: "People & access", icon: UsersRound },
-  { label: "Framework releases", icon: ClipboardCheck },
-  { label: "Workspace settings", icon: Settings2 },
 ];
 
 const healthMetrics: HealthMetric[] = [
@@ -252,24 +242,6 @@ function DashboardSidebar() {
                 <SidebarMenuItem key={item.label}>
                   <SidebarMenuButton asChild isActive={item.active} tooltip={item.label}>
                     <a href={item.href ?? "#"}><item.icon /><span>{item.label}</span></a>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-
-        <SidebarSeparator />
-
-        <SidebarGroup>
-          <SidebarGroupLabel>WORKSPACE</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {workspaceNav.map((item) => (
-                <SidebarMenuItem key={item.label}>
-                  <SidebarMenuButton tooltip={item.label}>
-                    <item.icon />
-                    <span>{item.label}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}

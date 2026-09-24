@@ -4,13 +4,10 @@ import {
   Bell,
   BookOpenCheck,
   Boxes,
-  ClipboardCheck,
   FileCheck2,
   LayoutDashboard,
   MoreHorizontal,
   Search,
-  Settings2,
-  UsersRound,
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
@@ -57,12 +54,6 @@ const programNavigation = [
   { id: "improvements", href: "/improvements", label: "개선·예외", icon: AlertTriangle },
 ] as const;
 
-const workspaceNavigation = [
-  { label: "People & access", icon: UsersRound },
-  { label: "Framework releases", icon: ClipboardCheck },
-  { label: "Workspace settings", icon: Settings2 },
-] as const;
-
 export function AppShell({ children, current, title }: AppShellProps) {
   return (
     <SidebarProvider style={{ "--sidebar-width": "16.5rem", "--sidebar-width-icon": "4.4rem" } as CSSProperties}>
@@ -91,25 +82,6 @@ export function AppShell({ children, current, title }: AppShellProps) {
                           <Icon aria-hidden="true" />
                           <span>{item.label}</span>
                         </a>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-          <SidebarSeparator />
-          <SidebarGroup>
-            <SidebarGroupLabel>WORKSPACE</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {workspaceNavigation.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <SidebarMenuItem key={item.label}>
-                      <SidebarMenuButton tooltip={item.label}>
-                        <Icon aria-hidden="true" />
-                        <span>{item.label}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   );
