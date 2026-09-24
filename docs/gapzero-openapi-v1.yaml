@@ -361,73 +361,70 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
-  /instance-controls/{instanceControlId}/test-definitions:
+  /instance-controls/{instanceControlId}/verification:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
     get:
       tags: [Tests, Controls]
-      operationId: listInstanceControlTestDefinitions
-      summary: List test definitions for this Instance Control
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Status'
+      operationId: getInstanceControlVerification
+      summary: Return the verification definition, cycle, and evidence-level results for this Instance Control
       responses:
         '200':
-          $ref: '#/components/responses/TestDefinitionList'
-  /instance-controls/{instanceControlId}/test-runs:
+          $ref: '#/components/responses/InstanceControlVerification'
+  /instance-controls/{instanceControlId}/verification-results:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
-    get:
+    post:
       tags: [Tests, Controls]
-      operationId: listInstanceControlTestRuns
-      summary: List test runs for this Instance Control
+      operationId: recordInstanceControlVerificationResult
+      summary: Record a verification result batch for this Instance Control
+      x-required-roles: [tester]
       parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateInstanceControlVerificationResult'
       responses:
-        '200':
-          $ref: '#/components/responses/TestRunList'
-  /instance-controls/{instanceControlId}/retests:
-    parameters:
-      - $ref: '#/components/parameters/InstanceControlId'
-    get:
-      tags: [Tests, Issues, Controls]
-      operationId: listInstanceControlRetests
-      summary: List retests for issues linked to this Instance Control
-      responses:
-        '200':
-          $ref: '#/components/responses/RetestList'
-  /instance-controls/{instanceControlId}/issues:
+        '201':
+          $ref: '#/components/responses/InstanceControlVerification'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /instance-controls/{instanceControlId}/verification-alerts:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
     get:
       tags: [Issues, Controls]
-      operationId: listInstanceControlIssues
-      summary: List improvement issues for this Instance Control
+      operationId: listInstanceControlVerificationAlerts
+      summary: List unresolved failed evidence validations and test runs for this Instance Control
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Status'
-        - $ref: '#/components/parameters/OwnerFilter'
       responses:
         '200':
-          $ref: '#/components/responses/IssueList'
-  /instance-controls/{instanceControlId}/exceptions:
+          $ref: '#/components/responses/VerificationAlertList'
+  /instance-controls/{instanceControlId}/verification-alerts/{alertId}/resolution:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
-    get:
+      - $ref: '#/components/parameters/VerificationAlertId'
+    post:
       tags: [Issues, Controls]
-      operationId: listInstanceControlExceptions
-      summary: List exceptions for this Instance Control
+      operationId: resolveInstanceControlVerificationAlert
+      summary: Create an improvement issue or exception from one verification alert, or record no follow-up
+      x-required-roles: [control_owner, reviewer, tester]
       parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateVerificationAlertResolution'
       responses:
-        '200':
-          $ref: '#/components/responses/ExceptionList'
+        '201':
+          $ref: '#/components/responses/VerificationAlertResolution'
+        '409':
+          description: The alert is already resolved or does not belong to the Instance Control.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /evidence-assets:
     get:
       tags: [Evidence]
@@ -822,33 +819,6 @@ paths:
                 $ref: '#/components/schemas/TestRun'
         '422':
           $ref: '#/components/responses/ValidationError'
-  /test-runs/{testRunId}/failure-assessments:
-    parameters:
-      - $ref: '#/components/parameters/TestRunId'
-    post:
-      tags: [Tests, Issues]
-      operationId: assessFailedTestRun
-      summary: "Record the human decision after a failed test: create an improvement issue, propose an exception, or document no follow-up"
-      x-required-roles: [control_owner, reviewer, tester]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/CreateFailureAssessment'
-      responses:
-        '201':
-          description: Immutable assessment. Exception proposals create the Issue and pending exception atomically.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/FailureAssessment'
-        '409':
-          description: The referenced test run is not failed or was already assessed.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/ValidationError'
   /issues:
     get:
       tags: [Issues]
@@ -869,7 +839,7 @@ paths:
     post:
       tags: [Issues]
       operationId: createIssueRecord
-      summary: Create a manual or evidence-review Issue. Failed test follow-up must use failure-assessments instead.
+      summary: Create a manual Issue. Failed evidence validation and test follow-up must use a verification-alert resolution instead.
       x-required-roles: [control_owner, reviewer, tester]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1731,6 +1701,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Id'
+    VerificationAlertId:
+      name: alertId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
     IssueId:
       name: issueId
       in: path
@@ -2059,7 +2035,29 @@ components:
                 type: array
                 items: { $ref: '#/components/schemas/Id' }
               exclusion_applied: { type: boolean, default: false }
-    CreateFailureAssessment:
+    CreateInstanceControlVerificationResult:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [executed_at, results]
+            properties:
+              executed_at: { type: string, format: date-time }
+              conclusion: { type: string, maxLength: 10000 }
+              results:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [evidence_version_id, judgment]
+                  properties:
+                    evidence_version_id: { $ref: '#/components/schemas/Id' }
+                    judgment: { type: string, enum: [passed, failed, inconclusive] }
+                    finding_summary: { type: string, maxLength: 10000 }
+    CreateVerificationAlertResolution:
       required: true
       content:
         application/json:
@@ -2071,9 +2069,9 @@ components:
               decision: { type: string, enum: [create_improvement_issue, propose_exception, no_follow_up] }
               rationale: { type: string, minLength: 1, maxLength: 10000 }
               issue:
-                $ref: '#/components/schemas/FailureAssessmentIssueInput'
+                $ref: '#/components/schemas/VerificationAlertResolutionIssueInput'
               exception:
-                $ref: '#/components/schemas/FailureAssessmentExceptionInput'
+                $ref: '#/components/schemas/VerificationAlertResolutionExceptionInput'
             oneOf:
               - required: [decision, issue]
                 properties:
@@ -2429,6 +2427,10 @@ components:
         ETag: { $ref: '#/components/headers/ETag' }
       content:
         application/json: { schema: { $ref: '#/components/schemas/InstanceControl' } }
+    InstanceControlVerification:
+      description: Verification definition, current cycle, and evidence-level results for one Instance Control
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/InstanceControlVerification' } }
     TimelineList:
       description: Paged merged lineage records
       content:
@@ -2519,6 +2521,14 @@ components:
       description: Paged test runs
       content:
         application/json: { schema: { $ref: '#/components/schemas/TestRunPage' } }
+    VerificationAlertList:
+      description: Unresolved evidence-validation and test failures for one Instance Control
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/VerificationAlertPage' } }
+    VerificationAlertResolution:
+      description: Immutable decision resolving one verification alert
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/VerificationAlertResolution' } }
     Issue:
       description: Issue
       headers:
@@ -2991,6 +3001,49 @@ components:
             operational_state: { type: string, enum: [not_ready, evidence_due, under_review, issue_open, exception_active, retest_due, operating] }
             evidence_link_count: { type: integer, minimum: 0, readOnly: true }
             latest_judgment: { type: string, enum: [passed, failed, untested, blocked, inconclusive], readOnly: true }
+    InstanceControlVerification:
+      type: object
+      additionalProperties: false
+      required: [instance_control_id, definition, cycle, evidence_results]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        definition:
+          type: object
+          additionalProperties: false
+          required: [description, method, sample, pass_criteria]
+          properties:
+            description: { type: string }
+            method: { type: string }
+            sample: { type: string }
+            pass_criteria: { type: string }
+        cycle:
+          type: object
+          additionalProperties: false
+          required: [evidence_total, passed_count, failed_count, inconclusive_count, status, latest_tested_at, next_test_at]
+          properties:
+            evidence_total: { type: integer, minimum: 0 }
+            passed_count: { type: integer, minimum: 0 }
+            failed_count: { type: integer, minimum: 0 }
+            inconclusive_count: { type: integer, minimum: 0 }
+            status: { type: string, enum: [operating, improvement_required, retest_due] }
+            latest_tested_at: { $ref: '#/components/schemas/NullableTimestamp' }
+            next_test_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        evidence_results:
+          type: array
+          items: { $ref: '#/components/schemas/EvidenceVerificationResult' }
+    EvidenceVerificationResult:
+      type: object
+      additionalProperties: false
+      required: [evidence_version_id, evidence_reference, evidence_title, submitted_by, tested_at, judgment, finding_summary]
+      properties:
+        evidence_version_id: { $ref: '#/components/schemas/Id' }
+        evidence_reference: { type: string }
+        evidence_title: { type: string }
+        submitted_by: { $ref: '#/components/schemas/ActorReference' }
+        tested_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        judgment: { type: string, enum: [passed, failed, inconclusive, untested] }
+        finding_summary: { type: string }
+        retest_due_at: { $ref: '#/components/schemas/NullableTimestamp' }
     CommonInstanceControlRow:
       type: object
       required: [instance_control_id, instance, owner, operational_state, latest_judgment, evidence_link_count]
@@ -3329,7 +3382,7 @@ components:
           items:
             type: string
             enum: [no_passing_retest, latest_retest_not_passed, remediation_not_verified, issue_not_in_pending_retest, exception_workstream_active]
-    FailureAssessmentIssueInput:
+    VerificationAlertResolutionIssueInput:
       type: object
       additionalProperties: false
       required: [severity, title, description, owner_id, due_at]
@@ -3339,7 +3392,7 @@ components:
         description: { type: string, minLength: 1, maxLength: 10000 }
         owner_id: { $ref: '#/components/schemas/Id' }
         due_at: { $ref: '#/components/schemas/Timestamp' }
-    FailureAssessmentExceptionInput:
+    VerificationAlertResolutionExceptionInput:
       type: object
       additionalProperties: false
       required: [exception_type, risk_rationale, compensating_controls, expiry_at, review_at]
@@ -3350,13 +3403,30 @@ components:
         expiry_at: { $ref: '#/components/schemas/Timestamp' }
         review_at: { $ref: '#/components/schemas/Timestamp' }
         residual_risk: { type: string, enum: [high, medium, low] }
-    FailureAssessment:
+    VerificationAlert:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [test_run_id, decision, rationale, assessed_by, assessed_at]
+          required: [instance_control_id, source_type, source_id, source_reference, title, finding_summary, detected_at, reported_by, resolution_state]
           properties:
-            test_run_id: { $ref: '#/components/schemas/Id' }
+            instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+            source_type: { type: string, enum: [evidence_validation, test_run] }
+            source_id: { $ref: '#/components/schemas/Id' }
+            source_reference: { type: string, description: Human-readable source reference such as EVD-2403. }
+            title: { type: string }
+            finding_summary: { type: string }
+            detected_at: { $ref: '#/components/schemas/Timestamp' }
+            reported_by: { $ref: '#/components/schemas/ActorReference' }
+            retest_due_at: { $ref: '#/components/schemas/NullableTimestamp' }
+            resolution_state: { type: string, enum: [open, resolved] }
+            resolution_id: { $ref: '#/components/schemas/NullableId' }
+    VerificationAlertResolution:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [verification_alert_id, decision, rationale, assessed_by, assessed_at]
+          properties:
+            verification_alert_id: { $ref: '#/components/schemas/Id' }
             decision: { type: string, enum: [create_improvement_issue, propose_exception, no_follow_up] }
             rationale: { type: string }
             assessed_by: { $ref: '#/components/schemas/Id' }
@@ -3803,6 +3873,8 @@ components:
       $ref: '#/components/schemas/PageTestDefinition'
     TestRunPage:
       $ref: '#/components/schemas/PageTestRun'
+    VerificationAlertPage:
+      $ref: '#/components/schemas/PageVerificationAlert'
     IssuePage:
       $ref: '#/components/schemas/PageIssue'
     RemediationTaskPage:
@@ -3931,6 +4003,12 @@ components:
       required: [data, page]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/TestRun' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
+    PageVerificationAlert:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/VerificationAlert' } }
         page: { $ref: '#/components/schemas/PageMeta' }
     PageIssue:
       type: object

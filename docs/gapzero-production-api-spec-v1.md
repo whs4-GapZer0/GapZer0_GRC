@@ -276,14 +276,13 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET/PATCH | /instance-controls/{instanceControlId} | 상세/운영 메타데이터 수정 |
 | GET/POST | /instance-controls/{instanceControlId}/evidence-links | 이 통제 항목에 연결된 증적 조회/연결 |
 | GET/POST | /instance-controls/{instanceControlId}/evidence-requests | 증적 탭의 요청·제출·검토 상태 목록/요청 생성 |
-| GET | /instance-controls/{instanceControlId}/test-definitions | 검증·재시험 탭의 시험 기준 목록 |
-| GET | /instance-controls/{instanceControlId}/test-runs | 검증·재시험 탭의 시험 실행·판정 목록 |
-| GET | /instance-controls/{instanceControlId}/retests | 검증·재시험 탭의 이슈 연결 재시험 목록 |
-| GET | /instance-controls/{instanceControlId}/issues | 개선·예외 탭의 개선과제 목록 |
-| GET | /instance-controls/{instanceControlId}/exceptions | 개선·예외 탭의 예외·위험 수용 목록 |
+| GET | /instance-controls/{instanceControlId}/verification | 검증·재시험 탭의 검증 정의·사이클·증적별 시험 결과 |
+| POST | /instance-controls/{instanceControlId}/verification-results | 검증·재시험 탭의 시험 결과 기록 |
+| GET | /instance-controls/{instanceControlId}/verification-alerts | 개선·예외 탭의 미처리 검증 경고 |
+| POST | /instance-controls/{instanceControlId}/verification-alerts/{alertId}/resolution | 경고를 개선과제·예외 또는 후속 조치 없음으로 처리 |
 | GET | /instance-controls/{instanceControlId}/timeline | 전 영역을 묶은 감사 타임라인 |
 
-Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. Evidence, 검증·재시험, 개선·예외, 이력 탭은 모두 같은 `instanceControlId` 하위 경로만 호출한다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
+Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. 검증·재시험 탭은 `GET /verification` 한 번으로 검증 정의, 현재 사이클, 증적별 판정·재시험 기한을 함께 읽고, 결과 기록만 `POST /verification-results`로 처리한다. 개선·예외 탭은 아직 개선과제나 예외가 아닌 미처리 검증 경고를 `GET /verification-alerts`로 표시한다. 카드의 개선과제 등록·예외 처리 버튼은 해당 alert의 `resolution`을 생성한다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
 
 ### 7.4 증적 수명주기
 
@@ -314,7 +313,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | GET/POST | /test-definitions | 반복 가능한 시험 정의 |
 | POST | /test-definitions/{definitionId}/approve | 시험 정의 승인 |
 | GET/POST | /test-runs | 시험 실행 조회/생성 |
-| POST | /test-runs/{testRunId}/failure-assessments | Fail 후 사람의 개선과제/예외/조치 없음 판정 기록 |
+| POST | /instance-controls/{instanceControlId}/verification-alerts/{alertId}/resolution | 검증 경고 후 사람의 개선과제/예외/조치 없음 판정 기록 |
 | GET/POST | /issues | 이슈 목록/등록 |
 | GET/PATCH | /issues/{issueId} | 이슈 상세/수정 |
 | POST | /issues/{issueId}/remediations | 시정조치 생성 |
@@ -328,15 +327,15 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | POST | /exceptions/{exceptionId}/resume-remediation | 만료/재검토 예외에서 개선과제로 복귀 |
 | POST | /exceptions/{exceptionId}/close | 더 이상 필요 없는 예외의 종결 기록 |
 
-전역 개선과제 화면은 `GET /issues`, 전역 예외 관리 화면은 `GET /exceptions`를 사용한다. Instance Control 상세의 개선·예외 탭은 각각 `GET /instance-controls/{instanceControlId}/issues`, `GET /instance-controls/{instanceControlId}/exceptions`를 사용한다. 두 목록 모두 담당자·기한·상태·연결 Instance Control 요약을 반환하므로 오른쪽 상세 패널은 목록을 재조합하지 않는다.
+전역 개선과제 화면은 `GET /issues`, 전역 예외 관리 화면은 `GET /exceptions`를 사용한다. Instance Control 상세의 개선·예외 탭은 아직 생성되지 않은 개선과제·예외가 아니라 `GET /instance-controls/{instanceControlId}/verification-alerts`의 미처리 검증 경고를 표시한다. 경고를 처리해 만들어진 개선과제나 예외는 각 전역 화면에서 담당자·기한·상태·연결 Instance Control 요약과 함께 관리한다.
 
-Test Run이 `failed`가 되어도 서버는 Issue를 자동 생성하지 않는다. 권한 있는 사용자가 `POST /test-runs/{testRunId}/failure-assessments`로 아래 중 하나를 명시적으로 판정해야 한다.
+증적 검증 또는 Test Run이 `failed`가 되어도 서버는 Issue를 자동 생성하지 않는다. 서버는 Instance Control 아래에 검증 경고를 만들고, 권한 있는 사용자가 `POST /instance-controls/{instanceControlId}/verification-alerts/{alertId}/resolution`으로 아래 중 하나를 명시적으로 판정해야 한다.
 
 - `create_improvement_issue`: 실패 근거와 담당자·기한으로 개선과제를 생성한다.
 - `propose_exception`: 동일한 실패 근거에서 Issue와 예외 신청을 원자적으로 생성해 예외 결재로 보낸다. 예외 승인 전에도 Pass로 계산하지 않는다.
 - `no_follow_up`: 오탐, 중복 또는 범위 제외 등 조치하지 않는 이유와 검토자를 불변 기록으로 남긴다.
 
-따라서 클라이언트는 `createIssue(instanceControlId, testId)` 같은 임의 함수를 호출하지 않는다. 실패 처리와 후속 생성은 위 HTTP API 및 request/response 계약으로만 처리한다.
+따라서 클라이언트는 `createIssue(instanceControlId, testId)` 같은 임의 함수를 호출하지 않는다. 실패 처리와 후속 생성은 검증 경고의 `resolution` API 및 request/response 계약으로만 처리한다.
 
 이슈 종결은 담당자가 버튼을 누르는 것으로 완료되지 않는다. `GET /issues`와 `GET /issues/{issueId}`는 `closure_eligibility.can_close`, `passing_retest_id`, `blockers`를 반환한다. 연결 시정조치가 verified이고 해당 이슈의 최신 재시험이 passed일 때만 `can_close=true`이며, 그때만 UI가 `[종결]`을 활성화한다. 승인된 예외는 일시적 위험 수용일 뿐 Pass나 이슈 종결 근거가 될 수 없다. 재시험이 failed면 이슈는 `in_progress`로 돌아간다. 예외 신청·반려·만료·재검토·연장·개선 재개·종결은 모두 append-only 감사 이벤트와 원 이슈의 `workstream` 변경을 남긴다.
 
@@ -390,8 +389,8 @@ AI Proposal은 model version, prompt template version, input evidence version id
 
 ### 8.3 실패, 개선, 재시험, 예외
 
-1. Test Run 실패 또는 증적 검토 반려는 원본 결과만 기록한다. 서버는 Issue를 자동 생성하지 않는다.
-2. Control Owner 또는 Reviewer가 failure assessment API로 개선과제 생성, 예외 신청 또는 조치 없음(근거 필수)을 명시적으로 선택한다.
+1. Test Run 실패 또는 증적 검토 반려는 원본 결과와 Instance Control 아래의 검증 경고만 기록한다. 서버는 Issue를 자동 생성하지 않는다.
+2. Control Owner 또는 Reviewer가 검증 경고의 resolution API로 개선과제 생성, 예외 신청 또는 조치 없음(근거 필수)을 명시적으로 선택한다.
 3. 개선과제로 판정되면 Control Owner가 Remediation과 완료 기준을 등록하고 Issue를 `in_progress`로 전환한다.
 4. 예외로 판정되면 서버는 Issue와 pending-approval Exception을 원자적으로 만들고, 독립 Approver가 승인하거나 반려한다. 반려되면 원 Issue는 개선 workstream으로 돌아간다.
 5. 만료된 예외는 재검토 후 새 revision으로 연장하거나, 개선을 재개하거나, 더 이상 필요 없는 경우 근거와 함께 종결한다.
