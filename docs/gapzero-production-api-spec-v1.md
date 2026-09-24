@@ -301,10 +301,11 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | GET/POST | /evidence-requests | 증적 요청 목록/생성 |
 | GET/PATCH | /evidence-requests/{requestId} | 요청 상세/기한 등 수정 |
 | POST | /evidence-requests/{requestId}/submissions | 증적 제출 |
+| POST | /evidence-versions/{versionId}/verification-requests | 증적 상세의 검증 요청 버튼: 지정 검토자에게 해당 버전 검증 요청 |
 | POST | /evidence-versions/{versionId}/reviews | 검토 결론 기록 |
 | POST | /evidence-versions/{versionId}/downloads | 권한·분류·스캔 상태 확인 후 단기 다운로드 URL 발급 |
 
-증적 관리 목록은 권한 있는 인스턴스만 조회하며 `instance_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `instance_control_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 통제 상세의 Evidence 탭은 `evidence-links`, 하위 upload session, `evidence-requests`만 사용하므로 화면이 범용 `target_type`과 `target_id`를 직접 조합하지 않는다.
+증적 관리 목록은 권한 있는 인스턴스만 조회하며 `instance_id`, `review_status`, `validity_status`, `source_type`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 자동 수집의 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `instance_control_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 증적 상세의 **검증 요청**은 `POST /evidence-versions/{versionId}/verification-requests`로 clean 버전의 검토자·기한·메시지를 배정한다. 그 뒤 검토자가 `POST /evidence-versions/{versionId}/reviews`로 accepted/rejected/needs_information 결론을 기록한다. 통제 상세의 Evidence 탭은 `evidence-links`, 하위 upload session, `evidence-requests`만 사용하므로 화면이 범용 `target_type`과 `target_id`를 직접 조합하지 않는다.
 
 수동 PDF/JSON/DOCX/XLSX/ZIP 업로드와 자동 수집 결과는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 독립 검토가 accepted가 되기 전까지 바뀌지 않는다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드·AI 활용이 금지된다.
 
@@ -385,9 +386,10 @@ AI Proposal은 model version, prompt template version, input evidence version id
 2. 클라이언트는 반환된 서명 URL에 파일을 전송한다.
 3. finalize가 체크섬·크기·MIME를 확정하고 scanning 상태로 바꾼다.
 4. 스캔 통과 후에만 Evidence Version을 Evidence Link로 연결할 수 있다.
-5. Reviewer가 accept/reject/needs_changes 결론과 코멘트를 기록한다.
-6. accepted·유효 버전만 Asset의 usable_version으로 승격한다. 최신 제출본이 pending_review여도 직전 usable_version은 유지한다.
-7. 필요한 경우 Asset을 rolling 방식으로 다른 통제 항목에 재사용하고, 시험·기존 검토·감사 패키지에는 특정 버전을 snapshot으로 연결한다. 연결 목적과 재사용 근거를 기록한다.
+5. Contributor 또는 Control Owner가 증적 상세의 검증 요청으로 clean 버전을 지정 Reviewer에게 배정한다.
+6. Reviewer가 accept/reject/needs_information 결론과 코멘트를 기록한다.
+7. accepted·유효 버전만 Asset의 usable_version으로 승격한다. 최신 제출본이 pending_review여도 직전 usable_version은 유지한다.
+8. 필요한 경우 Asset을 rolling 방식으로 다른 통제 항목에 재사용하고, 시험·기존 검토·감사 패키지에는 특정 버전을 snapshot으로 연결한다. 연결 목적과 재사용 근거를 기록한다.
 
 ### 8.3 실패, 개선, 재시험, 예외
 

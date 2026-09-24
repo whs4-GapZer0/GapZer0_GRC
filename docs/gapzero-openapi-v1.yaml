@@ -752,6 +752,31 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /evidence-versions/{versionId}/verification-requests:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceVersionId'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceVersionVerificationRequest
+      summary: Assign a reviewer and request verification for this clean Evidence Version
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceVersionVerificationRequest'
+      responses:
+        '201':
+          $ref: '#/components/responses/EvidenceVersionVerificationRequestCreated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The version is not clean, is already accepted, or already has an open verification request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /evidence-versions/{versionId}/downloads:
     parameters:
       - $ref: '#/components/parameters/EvidenceVersionId'
@@ -2035,6 +2060,18 @@ components:
               verdict: { type: string, enum: [accepted, rejected, needs_information] }
               rationale: { type: string, minLength: 1, maxLength: 10000 }
               finding_summary: { type: string, maxLength: 5000 }
+    CreateEvidenceVersionVerificationRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [reviewer_id]
+            properties:
+              reviewer_id: { $ref: '#/components/schemas/Id' }
+              message: { type: string, maxLength: 5000 }
+              due_at: { $ref: '#/components/schemas/NullableTimestamp' }
     CreateTestDefinition:
       required: true
       content:
@@ -2551,6 +2588,12 @@ components:
       description: Review decision history
       content:
         application/json: { schema: { $ref: '#/components/schemas/ReviewDecisionPage' } }
+    EvidenceVersionVerificationRequestCreated:
+      description: Verification request created for one Evidence Version
+      headers:
+        Location: { $ref: '#/components/headers/Location' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceVersionVerificationRequest' } }
     TestDefinitionList:
       description: Paged test definitions
       content:
@@ -3278,6 +3321,21 @@ components:
             reviewer_id: { $ref: '#/components/schemas/Id' }
             approved_by: { $ref: '#/components/schemas/NullableId' }
             reviewed_at: { $ref: '#/components/schemas/Timestamp' }
+    EvidenceVersionVerificationRequest:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [evidence_version_id, reviewer_id, requested_by, requested_at, status]
+          properties:
+            evidence_version_id: { $ref: '#/components/schemas/Id' }
+            reviewer_id: { $ref: '#/components/schemas/Id' }
+            reviewer: { $ref: '#/components/schemas/ActorReference' }
+            requested_by: { $ref: '#/components/schemas/Id' }
+            requested_at: { $ref: '#/components/schemas/Timestamp' }
+            message: { type: string }
+            due_at: { $ref: '#/components/schemas/NullableTimestamp' }
+            status: { type: string, enum: [requested, in_review, completed, cancelled] }
+            review_decision_id: { $ref: '#/components/schemas/NullableId' }
     EvidenceCollectionStatus:
       type: object
       required: [state, last_attempt_at]
