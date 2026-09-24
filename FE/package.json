@@ -9,6 +9,7 @@
     "dev": "vinext dev --port 5173",
     "build": "vinext build",
     "start": "vinext start",
+    "start:ec2": "vinext start --hostname 0.0.0.0 --port 3000",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next"
   },
   "dependencies": {
