@@ -55,12 +55,12 @@ Instance Control 상세는 기존의 단순 탭을 아래 목적 중심 체인�
 
 화면에서 `Coverage`라고 표기하는 값은 이 명세에서 **통제 준수율**이다. 범위별 통제 항목의 최신 시험 판정으로 계산하며, 프론트엔드가 목록을 조합하거나 반올림 규칙을 자체 적용하지 않는다.
 
-- 분모는 최신 적용 결정이 `applicable`인 Instance Control 수다. `not_applicable`, `partially_applicable`, `pending_review`, `retired`는 분모에서 제외하고, 응답의 `excluded_by_applicability`에 사유별 건수를 함께 반환한다.
+- 분모는 해당 Instance에 자동 생성된 모든 Instance Control 수다.
 - 분자는 분모 중 최신 유효 시험 판정이 `passed`인 건수다. 시험이 없는 건은 `untested`, 최신 판정이 실패인 건은 `failed`로 별도 반환한다. 승인된 예외는 Pass로 바꾸지 않으며 예외 건수로 별도 표시한다.
-- 모든 집계에는 `as_of`, `calculation_version`, numerator, denominator, excluded_count를 포함한다. 따라서 화면은 예시의 `68% (76/112)`를 재현할 수 있고, 계산 기준 변경도 추적할 수 있다.
+- 모든 집계에는 `as_of`, `calculation_version`, numerator, denominator를 포함한다. 따라서 화면은 예시의 `68% (76/112)`를 재현할 수 있고, 계산 기준 변경도 추적할 수 있다.
 - 범위 확장 요약은 활성 보안 도메인 전체를 반환한다. 현재 15개 도메인은 0건인 도메인도 생략하지 않으며, 2단 배치는 클라이언트 표현 책임이다.
 
-새 Instance를 만들면 서버는 생성 시점의 published Common Control마다 해당 인스턴스의 통제 항목을 하나씩 만들고 초기 적용 상태를 `applicable`로 설정한다. `(instance_id, common_control_id)`는 유일해야 하며, 생성 응답은 모든 초기 통제 항목이 준비된 뒤에만 성공으로 반환한다. 이후 해당하지 않는 통제는 append-only Applicability Decision으로 `not_applicable`으로 바꾼다.
+새 Instance를 만들면 서버는 생성 시점의 published Common Control마다 해당 인스턴스의 통제 항목을 하나씩 만든다. `(instance_id, common_control_id)`는 유일해야 하며, 생성 응답은 모든 초기 통제 항목이 준비된 뒤에만 성공으로 반환한다.
 
 #### 2.2.2 공유 증적과 고정 증적 참조
 
@@ -88,7 +88,6 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 | 리소스 | 허용 상태 |
 | --- | --- |
 | Framework Release | draft → review → published → superseded |
-| Applicability Decision | pending → applicable 또는 not_applicable → reviewed |
 | Evidence Version | pending_upload → uploaded → scanning → available → pending_review → accepted 또는 rejected / needs_information; quarantined·rejected scan은 검토 불가 |
 | Evidence Request | draft → open → submitted → in_review → accepted 또는 rejected / cancelled. 기한 초과는 상태 전이가 아닌 서버 계산 `due_state=overdue` |
 | Test Run | planned → running → passed 또는 failed 또는 blocked. failed 자체는 개선과제·예외를 자동 생성하지 않음 |
@@ -166,7 +165,7 @@ ID는 부모 값을 물려받지 않는다. 조직 범위, 공통 통제, 통제
 | 통제 항목 → 증적 | `InstanceControlEvidenceLink.instance_control_id` | `GET/POST /instance-controls/{instanceControlId}/evidence-links` |
 | 통제 항목 → 증적 요청 | `EvidenceRequest.instance_control_id` | `POST /instance-controls/{instanceControlId}/evidence-requests` |
 
-- `GET /framework-releases/{releaseId}/{controlId}/instance-controls`는 각 행의 `instance_control_id`, 조직 범위 요약, 담당자, 적용 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 통제 항목”는 이 응답만 사용한다.
+- `GET /framework-releases/{releaseId}/{controlId}/instance-controls`는 각 행의 `instance_control_id`, 조직 범위 요약, 담당자, 운영 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 통제 항목”는 이 응답만 사용한다.
 - 상세 화면은 `instance_control_id` 하나로 `GET /instance-controls/{instanceControlId}`를 호출한다. 이 응답은 `common_control_id`, `instance_id`와 읽기 전용 요약을 함께 반환하므로 화면이 이름·코드에서 URL을 조합하지 않는다.
 - 새 파일 증적은 자산 생성 → 업로드·스캔 → 불변 버전 생성 → `POST /instance-controls/{instanceControlId}/evidence-links` 순서로 연결한다. 이미 있는 증적 자산을 재사용할 때도 마지막 전용 링크 API만 호출한다. `instanceControlId`는 경로에서 확정하므로 본문에 다시 넣지 않는다.
 - 서버는 관계 대상의 ID 종류, 같은 테넌트인지, 접근 범위와 상태를 모두 검증한다. ID의 테넌트 자리나 숫자 패턴은 인가 수단이 아니며, `X-Organization-Id`와 토큰 권한 검증을 대체하지 않는다.
@@ -224,7 +223,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | Instance | id, type, parent_id, name, owner, lifecycle_status, instance_summary | 법인·서비스·시스템 계층, 권한 범위와 Instance 목록 행의 기준 |
 | Framework / Release | id, publisher, version, status, source_uri, content_hash | 발행본 불변 |
 | CommonControl | control_code, control_class, objective, mapped_isms_p_items, mapped_csf_items, owner_policy | 자동 동기화된 통제 카탈로그 행; Common/Enhancement/Local 구분 |
-| InstanceControl | common_control_id, instance_id, applicability, owner, frequency, latest_judgment, evidence_count | 화면의 통제 항목 중심 모델 |
+| InstanceControl | common_control_id, instance_id, owner, frequency, latest_judgment, evidence_count | 화면의 통제 항목 중심 모델 |
 | EvidenceAsset / Version | asset_id, latest_version, usable_version, version, source, checksum, scan_status, review_status, classification | 파일 본문과 버전 메타데이터 분리, 최신·사용 가능 버전 분리 |
 | EvidenceLink | evidence_asset_id, link_mode, evidence_version_id?, target_type, target_id, purpose | rolling 또는 snapshot 방식으로 증적을 Control/Test/Issue에 재사용 |
 | EvidenceRequest | instance_control_id, due_at, request_policy, submissions, outcome | 기한·검토 흐름의 원천 |
@@ -255,7 +254,7 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 대시보드는 프론트엔드가 여러 목록을 조합해 계산하지 않는다. 서버가 권한·보존·필터 조건을 적용한 집계와 기준 시각 as_of를 반환한다.
 
-`GET /instances`는 `type`, `owner_id`, `q`, `include=instance_summary`를 지원한다. 인스턴스 관리 화면에서는 `instance_summary`를 포함해 적용 통제 수, 통제 준수율, 미결 이슈 수를 한 번에 읽는다. 행을 펼칠 때만 `control-summary`를 호출한다. 이 응답은 활성 도메인 전체와 최신 Fail 상위 5개를 반환하며, UI가 15개 도메인을 두 열로 배치하는 방식은 API 계약에 고정하지 않는다.
+`GET /instances`는 `type`, `owner_id`, `q`, `include=instance_summary`를 지원한다. 인스턴스 관리 화면에서는 `instance_summary`를 포함해 생성된 통제 항목 수, 통제 준수율, 미결 이슈 수를 한 번에 읽는다. 행을 펼칠 때만 `control-summary`를 호출한다. 이 응답은 활성 도메인 전체와 최신 Fail 상위 5개를 반환하며, UI가 15개 도메인을 두 열로 배치하는 방식은 API 계약에 고정하지 않는다.
 
 ### 7.2 프레임워크·공통 통제
 
@@ -270,20 +269,21 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 `GET /framework-releases/{releaseId}`의 `common_controls`는 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 이는 해당 release가 소유한 고정 카탈로그 전체이며 전역 `/common-controls` 목록은 제공하지 않는다. 통제 생성·수정 API도 없고, 목록의 행은 `GET /framework-releases/{releaseId}/{controlId}`로만 연다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 
-### 7.3 통제 항목과 적용 결정
+### 7.3 통제 항목 상세
 
 | 메서드 | 경로 | 용도 |
 | --- | --- | --- |
-| GET/POST | /instance-controls | 범위별 통제 항목 목록/생성 |
 | GET/PATCH | /instance-controls/{instanceControlId} | 상세/운영 메타데이터 수정 |
-| POST | /instance-controls/{instanceControlId}/applicability-decisions | 적용·비적용 결정 기안 |
-| GET | /instance-controls/{instanceControlId}/timeline | 전 영역을 묶은 감사 타임라인 |
 | GET/POST | /instance-controls/{instanceControlId}/evidence-links | 이 통제 항목에 연결된 증적 조회/연결 |
+| GET | /evidence-requests?instance_control_id={instanceControlId} | 증적 탭의 요청·제출·검토 상태 목록 |
 | POST | /instance-controls/{instanceControlId}/evidence-requests | 이 통제 항목 기준 증적 요청 생성 |
+| GET | /test-definitions?instance_control_id={instanceControlId} | 검증·재시험 탭의 시험 기준 목록 |
+| GET | /test-runs?instance_control_id={instanceControlId} | 검증·재시험 탭의 시험 실행·판정 목록 |
+| GET | /issues?instance_control_id={instanceControlId} | 개선·예외 탭의 개선과제 목록 |
+| GET | /exceptions?instance_control_id={instanceControlId} | 개선·예외 탭의 예외·위험 수용 목록 |
+| GET | /instance-controls/{instanceControlId}/timeline | 전 영역을 묶은 감사 타임라인 |
 
-Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
-
-적용 결정의 비적용 사유는 자유 텍스트만으로 끝나지 않는다. 적용 범위, 배제 근거, 검토자, 검토일, 재검토 기한, 영향받는 요구사항과 잔여 위험을 가진다. `applicable` 외 상태는 조직 범위 화면의 준수율 분모에서 제외되며, 사용자는 새 Applicability Decision으로만 비적용으로 변경할 수 있다.
+Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. Evidence 탭은 `evidence-links`와 증적 요청, 검증·재시험 탭은 `test-definitions`와 `test-runs`, 개선·예외 탭은 `issues`와 `exceptions`에 같은 `instance_control_id` 필터를 적용해 각각 읽는다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
 
 ### 7.4 증적 수명주기
 
@@ -440,7 +440,7 @@ AI Proposal은 model version, prompt template version, input evidence version id
 | 예외 결재선 | 위험·데이터 분류·범위별 다단계 승인 | 보안/리스크 |
 | 자동 수집 최소 권한 | 읽기 전용, 공급자별 별도 서비스 계정 | 플랫폼/보안 |
 | 감사 패키지 포맷 | 범위·기간·프레임워크별 PDF/CSV/증적 manifest | 감사/제품 |
-| 통제 준수율 | 최신 적용 결정이 applicable인 통제만 분모, 최신 유효 시험 passed만 분자; 예외는 Pass로 계산하지 않음 | GRC/감사 |
+| 통제 준수율 | 자동 생성된 모든 통제를 분모, 최신 유효 시험 passed만 분자; 예외는 Pass로 계산하지 않음 | GRC/감사 |
 | AI 허용 데이터 | 분류별 masking·전송 금지·보존·모델 제공자 기준 | 보안/법무 |
 
 이 정책값을 소스 코드 enum이나 화면 상수로 고정하지 않는다. 버전이 있는 Policy Set으로 관리하고, 정책 변경도 감사 이벤트에 남긴다.

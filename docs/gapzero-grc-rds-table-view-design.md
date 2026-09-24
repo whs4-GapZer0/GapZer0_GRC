@@ -61,7 +61,7 @@ erDiagram
 |---|---|---|
 | `iam` | `users`, `roles`, `instance_role_assignments` | 제품 사용자·역할·Instance 단위 역할 부여 |
 | `grc` | `instances`, `instance_closure` | 인스턴스와 계층 탐색 |
-| `grc` | `instance_controls`, `applicability_decisions` | 통제 항목과 append-only 적용 결정 |
+| `grc` | `instance_controls`, `applicability_decisions` | 통제 항목과 append-only 적용 결정. 적용 결정 테이블은 DB에 보존하지만 v1 목업·API에는 아직 노출하지 않음 |
 | `catalog` | `frameworks`, `framework_releases`, `requirements` | 프레임워크 발행본과 원자 요구사항 |
 | `catalog` | `common_controls`, `common_control_revisions` | 공통 통제와 내용 revision. revision에 `domain` 보유 |
 | `catalog` | `control_requirement_mappings`, `mapping_reviews` | 요구사항-통제 매핑과 독립 검토 이력 |
