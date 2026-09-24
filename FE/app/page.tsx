@@ -148,7 +148,7 @@ type FrameworkClass = {
 const primaryNav: NavigationItem[] = [
   { label: "운영 개요", icon: LayoutDashboard, href: "/", active: true },
   { label: "프레임워크 항목", icon: BookOpenCheck, href: "/controls" },
-  { label: "통제 인스턴스", icon: Boxes, href: "/instances" },
+  { label: "통제 항목", icon: Boxes, href: "/instances" },
   { label: "증적 관리", icon: FileCheck2, href: "/evidence" },
   { label: "개선·예외", icon: AlertTriangle, href: "/improvements" },
 ];

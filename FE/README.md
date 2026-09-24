@@ -6,8 +6,8 @@ GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통�
 
 - `/` — 운영 개요
 - `/instances` — 조직 범위 인스턴스 목록과 준수 요약
-- `/instances/:instanceId` — 인스턴스별 Common Control 관리
-- `/instances/:instanceId/controls/:controlId` — 통제 인스턴스 상세
+- `/instances/:scopeId` — 숫자형 조직 범위 ID로 보는 통제 관리
+- `/control-items/:itemId` — 숫자형 통제 항목 ID로 보는 상세
 - `/evidence` — 증적 버전·검토 관리
 - `/improvements` — 개선과제·예외 관리
 

@@ -24,7 +24,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { commonControls, instances, type ControlClass } from "@/lib/grc-mock-data";
+import { commonControls, controlItemsForCommonControl, type ControlClass } from "@/lib/grc-mock-data";
 import { frameworkControlDetails } from "@/lib/framework-control-details";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -51,6 +51,7 @@ export function CommonControlListPage() {
   }, [searchParams]);
   const activeControl = selectedControl ?? requestedControl;
   const activeControlDetail = activeControl ? frameworkControlDetails[activeControl.id] : undefined;
+  const generatedControlItems = activeControl ? controlItemsForCommonControl(activeControl.id) : [];
 
   const visibleControls = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -232,7 +233,7 @@ export function CommonControlListPage() {
                   </AccordionItem>
                 </Accordion>
               </section>
-              <section><div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">생성된 인스턴스</h2><span className="text-xs text-muted-foreground">{activeControl.generatedInstances}개 적용</span></div><div className="mt-3 space-y-2">{instances.slice(0, activeControl.generatedInstances).map((instance) => <a className="block rounded-lg border px-3 py-3 transition-colors hover:border-primary/50 hover:bg-accent" href={`/instances/${instance.slug}`} key={instance.id}><p className="text-sm font-medium">{instance.name}</p><p className="mt-1 text-xs text-muted-foreground">{instance.id} · {instance.type} · 담당 {instance.owner}</p></a>)}</div></section>
+              <section><div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">생성된 통제 항목</h2><span className="text-xs text-muted-foreground">{generatedControlItems.length}개 적용</span></div><div className="mt-3 space-y-2">{generatedControlItems.map((controlItem) => <a className="block rounded-lg border px-3 py-3 transition-colors hover:border-primary/50 hover:bg-accent" href={`/control-items/${controlItem.id}`} key={controlItem.id}><p className="text-sm font-medium">{controlItem.scope.name}</p><p className="mt-1 text-xs text-muted-foreground">{controlItem.id} · {controlItem.scope.type} · 담당 {controlItem.scope.owner}</p></a>)}</div></section>
             </div>
             <SheetFooter className="border-t bg-background px-6 py-4"><Button className="w-full" onClick={() => { setDetailOpen(false); if (requestedControl) router.replace("/controls"); }} type="button">목록에서 계속 탐색</Button></SheetFooter>
           </> : null}
