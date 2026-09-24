@@ -334,6 +334,17 @@ paths:
   /instance-controls/{instanceControlId}/evidence-requests:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Evidence, Controls]
+      operationId: listInstanceControlEvidenceRequests
+      summary: List Evidence Requests for this Instance Control
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/EvidenceRequestList'
     post:
       tags: [Evidence, Controls]
       operationId: createInstanceControlEvidenceRequest
@@ -350,6 +361,73 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /instance-controls/{instanceControlId}/test-definitions:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Tests, Controls]
+      operationId: listInstanceControlTestDefinitions
+      summary: List test definitions for this Instance Control
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/TestDefinitionList'
+  /instance-controls/{instanceControlId}/test-runs:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Tests, Controls]
+      operationId: listInstanceControlTestRuns
+      summary: List test runs for this Instance Control
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/TestRunList'
+  /instance-controls/{instanceControlId}/retests:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Tests, Issues, Controls]
+      operationId: listInstanceControlRetests
+      summary: List retests for issues linked to this Instance Control
+      responses:
+        '200':
+          $ref: '#/components/responses/RetestList'
+  /instance-controls/{instanceControlId}/issues:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Issues, Controls]
+      operationId: listInstanceControlIssues
+      summary: List improvement issues for this Instance Control
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/OwnerFilter'
+      responses:
+        '200':
+          $ref: '#/components/responses/IssueList'
+  /instance-controls/{instanceControlId}/exceptions:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Issues, Controls]
+      operationId: listInstanceControlExceptions
+      summary: List exceptions for this Instance Control
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Status'
+      responses:
+        '200':
+          $ref: '#/components/responses/ExceptionList'
   /evidence-assets:
     get:
       tags: [Evidence]

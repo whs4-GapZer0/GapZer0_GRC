@@ -275,15 +275,15 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | --- | --- | --- |
 | GET/PATCH | /instance-controls/{instanceControlId} | 상세/운영 메타데이터 수정 |
 | GET/POST | /instance-controls/{instanceControlId}/evidence-links | 이 통제 항목에 연결된 증적 조회/연결 |
-| GET | /evidence-requests?instance_control_id={instanceControlId} | 증적 탭의 요청·제출·검토 상태 목록 |
-| POST | /instance-controls/{instanceControlId}/evidence-requests | 이 통제 항목 기준 증적 요청 생성 |
-| GET | /test-definitions?instance_control_id={instanceControlId} | 검증·재시험 탭의 시험 기준 목록 |
-| GET | /test-runs?instance_control_id={instanceControlId} | 검증·재시험 탭의 시험 실행·판정 목록 |
-| GET | /issues?instance_control_id={instanceControlId} | 개선·예외 탭의 개선과제 목록 |
-| GET | /exceptions?instance_control_id={instanceControlId} | 개선·예외 탭의 예외·위험 수용 목록 |
+| GET/POST | /instance-controls/{instanceControlId}/evidence-requests | 증적 탭의 요청·제출·검토 상태 목록/요청 생성 |
+| GET | /instance-controls/{instanceControlId}/test-definitions | 검증·재시험 탭의 시험 기준 목록 |
+| GET | /instance-controls/{instanceControlId}/test-runs | 검증·재시험 탭의 시험 실행·판정 목록 |
+| GET | /instance-controls/{instanceControlId}/retests | 검증·재시험 탭의 이슈 연결 재시험 목록 |
+| GET | /instance-controls/{instanceControlId}/issues | 개선·예외 탭의 개선과제 목록 |
+| GET | /instance-controls/{instanceControlId}/exceptions | 개선·예외 탭의 예외·위험 수용 목록 |
 | GET | /instance-controls/{instanceControlId}/timeline | 전 영역을 묶은 감사 타임라인 |
 
-Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. Evidence 탭은 `evidence-links`와 증적 요청, 검증·재시험 탭은 `test-definitions`와 `test-runs`, 개선·예외 탭은 `issues`와 `exceptions`에 같은 `instance_control_id` 필터를 적용해 각각 읽는다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
+Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등록부 행에는 Common Control 코드·제목, 도메인, 최신 판정, 최근 시험일, 연결 증적 수, 담당자와 12자리 `instance_control_id`를 함께 반환한다. 화면은 이 값으로 `/instance-controls/{instanceControlId}`로 이동한다. `GET /instance-controls/{instanceControlId}`는 Overview 탭의 운영 정보를 반환한다. Evidence, 검증·재시험, 개선·예외, 이력 탭은 모두 같은 `instanceControlId` 하위 경로만 호출한다. `GET /instance-controls/{instanceControlId}/timeline`은 Evidence·Test·Issue·Exception 상태 변경을 actor, 발생 시각, 이전/이후 상태, 연결 객체와 함께 반환하므로 History 탭은 별도 이력 저장소를 만들지 않는다.
 
 ### 7.4 증적 수명주기
 
@@ -328,7 +328,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | POST | /exceptions/{exceptionId}/resume-remediation | 만료/재검토 예외에서 개선과제로 복귀 |
 | POST | /exceptions/{exceptionId}/close | 더 이상 필요 없는 예외의 종결 기록 |
 
-개선과제 탭은 `GET /issues`를 사용하고, Issues 탭은 같은 endpoint에 `instance_control_id` 필터를 적용해 재사용한다. 예외 탭은 `GET /exceptions`를 사용한다. 두 목록 모두 담당자·기한·상태·연결 Instance Control 요약을 반환하므로 오른쪽 상세 패널은 목록을 재조합하지 않는다.
+전역 개선과제 화면은 `GET /issues`, 전역 예외 관리 화면은 `GET /exceptions`를 사용한다. Instance Control 상세의 개선·예외 탭은 각각 `GET /instance-controls/{instanceControlId}/issues`, `GET /instance-controls/{instanceControlId}/exceptions`를 사용한다. 두 목록 모두 담당자·기한·상태·연결 Instance Control 요약을 반환하므로 오른쪽 상세 패널은 목록을 재조합하지 않는다.
 
 Test Run이 `failed`가 되어도 서버는 Issue를 자동 생성하지 않는다. 권한 있는 사용자가 `POST /test-runs/{testRunId}/failure-assessments`로 아래 중 하나를 명시적으로 판정해야 한다.
 
