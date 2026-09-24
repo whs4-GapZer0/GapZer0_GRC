@@ -1,0 +1,21 @@
+FROM python:3.14-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY BE/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --requirement /tmp/requirements.txt \
+    && addgroup --system gapzero \
+    && adduser --system --ingroup gapzero gapzero
+
+COPY BE /app/BE
+COPY docs/gapzero-openapi-v1.yaml /app/docs/gapzero-openapi-v1.yaml
+
+WORKDIR /app/BE
+USER gapzero
+
+EXPOSE 8000
+
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--timeout", "30", "wsgi:app"]
