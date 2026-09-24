@@ -150,9 +150,10 @@ jobs:
             sleep 5
           done
 
-          commands="$(jq -cn --arg region "$AWS_REGION" --arg image "$IMAGE_URI" '[
+          registry="${IMAGE_URI%%/*}"
+          commands="$(jq -cn --arg region "$AWS_REGION" --arg registry "$registry" --arg image "$IMAGE_URI" '[
             "set -euo pipefail",
-            "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($image | split(\"/\")[0])",
+            "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
             "docker pull \($image)",
             "docker rm -f gapzero-grc || true",
             "docker run -d --name gapzero-grc --restart unless-stopped -p 80:3000 \($image)",
