@@ -227,65 +227,21 @@ paths:
           $ref: '#/components/responses/FrameworkRelease'
         '404':
           $ref: '#/components/responses/NotFound'
-  /common-controls:
-    get:
-      tags: [Controls]
-      operationId: listCommonControls
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Q'
-        - $ref: '#/components/parameters/Status'
-      responses:
-        '200':
-          $ref: '#/components/responses/CommonControlList'
-    post:
-      tags: [Controls]
-      operationId: createCommonControl
-      x-required-roles: [control_author]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/CreateCommonControl'
-      responses:
-        '201':
-          description: Draft common control version created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CommonControl'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-  /common-controls/{controlId}:
+  /framework-releases/{releaseId}/{controlId}:
     parameters:
+      - $ref: '#/components/parameters/ReleaseId'
       - $ref: '#/components/parameters/ControlId'
     get:
       tags: [Controls]
-      operationId: getCommonControl
+      operationId: getFrameworkReleaseCommonControl
       responses:
         '200':
           $ref: '#/components/responses/CommonControl'
         '404':
           $ref: '#/components/responses/NotFound'
-    patch:
-      tags: [Controls]
-      operationId: patchDraftCommonControl
-      summary: Working fields only; a new version is required for a published control
-      x-required-roles: [control_author]
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        $ref: '#/components/requestBodies/PatchCommonControl'
-      responses:
-        '200':
-          $ref: '#/components/responses/CommonControl'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '412':
-          $ref: '#/components/responses/PreconditionFailed'
-  /common-controls/{controlId}/instance-controls:
+  /framework-releases/{releaseId}/{controlId}/instance-controls:
     parameters:
+      - $ref: '#/components/parameters/ReleaseId'
       - $ref: '#/components/parameters/ControlId'
     get:
       tags: [Controls]
@@ -1855,58 +1811,6 @@ components:
             properties:
               decision: { type: string, enum: [approve, reject] }
               rationale: { type: string, minLength: 1, maxLength: 5000 }
-    CreateCommonControl:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [control_key, control_class, title, domain, objective, statement, responsible_role, assessment_question, mapped_isms_p_items, mapped_csf_items]
-            properties:
-              control_key: { type: string, pattern: '^CC-[A-Z0-9_-]{3,64}$' }
-              legacy_display_key: { type: string, pattern: '^FRM-[A-Z0-9_-]{3,64}$' }
-              control_class: { type: string, enum: [common, enhancement, local] }
-              title: { type: string, maxLength: 200 }
-              domain: { type: string, maxLength: 100 }
-              objective: { type: string, minLength: 1, maxLength: 5000 }
-              statement: { type: string, minLength: 1, maxLength: 10000 }
-              scope_statement: { type: string, maxLength: 5000 }
-              responsible_role: { type: string, maxLength: 100 }
-              implementation_guidance: { type: string, maxLength: 10000 }
-              assessment_question: { type: string, minLength: 1, maxLength: 5000 }
-              mapped_isms_p_items:
-                type: array
-                minItems: 1
-                items: { type: string, maxLength: 200 }
-              mapped_csf_items:
-                type: array
-                minItems: 1
-                items: { type: string, maxLength: 200 }
-    PatchCommonControl:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            minProperties: 1
-            properties:
-              title: { type: string, maxLength: 200 }
-              objective: { type: string, maxLength: 5000 }
-              statement: { type: string, maxLength: 10000 }
-              scope_statement: { type: string, maxLength: 5000 }
-              responsible_role: { type: string, maxLength: 100 }
-              implementation_guidance: { type: string, maxLength: 10000 }
-              assessment_question: { type: string, maxLength: 5000 }
-              mapped_isms_p_items:
-                type: array
-                minItems: 1
-                items: { type: string, maxLength: 200 }
-              mapped_csf_items:
-                type: array
-                minItems: 1
-                items: { type: string, maxLength: 200 }
     CreateInstanceControl:
       required: true
       content:
@@ -2537,10 +2441,6 @@ components:
         ETag: { $ref: '#/components/headers/ETag' }
       content:
         application/json: { schema: { $ref: '#/components/schemas/CommonControl' } }
-    CommonControlList:
-      description: Paged common controls
-      content:
-        application/json: { schema: { $ref: '#/components/schemas/CommonControlPage' } }
     CommonInstanceControlList:
       description: Paged Instance Controls generated from one Common Control
       content:
@@ -3050,7 +2950,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status]
+          required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status, common_control_count, common_controls]
           properties:
             framework_id: { $ref: '#/components/schemas/Id' }
             version: { type: string }
@@ -3061,13 +2961,50 @@ components:
             change_summary: { type: string }
             status: { type: string, enum: [draft, review, published, superseded, archived] }
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
+            common_control_count: { type: integer, minimum: 0, readOnly: true }
+            common_controls:
+              type: array
+              readOnly: true
+              items: { $ref: '#/components/schemas/CommonControlSummary' }
+    FrameworkReleaseSummary:
+      allOf:
+        - $ref: '#/components/schemas/ResourceMeta'
+        - type: object
+          required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status, common_control_count]
+          properties:
+            framework_id: { $ref: '#/components/schemas/Id' }
+            version: { type: string }
+            source_uri: { $ref: '#/components/schemas/AllowedUri' }
+            source_published_at: { type: string, format: date }
+            effective_at: { type: string, format: date }
+            content_digest: { $ref: '#/components/schemas/Digest' }
+            change_summary: { type: string }
+            status: { type: string, enum: [draft, review, published, superseded, archived] }
+            supersedes_id: { $ref: '#/components/schemas/NullableId' }
+            common_control_count: { type: integer, minimum: 0, readOnly: true }
+    CommonControlSummary:
+      type: object
+      additionalProperties: false
+      required: [id, control_key, control_class, title, domain, responsible_role, mapped_isms_p_items, mapped_csf_items, instance_control_counts]
+      properties:
+        id: { $ref: '#/components/schemas/CommonControlId' }
+        control_key: { type: string }
+        legacy_display_key: { type: string }
+        control_class: { type: string, enum: [common, enhancement, local] }
+        title: { type: string }
+        domain: { type: string }
+        responsible_role: { type: string }
+        mapped_isms_p_items: { type: array, items: { type: string } }
+        mapped_csf_items: { type: array, items: { type: string } }
+        instance_control_counts: { $ref: '#/components/schemas/InstanceControlCounts' }
     CommonControl:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [control_key, control_class, version, title, domain, objective, statement, responsible_role, assessment_question, mapped_isms_p_items, mapped_csf_items, status]
+          required: [framework_release_id, control_key, control_class, version, title, domain, objective, statement, responsible_role, assessment_question, mapped_isms_p_items, mapped_csf_items, status]
           properties:
             id: { $ref: '#/components/schemas/CommonControlId' }
+            framework_release_id: { $ref: '#/components/schemas/Id' }
             control_key: { type: string }
             legacy_display_key: { type: string }
             control_class: { type: string, enum: [common, enhancement, local] }
@@ -3928,8 +3865,6 @@ components:
       $ref: '#/components/schemas/PageFramework'
     FrameworkReleasePage:
       $ref: '#/components/schemas/PageFrameworkRelease'
-    CommonControlPage:
-      $ref: '#/components/schemas/PageCommonControl'
     CommonInstanceControlPage:
       $ref: '#/components/schemas/PageCommonInstanceControl'
     InstanceControlPage:
@@ -4017,13 +3952,7 @@ components:
       type: object
       required: [data, page]
       properties:
-        data: { type: array, items: { $ref: '#/components/schemas/FrameworkRelease' } }
-        page: { $ref: '#/components/schemas/PageMeta' }
-    PageCommonControl:
-      type: object
-      required: [data, page]
-      properties:
-        data: { type: array, items: { $ref: '#/components/schemas/CommonControl' } }
+        data: { type: array, items: { $ref: '#/components/schemas/FrameworkReleaseSummary' } }
         page: { $ref: '#/components/schemas/PageMeta' }
     PageCommonInstanceControl:
       type: object

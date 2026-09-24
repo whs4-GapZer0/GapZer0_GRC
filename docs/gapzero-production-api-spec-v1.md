@@ -153,7 +153,7 @@ API ID는 `RR TTTT SSSSSS` 형태의 12자리 숫자 문자열이다. 공백 없
 
 `RR` 값은 API 서버만 발급한다. v1에서 중요한 범주는 `01` 사용자·주체, `03` 조직 범위, `04` 프레임워크, `05` 프레임워크 발행본, `08` 공통 통제, `09` 통제 항목, `11` 증적 자산, `12` 증적 버전, `13` 증적 요청, `14` 증적 링크, `15` 시험 정의, `16` 시험 실행, `18` 이슈, `19` 시정조치, `20` 예외, `21` 재시험, `22` 감사 패키지다. 새 종류는 이 표와 OpenAPI schema를 먼저 갱신한 뒤에만 추가한다.
 
-사람이 읽는 이름과 코드는 별도 필드로 둔다. 예를 들어 `고객 서비스 A`와 `GZ-GOV-001`은 화면 표시와 검색에 쓰고, URL이나 API의 리소스 식별자로 쓰지 않는다. 화면의 인스턴스 주소는 `/instances/030001000001`, 통제 항목 상세 주소는 `/instance-controls/090001000001`처럼 한 개의 숫자 ID만 사용한다. `/instances/customer-service-a/controls/gz-gov-001` 같은 중첩 주소는 사용하지 않는다.
+사람이 읽는 이름과 코드는 별도 필드로 둔다. 예를 들어 `고객 서비스 A`와 `GZ-GOV-001`은 화면 표시와 검색에 쓰고, URL에는 숫자 ID만 사용한다. 화면의 인스턴스 주소는 `/instances/030001000001`, 통제 항목 상세 주소는 `/instance-controls/090001000001`처럼 한 개의 숫자 ID를 사용한다. 단, Common Control은 특정 Framework Release의 불변 카탈로그 행이므로 상세 주소를 `/framework-releases/050001000001/080001000001`처럼 `releaseId`와 `controlId` 두 숫자 ID로 한정한다. `/instances/customer-service-a/controls/gz-gov-001` 같은 표시 이름·코드 기반 주소는 사용하지 않는다.
 
 ### 4.5 리소스 관계와 ID 사용 규칙
 
@@ -161,12 +161,12 @@ ID는 부모 값을 물려받지 않는다. 조직 범위, 공통 통제, 통제
 
 | 관계 | 서버가 보관하는 연결 | 화면이 쓰는 API |
 | --- | --- | --- |
-| 공통 통제 → 생성된 통제 항목 | `InstanceControl.common_control_id` | `GET /common-controls/{controlId}/instance-controls` |
+| 공통 통제 → 생성된 통제 항목 | `InstanceControl.common_control_id` | `GET /framework-releases/{releaseId}/{controlId}/instance-controls` |
 | 인스턴스 → 통제 항목 | `InstanceControl.instance_id` | `GET /instances/{instanceId}/instance-controls` |
 | 통제 항목 → 증적 | `InstanceControlEvidenceLink.instance_control_id` | `GET/POST /instance-controls/{instanceControlId}/evidence-links` |
 | 통제 항목 → 증적 요청 | `EvidenceRequest.instance_control_id` | `POST /instance-controls/{instanceControlId}/evidence-requests` |
 
-- `GET /common-controls/{controlId}/instance-controls`는 각 행의 `instance_control_id`, 조직 범위 요약, 담당자, 적용 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 통제 항목”는 이 응답만 사용한다.
+- `GET /framework-releases/{releaseId}/{controlId}/instance-controls`는 각 행의 `instance_control_id`, 조직 범위 요약, 담당자, 적용 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 통제 항목”는 이 응답만 사용한다.
 - 상세 화면은 `instance_control_id` 하나로 `GET /instance-controls/{instanceControlId}`를 호출한다. 이 응답은 `common_control_id`, `instance_id`와 읽기 전용 요약을 함께 반환하므로 화면이 이름·코드에서 URL을 조합하지 않는다.
 - 새 파일 증적은 자산 생성 → 업로드·스캔 → 불변 버전 생성 → `POST /instance-controls/{instanceControlId}/evidence-links` 순서로 연결한다. 이미 있는 증적 자산을 재사용할 때도 마지막 전용 링크 API만 호출한다. `instanceControlId`는 경로에서 확정하므로 본문에 다시 넣지 않는다.
 - 서버는 관계 대상의 ID 종류, 같은 테넌트인지, 접근 범위와 상태를 모두 검증한다. ID의 테넌트 자리나 숫자 패턴은 인가 수단이 아니며, `X-Organization-Id`와 토큰 권한 검증을 대체하지 않는다.
@@ -263,13 +263,12 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | --- | --- | --- |
 | GET/POST | /frameworks | 프레임워크 목록/등록 |
 | GET | /frameworks/{frameworkId}/releases | 자동 생성된 release 목록 |
-| GET | /framework-releases/{releaseId} | release 상세 |
+| GET | /framework-releases/{releaseId} | release 상세와 이 release에 속한 Common Control 목록 |
 | GET | /framework-releases/{releaseId}/changes | release 간 변경점 |
-| GET/POST | /common-controls | 공통 통제 목록/생성 |
-| GET/PATCH | /common-controls/{controlId} | 통제 상세/수정 |
-| GET | /common-controls/{controlId}/instance-controls | 해당 공통 통제에서 생성된 통제 항목 목록 |
+| GET | /framework-releases/{releaseId}/{controlId} | 해당 release의 Common Control 상세 |
+| GET | /framework-releases/{releaseId}/{controlId}/instance-controls | 해당 Common Control에서 생성된 통제 항목 목록 |
 
-공통 통제 목록은 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
+`GET /framework-releases/{releaseId}`의 `common_controls`는 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 이는 해당 release가 소유한 고정 카탈로그 전체이며 전역 `/common-controls` 목록은 제공하지 않는다. 통제 생성·수정 API도 없고, 목록의 행은 `GET /framework-releases/{releaseId}/{controlId}`로만 연다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 
 ### 7.3 통제 항목과 적용 결정
 
