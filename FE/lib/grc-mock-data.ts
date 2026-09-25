@@ -1,3 +1,14 @@
+import type {
+  ActorReference,
+  Instance as ApiInstance,
+  InstanceComplianceMetric,
+  InstanceControlRegister,
+  InstanceControlRegisterRow,
+  InstanceControlSummary,
+  InstanceOverview,
+  InstanceType as ApiInstanceType,
+  LatestJudgment,
+} from "@/lib/api-types";
 import { frameworkCatalog, frameworkStats } from "@/lib/framework-catalog";
 
 export type InstanceType = "법인" | "서비스" | "시스템";
@@ -75,12 +86,12 @@ export const instances: InstanceSummary[] = [
     compliantControls: 76,
     openIssues: 5,
     domainRates: [
-      { name: "Governance", rate: 82 }, { name: "Asset management", rate: 75 }, { name: "IAM", rate: 60 }, { name: "Human resource security", rate: 54 },
-      { name: "Information protection", rate: 47 }, { name: "Info. security assurance", rate: 68 }, { name: "Legal and compliance", rate: 71 }, { name: "Secure configuration", rate: 38 },
-      { name: "Supplier relationships", rate: 22 }, { name: "Continuity", rate: 30 }, { name: "Application security", rate: 41 }, { name: "System & network security", rate: 44 },
-      { name: "Physical security", rate: 12 }, { name: "Threat & vulnerability", rate: 26 }, { name: "Info. security event mgmt", rate: 18 },
+      { name: "Governance", rate: 82 }, { name: "Asset management", rate: 75 }, { name: "Identity and access management", rate: 60 }, { name: "Human resource security", rate: 54 },
+      { name: "Information protection", rate: 47 }, { name: "Information security assurance", rate: 68 }, { name: "Legal and compliance", rate: 71 }, { name: "Secure configuration", rate: 38 },
+      { name: "Supplier relationships security", rate: 22 }, { name: "Continuity", rate: 30 }, { name: "Application security", rate: 41 }, { name: "System and network security", rate: 44 },
+      { name: "Physical security", rate: 12 }, { name: "Threat and vulnerability management", rate: 26 }, { name: "Information security event management", rate: 18 },
     ],
-    failControls: ["GOV-C-02", "GOV-C-03", "GOV-C-05", "GOV-C-06", "GOV-E-01"],
+    failControls: ["GOV-C-02", "GOV-C-06", "GOV-C-08", "GOV-E-01", "GOV-E-04"],
   },
   {
     id: "030001000002",
@@ -93,11 +104,11 @@ export const instances: InstanceSummary[] = [
     openIssues: 12,
     domainRates: [
       { name: "Governance", rate: 64 },
-      { name: "IAM", rate: 38 },
-      { name: "위협·취약점", rate: 29 },
-      { name: "연속성", rate: 34 },
+      { name: "Identity and access management", rate: 38 },
+      { name: "Threat and vulnerability management", rate: 29 },
+      { name: "Continuity", rate: 34 },
     ],
-    failControls: ["PR.AA-05", "ID.RA-02", "PR.DS-01", "DE.CM-03", "RC.RP-01"],
+    failControls: ["GOV-C-02", "GOV-C-05", "GOV-C-08", "GOV-C-11", "GOV-E-04"],
   },
   {
     id: "030001000003",
@@ -110,11 +121,11 @@ export const instances: InstanceSummary[] = [
     openIssues: 2,
     domainRates: [
       { name: "Governance", rate: 94 },
-      { name: "IAM", rate: 91 },
-      { name: "정보보호", rate: 95 },
-      { name: "운영 보안", rate: 90 },
+      { name: "Identity and access management", rate: 91 },
+      { name: "Information protection", rate: 95 },
+      { name: "System and network security", rate: 90 },
     ],
-    failControls: ["PR.AA-05", "DE.CM-03"],
+    failControls: ["GOV-C-04", "GOV-C-10"],
   },
   {
     id: "030001000004",
@@ -127,11 +138,11 @@ export const instances: InstanceSummary[] = [
     openIssues: 1,
     domainRates: [
       { name: "Governance", rate: 96 },
-      { name: "IAM", rate: 92 },
-      { name: "정보보호", rate: 93 },
-      { name: "운영 보안", rate: 95 },
+      { name: "Identity and access management", rate: 92 },
+      { name: "Information protection", rate: 93 },
+      { name: "System and network security", rate: 95 },
     ],
-    failControls: ["ID.RA-02"],
+    failControls: ["GOV-E-02"],
   },
 ];
 
@@ -271,5 +282,244 @@ export function findControlItem(itemId: string) {
   return {
     instance: findInstance(route.scopeId),
     control: findCommonControl(route.controlCode),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// API-shaped mock responses (lib/api-types.ts). The screens above still use the
+// legacy shapes; these exports are for migrating them to the API contract.
+// ---------------------------------------------------------------------------
+
+const MOCK_AS_OF = "2026-09-25T00:00:00Z";
+const MOCK_CALCULATION_VERSION = "compliance-v1";
+const SYSTEM_ACTOR_ID = "010001000000";
+
+const actors: Record<string, ActorReference> = {
+  김대리: { id: "010001000001", display_name: "김대리" },
+  이과장: { id: "010001000002", display_name: "이과장" },
+  육은서: { id: "010001000003", display_name: "육은서" },
+  "재윤 이": { id: "010001000004", display_name: "재윤 이" },
+  박과장: { id: "010001000005", display_name: "박과장" },
+};
+
+const apiInstanceTypes: Record<InstanceType, ApiInstanceType> = {
+  법인: "legal_entity",
+  서비스: "service",
+  시스템: "system",
+};
+
+type InstanceSeed = {
+  compliance: Pick<InstanceComplianceMetric, "passed" | "failed" | "approved_exceptions">;
+  evidence: InstanceOverview["evidence"];
+  retestDue: number;
+  highCritical: number;
+  evidenceLinked: number;
+};
+
+// Every Instance is provisioned from the same release, so the denominator is the catalog
+// size (frameworkStats.total) and untested is whatever is neither passed nor failed.
+const instanceSeeds: Record<string, InstanceSeed> = {
+  "030001000001": { compliance: { passed: 76, failed: 18, approved_exceptions: 1 }, evidence: { due: 9, overdue: 3, approved: 88 }, retestDue: 4, highCritical: 2, evidenceLinked: 94 },
+  "030001000002": { compliance: { passed: 40, failed: 34, approved_exceptions: 0 }, evidence: { due: 15, overdue: 7, approved: 52 }, retestDue: 9, highCritical: 5, evidenceLinked: 74 },
+  "030001000003": { compliance: { passed: 112, failed: 2, approved_exceptions: 0 }, evidence: { due: 3, overdue: 0, approved: 115 }, retestDue: 1, highCritical: 0, evidenceLinked: 118 },
+  "030001000004": { compliance: { passed: 102, failed: 1, approved_exceptions: 0 }, evidence: { due: 4, overdue: 1, approved: 103 }, retestDue: 1, highCritical: 0, evidenceLinked: 106 },
+};
+
+function complianceMetric(seed: InstanceSeed): InstanceComplianceMetric {
+  const { passed, failed, approved_exceptions } = seed.compliance;
+  const untested = frameworkStats.total - passed - failed;
+  return {
+    as_of: MOCK_AS_OF,
+    calculation_version: MOCK_CALCULATION_VERSION,
+    numerator: passed,
+    denominator: frameworkStats.total,
+    passed,
+    failed,
+    untested,
+    approved_exceptions,
+  };
+}
+
+function toApiInstance(instance: InstanceSummary): ApiInstance {
+  const seed = instanceSeeds[instance.id];
+  const compliance = complianceMetric(seed);
+  const owner = actors[instance.owner];
+  return {
+    id: instance.id,
+    created_at: "2026-03-02T00:00:00Z",
+    created_by: SYSTEM_ACTOR_ID,
+    updated_at: MOCK_AS_OF,
+    updated_by: SYSTEM_ACTOR_ID,
+    record_version: 1,
+    name: instance.name,
+    type: apiInstanceTypes[instance.type],
+    parent_id: null,
+    owner_id: owner.id,
+    owner,
+    status: "active",
+    instance_summary: {
+      as_of: MOCK_AS_OF,
+      total_common_controls: compliance.denominator,
+      provisioned_instance_controls: compliance.denominator,
+      compliance,
+      open_issues: instance.openIssues,
+    },
+    initial_provisioning: {
+      status: "completed",
+      published_common_control_count: compliance.denominator,
+      provisioned_instance_control_count: compliance.denominator,
+      completed_at: "2026-03-02T00:00:00Z",
+    },
+  };
+}
+
+export const apiInstances: ApiInstance[] = instances.map(toApiInstance);
+
+type RegisterOverride = { judgment: LatestJudgment; testedAt: string | null; evidence: number; owner?: string };
+
+// Mirrors the six rows hard-coded on the Instance detail screen for 고객 서비스 A.
+const registerOverrides: Record<string, Record<string, RegisterOverride>> = {
+  "030001000001": {
+    "GOV-C-01": { judgment: "passed", testedAt: "2026-09-23T00:00:00Z", evidence: 2, owner: "김대리" },
+    "GOV-C-02": { judgment: "failed", testedAt: "2026-09-24T00:00:00Z", evidence: 1, owner: "박과장" },
+    "GOV-C-03": { judgment: "untested", testedAt: null, evidence: 0 },
+    "GOV-C-04": { judgment: "passed", testedAt: "2026-09-20T00:00:00Z", evidence: 3, owner: "김대리" },
+    "GOV-C-05": { judgment: "inconclusive", testedAt: "2026-09-15T00:00:00Z", evidence: 1, owner: "이과장" },
+    "GOV-C-06": { judgment: "failed", testedAt: "2026-09-10T00:00:00Z", evidence: 0, owner: "박과장" },
+  },
+};
+
+function registerRow(route: ControlItemRoute, controlIndex: number): InstanceControlRegisterRow {
+  const instance = findInstance(route.scopeId);
+  const control = findCommonControl(route.controlCode);
+  const override = registerOverrides[route.scopeId]?.[route.controlCode];
+  const judgment: LatestJudgment = override?.judgment ?? (instance.failControls.includes(control.id) ? "failed" : controlIndex % 7 === 6 ? "untested" : "passed");
+  const testedAt = override ? override.testedAt : judgment === "untested" ? null : `2026-09-${String(10 + (controlIndex % 15)).padStart(2, "0")}T00:00:00Z`;
+  return {
+    instance_control_id: route.id,
+    common_control: {
+      id: `080001${String(controlIndex + 1).padStart(6, "0")}`,
+      control_key: control.id,
+      title: control.title,
+      domain: control.domain,
+    },
+    owner: actors[override?.owner ?? instance.owner],
+    latest_judgment: judgment,
+    latest_tested_at: testedAt,
+    evidence_count: override?.evidence ?? (judgment === "untested" ? 0 : 1 + (controlIndex % 3)),
+  };
+}
+
+/** Mock for `GET /instances/{instanceId}`. Returns undefined where the API would return 404. */
+export function getInstanceResponse(instanceId: string): ApiInstance | undefined {
+  return apiInstances.find((instance) => instance.id === instanceId);
+}
+
+/** Mock for `GET /instances/{instanceId}/overview`. Returns undefined where the API would return 404. */
+export function getInstanceOverviewResponse(instanceId: string): InstanceOverview | undefined {
+  const instance = getInstanceResponse(instanceId);
+  if (!instance?.instance_summary) return undefined;
+  const seed = instanceSeeds[instanceId];
+  const { compliance, open_issues } = instance.instance_summary;
+  const rows = getInstanceControlRegisterResponse(instanceId)?.data ?? [];
+  return {
+    instance,
+    as_of: MOCK_AS_OF,
+    linked_instance_controls: {
+      total: compliance.denominator,
+      healthy: compliance.passed,
+      needs_attention: compliance.failed,
+      testing: compliance.untested,
+    },
+    coverage: {
+      as_of: MOCK_AS_OF,
+      calculation_version: MOCK_CALCULATION_VERSION,
+      metrics: [{ name: "evidence_linked", numerator: seed.evidenceLinked, denominator: compliance.denominator, excluded_count: 0, exclusions: [] }],
+    },
+    compliance,
+    evidence: seed.evidence,
+    tests: { passed: compliance.passed, failed: compliance.failed, pending: compliance.untested, retest_due: seed.retestDue },
+    issues: { open: open_issues, high_critical: seed.highCritical, active_exceptions: compliance.approved_exceptions },
+    next_review_window: {
+      due_before: "2026-10-02T00:00:00Z",
+      instance_control_ids: rows.filter((row) => row.latest_judgment === "failed").map((row) => row.instance_control_id),
+    },
+  };
+}
+
+/** Mock for `GET /instances/{instanceId}/instance-controls`. Returns undefined where the API would return 404. */
+export function getInstanceControlRegisterResponse(instanceId: string): InstanceControlRegister | undefined {
+  const instance = getInstanceResponse(instanceId);
+  if (!instance?.instance_summary) return undefined;
+  const data = controlItemRoutes
+    .filter((route) => route.scopeId === instanceId)
+    .map((route) => registerRow(route, commonControls.findIndex((control) => control.id === route.controlCode)));
+  return {
+    instance_id: instanceId,
+    as_of: MOCK_AS_OF,
+    compliance: instance.instance_summary.compliance,
+    data,
+    page: { next_cursor: null, limit: 50, total_estimate: data.length },
+  };
+}
+
+// The active security domains, in catalog order.
+const securityDomains = frameworkStats.domains;
+
+/** Hands out `total` units one at a time to the slot with the highest weight per unit (D'Hondt), respecting capacities. */
+function apportion(total: number, weights: number[], capacities: number[]): number[] {
+  const result = capacities.map(() => 0);
+  for (let remaining = total; remaining > 0; remaining -= 1) {
+    let best = -1;
+    weights.forEach((weight, index) => {
+      if (result[index] < capacities[index] && (best < 0 || weight / (result[index] + 1) > weights[best] / (result[best] + 1))) best = index;
+    });
+    if (best < 0) break;
+    result[best] += 1;
+  }
+  return result;
+}
+
+/** Mock for `GET /instances/{instanceId}/control-summary`. Returns undefined where the API would return 404. */
+export function getInstanceControlSummaryResponse(instanceId: string): InstanceControlSummary | undefined {
+  const instance = getInstanceResponse(instanceId);
+  const legacy = instances.find((item) => item.id === instanceId);
+  if (!instance?.instance_summary || !legacy) return undefined;
+
+  const { compliance } = instance.instance_summary;
+  const denominators = securityDomains.map((domain) => commonControls.filter((control) => control.domain === domain).length);
+  // Domain rates from the legacy mock steer where passes land; unknown domains fall back to the overall rate.
+  const overallRate = (compliance.passed / Math.max(compliance.denominator, 1)) * 100;
+  const passWeights = securityDomains.map((name) => legacy.domainRates.find((domain) => domain.name === name)?.rate ?? overallRate);
+  const passed = apportion(compliance.passed, passWeights, denominators);
+  const failed = apportion(compliance.failed, passWeights.map((rate) => 100 - rate), denominators.map((total, index) => total - passed[index]));
+  const exceptions = apportion(compliance.approved_exceptions, failed, failed);
+
+  const failures = (getInstanceControlRegisterResponse(instanceId)?.data ?? []).filter((row) => row.latest_judgment === "failed").slice(0, 5);
+
+  return {
+    instance_id: instanceId,
+    as_of: MOCK_AS_OF,
+    compliance,
+    domains: securityDomains.map((domain, index) => ({
+      domain,
+      display_order: index,
+      compliance: {
+        as_of: MOCK_AS_OF,
+        calculation_version: MOCK_CALCULATION_VERSION,
+        numerator: passed[index],
+        denominator: denominators[index],
+        passed: passed[index],
+        failed: failed[index],
+        untested: denominators[index] - passed[index] - failed[index],
+        approved_exceptions: exceptions[index],
+      },
+    })),
+    top_failures: failures.map((row, index) => ({
+      instance_control_id: row.instance_control_id,
+      common_control: row.common_control,
+      latest_judgment: "failed",
+      priority: index + 1,
+    })),
   };
 }
