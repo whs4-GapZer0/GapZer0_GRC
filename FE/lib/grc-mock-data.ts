@@ -4,6 +4,7 @@ import type {
   InstanceComplianceMetric,
   InstanceControlRegister,
   InstanceControlRegisterRow,
+  InstanceControlSummary,
   InstanceOverview,
   InstanceType as ApiInstanceType,
   LatestJudgment,
@@ -441,5 +442,67 @@ export function getInstanceControlRegisterResponse(instanceId: string): Instance
     compliance: instance.instance_summary.compliance,
     data,
     page: { next_cursor: null, limit: 50, total_estimate: data.length },
+  };
+}
+
+// The 15 active security domains, in display order.
+const securityDomains = instances[0].domainRates.map((domain) => domain.name);
+
+/** Hands out `total` units one at a time to the slot with the highest weight per unit (D'Hondt), respecting capacities. */
+function apportion(total: number, weights: number[], capacities: number[]): number[] {
+  const result = capacities.map(() => 0);
+  for (let remaining = total; remaining > 0; remaining -= 1) {
+    let best = -1;
+    weights.forEach((weight, index) => {
+      if (result[index] < capacities[index] && (best < 0 || weight / (result[index] + 1) > weights[best] / (result[best] + 1))) best = index;
+    });
+    if (best < 0) break;
+    result[best] += 1;
+  }
+  return result;
+}
+
+/** Mock for `GET /instances/{instanceId}/control-summary`. Returns undefined where the API would return 404. */
+export function getInstanceControlSummaryResponse(instanceId: string): InstanceControlSummary | undefined {
+  const instance = getInstanceResponse(instanceId);
+  const legacy = instances.find((item) => item.id === instanceId);
+  if (!instance?.instance_summary || !legacy) return undefined;
+
+  const { compliance } = instance.instance_summary;
+  const domainCount = securityDomains.length;
+  const denominators = securityDomains.map((_, index) => Math.floor(compliance.denominator / domainCount) + (index < compliance.denominator % domainCount ? 1 : 0));
+  // Domain rates from the legacy mock steer where passes land; unknown domains fall back to the overall rate.
+  const overallRate = (compliance.passed / Math.max(compliance.denominator, 1)) * 100;
+  const passWeights = securityDomains.map((name) => legacy.domainRates.find((domain) => domain.name === name)?.rate ?? overallRate);
+  const passed = apportion(compliance.passed, passWeights, denominators);
+  const failed = apportion(compliance.failed, passWeights.map((rate) => 100 - rate), denominators.map((total, index) => total - passed[index]));
+  const exceptions = apportion(compliance.approved_exceptions, failed, failed);
+
+  const failures = (getInstanceControlRegisterResponse(instanceId)?.data ?? []).filter((row) => row.latest_judgment === "failed").slice(0, 5);
+
+  return {
+    instance_id: instanceId,
+    as_of: MOCK_AS_OF,
+    compliance,
+    domains: securityDomains.map((domain, index) => ({
+      domain,
+      display_order: index,
+      compliance: {
+        as_of: MOCK_AS_OF,
+        calculation_version: MOCK_CALCULATION_VERSION,
+        numerator: passed[index],
+        denominator: denominators[index],
+        passed: passed[index],
+        failed: failed[index],
+        untested: denominators[index] - passed[index] - failed[index],
+        approved_exceptions: exceptions[index],
+      },
+    })),
+    top_failures: failures.map((row, index) => ({
+      instance_control_id: row.instance_control_id,
+      common_control: row.common_control,
+      latest_judgment: "failed",
+      priority: index + 1,
+    })),
   };
 }

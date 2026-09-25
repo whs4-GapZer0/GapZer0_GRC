@@ -4,8 +4,8 @@
 // `${API_BASE_URL}/instances/...`; the signatures already match the API contract.
 // `undefined` stands for a 404 response.
 
-import type { Instance, InstanceControlRegister, InstanceId, InstanceOverview, LatestJudgment } from "@/lib/api-types";
-import { getInstanceControlRegisterResponse, getInstanceOverviewResponse, getInstanceResponse } from "@/lib/grc-mock-data";
+import type { Instance, InstanceControlRegister, InstanceControlSummary, InstanceId, InstanceOverview, LatestJudgment } from "@/lib/api-types";
+import { getInstanceControlRegisterResponse, getInstanceControlSummaryResponse, getInstanceOverviewResponse, getInstanceResponse } from "@/lib/grc-mock-data";
 
 export const API_BASE_URL = "/api/v1";
 
@@ -26,6 +26,11 @@ export async function getInstance(instanceId: InstanceId): Promise<Instance | un
 /** `GET /instances/{instanceId}/overview` */
 export async function getInstanceOverview(instanceId: InstanceId): Promise<InstanceOverview | undefined> {
   return getInstanceOverviewResponse(instanceId);
+}
+
+/** `GET /instances/{instanceId}/control-summary` */
+export async function getInstanceControlSummary(instanceId: InstanceId): Promise<InstanceControlSummary | undefined> {
+  return getInstanceControlSummaryResponse(instanceId);
 }
 
 /**

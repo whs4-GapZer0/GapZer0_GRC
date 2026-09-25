@@ -138,6 +138,30 @@ export type CommonControlReference = {
   domain: string;
 };
 
+export type DomainComplianceSummary = {
+  domain: string;
+  display_order: number;
+  compliance: InstanceComplianceMetric;
+};
+
+export type InstanceFailureSummary = {
+  instance_control_id: InstanceControlId;
+  common_control: CommonControlReference;
+  latest_judgment: "failed";
+  priority: number;
+};
+
+/** Response of `GET /instances/{instanceId}/control-summary`. */
+export type InstanceControlSummary = {
+  instance_id: InstanceId;
+  as_of: Timestamp;
+  compliance: InstanceComplianceMetric;
+  /** Every active domain, including domains with zero Instance Controls. */
+  domains: DomainComplianceSummary[];
+  /** At most five items. */
+  top_failures: InstanceFailureSummary[];
+};
+
 export type InstanceControlRegisterRow = {
   instance_control_id: InstanceControlId;
   common_control: CommonControlReference;
