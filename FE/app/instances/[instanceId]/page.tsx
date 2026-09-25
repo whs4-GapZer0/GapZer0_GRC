@@ -6,21 +6,13 @@ import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { getInstance, getInstanceControlSummary, getInstanceOverview, listInstanceControls } from "@/lib/api-instance-service";
-import type { InstanceComplianceMetric, InstanceType, LatestJudgment, Timestamp } from "@/lib/api-types";
+import type { LatestJudgment, Timestamp } from "@/lib/api-types";
+import { compliancePercent, instanceTypeLabels } from "@/lib/instance-display";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-
-const instanceTypeLabels: Record<InstanceType, string> = {
-  legal_entity: "법인",
-  business_unit: "사업부",
-  system: "시스템",
-  service: "서비스",
-  data_domain: "데이터 영역",
-  location: "사업장",
-};
 
 const judgmentLabels: Record<LatestJudgment, string> = {
   passed: "통과",
@@ -29,11 +21,6 @@ const judgmentLabels: Record<LatestJudgment, string> = {
   blocked: "시험 불가",
   inconclusive: "판정 보류",
 };
-
-/** Display-only percentage of a server-computed metric; the numerator and denominator are shown as returned. */
-function compliancePercent({ numerator, denominator }: InstanceComplianceMetric) {
-  return denominator === 0 ? 0 : Math.round((numerator / denominator) * 100);
-}
 
 function formatDate(timestamp: Timestamp) {
   return timestamp.slice(0, 10).replaceAll("-", ".");

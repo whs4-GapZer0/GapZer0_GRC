@@ -90,7 +90,7 @@ export const instances: InstanceSummary[] = [
       { name: "Supplier relationships", rate: 22 }, { name: "Continuity", rate: 30 }, { name: "Application security", rate: 41 }, { name: "System & network security", rate: 44 },
       { name: "Physical security", rate: 12 }, { name: "Threat & vulnerability", rate: 26 }, { name: "Info. security event mgmt", rate: 18 },
     ],
-    failControls: ["GZ-GOV-002", "GZ-GOV-003", "GZ-GOV-005", "GZ-GOV-006", "GZ-GOV-012"],
+    failControls: ["GZ-GOV-002", "GZ-GOV-006", "GZ-GOV-008", "GZ-GOV-012", "GZ-GOV-015"],
   },
   {
     id: "030001000002",
@@ -107,7 +107,7 @@ export const instances: InstanceSummary[] = [
       { name: "위협·취약점", rate: 29 },
       { name: "연속성", rate: 34 },
     ],
-    failControls: ["PR.AA-05", "ID.RA-02", "PR.DS-01", "DE.CM-03", "RC.RP-01"],
+    failControls: ["GZ-GOV-002", "GZ-GOV-005", "GZ-GOV-008", "GZ-GOV-011", "GZ-GOV-015"],
   },
   {
     id: "030001000003",
@@ -124,7 +124,7 @@ export const instances: InstanceSummary[] = [
       { name: "정보보호", rate: 95 },
       { name: "운영 보안", rate: 90 },
     ],
-    failControls: ["PR.AA-05", "DE.CM-03"],
+    failControls: ["GZ-GOV-004", "GZ-GOV-010"],
   },
   {
     id: "030001000004",
@@ -141,7 +141,7 @@ export const instances: InstanceSummary[] = [
       { name: "정보보호", rate: 93 },
       { name: "운영 보안", rate: 95 },
     ],
-    failControls: ["ID.RA-02"],
+    failControls: ["GZ-GOV-013"],
   },
 ];
 

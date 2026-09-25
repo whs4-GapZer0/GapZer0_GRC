@@ -82,6 +82,12 @@ export type Instance = ResourceMeta & {
   initial_provisioning?: InstanceInitialProvisioning;
 };
 
+/** Response of `GET /instances`. */
+export type InstancePage = {
+  data: Instance[];
+  page: PageMeta;
+};
+
 export type CoverageMetric = {
   name: string;
   numerator: number;

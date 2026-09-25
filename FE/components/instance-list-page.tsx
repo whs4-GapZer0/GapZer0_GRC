@@ -4,7 +4,8 @@ import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
-import { commonControls, controlItemPath, instances, type InstanceSummary, type InstanceType } from "@/lib/grc-mock-data";
+import type { Instance, InstanceControlSummary, InstanceType } from "@/lib/api-types";
+import { compliancePercent, instanceTypeLabels } from "@/lib/instance-display";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -16,32 +17,32 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 
 type InstanceFilter = InstanceType | "전체";
 
-const typeFilters: InstanceFilter[] = ["전체", "법인", "서비스", "시스템"];
-const ownerFilters = ["전체", ...Array.from(new Set(instances.map((instance) => instance.owner)))];
+const typeFilters: InstanceFilter[] = ["전체", "legal_entity", "service", "system"];
 
-function coverage(instance: InstanceSummary) {
-  return Math.round((instance.compliantControls / instance.appliedControls) * 100);
-}
+function ExpandedInstanceSummary({ instance, summary }: { instance: Instance; summary?: InstanceControlSummary }) {
+  if (!summary) {
+    return <section className="border-t bg-muted/20 px-4 py-5 text-sm text-muted-foreground sm:px-6">통제 준수 요약을 불러오지 못했습니다.</section>;
+  }
 
-function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
-  const lowRate = [...instance.domainRates].sort((left, right) => left.rate - right.rate)[0];
-  const failedControls = instance.failControls.map((id) => ({
-    id,
-    title: commonControls.find((control) => control.id === id)?.title ?? "검토가 필요한 통제",
-  }));
+  const domains = [...summary.domains].sort((left, right) => left.display_order - right.display_order);
+  const lowest = domains.reduce<(typeof domains)[number] | undefined>((low, domain) => (!low || compliancePercent(domain.compliance) < compliancePercent(low.compliance) ? domain : low), undefined);
+  const failures = [...summary.top_failures].sort((left, right) => left.priority - right.priority);
 
   return (
     <section className="border-t bg-muted/20 px-4 py-5 sm:px-6" aria-label={`${instance.name} 통제 준수 요약`}>
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(18rem,.7fr)]">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"><h3 className="font-semibold">도메인별 준수율</h3><p className="text-xs text-muted-foreground">Security Domain 15개 · 최저 {lowRate.name} {lowRate.rate}%</p></div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"><h3 className="font-semibold">도메인별 준수율</h3><p className="text-xs text-muted-foreground">Security Domain {domains.length}개{lowest ? ` · 최저 ${lowest.domain} ${compliancePercent(lowest.compliance)}%` : ""}</p></div>
           <div className="mt-3 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
-            {instance.domainRates.map((domain) => (
-              <div key={domain.name} className="rounded-md border border-border/70 bg-background/70 px-3 py-2.5">
-                <div className="flex items-start justify-between gap-2 text-xs"><span className="min-w-0 leading-4 text-muted-foreground">{domain.name}</span><strong className="shrink-0 text-foreground">{domain.rate}%</strong></div>
-                <Progress className="mt-2 h-1.5" value={domain.rate} aria-label={`${domain.name} 준수율 ${domain.rate}%`} />
-              </div>
-            ))}
+            {domains.map(({ domain, compliance }) => {
+              const rate = compliancePercent(compliance);
+              return (
+                <div key={domain} className="rounded-md border border-border/70 bg-background/70 px-3 py-2.5">
+                  <div className="flex items-start justify-between gap-2 text-xs"><span className="min-w-0 leading-4 text-muted-foreground">{domain}</span><strong className="shrink-0 text-foreground">{rate}%</strong></div>
+                  <Progress className="mt-2 h-1.5" value={rate} aria-label={`${domain} 준수율 ${rate}% (${compliance.numerator}/${compliance.denominator})`} />
+                </div>
+              );
+            })}
           </div>
         </div>
         <div className="min-w-0">
@@ -52,7 +53,8 @@ function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
             </Button>
           </div>
           <div className="mt-3 space-y-2">
-            {failedControls.map((control) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={controlItemPath(instance.id, control.id)} key={control.id}><span className="block font-mono text-xs text-muted-foreground">{control.id}</span><span className="mt-0.5 block truncate text-sm font-medium">{control.title}</span></a>)}
+            {failures.map((failure) => <a className="block rounded-md border bg-background px-3 py-2 transition-colors hover:border-primary/50 hover:bg-accent" href={`/control-items/${failure.instance_control_id}`} key={failure.instance_control_id}><span className="block font-mono text-xs text-muted-foreground">{failure.common_control.control_key}</span><span className="mt-0.5 block truncate text-sm font-medium">{failure.common_control.title}</span></a>)}
+            {failures.length === 0 ? <p className="rounded-md border bg-background px-3 py-2 text-sm text-muted-foreground">최신 판정이 Fail인 통제 항목이 없습니다.</p> : null}
           </div>
         </div>
       </div>
@@ -60,18 +62,19 @@ function ExpandedInstanceSummary({ instance }: { instance: InstanceSummary }) {
   );
 }
 
-export function InstanceListPage() {
+export function InstanceListPage({ instances, controlSummaries }: { instances: Instance[]; controlSummaries: Record<string, InstanceControlSummary> }) {
   const [typeFilter, setTypeFilter] = useState<InstanceFilter>("전체");
   const [ownerFilter, setOwnerFilter] = useState("전체");
   const [query, setQuery] = useState("");
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const ownerFilters = useMemo(() => ["전체", ...Array.from(new Set(instances.flatMap((instance) => (instance.owner ? [instance.owner.display_name] : []))))], [instances]);
 
   const filteredInstances = useMemo(() => instances.filter((instance) => {
     const typeMatches = typeFilter === "전체" || instance.type === typeFilter;
-    const ownerMatches = ownerFilter === "전체" || instance.owner === ownerFilter;
+    const ownerMatches = ownerFilter === "전체" || instance.owner?.display_name === ownerFilter;
     const queryMatches = instance.name.toLocaleLowerCase().includes(query.toLocaleLowerCase());
     return typeMatches && ownerMatches && queryMatches;
-  }), [ownerFilter, query, typeFilter]);
+  }), [instances, ownerFilter, query, typeFilter]);
 
   return (
     <>
@@ -99,7 +102,7 @@ export function InstanceListPage() {
       <section className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row" aria-label="인스턴스 필터">
         <Select value={typeFilter} onValueChange={(value) => setTypeFilter(value as InstanceFilter)}>
           <SelectTrigger aria-label="유형 필터"><SelectValue placeholder="유형" /></SelectTrigger>
-          <SelectContent>{typeFilters.map((filter) => <SelectItem key={filter} value={filter}>{filter === "전체" ? "유형 전체" : filter}</SelectItem>)}</SelectContent>
+          <SelectContent>{typeFilters.map((filter) => <SelectItem key={filter} value={filter}>{filter === "전체" ? "유형 전체" : instanceTypeLabels[filter]}</SelectItem>)}</SelectContent>
         </Select>
         <Select value={ownerFilter} onValueChange={setOwnerFilter}>
           <SelectTrigger aria-label="담당자 필터"><SelectValue placeholder="담당자" /></SelectTrigger>
@@ -121,18 +124,18 @@ export function InstanceListPage() {
                           <Button asChild variant="link" className="h-auto p-0 font-semibold text-foreground"><a href={`/instances/${instance.id}`}>{instance.name}</a></Button>
                         </div>
                       </TableCell>
-                      <TableCell>{instance.type}</TableCell><TableCell>{instance.owner}</TableCell>
-                      <TableCell>{instance.appliedControls} / {instance.totalControls}</TableCell>
-                      <TableCell><span className="font-semibold">{coverage(instance)}%</span><span className="ml-1 text-sm text-muted-foreground">({instance.compliantControls}/{instance.appliedControls})</span></TableCell>
+                      <TableCell>{instanceTypeLabels[instance.type]}</TableCell><TableCell>{instance.owner?.display_name ?? "—"}</TableCell>
+                      <TableCell>{instance.instance_summary ? `${instance.instance_summary.provisioned_instance_controls} / ${instance.instance_summary.total_common_controls}` : "—"}</TableCell>
+                      <TableCell>{instance.instance_summary ? <><span className="font-semibold">{compliancePercent(instance.instance_summary.compliance)}%</span><span className="ml-1 text-sm text-muted-foreground">({instance.instance_summary.compliance.numerator}/{instance.instance_summary.compliance.denominator})</span></> : "—"}</TableCell>
                     </TableRow>
-                    <CollapsibleContent asChild><TableRow><TableCell colSpan={5} className="p-0"><ExpandedInstanceSummary instance={instance} /></TableCell></TableRow></CollapsibleContent>
+                    <CollapsibleContent asChild><TableRow><TableCell colSpan={5} className="p-0"><ExpandedInstanceSummary instance={instance} summary={controlSummaries[instance.id]} /></TableCell></TableRow></CollapsibleContent>
                   </TableBody>
                 </Collapsible>
               ))}
               {filteredInstances.length === 0 ? <TableBody><TableRow><TableCell colSpan={5} className="py-12 text-center text-muted-foreground">조건에 맞는 인스턴스가 없습니다.</TableCell></TableRow></TableBody> : null}
           </Table>
       </section>
-      <Card className="mt-4"><CardHeader><CardTitle>운영 기준</CardTitle><CardDescription>Coverage는 적용 상태인 Control만 분모에 포함합니다. 비적용 Control은 준수율 계산에서 제외됩니다.</CardDescription></CardHeader><CardContent className="text-sm text-muted-foreground">행 이름을 선택하면 해당 조직 범위의 통제 관리 페이지로 이동합니다.</CardContent></Card>
+      <Card className="mt-4"><CardHeader><CardTitle>운영 기준</CardTitle><CardDescription>준수율은 서버가 계산한 값입니다. 인스턴스에 자동 생성된 전체 통제 항목이 분모이고, 최신 판정이 통과인 항목이 분자입니다.</CardDescription></CardHeader><CardContent className="text-sm text-muted-foreground">행 이름을 선택하면 해당 조직 범위의 통제 관리 페이지로 이동합니다.</CardContent></Card>
     </>
   );
 }
