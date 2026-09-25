@@ -375,7 +375,7 @@ function HealthMetrics() {
       </div>
       <div className="health-grid">
         {healthMetrics.map((metric) => (
-          <Card className="health-card gap-0 rounded-none border-0 py-0 shadow-none" key={metric.label}>
+          <Card className="health-card gap-0 py-0 shadow-none" key={metric.label}>
             <span className={"metric-icon metric-" + metric.tone}><metric.icon /></span>
             <div>
               <span>{metric.label}</span>
