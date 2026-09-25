@@ -8,7 +8,7 @@ export default function CommonControlDetailRedirect() {
   const router = useRouter();
 
   useEffect(() => {
-    router.replace(`/controls?control=${encodeURIComponent(params?.controlId ?? "GZ-GOV-001")}`);
+    router.replace(`/controls?control=${encodeURIComponent(params?.controlId ?? "GOV-C-01")}`);
   }, [params?.controlId, router]);
 
   return null;

@@ -251,7 +251,7 @@ function TaskOverview({ controlCode, onTabChange }: { controlCode: string; onTab
     donutSlices.push({ endAngle: cursor + span - (sliceGap / 2), key: card.key, startAngle: cursor + (sliceGap / 2) });
     cursor += span;
   }
-  const displayCode = controlCode.replace(/^GZ-/, "");
+  const displayCode = controlCode;
   const [activeTask, setActiveTask] = useState<TaskKey | null>(null);
 
   return <div className="task-overview-layout grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)] lg:gap-8 lg:items-start xl:gap-10">
@@ -281,7 +281,7 @@ export function ControlItemDetailPage() {
   return <div className="space-y-5">
     <section className="operation-detail-header rounded-xl border bg-card shadow-xs">
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0"><p className="eyebrow">통제 항목 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.statement}</p></div>
+        <div className="min-w-0"><p className="eyebrow">통제 항목 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.summary}</p></div>
         <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.id}`}><ArrowLeft aria-hidden="true" /> 조직 범위 관리</a></Button></div>
       </div>
     </section>
@@ -318,7 +318,7 @@ export function ControlItemDetailPage() {
         ["7ea40f2", "검증 판정 변경", "EVD-2403을 개선 필요로 판정하고 재시험 일정을 등록했습니다.", "2026-09-18 · 육은서"],
         ["b92dc47", "증적 추가 및 제출", "risk-kpi-kri-improvement-plan.xlsx를 김대리가 제출했습니다.", "2026-09-12 · 김대리"],
         ["f3ad91b", "통제 적용성 재확인", "본사 보안 플랫폼 범위에서 적용 상태와 담당자를 확인했습니다.", "2026-09-12 · 육은서"],
-        ["c019ab4", "Framework v0.1 기준선 연결", "GZ-GOV-001의 ISMS-P 및 CSF 매핑 기준선을 연결했습니다.", "2026-09-01 · 시스템"],
+        ["c019ab4", "Framework v0.1 기준선 연결", `${control.id}의 ISMS-P 및 CSF 매핑 기준선을 연결했습니다.`, "2026-09-01 · 시스템"],
       ].map(([hash, title, copy, meta], index) => <article className={index === 0 ? "relative" : "relative mt-5"} key={hash}><span className="absolute -left-[1.56rem] top-1.5 size-2.5 rounded-full bg-primary ring-4 ring-card" /><div className="flex flex-wrap items-center gap-2"><code className="rounded bg-muted px-1.5 py-0.5 text-xs">{hash}</code><strong>{title}</strong></div><p className="mt-2 text-sm text-muted-foreground">{copy}</p><p className="mt-1 text-xs text-muted-foreground">{meta}</p></article>)}</div></CardContent></Card></TabsContent>
     </Tabs>
 

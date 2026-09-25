@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
+import { frameworkStats } from "@/lib/framework-catalog";
 import type { Instance, InstanceControlSummary, InstanceType } from "@/lib/api-types";
 import { compliancePercent, instanceTypeLabels } from "@/lib/instance-display";
 import { Button } from "@/components/ui/button";
@@ -88,7 +89,7 @@ export function InstanceListPage({ instances, controlSummaries }: { instances: I
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>새 인스턴스 생성</DialogTitle>
-                <DialogDescription>생성하면 Common Control 120개가 기본값 ‘적용’으로 생성됩니다. 해당 없는 통제는 이후 ‘비적용’으로 변경할 수 있습니다.</DialogDescription>
+                <DialogDescription>생성하면 프레임워크 통제 {frameworkStats.total}개가 기본값 ‘적용’으로 생성됩니다. 해당 없는 통제는 이후 ‘비적용’으로 변경할 수 있습니다.</DialogDescription>
               </DialogHeader>
               <div className="grid gap-3 py-2">
                 <Input aria-label="인스턴스 이름" placeholder="예: 신규 고객 서비스" />
