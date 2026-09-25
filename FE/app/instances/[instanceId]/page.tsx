@@ -24,12 +24,12 @@ const domainRates: DomainRate[] = [
 ];
 
 const controls: ControlRow[] = [
-  { id: "GZ-GOV-001", name: "전략 결과 검토·방향 조정", domain: "Governance", result: "통과", testedAt: "09/28", evidence: 2, owner: "김대리" },
-  { id: "GZ-GOV-002", name: "조직 맥락 기반 사이버보안 정책 수립·시행", domain: "Governance", result: "개선 필요", testedAt: "09/29", evidence: 1, owner: "박과장" },
-  { id: "GZ-GOV-003", name: "변화 반영 정책 검토·갱신·시행", domain: "Governance", result: "미시험", testedAt: "—", evidence: 0, owner: "—" },
-  { id: "GZ-GOV-004", name: "위험관리 목표 수립·합의", domain: "Governance", result: "통과", testedAt: "09/20", evidence: 3, owner: "김대리" },
-  { id: "GZ-GOV-005", name: "위험선호도·위험허용치 관리", domain: "Governance", result: "확인 대기", testedAt: "09/15", evidence: 1, owner: "이과장" },
-  { id: "GZ-GOV-006", name: "위험 대응 방향 수립·전달", domain: "Governance", result: "개선 필요", testedAt: "09/10", evidence: 0, owner: "박과장" },
+  { id: "GOV-C-01", name: "전략 결과 검토·방향 조정", domain: "Governance", result: "통과", testedAt: "09/28", evidence: 2, owner: "김대리" },
+  { id: "GOV-C-02", name: "조직 맥락 기반 사이버보안 정책 수립·시행", domain: "Governance", result: "개선 필요", testedAt: "09/29", evidence: 1, owner: "박과장" },
+  { id: "GOV-C-03", name: "변화 반영 정책 검토·갱신·시행", domain: "Governance", result: "미시험", testedAt: "—", evidence: 0, owner: "—" },
+  { id: "GOV-C-04", name: "위험관리 목표 수립·합의", domain: "Governance", result: "통과", testedAt: "09/20", evidence: 3, owner: "김대리" },
+  { id: "GOV-C-05", name: "위험선호도·위험허용치 관리", domain: "Governance", result: "확인 대기", testedAt: "09/15", evidence: 1, owner: "이과장" },
+  { id: "GOV-C-06", name: "위험 대응 방향 수립·전달", domain: "Governance", result: "개선 필요", testedAt: "09/10", evidence: 0, owner: "박과장" },
 ];
 
 export default function InstanceManagementPage() {

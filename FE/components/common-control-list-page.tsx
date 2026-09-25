@@ -24,15 +24,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { commonControls, controlItemsForCommonControl, type ControlClass } from "@/lib/grc-mock-data";
+import { commonControls, controlItemsForCommonControl, normalizeControlCode, type ControlClass } from "@/lib/grc-mock-data";
+import { frameworkStats } from "@/lib/framework-catalog";
 import { frameworkControlDetails } from "@/lib/framework-control-details";
 import { useRouter, useSearchParams } from "next/navigation";
 
 const classSummary: Array<{ id: "전체" | ControlClass; label: string; count: number; description: string }> = [
-  { id: "전체", label: "전체", count: 120, description: "Framework v0.1 Control Catalog" },
-  { id: "Common", label: "Common", count: 76, description: "ISMS-P · CSF 공통 통제" },
-  { id: "Enhancement", label: "Enhancement", count: 29, description: "잔여 Gap 보완 통제" },
-  { id: "Local", label: "Local", count: 15, description: "국내·개인정보 특화 통제" },
+  { id: "전체", label: "전체", count: frameworkStats.total, description: "Framework v0.1 Control Catalog" },
+  { id: "Common", label: "Common", count: frameworkStats.classes.Common, description: "ISMS-P · CSF 공통 통제" },
+  { id: "Enhancement", label: "Enhancement", count: frameworkStats.classes.Enhancement, description: "잔여 Gap 보완 통제" },
+  { id: "Local", label: "Local", count: frameworkStats.classes.Local, description: "국내·개인정보 특화 통제" },
 ];
 
 const domains = ["전체 도메인", ...Array.from(new Set(commonControls.map((control) => control.domain)))];
@@ -47,7 +48,7 @@ export function CommonControlListPage() {
   const router = useRouter();
   const requestedControl = useMemo(() => {
     const requestedControlId = searchParams.get("control");
-    return requestedControlId ? commonControls.find((control) => control.id.toLowerCase() === requestedControlId.toLowerCase()) ?? null : null;
+    return requestedControlId ? commonControls.find((control) => control.id === normalizeControlCode(requestedControlId)) ?? null : null;
   }, [searchParams]);
   const activeControl = selectedControl ?? requestedControl;
   const activeControlDetail = activeControl ? frameworkControlDetails[activeControl.id] : undefined;
@@ -114,7 +115,7 @@ export function CommonControlListPage() {
               <p className="text-sm font-semibold">Framework v0.1 · Control Catalog</p>
               <p className="mt-1 text-sm text-muted-foreground">분류는 위 필터에서 선택하고, 목록에서는 통제와 Control Statement만 빠르게 검토합니다.</p>
             </div>
-            <p className="text-sm text-muted-foreground">원본 Catalog 120개 · 대표 레코드 {commonControls.length}개</p>
+            <p className="text-sm text-muted-foreground">원본 Catalog {frameworkStats.total}개 · 검색 결과 {visibleControls.length}개</p>
           </div>
 
           <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center">
@@ -161,13 +162,13 @@ export function CommonControlListPage() {
             {visibleControls.map((control) => (
               <TableRow className="group" key={control.id}>
                 <TableCell className="px-5 py-4 align-middle">
-                  <Button className="h-auto w-full items-baseline justify-start gap-2 rounded-sm p-0 text-left font-semibold leading-6 text-foreground hover:text-primary" onClick={() => openControl(control)} type="button" variant="link">
+                  <Button className="h-auto w-full min-w-0 flex-wrap items-baseline justify-start gap-x-2 gap-y-1 rounded-sm p-0 text-left font-semibold whitespace-normal leading-6 text-foreground hover:text-primary" onClick={() => openControl(control)} type="button" variant="link">
                     <span className="shrink-0 font-mono text-xs text-muted-foreground">{control.id}</span>
-                    <span className="text-base">{control.title}</span>
+                    <span className="min-w-0 break-words text-base">{control.title}</span>
                   </Button>
                 </TableCell>
                 <TableCell className="px-5 py-4 align-middle text-sm leading-6 text-muted-foreground">
-                  <span className="block transition-colors group-hover:text-foreground">{control.summary}</span>
+                  <span className="block whitespace-pre-line transition-colors group-hover:text-foreground">{control.summary}</span>
                 </TableCell>
               </TableRow>
             ))}
@@ -187,7 +188,8 @@ export function CommonControlListPage() {
               <Badge className="mt-3 w-fit" variant="secondary">{activeControl.controlClass}</Badge>
             </SheetHeader>
             <div className="space-y-6 px-6 py-6">
-              <section><h2 className="text-sm font-semibold">Control Statement</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">{activeControl.summary}</p></section>
+              <section><h2 className="text-sm font-semibold">Control Objective</h2><p className="mt-2 whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.objective}</p></section>
+              <section><h2 className="text-sm font-semibold">Control Statement</h2><p className="mt-2 whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControl.summary}</p></section>
               <section aria-labelledby="control-application-title">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-sm font-semibold" id="control-application-title">적용 및 책임</h2>
@@ -208,11 +210,11 @@ export function CommonControlListPage() {
                   </div>
                   <div className="rounded-lg border p-3">
                     <dt className="text-xs text-muted-foreground">매핑된 ISMS-P 항목</dt>
-                    <dd className="mt-1 font-mono text-sm">{activeControlDetail.ismsP}</dd>
+                    <dd className="mt-1 font-mono text-sm">{activeControlDetail.ismsP || "매핑 없음"}</dd>
                   </div>
                   <div className="rounded-lg border p-3">
                     <dt className="text-xs text-muted-foreground">매핑된 CSF 항목</dt>
-                    <dd className="mt-1 font-mono text-sm">{activeControlDetail.nistCsf}</dd>
+                    <dd className="mt-1 font-mono text-sm">{activeControlDetail.nistCsf || "매핑 없음"}</dd>
                   </div>
                 </dl>
               </section>
@@ -227,10 +229,18 @@ export function CommonControlListPage() {
                     <AccordionTrigger className="text-sm font-medium hover:no-underline">Assessment Questions</AccordionTrigger>
                     <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.assessmentQuestions}</AccordionContent>
                   </AccordionItem>
-                  <AccordionItem className="border-b-0" value="evidence">
+                  <AccordionItem value="evidence">
                     <AccordionTrigger className="text-sm font-medium hover:no-underline">Evidence</AccordionTrigger>
                     <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.evidence}</AccordionContent>
                   </AccordionItem>
+                  {activeControlDetail.ismsPLimitation ? <AccordionItem value="isms-p-limitation">
+                    <AccordionTrigger className="text-sm font-medium hover:no-underline">ISMS-P Limitation</AccordionTrigger>
+                    <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.ismsPLimitation}</AccordionContent>
+                  </AccordionItem> : null}
+                  {activeControlDetail.csfCoverage ? <AccordionItem value="csf-coverage">
+                    <AccordionTrigger className="text-sm font-medium hover:no-underline">CSF Coverage</AccordionTrigger>
+                    <AccordionContent className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{activeControlDetail.csfCoverage}</AccordionContent>
+                  </AccordionItem> : null}
                 </Accordion>
               </section>
               <section><div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">생성된 통제 항목</h2><span className="text-xs text-muted-foreground">{generatedControlItems.length}개 적용</span></div><div className="mt-3 space-y-2">{generatedControlItems.map((controlItem) => <a className="block rounded-lg border px-3 py-3 transition-colors hover:border-primary/50 hover:bg-accent" href={`/control-items/${controlItem.id}`} key={controlItem.id}><p className="text-sm font-medium">{controlItem.scope.name}</p><p className="mt-1 text-xs text-muted-foreground">{controlItem.id} · {controlItem.scope.type} · 담당 {controlItem.scope.owner}</p></a>)}</div></section>

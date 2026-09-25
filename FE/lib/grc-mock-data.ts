@@ -1,3 +1,5 @@
+import { frameworkCatalog, frameworkStats } from "@/lib/framework-catalog";
+
 export type InstanceType = "법인" | "서비스" | "시스템";
 export type ReviewStatus = "통과" | "개선 필요" | "미시험" | "확인 대기" | "확인 완료" | "만료";
 
@@ -69,7 +71,7 @@ export const instances: InstanceSummary[] = [
     type: "서비스",
     owner: "김대리",
     appliedControls: 112,
-    totalControls: 120,
+    totalControls: frameworkStats.total,
     compliantControls: 76,
     openIssues: 5,
     domainRates: [
@@ -78,7 +80,7 @@ export const instances: InstanceSummary[] = [
       { name: "Supplier relationships", rate: 22 }, { name: "Continuity", rate: 30 }, { name: "Application security", rate: 41 }, { name: "System & network security", rate: 44 },
       { name: "Physical security", rate: 12 }, { name: "Threat & vulnerability", rate: 26 }, { name: "Info. security event mgmt", rate: 18 },
     ],
-    failControls: ["GZ-GOV-002", "GZ-GOV-003", "GZ-GOV-005", "GZ-GOV-006", "GZ-GOV-012"],
+    failControls: ["GOV-C-02", "GOV-C-03", "GOV-C-05", "GOV-C-06", "GOV-E-01"],
   },
   {
     id: "030001000002",
@@ -86,7 +88,7 @@ export const instances: InstanceSummary[] = [
     type: "법인",
     owner: "이과장",
     appliedControls: 98,
-    totalControls: 120,
+    totalControls: frameworkStats.total,
     compliantControls: 40,
     openIssues: 12,
     domainRates: [
@@ -103,7 +105,7 @@ export const instances: InstanceSummary[] = [
     type: "법인",
     owner: "육은서",
     appliedControls: 120,
-    totalControls: 120,
+    totalControls: frameworkStats.total,
     compliantControls: 112,
     openIssues: 2,
     domainRates: [
@@ -120,7 +122,7 @@ export const instances: InstanceSummary[] = [
     type: "시스템",
     owner: "재윤 이",
     appliedControls: 108,
-    totalControls: 120,
+    totalControls: frameworkStats.total,
     compliantControls: 102,
     openIssues: 1,
     domainRates: [
@@ -150,7 +152,7 @@ export const evidenceRecords: EvidenceRecord[] = [
       { version: "v5", submittedAt: "2026-09-22", submitter: "김대리", status: "확인 대기" },
       { version: "v4", submittedAt: "2026-08-17", submitter: "김대리", status: "확인 완료" },
     ],
-    controls: ["PR.AA-05 권한 검토", "GZ-IAM-001 자격증명 수명주기 관리", "ID.AM-01 자산 인벤토리"],
+    controls: ["PR.AA-05 권한 검토", "IAM-C-01 신원(Identity) 및 자격증명 수명주기(Credential Lifecycle) 관리", "ID.AM-01 자산 인벤토리"],
   },
   {
     id: "EVD-402",
@@ -191,26 +193,18 @@ export const actionRecords: ActionRecord[] = [
   { id: "EXC-01", kind: "예외", control: "공용계정 제거", instance: "해외 법인 C", source: "위험수용", owner: "CISO", due: "만료", status: "재검토 필요", rationale: "현장 장비 운영상 공용계정이 잔존해 연장 또는 개선 재개를 결정해야 합니다.", history: "2026-08-20 승인 · 2026-09-22 만료" },
 ];
 
-// Framework_v0.1 시트의 Control ID·명칭·운영 문장에 맞춘 대표 레코드입니다.
-// 카탈로그 통계(120/76/29/15)는 원본과 동일하고, 목록은 목업에서 즉시 탐색 가능한 표본입니다.
-export const commonControls: CommonControl[] = [
-  { id: "GZ-GOV-001", title: "전략 결과 검토·방향 조정", summary: "조직은 전략 결과를 검토·방향 조정하기 위한 관리체계 점검과 경영진 참여의 정책·절차·기술적 조치를 수립·이행한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.4.2, 1.1.1", nistCsf: "GV.OV-01", generatedInstances: 4 },
-  { id: "GZ-GOV-002", title: "조직 맥락 기반 사이버보안 정책 수립·시행", summary: "조직은 맥락 기반 사이버보안 정책을 수립·전달·시행하고, 정책과 시행문서의 승인·전달·개정 이력을 관리한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.5, 2.1.1", nistCsf: "GV.PO-01", generatedInstances: 4 },
-  { id: "GZ-GOV-003", title: "변화 반영 정책 검토·갱신·시행", summary: "조직은 대내외 환경 변화에 따라 정책과 시행문서를 정기 검토하고 필요한 제·개정과 이력관리를 수행한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "2.1.1", nistCsf: "GV.PO-02", generatedInstances: 4 },
-  { id: "GZ-GOV-004", title: "위험관리 목표 수립·합의", summary: "조직은 위험관리 목표를 수립하고 경영진과 주요 이해관계자 간 합의·승인·변경 이력을 관리한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3, 1.1.1", nistCsf: "GV.RM-01", generatedInstances: 4 },
-  { id: "GZ-GOV-005", title: "위험선호도·위험허용치 관리", summary: "조직은 위험선호도와 위험허용치를 문서화하고 승인권자와 합의하여 정기적으로 재검토한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-02", generatedInstances: 4 },
-  { id: "GZ-GOV-006", title: "위험 대응 방향 수립·전달", summary: "조직은 식별·평가된 위험에 대해 수용·회피·전가·감소 등 대응방식을 선택하고 책임자·승인기준·이행계획을 정해 전달한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.4", nistCsf: "GV.RM-04", generatedInstances: 4 },
-  { id: "GZ-GOV-007", title: "내·외부 위험정보 보고·공유체계 수립", summary: "조직은 내·외부 사이버보안 위험정보를 수집·평가하고 필요한 이해관계자에게 정해진 보고·공유체계로 전달한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.3, 1.3.2, 2.3.2", nistCsf: "GV.RM-05", generatedInstances: 4 },
-  { id: "GZ-GOV-008", title: "위험 산정·기록·분류·우선순위 표준화", summary: "조직은 위험 산정·문서화·분류·우선순위화를 위한 표준 방법을 수립하고 위험관리 운영기록에 일관되게 적용한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-06", generatedInstances: 4 },
-  { id: "GZ-GOV-009", title: "경영진 책임성과 위험 인식 문화 조성", summary: "조직은 경영진의 정보보호 책임과 의사결정 역할을 문서화하고 인식제고·교육훈련의 운영성과를 검토한다.", controlClass: "Common", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.1, 1.1.2, 2.2.4", nistCsf: "GV.RR-01", generatedInstances: 4 },
-  { id: "GZ-GOV-010", title: "위험관리 역할·책임·권한 관리", summary: "조직은 위험관리의 역할·책임·권한을 통제 책임 주체와 협업 부서별로 정의·전달·관리한다.", controlClass: "Common", domain: "Governance", owner: "정보보호 최고책임자(CISO) / 각 통제 책임부서장", ismsP: "1.1.3, 2.1.2, 1.1.2", nistCsf: "GV.RR-02", generatedInstances: 4 },
-  { id: "GZ-GOV-011", title: "위험 전략에 상응하는 자원 할당", summary: "최고경영자와 경영진은 사이버보안 위험전략에 필요한 예산·인력·기술 자원을 승인·할당하고 운영성과를 정기 검토한다.", controlClass: "Common", domain: "Governance", owner: "최고경영자(CEO) / 경영진", ismsP: "1.1.6", nistCsf: "GV.RR-03", generatedInstances: 4 },
-  { id: "GZ-GOV-012", title: "조직 미션-위험관리 방향 연계", summary: "조직은 미션을 위험관리 전략·우선순위에 반영하는 연계 절차를 정의하고 운영 결과를 검토해 개선계획과 Target Profile을 갱신한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.4, 1.1.1, 1.2.3", nistCsf: "GV.OC-01", generatedInstances: 4 },
-  { id: "GZ-GOV-013", title: "이해관계자 식별 및 요구사항 반영", summary: "조직은 내·외부 이해관계자를 식별하고 사이버보안 관련 요구사항과 기대를 위험관리 의사결정에 반영한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.1.5, 1.4.1", nistCsf: "GV.OC-02", generatedInstances: 4 },
-  { id: "GZ-GOV-014", title: "외부 이해관계자 기대 파악·소통", summary: "조직은 외부 이해관계자가 의존하는 핵심 목표·역량·서비스를 파악하고 승인된 절차에 따라 정기적으로 소통한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.2, 1.1.4, 2.12.1", nistCsf: "GV.OC-04", generatedInstances: 4 },
-  { id: "GZ-GOV-015", title: "위험 전략 검토 및 조정", summary: "조직은 조직·기술·법령 변화 또는 성과 검토 결과에 따라 위험관리 전략의 목표·우선순위·자원배분·대응 방향을 조정하고 기록한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.4.2, 1.4.3", nistCsf: "GV.OV-02", generatedInstances: 4 },
-  { id: "GZ-GOV-016", title: "사이버보안 위험관리 활동·결과의 ERM 통합", summary: "조직은 사이버보안 위험을 전사 위험등록부에 포함하고 평가·수용·경영진 보고·개선조치를 동일한 ERM 주기로 관리한다.", controlClass: "Enhancement", domain: "Governance", owner: "경영진 / 정보보호 최고책임자(CISO)", ismsP: "1.2.3", nistCsf: "GV.RM-03", generatedInstances: 4 },
-];
+// Catalog definitions come from the workbook; instance workflow values remain demo data.
+export const commonControls: CommonControl[] = frameworkCatalog.map((control) => ({
+  id: control.id,
+  title: control.title,
+  summary: control.statement,
+  controlClass: control.controlClass,
+  domain: control.domain,
+  owner: control.owner,
+  ismsP: control.ismsP,
+  nistCsf: control.nistCsf,
+  generatedInstances: instances.length,
+}));
 
 export type ControlItemRoute = {
   id: string;
@@ -218,9 +212,33 @@ export type ControlItemRoute = {
   controlCode: string;
 };
 
+// Keep the existing 64 numeric demo URLs stable when the catalog grows.
+const originalControlCodes = [
+  "GOV-C-01", "GOV-C-02", "GOV-C-03", "GOV-C-04", "GOV-C-05", "GOV-C-06",
+  "GOV-C-07", "GOV-C-08", "GOV-C-09", "GOV-C-10", "GOV-C-11",
+  "GOV-E-01", "GOV-E-02", "GOV-E-03", "GOV-E-04", "GOV-E-05",
+];
+const additionalControlCodes = commonControls
+  .map((control) => control.id)
+  .filter((code) => !originalControlCodes.includes(code));
+
+export function normalizeControlCode(code: string): string {
+  const normalized = code.toUpperCase();
+  const legacy = /^GZ-GOV-(\d{3})$/.exec(normalized);
+  return legacy ? originalControlCodes[Number(legacy[1]) - 1] ?? normalized : normalized;
+}
+
+function controlItemSequence(scopeIndex: number, code: string) {
+  const originalIndex = originalControlCodes.indexOf(code);
+  return originalIndex >= 0
+    ? scopeIndex * originalControlCodes.length + originalIndex + 1
+    : instances.length * originalControlCodes.length +
+      scopeIndex * additionalControlCodes.length + additionalControlCodes.indexOf(code) + 1;
+}
+
 const controlItemRoutes: ControlItemRoute[] = instances.flatMap((instance, scopeIndex) =>
-  commonControls.map((control, controlIndex) => ({
-    id: `090001${String(scopeIndex * commonControls.length + controlIndex + 1).padStart(6, "0")}`,
+  commonControls.map((control) => ({
+    id: `090001${String(controlItemSequence(scopeIndex, control.id)).padStart(6, "0")}`,
     scopeId: instance.id,
     controlCode: control.id,
   })),
@@ -231,17 +249,17 @@ export function findInstance(id: string): InstanceSummary {
 }
 
 export function findCommonControl(controlId: string): CommonControl {
-  return commonControls.find((control) => control.id.toLowerCase() === controlId.toLowerCase()) ?? commonControls[0];
+  return commonControls.find((control) => control.id === normalizeControlCode(controlId)) ?? commonControls[0];
 }
 
 export function controlItemPath(scopeId: string, controlCode: string): string {
-  const route = controlItemRoutes.find((item) => item.scopeId === scopeId && item.controlCode === controlCode);
+  const route = controlItemRoutes.find((item) => item.scopeId === scopeId && item.controlCode === normalizeControlCode(controlCode));
   return route ? `/control-items/${route.id}` : `/instances/${scopeId}`;
 }
 
 export function controlItemsForCommonControl(controlCode: string) {
   return controlItemRoutes
-    .filter((route) => route.controlCode === controlCode)
+    .filter((route) => route.controlCode === normalizeControlCode(controlCode))
     .map((route) => ({
       ...route,
       scope: findInstance(route.scopeId),

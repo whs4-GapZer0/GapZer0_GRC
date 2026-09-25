@@ -1,6 +1,7 @@
 "use client";
 
 import type { CSSProperties, ReactNode } from "react";
+import { frameworkCatalog, frameworkStats } from "@/lib/framework-catalog";
 import {
   AlertTriangle,
   ArrowRight,
@@ -156,23 +157,28 @@ const healthMetrics: HealthMetric[] = [
   { label: "Due this week", value: "4", detail: "1 approval blocked", icon: FileClock, tone: "amber" },
 ];
 
-const domains: SecurityDomain[] = [
-  { name: "Governance", controls: 17, readiness: 86, sprint: 1 },
-  { name: "Asset management", controls: 9, readiness: 74, sprint: 1 },
-  { name: "Identity & access", controls: 6, readiness: 81, sprint: 1 },
-  { name: "Legal & compliance", controls: 10, readiness: 72, sprint: 1 },
-  { name: "Human resource", controls: 3, readiness: 68, sprint: 1 },
-  { name: "Secure configuration", controls: 2, readiness: 77, sprint: 1 },
-  { name: "Application security", controls: 1, readiness: 61, sprint: 1 },
-  { name: "System & network", controls: 1, readiness: 70, sprint: 1 },
-  { name: "Continuity", controls: 11, readiness: 58, sprint: 2 },
-  { name: "Information protection", controls: 6, readiness: 65, sprint: 2 },
-  { name: "Security assurance", controls: 5, readiness: 73, sprint: 2 },
-  { name: "Security event mgmt.", controls: 22, readiness: 54, sprint: 2 },
-  { name: "Physical security", controls: 4, readiness: 63, sprint: 2 },
-  { name: "Supplier security", controls: 14, readiness: 49, sprint: 2 },
-  { name: "Threat & vulnerability", controls: 10, readiness: 69, sprint: 2 },
+const domainReadiness: Omit<SecurityDomain, "controls">[] = [
+  { name: "Governance", readiness: 86, sprint: 1 },
+  { name: "Asset management", readiness: 74, sprint: 1 },
+  { name: "Identity and access management", readiness: 81, sprint: 1 },
+  { name: "Legal and compliance", readiness: 72, sprint: 1 },
+  { name: "Human resource security", readiness: 68, sprint: 1 },
+  { name: "Secure configuration", readiness: 77, sprint: 1 },
+  { name: "Application security", readiness: 61, sprint: 1 },
+  { name: "System and network security", readiness: 70, sprint: 1 },
+  { name: "Continuity", readiness: 58, sprint: 2 },
+  { name: "Information protection", readiness: 65, sprint: 2 },
+  { name: "Information security assurance", readiness: 73, sprint: 2 },
+  { name: "Information security event management", readiness: 54, sprint: 2 },
+  { name: "Physical security", readiness: 63, sprint: 2 },
+  { name: "Supplier relationships security", readiness: 49, sprint: 2 },
+  { name: "Threat and vulnerability management", readiness: 69, sprint: 2 },
 ];
+
+const domains: SecurityDomain[] = domainReadiness.map((domain) => ({
+  ...domain,
+  controls: frameworkCatalog.filter((control) => control.domain === domain.name).length,
+}));
 
 const attentionItems: AttentionItem[] = [
   { title: "네트워크 접근 예외가 곧 만료됩니다", meta: "정세영 · 9월 27일", tone: "critical" },
@@ -193,11 +199,14 @@ const automationItems: AutomationItem[] = [
   { label: "Access review mapping", source: "Workspace members", state: "Ready", icon: Link2 },
 ];
 
-const frameworkClasses: FrameworkClass[] = [
-  { label: "Common", count: 76, percentage: 62.8, tone: "common" },
-  { label: "Enhancement", count: 29, percentage: 24.2, tone: "enhancement" },
-  { label: "Local", count: 15, percentage: 12.4, tone: "local" },
-];
+const frameworkClasses: FrameworkClass[] = (
+  ["Common", "Enhancement", "Local"] as const
+).map((label) => ({
+  label,
+  count: frameworkStats.classes[label],
+  percentage: Number(((frameworkStats.classes[label] / frameworkStats.total) * 100).toFixed(1)),
+  tone: label.toLowerCase() as FrameworkClass["tone"],
+}));
 
 function SectionHeading({
   eyebrow,
@@ -320,7 +329,7 @@ function FrameworkReadinessCard() {
           <span>ready</span>
         </div>
         <div className="readiness-progress">
-          <div><span>94 controls ready</span><span>121 total</span></div>
+          <div><span>94 controls ready</span><span>{frameworkStats.total} total</span></div>
           <Progress value={78} aria-label="Framework readiness 78%" />
           <p><strong>+4.2%</strong> since the last workspace review</p>
         </div>
@@ -328,7 +337,7 @@ function FrameworkReadinessCard() {
       <div className="readiness-footer">
         <div><CheckCircle2 /><span><strong>71%</strong> operating</span></div>
         <div><CircleAlert /><span><strong>7%</strong> not met</span></div>
-        <div><BookOpenCheck /><span><strong>15</strong> security domains</span></div>
+        <div><BookOpenCheck /><span><strong>{frameworkStats.domains.length}</strong> security domains</span></div>
         <Button variant="link" size="sm" type="button">View framework <ArrowRight /></Button>
       </div>
     </Card>
@@ -458,9 +467,9 @@ function FrameworkCompositionCard() {
       <SectionHeading
         eyebrow="CONTROL CATALOG"
         title="Framework composition"
-        action={<Badge variant="outline" className="release-count">121 controls</Badge>}
+        action={<Badge variant="outline" className="release-count">{frameworkStats.total} controls</Badge>}
       />
-      <div className="class-breakdown" aria-label="Common 76, Enhancement 29, Local 15">
+      <div className="class-breakdown" aria-label={frameworkClasses.map((item) => `${item.label} ${item.count}`).join(", ")}>
         {frameworkClasses.map((item) => (
           <div className="class-breakdown-item" key={item.label}>
             <div>
