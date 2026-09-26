@@ -108,7 +108,7 @@ export function CommonControlListPage() {
         ))}
       </section>
 
-      <Card className="overflow-hidden border shadow-xs">
+      <Card className="@container overflow-hidden border shadow-xs [&_[data-slot=table-container]]:overflow-x-auto">
         <div className="border-b p-4 sm:p-5">
           <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
             <div>
@@ -118,7 +118,7 @@ export function CommonControlListPage() {
             <p className="text-sm text-muted-foreground">원본 Catalog {frameworkStats.total}개 · 검색 결과 {visibleControls.length}개</p>
           </div>
 
-          <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center">
+          <div className="mt-4 flex flex-col gap-3 @min-[64rem]:flex-row @min-[64rem]:items-center">
             <div className="flex flex-wrap gap-2" aria-label="Control Class 필터">
               {classSummary.map((item) => (
                 <Button
@@ -133,13 +133,13 @@ export function CommonControlListPage() {
                 </Button>
               ))}
             </div>
-            <div className="flex flex-1 flex-col gap-2 sm:flex-row lg:justify-end">
-              <div className="relative min-w-0 flex-1 lg:max-w-xs">
+            <div className="flex min-w-0 flex-1 flex-col gap-2 @min-[36rem]:flex-row @min-[64rem]:justify-end">
+              <div className="relative min-w-0 flex-1 @min-[64rem]:max-w-xs">
                 <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden="true" />
                 <Input aria-label="Common Control 검색" className="pl-9" onChange={(event) => setQuery(event.target.value)} placeholder="Control ID, 통제명, 담당 검색" value={query} />
               </div>
               <Select onValueChange={setSelectedDomain} value={selectedDomain}>
-                <SelectTrigger aria-label="Security Domain 필터" className="w-full sm:w-56"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Security Domain 필터" className="w-full @min-[36rem]:w-56"><SelectValue /></SelectTrigger>
                 <SelectContent>{domains.map((domain) => <SelectItem key={domain} value={domain}>{domain}</SelectItem>)}</SelectContent>
               </Select>
               <Button onClick={resetFilters} size="sm" type="button" variant="ghost"><RotateCcw aria-hidden="true" /> 초기화</Button>
@@ -147,7 +147,7 @@ export function CommonControlListPage() {
           </div>
         </div>
 
-        <Table>
+        <Table className="min-w-[40rem]">
           <colgroup>
             <col className="w-[34%]" />
             <col className="w-[66%]" />
@@ -162,13 +162,13 @@ export function CommonControlListPage() {
             {visibleControls.map((control) => (
               <TableRow className="group" key={control.id}>
                 <TableCell className="px-5 py-4 align-middle">
-                  <Button className="h-auto w-full min-w-0 flex-wrap items-baseline justify-start gap-x-2 gap-y-1 rounded-sm p-0 text-left font-semibold whitespace-normal leading-6 text-foreground hover:text-primary" onClick={() => openControl(control)} type="button" variant="link">
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{control.id}</span>
-                    <span className="min-w-0 break-words text-base">{control.title}</span>
+                  <Button className="h-auto w-full min-w-0 flex-col items-start justify-start gap-1 rounded-sm p-0 text-left font-semibold whitespace-normal leading-6 text-foreground hover:text-primary" onClick={() => openControl(control)} type="button" variant="link">
+                    <span className="max-w-full font-mono text-xs wrap-anywhere text-muted-foreground">{control.id}</span>
+                    <span className="w-full min-w-0 text-base wrap-anywhere">{control.title}</span>
                   </Button>
                 </TableCell>
                 <TableCell className="px-5 py-4 align-middle text-sm leading-6 text-muted-foreground">
-                  <span className="block whitespace-pre-line transition-colors group-hover:text-foreground">{control.summary}</span>
+                  <span className="block whitespace-pre-line wrap-anywhere transition-colors group-hover:text-foreground">{control.summary}</span>
                 </TableCell>
               </TableRow>
             ))}
