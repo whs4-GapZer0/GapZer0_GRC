@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -31,7 +30,7 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
       <dt>출처 근거</dt><dd className="break-words">{issue.sourceReference}</dd>
     </dl>
     <p className="text-sm whitespace-pre-wrap">{issue.rationale}</p>
-    <Link className="text-sm underline" href={`/control-items/${issue.controlId}`}>통제 상세 보기</Link>
+    <a className="text-sm underline" href={`/control-items/${issue.controlId}`}>통제 상세 보기</a>
     {issue.exception && <div className="space-y-1 rounded border p-3 text-sm">
       <p>{issue.exception.kind === "risk_acceptance" ? "위험수용" : "보상통제"} · {issue.exception.status}</p>
       <p>승인자: {issue.exception.approver} · 만료일: {issue.exception.expiresOn}</p>

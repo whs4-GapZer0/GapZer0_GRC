@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -32,9 +31,9 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
     <div className="overflow-x-auto"><table className="w-full text-left text-sm">
       <thead><tr className="border-b"><th className="p-4">Common Control</th><th className="p-4">도메인</th><th className="p-4">최신 시험</th><th className="p-4">담당자</th><th className="p-4">조치</th></tr></thead>
       <tbody>{filtered.map(row => <tr className="border-b" key={row.instance_control_id}>
-        <td className="p-4"><Link className="underline" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</Link></td>
+        <td className="p-4"><a className="underline" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></td>
         <td className="p-4">{row.common_control.domain}</td><td className="p-4">{labels[row.latest_judgment]}<p className="mt-1 text-xs">{row.latest_tested_at?.slice(0, 10) ?? "시험 이력 없음"}</p><p className="text-xs">증적 {row.evidence_count}건</p></td>
-        <td className="p-4">{row.owner.display_name}</td><td className="p-4"><Button asChild variant="outline" size="sm"><Link href={`/improvements?control=${row.instance_control_id}`}>{row.latest_judgment === "failed" ? "Fail 개선과제" : "Gap 등록"}</Link></Button></td>
+        <td className="p-4">{row.owner.display_name}</td><td className="p-4"><Button asChild variant="outline" size="sm"><a href={`/improvements?control=${row.instance_control_id}`}>{row.latest_judgment === "failed" ? "Fail 개선과제" : "Gap 등록"}</a></Button></td>
       </tr>)}{!filtered.length && <tr><td className="p-8 text-center" colSpan={5}>조건에 맞는 통제가 없습니다.</td></tr>}</tbody>
     </table></div>
   </section>;
