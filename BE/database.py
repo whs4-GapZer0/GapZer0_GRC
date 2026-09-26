@@ -23,6 +23,7 @@ from psycopg import sql
 
 MIGRATIONS_DIRECTORY = Path(__file__).resolve().parent / "migrations"
 REQUIRED_ENVIRONMENT = ("AWS_REGION", "DB_HOST", "DB_NAME", "DB_SECRET_ARN")
+APPLICATION_SCHEMA = "gapzero"
 
 
 def required_environment(name: str) -> str:
@@ -155,6 +156,17 @@ def apply_migrations(settings: dict[str, str]) -> int:
     applied = 0
     with connect(settings, credentials, settings["DB_NAME"]) as connection:
         with connection.cursor() as cursor:
+            # RDS databases revoke CREATE from the public schema by default.
+            # The application has CREATE on its database, so keep migration
+            # metadata and all unqualified migration objects in its own schema.
+            cursor.execute(
+                sql.SQL("CREATE SCHEMA IF NOT EXISTS {} AUTHORIZATION CURRENT_USER").format(
+                    sql.Identifier(APPLICATION_SCHEMA)
+                )
+            )
+            cursor.execute(
+                sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(APPLICATION_SCHEMA))
+            )
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations (
