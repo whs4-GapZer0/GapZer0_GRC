@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: GapZer0 Seoul MVP compute, protected evidence storage, PostgreSQL RDS, and GitHub OIDC deployment roles.
+Description: GapZer0 Seoul MVP compute, protected evidence storage, PostgreSQL RDS, and GitHub OIDC deployment roles with least-privilege runtime access.
 
 Metadata:
   AWSToolsMetrics:
@@ -18,6 +18,16 @@ Parameters:
     Type: String
     Default: repo:whs4-GapZer0@331039235/GapZer0_GRC@1378313896:ref:refs/heads/main
     Description: Immutable GitHub OIDC subject for the allowed repository and branch.
+  AllowDatabaseBootstrapAdminSecretAccess:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Temporarily allow the EC2 runtime to read the RDS master secret for the one-time database bootstrap.
+
+Conditions:
+  AllowDatabaseBootstrapAdminSecretAccess: !Equals [!Ref AllowDatabaseBootstrapAdminSecretAccess, 'true']
 
 Resources:
   GitHubActionsOidcProvider:
@@ -156,7 +166,7 @@ Resources:
     Type: AWS::IAM::Role
     Metadata:
       com.aws.cloudformation.Context:
-        Description: EC2 runtime access to ECR, Systems Manager, private evidence objects, and the application database secret.
+        Description: EC2 runtime access to ECR, Systems Manager, private evidence objects, and the application database secret; the RDS master secret is exposed only while the bootstrap parameter is true.
     Properties:
       RoleName: gapzero-ec2-runtime
       AssumeRolePolicyDocument:
@@ -201,6 +211,13 @@ Resources:
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref ApplicationDatabaseSecret
+              - !If
+                - AllowDatabaseBootstrapAdminSecretAccess
+                - Sid: TemporaryBootstrapReadOfRdsMasterSecret
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !GetAtt Database.MasterUserSecret.SecretArn
+                - !Ref AWS::NoValue
 
   WebInstanceProfile:
     Type: AWS::IAM::InstanceProfile

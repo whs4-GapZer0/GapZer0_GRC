@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 
-from database import database_settings, load_secret, required_environment
+from database import connect, database_settings, load_secret, required_environment
 
 
 class DatabaseConfigurationTest(unittest.TestCase):
@@ -53,6 +53,26 @@ class DatabaseConfigurationTest(unittest.TestCase):
             load_secret("application-secret", "ap-northeast-2")
 
         self.assertNotIn("sensitive detail", str(error.exception))
+
+    @patch("database.psycopg.connect")
+    def test_connect_requires_tls(self, connection_factory) -> None:
+        settings = {
+            "AWS_REGION": "ap-northeast-2",
+            "DB_HOST": "database.example.internal",
+            "DB_NAME": "gapzero",
+            "DB_SECRET_ARN": "application-secret",
+        }
+
+        connect(settings, {"username": "gapzero_app", "password": "not-logged"}, "gapzero")
+
+        connection_factory.assert_called_once_with(
+            host="database.example.internal",
+            dbname="gapzero",
+            user="gapzero_app",
+            password="not-logged",
+            connect_timeout=10,
+            sslmode="require",
+        )
 
 
 if __name__ == "__main__":

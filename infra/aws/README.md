@@ -37,10 +37,10 @@ The deployment starts three containers on an internal Docker network:
 ## Database initialization
 
 The application image includes `BE/database.py` and checked-in SQL migrations.
-The default push deployment does not run a database action. After this stack is
-updated, run the workflow manually with `database_action=bootstrap` exactly
-once. That operation creates the `gapzero` database and `gapzero_app` user,
-then applies migrations. It requires a temporary `secretsmanager:GetSecretValue`
-grant for the RDS master secret on the EC2 runtime role; remove that temporary
-grant immediately after it finishes. Future explicit `database_action=migrate`
-runs require only the app-only secret.
+The default push deployment does not run a database action. To initialize a new
+database, update the stack with `AllowDatabaseBootstrapAdminSecretAccess=true`,
+then run the workflow manually with `database_action=bootstrap` exactly once.
+That operation creates the `gapzero` database and `gapzero_app` user, then
+applies migrations. Immediately update the stack back to
+`AllowDatabaseBootstrapAdminSecretAccess=false`; normal runtime and future
+explicit `database_action=migrate` runs require only the app-only secret.

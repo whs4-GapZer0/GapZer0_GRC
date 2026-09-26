@@ -70,6 +70,7 @@ def connect(settings: dict[str, str], credentials: dict[str, str], database: str
         user=credentials["username"],
         password=credentials["password"],
         connect_timeout=10,
+        sslmode="require",
     )
 
 
