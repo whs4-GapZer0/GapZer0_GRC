@@ -1,7 +1,8 @@
 "use client";
 
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { frameworkCatalog, frameworkStats } from "@/lib/framework-catalog";
+import { getGreetingForHour } from "@/lib/greeting";
 import {
   AlertTriangle,
   ArrowRight,
@@ -551,10 +552,19 @@ function TaskQueueCard() {
 
 export default function Home() {
   const user = useCurrentUser();
+  const [greeting, setGreeting] = useState("Good evening");
   const sidebarStyles = {
     "--sidebar-width": "16.5rem",
     "--sidebar-width-icon": "4.4rem",
   } as CSSProperties;
+
+  useEffect(() => {
+    const updateGreeting = () => setGreeting(getGreetingForHour(new Date().getHours()));
+
+    updateGreeting();
+    const intervalId = window.setInterval(updateGreeting, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   return (
     <TooltipProvider>
@@ -567,7 +577,7 @@ export default function Home() {
             <section className="page-heading" aria-labelledby="page-title">
               <div>
                 <p className="eyebrow">GRC & WORKSPACE OPERATIONS</p>
-                <h1 id="page-title">Good evening, {currentUserName(user)}님</h1>
+                <h1 id="page-title">{greeting}, {currentUserName(user)}님</h1>
                 <p>오늘의 준수 준비도와 우선 조치가 필요한 항목을 확인하세요.</p>
               </div>
               <div className="heading-actions">

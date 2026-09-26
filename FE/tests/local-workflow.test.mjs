@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { getGreetingForHour } from "../lib/greeting.ts";
 import { createIssue, transition, exceptionReview, daysUntil, storeSchema } from "../lib/local-workflow.ts";
 
 const now = new Date("2026-09-26T03:00:00Z");
@@ -8,6 +9,15 @@ const input = { source: "failed", owner: "담당자", dueOn: "2026-10-01", ratio
 const make = () => createIssue(control, input, [], now);
 const request = (issue, expiresOn = "2026-10-03") => transition(issue, { type: "request_exception", kind: "risk_acceptance", rationale: "위험 검토", approver: "승인자", expiresOn }, now);
 const approved = () => transition(request(make()), { type: "approve_exception", note: "검토 완료" }, now);
+
+test("현지 시간대에 맞는 인사말을 선택한다", () => {
+  assert.equal(getGreetingForHour(4), "Good night");
+  assert.equal(getGreetingForHour(5), "Good morning");
+  assert.equal(getGreetingForHour(12), "Good afternoon");
+  assert.equal(getGreetingForHour(18), "Good evening");
+  assert.equal(getGreetingForHour(23), "Good night");
+  assert.throws(() => getGreetingForHour(24), RangeError);
+});
 
 test("Fail 검증, 중복 활성 과제 및 필수 근거를 검증한다", () => {
   assert.throws(() => createIssue({ ...control, judgment: "passed" }, input, [], now), /Fail/);
