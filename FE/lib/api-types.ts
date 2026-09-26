@@ -2,7 +2,7 @@
 // Source of truth: docs/gapzero-openapi-v1.yaml (components.schemas).
 // Keep field names in snake_case to match the wire format exactly.
 
-/** Twelve-digit numeric ID kept as a string. Pattern `^[1-9][0-9]{11}$`. */
+/** Twelve-digit numeric ID kept as a string. Pattern `^[0-9]{12}$` (may start with 0, e.g. `010001000001`). */
 export type Id = string;
 /** Instance ID. Pattern `^03[0-9]{10}$`. */
 export type InstanceId = string;
