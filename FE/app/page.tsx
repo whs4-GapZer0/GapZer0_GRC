@@ -26,11 +26,17 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { BrandMark } from "@/components/brand-mark";
 import {
   Avatar,
   AvatarFallback,
 } from "@/components/ui/avatar";
-import { BrandMark } from "@/components/brand-mark";
+import {
+  currentUserName,
+  type CurrentUser,
+  useCurrentUser,
+} from "@/components/current-user";
+import { CurrentUserProfile } from "@/components/current-user-profile";
 import {
   Badge,
 } from "@/components/ui/badge";
@@ -228,7 +234,7 @@ function SectionHeading({
   );
 }
 
-function DashboardSidebar() {
+function DashboardSidebar({ user }: { user: CurrentUser | null }) {
   return (
     <Sidebar collapsible="icon" className="border-r-0">
       <SidebarHeader className="gap-3 px-3 pb-2 pt-4">
@@ -260,16 +266,9 @@ function DashboardSidebar() {
       </SidebarContent>
 
       <SidebarFooter className="px-3 pb-4">
-        <div className="user-row">
-          <Avatar className="user-avatar">
-            <AvatarFallback className="bg-transparent text-inherit">홍</AvatarFallback>
-          </Avatar>
-          <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-            <p>홍석현</p>
-            <span>Workspace admin</span>
-          </div>
+        <CurrentUserProfile user={user}>
           <MoreHorizontal className="size-4 text-white/35 group-data-[collapsible=icon]:hidden" />
-        </div>
+        </CurrentUserProfile>
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
@@ -553,6 +552,7 @@ function TaskQueueCard() {
 }
 
 export default function Home() {
+  const user = useCurrentUser();
   const sidebarStyles = {
     "--sidebar-width": "16.5rem",
     "--sidebar-width-icon": "4.4rem",
@@ -561,7 +561,7 @@ export default function Home() {
   return (
     <TooltipProvider>
       <SidebarProvider style={sidebarStyles}>
-        <DashboardSidebar />
+        <DashboardSidebar user={user} />
         <SidebarInset>
           <Topbar />
 
@@ -569,7 +569,7 @@ export default function Home() {
             <section className="page-heading" aria-labelledby="page-title">
               <div>
                 <p className="eyebrow">GRC & WORKSPACE OPERATIONS</p>
-                <h1 id="page-title">Good evening, 홍석현님</h1>
+                <h1 id="page-title">Good evening, {currentUserName(user)}님</h1>
                 <p>오늘의 준수 준비도와 우선 조치가 필요한 항목을 확인하세요.</p>
               </div>
               <div className="heading-actions">

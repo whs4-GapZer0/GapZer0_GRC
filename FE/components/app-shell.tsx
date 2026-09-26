@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { CurrentUserProfileLoader } from "@/components/current-user-profile";
 import { Button } from "@/components/ui/button";
 import { WorkspaceBreadcrumbName, WorkspaceSwitcher } from "@/components/workspace-switcher";
 import {
@@ -92,16 +92,9 @@ export function AppShell({ children, current, title }: AppShellProps) {
         </SidebarContent>
         <SidebarFooter className="px-3 pb-4">
           <SidebarSeparator />
-          <div className="user-row">
-            <Avatar className="user-avatar">
-              <AvatarFallback className="bg-transparent text-inherit">홍</AvatarFallback>
-            </Avatar>
-            <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-              <p>홍석현</p>
-              <span>Workspace admin</span>
-            </div>
+          <CurrentUserProfileLoader>
             <MoreHorizontal className="size-4 text-white/35 group-data-[collapsible=icon]:hidden" />
-          </div>
+          </CurrentUserProfileLoader>
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>
