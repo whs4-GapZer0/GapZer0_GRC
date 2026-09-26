@@ -86,6 +86,7 @@ jobs:
 
       - name: Build and push the immutable application image
         id: image
+        if: github.event_name == 'push'
         shell: bash
         run: |
           set -euo pipefail
@@ -105,6 +106,18 @@ jobs:
           echo "app_uri=$app_image" >> "$GITHUB_OUTPUT"
           echo "api_uri=$api_image" >> "$GITHUB_OUTPUT"
           echo "proxy_uri=$proxy_image" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the immutable application image for a controlled database action
+        id: existing_image
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          registry="${{ steps.resources.outputs.account_id }}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          echo "app_uri=$registry/$ECR_REPOSITORY:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "api_uri=$registry/$ECR_REPOSITORY:api-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "proxy_uri=$registry/$ECR_REPOSITORY:nginx-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Start resources and register one-hour stop schedules
         env:
@@ -170,9 +183,9 @@ jobs:
       - name: Wait for Systems Manager and deploy the image
         env:
           INSTANCE_ID: ${{ steps.resources.outputs.instance_id }}
-          IMAGE_URI: ${{ steps.image.outputs.app_uri }}
-          API_IMAGE_URI: ${{ steps.image.outputs.api_uri }}
-          PROXY_IMAGE_URI: ${{ steps.image.outputs.proxy_uri }}
+          IMAGE_URI: ${{ steps.image.outputs.app_uri || steps.existing_image.outputs.app_uri }}
+          API_IMAGE_URI: ${{ steps.image.outputs.api_uri || steps.existing_image.outputs.api_uri }}
+          PROXY_IMAGE_URI: ${{ steps.image.outputs.proxy_uri || steps.existing_image.outputs.proxy_uri }}
           TLS_CERT_B64: ${{ secrets.GAPZERO_TLS_CERT_B64 }}
           TLS_CA_BUNDLE_B64: ${{ secrets.GAPZERO_TLS_CA_BUNDLE_B64 }}
           TLS_PRIVATE_KEY_B64: ${{ secrets.GAPZERO_TLS_PRIVATE_KEY_B64 }}
