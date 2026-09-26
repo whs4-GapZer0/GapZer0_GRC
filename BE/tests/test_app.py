@@ -70,7 +70,7 @@ class ApiBootstrapTest(unittest.TestCase):
             if method in documented_methods
         }
 
-        self.assertEqual(len(expected), 26)
+        self.assertEqual(len(expected), 39)
         self.assertSetEqual(actual, expected)
 
     def test_scaffold_route_returns_501_with_operation_id(self) -> None:
