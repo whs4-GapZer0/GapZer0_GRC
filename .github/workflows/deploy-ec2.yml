@@ -97,9 +97,15 @@ jobs:
           proxy_image="$registry/$ECR_REPOSITORY:nginx-${GITHUB_SHA}"
 
           image_exists() {
-            aws ecr describe-images \
+            # BatchGetImage is the narrowly scoped ECR read permission granted
+            # to the deployment role. DescribeImages is intentionally not.
+            local image_count
+            image_count="$(aws ecr batch-get-image \
               --repository-name "$ECR_REPOSITORY" \
-              --image-ids "imageTag=$1" >/dev/null 2>&1
+              --image-ids "imageTag=$1" \
+              --query 'length(images)' \
+              --output text)"
+            [ "$image_count" = "1" ]
           }
 
           app_exists=false
