@@ -201,7 +201,7 @@ jobs:
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
             "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
-            "# The new containers retain their images; this releases the previous deployment's images.",
+            "# The new containers retain their images; this releases previous deployment images.",
             "docker image prune --all --force",
             "docker builder prune --all --force || true",
             "docker system df"
