@@ -10,6 +10,7 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 from app import create_app
+from test_app import FakeAuthenticator
 from framework_api import (
     CatalogAccess, CatalogAccessError, CatalogUnavailable, FrameworkReader,
     decode_cursor, encode_cursor,
@@ -22,6 +23,22 @@ SPEC = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
 REGISTRY = Registry().with_resource(
     "urn:gapzero:api", Resource.from_contents(SPEC, default_specification=DRAFT202012)
 )
+
+
+def catalog_test_app(config=None):
+    return create_app(config={
+        "TESTING": True,
+        "SESSION_SECRET": "catalog-test-session-secret",
+        "AUTH_ALLOWED_EMAIL_DOMAINS": "gapzero.internal",
+        **(config or {}),
+    }, authenticator=FakeAuthenticator())
+
+
+def signed_in_client(app):
+    client = app.test_client()
+    with client.session_transaction() as browser_session:
+        browser_session["actor"] = FakeAuthenticator().actor.as_session_value()
+    return client
 
 
 def validate_schema(value, name):
@@ -70,11 +87,11 @@ class FrameworkHttpTest(unittest.TestCase):
         self.reader = Mock(spec=FrameworkReader)
         self.access = CatalogAccess("organization-a", ("030001000001",))
         self.authenticate = Mock(return_value=self.access)
-        self.app = create_app(config={
+        self.app = catalog_test_app(config={
             "TESTING": True, "FRAMEWORK_READER": self.reader,
             "CATALOG_AUTHENTICATE": self.authenticate,
         })
-        self.client = self.app.test_client()
+        self.client = signed_in_client(self.app)
 
     def test_list_exposes_release_history_and_latest_id(self):
         self.reader.list_frameworks.return_value = [framework()]
@@ -154,7 +171,7 @@ class FrameworkHttpTest(unittest.TestCase):
         self.reader.get_release.assert_not_called()
 
     def test_unconfigured_integration_fails_closed(self):
-        client = create_app(config={"TESTING": True}).test_client()
+        client = signed_in_client(catalog_test_app())
         for path in ("/api/v1/frameworks", "/api/v1/framework-releases/050001000001"):
             response = client.get(path, headers={"Authorization": "Bearer unverified", "X-Organization-Id": "other"})
             self.assertEqual(response.status_code, 503)
@@ -165,6 +182,15 @@ class FrameworkHttpTest(unittest.TestCase):
         self.authenticate.return_value = {"organization_id": "forged"}
         self.assertEqual(self.client.get("/api/v1/frameworks").status_code, 503)
         self.reader.list_frameworks.assert_not_called()
+
+    def test_catalog_routes_keep_remote_saml_session_requirement(self):
+        anonymous = self.app.test_client()
+        for path in ("/api/v1/frameworks", "/api/v1/framework-releases/050001000001"):
+            response = anonymous.get(path)
+            self.assertEqual(response.status_code, 401)
+        self.authenticate.assert_not_called()
+        self.reader.list_frameworks.assert_not_called()
+        self.reader.get_release.assert_not_called()
 
     def test_authentication_and_authorization_failures_do_not_query_database(self):
         for status in (401, 403):

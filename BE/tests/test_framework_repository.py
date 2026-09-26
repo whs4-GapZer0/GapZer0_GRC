@@ -17,7 +17,7 @@ from psycopg.conninfo import make_conninfo
 from app import create_app
 from framework_api import CatalogAccess, CatalogUnavailable
 from framework_repository import PostgresFrameworkReader
-from test_framework_api import validate_schema
+from test_framework_api import validate_schema, catalog_test_app, signed_in_client
 
 
 ADMIN_DSN = os.environ.get("FRAMEWORK_TEST_ADMIN_DSN")
@@ -71,10 +71,10 @@ class PostgresCatalogTest(unittest.TestCase):
                 ('090001000003','a','030001000001','new')""")
         self.access = CatalogAccess("a", ("030001000001",))
         self.reader = PostgresFrameworkReader(lambda: psycopg.connect(self.dsn))
-        self.client = create_app(config={
+        self.client = signed_in_client(catalog_test_app(config={
             "TESTING": True, "FRAMEWORK_READER": self.reader,
             "CATALOG_AUTHENTICATE": lambda: self.access,
-        }).test_client()
+        }))
 
     def drop_database(self):
         with psycopg.connect(ADMIN_DSN, autocommit=True) as admin:

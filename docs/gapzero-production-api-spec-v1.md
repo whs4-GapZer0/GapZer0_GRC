@@ -255,7 +255,7 @@ release 목록의 통제 요약에는 FE의 운영 문장 표시를 위한 `stat
 
 구현 상태: 두 API의 HTTP 처리와 PostgreSQL 조회 SQL이 구현되어 있다. 운영 DB 접근과 분리해 `BE/sql/framework_reader_contract.sql`의 기준 스키마에서 통합 테스트한다.
 기존 RDS의 실제 DDL과 조회 컬럼·관계 대조, 운영 데이터 및 인증 연결은 배포 전에 별도로 확인해야 한다.
-기본 DB reader는 등록되어 있으며, 검증된 인증 컨텍스트가 연결되지 않은 기본 실행은 `503 CATALOG_NOT_CONFIGURED`를 반환한다. 상세 진행 상태와 테스트 방법은 `BE/README.md`를 참조한다.
+기본 DB reader는 등록되어 있다. SAML 로그인 세션이 없으면 401을 반환하며, 로그인 후에도 카탈로그 조직·인스턴스 권한 컨텍스트가 연결되지 않으면 `503 CATALOG_NOT_CONFIGURED`를 반환한다. 병합된 실제 DDL은 `database/migrations/`에 있으며 기준 스키마와의 대조는 별도 작업이다. 상세 진행 상태와 테스트 방법은 `BE/README.md`를 참조한다.
 
 `GET /framework-releases/{releaseId}`의 `common_controls`는 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 이는 해당 release가 소유한 고정 카탈로그 전체이며 전역 `/common-controls` 목록은 제공하지 않는다. 통제 생성·수정 API도 없고, 목록의 행은 `GET /framework-releases/{releaseId}/{controlId}`로만 연다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 

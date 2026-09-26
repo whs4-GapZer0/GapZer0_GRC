@@ -1,9 +1,8 @@
 """GapZer0 API route and Swagger bootstrap.
 
-The OpenAPI document is the route source of truth.  This service deliberately
-returns 501 for business operations until persistence and domain behavior are
-implemented; it nevertheless exposes the complete, reviewable HTTP surface to
-the frontend and API consumers.
+The OpenAPI document is the route source of truth. Framework read handlers use
+PostgreSQL; other business operations remain 501 scaffolds. The SAML session
+guard protects both implemented and scaffolded routes.
 """
 
 from __future__ import annotations
@@ -20,6 +19,8 @@ from urllib.parse import urlsplit
 import yaml
 from flask import Flask, g, jsonify, redirect, request, send_file, session
 from flask_swagger_ui import get_swaggerui_blueprint
+from framework_api import HANDLERS
+from framework_repository import PostgresFrameworkReader
 
 from auth import (
     AuthenticatedActor,
@@ -193,7 +194,7 @@ def register_openapi_routes(app: Flask, document: dict[str, Any]) -> None:
             app.add_url_rule(
                 flask_path(openapi_path),
                 endpoint=operation_id,
-                view_func=not_implemented(operation_id),
+                view_func=HANDLERS.get(operation_id, not_implemented(operation_id)),
                 methods=[method.upper()],
             )
 
@@ -258,6 +259,7 @@ def create_app(
     app.extensions["gapzero_authenticator"] = authenticator
     app.config["OPENAPI_SPEC_PATH"] = resolved_spec_path
     app.config["OPENAPI_VERSION"] = document["openapi"]
+    app.config.setdefault("FRAMEWORK_READER", PostgresFrameworkReader())
 
     @app.before_request
     def require_authenticated_session():
