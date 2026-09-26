@@ -1,8 +1,8 @@
 # GapZer0 GRC RDS 테이블·뷰 현황
 
-작성일: 2026-09-25
-대상 DB: PostgreSQL 18.3 (`127.0.0.1:15432`)
-적용 상태: **migration 0001~0003 적용 완료** — base table 44개, view 8개
+작성일: 2026-09-26
+대상 DB: GapZer0 PostgreSQL RDS (`gapzero` 데이터베이스)
+적용 상태: `database/migrations/0001~0003`에 문서상 명시된 업무 테이블 41개와 view 8개를 정의했다. `0004`는 GapZer0 Framework v0.1 통제 121건을 적재한다.
 이번 적용 범위: 증적 메타데이터, 프레임워크 변경·영향 검토, 감사 패키지, 준수율 이력
 보류 범위: 워크스페이스·권한, 알림·작업 큐, 자동 수집·커넥터, 실제 서비스/API 연동
 
@@ -167,13 +167,14 @@ snapshot 연결 / TestRun / Issue / AuditPackage
 
 ## 8. 적용 파일과 검증
 
-이번 문서는 아래 로컬 RDS 적용 파일의 실행 결과를 기록한다. 이 문서 커밋에는 요청 범위에 따라 migration 원본을 포함하지 않는다.
+아래 SQL은 레포의 `database/migrations/`에 포함한다. 원래 문서에는 base table 44개라고만 적혀 있었지만, 표와 본문에서 명시한 물리 테이블은 41개였다. 원본 SQL이 남아 있지 않아 이름·역할이 문서에 없는 3개 테이블은 임의로 만들지 않았다.
 
 - `database/migrations/0001_grc_core_without_s3.sql`
 - `database/migrations/0002_rename_scope_role_assignments.sql`
 - `database/migrations/0003_grc_evidence_governance_without_storage_or_connectors.sql`
+- `database/migrations/0004_seed_gapzero_framework_v0_1.sql`
 
-0003은 실제 DB에 적용했고, 다음을 하나의 트랜잭션에서 생성한 뒤 `ROLLBACK`으로 되돌려 확인했다.
+로컬 PostgreSQL에서 전체 마이그레이션을 실행해 다음을 검증했다.
 
 - 독립 검토가 완료된 증적 Version의 usable 판정
 - 통제 항목 rolling 연결과 증적 수 집계
@@ -183,4 +184,4 @@ snapshot 연결 / TestRun / Issue / AuditPackage
 - 100% coverage 및 도메인 snapshot
 - 제출자 자기 검토 차단
 
-실제 검증 조회 결과는 `VERIFY-CC-01 / Governance / usable evidence 1 / operating / coverage 100.00 / sealed`였다. 검증 데이터는 전부 rollback되어 운영 데이터는 추가하지 않았다.
+Framework v0.1 시드는 76 Common, 30 Enhancement, 15 Local 통제와 ISMS-P·NIST CSF 2.0 요구사항 매핑 379건을 생성한다. 원본 Excel SHA-256은 `6b1007c518d162e6de3f5d7f23c97281551d73e3af2b231c7cff3653da553895`다.

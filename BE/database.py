@@ -191,9 +191,63 @@ def apply_migrations(settings: dict[str, str]) -> int:
     return applied
 
 
+def inspect_database(settings: dict[str, str]) -> dict[str, Any]:
+    """Return non-system tables and their columns without changing the database."""
+
+    credentials = load_secret(settings["DB_SECRET_ARN"], settings["AWS_REGION"])
+    with connect(settings, credentials, settings["DB_NAME"]) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT table_schema, table_name
+                FROM information_schema.tables
+                WHERE table_type = 'BASE TABLE'
+                  AND table_schema <> 'information_schema'
+                  AND table_schema NOT LIKE 'pg\\_%' ESCAPE '\\'
+                ORDER BY table_schema, table_name
+                """
+            )
+            tables = [tuple(row) for row in cursor.fetchall()]
+
+            cursor.execute(
+                """
+                SELECT table_schema, table_name, column_name, data_type,
+                       is_nullable, column_default
+                FROM information_schema.columns
+                WHERE table_schema <> 'information_schema'
+                  AND table_schema NOT LIKE 'pg\\_%' ESCAPE '\\'
+                ORDER BY table_schema, table_name, ordinal_position
+                """
+            )
+            columns_by_table: dict[tuple[str, str], list[dict[str, str | None]]] = {
+                table: [] for table in tables
+            }
+            for schema, table, name, data_type, nullable, default in cursor.fetchall():
+                columns_by_table.setdefault((schema, table), []).append(
+                    {
+                        "name": name,
+                        "data_type": data_type,
+                        "nullable": nullable,
+                        "default": default,
+                    }
+                )
+
+    return {
+        "database": settings["DB_NAME"],
+        "tables": [
+            {
+                "schema": schema,
+                "name": table,
+                "columns": columns_by_table[(schema, table)],
+            }
+            for schema, table in tables
+        ],
+    }
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("bootstrap", "migrate"))
+    parser.add_argument("command", choices=("bootstrap", "migrate", "inspect"))
     return parser.parse_args()
 
 
@@ -204,8 +258,11 @@ def main() -> int:
     if arguments.command == "bootstrap":
         bootstrap_database(settings)
 
-    applied = apply_migrations(settings)
-    print(f"Applied {applied} database migration(s).")
+    if arguments.command in {"bootstrap", "migrate"}:
+        applied = apply_migrations(settings)
+        print(f"Applied {applied} database migration(s).")
+    else:
+        print(json.dumps(inspect_database(settings), ensure_ascii=False, indent=2))
     return 0
 
 

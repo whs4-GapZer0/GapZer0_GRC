@@ -8,6 +8,7 @@ from database import (
     MIGRATIONS_DIRECTORY,
     connect,
     database_settings,
+    inspect_database,
     load_secret,
     required_environment,
     role_password_statement,
@@ -18,6 +19,54 @@ class DatabaseConfigurationTest(unittest.TestCase):
     def test_migrations_are_stored_at_the_repository_root(self) -> None:
         self.assertEqual(MIGRATIONS_DIRECTORY.parts[-2:], ("database", "migrations"))
         self.assertTrue((MIGRATIONS_DIRECTORY / "001_create_gapzero_schema.sql").is_file())
+
+    @patch("database.connect")
+    @patch("database.load_secret", return_value={"username": "app", "password": "not-logged"})
+    def test_inspect_database_groups_columns_by_table(self, _load_secret, connect_factory) -> None:
+        cursor = connect_factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cursor.fetchall.side_effect = [
+            [("gapzero", "schema_migrations")],
+            [
+                (
+                    "gapzero",
+                    "schema_migrations",
+                    "version",
+                    "text",
+                    "NO",
+                    None,
+                )
+            ],
+        ]
+
+        result = inspect_database(
+            {
+                "AWS_REGION": "ap-northeast-2",
+                "DB_HOST": "db.example.test",
+                "DB_NAME": "gapzero",
+                "DB_SECRET_ARN": "arn:example",
+            }
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "database": "gapzero",
+                "tables": [
+                    {
+                        "schema": "gapzero",
+                        "name": "schema_migrations",
+                        "columns": [
+                            {
+                                "name": "version",
+                                "data_type": "text",
+                                "nullable": "NO",
+                                "default": None,
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
 
     def test_database_settings_requires_every_non_secret_setting(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
