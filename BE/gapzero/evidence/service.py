@@ -1,0 +1,606 @@
+"""Evidence business rules and SQL for the Sprint 1 operations.
+
+Response shapes follow docs/gapzero-openapi-v1.yaml. Where the database schema
+(database/migrations/0003) and the contract name things differently, the mapping
+is done here and nowhere else:
+
+* ``source_type`` ``external_reference`` (DB) is returned as ``link`` (API).
+* ``valid_until`` is a date in the DB; the API's ``expires_at`` is the end of that
+  day in the organization time zone (KST), expressed in UTC.
+* File name, size and S3 version id live in ``evidence_versions.metadata``.
+* ``evidence_requests`` stores one assignee and ``request_policy``; the API's
+  ``requested_from_ids`` (one element) and ``acceptance_criteria`` map onto them.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any
+
+import psycopg
+
+from gapzero import ids, storage
+from gapzero.auth import Caller
+from gapzero.errors import ApiProblem
+from gapzero.evidence.file_check import CheckedFile
+
+KST = timezone(timedelta(hours=9))  # Korea has no DST.
+EXPIRING_WINDOW_DAYS = 7
+CLASSIFICATIONS = {"public", "internal", "confidential", "restricted"}
+FREQUENCIES = {"ad_hoc", "monthly", "quarterly", "semiannual", "annual", "event_driven"}
+SOURCE_TYPE_TO_API = {"manual_upload": "manual_upload", "connector": "connector", "external_reference": "link"}
+INSTANCE_TYPE_TO_API = {"organization": "legal_entity", "service": "service", "system": "system"}
+
+Connection = psycopg.Connection[dict[str, Any]]
+
+logger = logging.getLogger(__name__)
+
+
+# --- small helpers --------------------------------------------------------------
+
+def iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def today_kst() -> date:
+    return datetime.now(KST).date()
+
+
+def start_of_day_utc(day: date | None) -> str | None:
+    return None if day is None else iso(datetime.combine(day, time(0), KST))
+
+
+def end_of_day_utc(day: date | None) -> str | None:
+    return None if day is None else iso(datetime.combine(day, time(23, 59, 59), KST))
+
+
+def kst_date(value: str, field: str) -> date:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ApiProblem(422, "INVALID_DATETIME", f"{field}는 RFC 3339 날짜·시각이어야 합니다.") from error
+    if parsed.tzinfo is None:
+        raise ApiProblem(422, "INVALID_DATETIME", f"{field}에 시간대(예: Z, +09:00)를 포함하세요.")
+    return parsed.astimezone(KST).date()
+
+
+def validity_status(valid_until: date | None) -> str:
+    if valid_until is None:
+        return "no_expiry"
+    days_left = (valid_until - today_kst()).days
+    if days_left < 0:
+        return "expired"
+    return "expiring" if days_left <= EXPIRING_WINDOW_DAYS else "valid"
+
+
+def actor(user_id: str | None, display_name: str | None) -> dict[str, str] | None:
+    return None if user_id is None else {"id": user_id, "display_name": display_name or user_id}
+
+
+# --- reads ------------------------------------------------------------------------
+
+VERSION_SQL = """
+SELECT version.*,
+       submitter.display_name AS submitted_by_name,
+       review.decision AS review_decision,
+       review.comment AS review_comment,
+       review.reviewed_at,
+       review.reviewer_id,
+       reviewer.display_name AS reviewer_name
+FROM evidence.evidence_versions AS version
+LEFT JOIN iam.users AS submitter ON submitter.id = version.submitted_by
+LEFT JOIN LATERAL (
+    SELECT decision, comment, reviewed_at, reviewer_id
+    FROM evidence.evidence_version_reviews
+    WHERE evidence_version_id = version.id
+    ORDER BY reviewed_at DESC, id DESC
+    LIMIT 1
+) AS review ON true
+LEFT JOIN iam.users AS reviewer ON reviewer.id = review.reviewer_id
+WHERE version.evidence_asset_id = ANY(%s)
+ORDER BY version.evidence_asset_id, version.version_no DESC
+"""
+
+
+def _is_usable(version: dict[str, Any]) -> bool:
+    today = today_kst()
+    return (
+        version["content_status"] == "available"
+        and version["review_decision"] == "accepted"
+        and (version["valid_from"] is None or version["valid_from"] <= today)
+        and (version["valid_until"] is None or version["valid_until"] >= today)
+    )
+
+
+def _version_summary(version: dict[str, Any] | None) -> dict[str, Any] | None:
+    if version is None:
+        return None
+    return {
+        "id": version["id"],
+        "version_no": version["version_no"],
+        "review_status": version["review_decision"] or "pending_review",
+        "validity_status": validity_status(version["valid_until"]),
+        "expires_at": end_of_day_utc(version["valid_until"]),
+        "submitted_at": iso(version["submitted_at"]),
+        "submitted_by": actor(version["submitted_by"], version["submitted_by_name"]),
+    }
+
+
+def _version_detail(version: dict[str, Any], asset: dict[str, Any], coverage: dict[str, Any] | None) -> dict[str, Any]:
+    metadata = version["metadata"] or {}
+    return {
+        **_version_summary(version),
+        "evidence_asset_id": version["evidence_asset_id"],
+        "source_type": SOURCE_TYPE_TO_API[asset["source_type"]],
+        "connector": metadata.get("connector"),
+        "file_name": metadata.get("original_filename"),
+        "size_bytes": metadata.get("size_bytes"),
+        "digest": version["sha256"],
+        "content_status": version["content_status"],
+        "storage_state": "stored" if version["storage_reference"] else "not_stored",
+        "original_url": version["original_url"],
+        "source_generated_at": metadata.get("source_generated_at"),
+        "collected_at": metadata.get("collected_at"),
+        "coverage": coverage,
+        "reviewer": actor(version["reviewer_id"], version["reviewer_name"]) if version["reviewer_id"] else None,
+        "reviewed_by": actor(version["reviewer_id"], version["reviewer_name"]),
+        "reviewed_at": iso(version["reviewed_at"]),
+        "review_comment": version["review_comment"],
+    }
+
+
+def _load_assets(connection: Connection, where: str = "true", params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    """Assets with latest/usable version summaries and usage counts, newest activity first."""
+
+    assets = connection.execute(
+        f"""
+        SELECT asset.*, instance.name AS instance_name, instance.instance_type
+        FROM evidence.evidence_assets AS asset
+        JOIN grc.instances AS instance ON instance.id = asset.owner_instance_id
+        WHERE {where}
+        """,
+        params,
+    ).fetchall()
+    if not assets:
+        return []
+
+    asset_ids = [asset["id"] for asset in assets]
+    versions_by_asset: dict[str, list[dict[str, Any]]] = {}
+    for version in connection.execute(VERSION_SQL, (asset_ids,)).fetchall():
+        versions_by_asset.setdefault(version["evidence_asset_id"], []).append(version)
+    usage = {
+        row["evidence_asset_id"]: row["count"]
+        for row in connection.execute(
+            """
+            SELECT evidence_asset_id, count(*) AS count
+            FROM evidence.control_evidence_links
+            WHERE unlinked_at IS NULL AND evidence_asset_id = ANY(%s)
+            GROUP BY evidence_asset_id
+            """,
+            (asset_ids,),
+        ).fetchall()
+    }
+
+    items = []
+    for asset in assets:
+        versions = versions_by_asset.get(asset["id"], [])
+        latest = versions[0] if versions else None
+        usable = next((version for version in versions if _is_usable(version)), None)
+        item = {
+            "id": asset["id"],
+            "created_at": iso(asset["created_at"]),
+            "created_by": asset["owner_id"],
+            "updated_at": iso(asset["updated_at"]),
+            "updated_by": asset["owner_id"],
+            "record_version": 1,
+            "asset_key": asset["asset_key"],
+            "title": asset["title"],
+            "media_type": asset["media_type"],
+            "source_type": SOURCE_TYPE_TO_API[asset["source_type"]],
+            "connector": (latest["metadata"] or {}).get("connector") if latest else None,
+            "owner_id": asset["owner_id"],
+            "owner_instance": {"id": asset["owner_instance_id"], "name": asset["instance_name"], "type": INSTANCE_TYPE_TO_API[asset["instance_type"]]},
+            "classification": asset["classification"],
+            "retention_policy_id": asset["retention_policy_key"],
+            "status": asset["status"],
+            "latest_version_id": latest["id"] if latest else None,
+            "usable_version_id": usable["id"] if usable else None,
+            "active_usage_count": usage.get(asset["id"], 0),
+            "latest_version": _version_summary(latest),
+            "usable_version": _version_summary(usable),
+            "_versions": versions,
+            "_asset": asset,
+        }
+        items.append(item)
+    items.sort(key=lambda item: item["latest_version"]["submitted_at"] if item["latest_version"] else item["created_at"], reverse=True)
+    return items
+
+
+def _public(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in item.items() if not key.startswith("_")}
+
+
+def _matches(item: dict[str, Any], review_status: str | None, validity: str | None, source_type: str | None) -> bool:
+    latest, usable = item["latest_version"], item["usable_version"]
+    if source_type and item["source_type"] != source_type:
+        return False
+    if review_status:
+        if review_status == "no_version":
+            if latest is not None:
+                return False
+        elif latest is None or latest["review_status"] != review_status:
+            return False
+    if validity:
+        if validity == "no_usable_version":
+            return usable is None
+        if validity == "expired":
+            # Nothing usable because every accepted version has lapsed (computed, never stored).
+            return usable is None and any(
+                version["review_decision"] == "accepted" and validity_status(version["valid_until"]) == "expired"
+                for version in item["_versions"]
+            )
+        return usable is not None and usable["validity_status"] == validity
+    return True
+
+
+def _page(rows: list[dict[str, Any]], cursor: str | None, limit: int) -> dict[str, Any]:
+    try:
+        offset = int(cursor) if cursor else 0
+    except ValueError as error:
+        raise ApiProblem(400, "INVALID_CURSOR", "cursor 값이 올바르지 않습니다.") from error
+    window = rows[offset: offset + limit]
+    next_offset = offset + limit
+    return {
+        "data": window,
+        "page": {"next_cursor": str(next_offset) if next_offset < len(rows) else None, "limit": limit, "total_estimate": len(rows)},
+    }
+
+
+def list_evidence(connection: Connection, *, q: str | None, instance_id: str | None, review_status: str | None,
+                  validity: str | None, source_type: str | None, cursor: str | None, limit: int) -> dict[str, Any]:
+    clauses, params = ["true"], []
+    if q:
+        clauses.append("(asset.title ILIKE %s OR asset.asset_key ILIKE %s)")
+        params += [f"%{q}%", f"%{q}%"]
+    if instance_id:
+        clauses.append(
+            """(asset.owner_instance_id = %s OR EXISTS (
+                   SELECT 1 FROM evidence.control_evidence_links AS link
+                   JOIN grc.instance_controls AS control ON control.id = link.instance_control_id
+                   WHERE link.evidence_asset_id = asset.id AND link.unlinked_at IS NULL AND control.instance_id = %s))"""
+        )
+        params += [instance_id, instance_id]
+    items = [
+        _public(item)
+        for item in _load_assets(connection, " AND ".join(clauses), tuple(params))
+        if _matches(item, review_status, validity, source_type)
+    ]
+    return _page(items, cursor, limit)
+
+
+def get_evidence(connection: Connection, evidence_id: str, include: set[str]) -> dict[str, Any]:
+    items = _load_assets(connection, "asset.id = %s", (evidence_id,))
+    if not items:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    item = items[0]
+    detail = _public(item)
+    if "versions" in include:
+        coverages = {
+            row["evidence_version_id"]: {"instance_id": row["instance_id"], "start": start_of_day_utc(row["coverage_start"]), "end": end_of_day_utc(row["coverage_end"])}
+            for row in connection.execute(
+                "SELECT * FROM evidence.evidence_version_coverages WHERE evidence_version_id = ANY(%s)",
+                ([version["id"] for version in item["_versions"]],),
+            ).fetchall()
+        }
+        detail["versions"] = [_version_detail(version, item["_asset"], coverages.get(version["id"])) for version in item["_versions"]]
+    if "usages" in include:
+        detail["usages"] = [_usage(row) for row in _active_links(connection, "link.evidence_asset_id = %s", (evidence_id,))]
+    return detail
+
+
+def _active_links(connection: Connection, where: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+    return connection.execute(
+        f"""
+        SELECT link.*, linker.display_name AS linked_by_name,
+               control.instance_id, instance.name AS instance_name, instance.instance_type,
+               common.id AS common_control_id, common.control_key, common.title AS control_title,
+               revision.domain
+        FROM evidence.control_evidence_links AS link
+        JOIN grc.instance_controls AS control ON control.id = link.instance_control_id
+        JOIN grc.instances AS instance ON instance.id = control.instance_id
+        JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+        LEFT JOIN LATERAL (
+            SELECT domain FROM catalog.common_control_revisions
+            WHERE common_control_id = common.id ORDER BY id DESC LIMIT 1
+        ) AS revision ON true
+        LEFT JOIN iam.users AS linker ON linker.id = link.linked_by
+        WHERE link.unlinked_at IS NULL AND {where}
+        ORDER BY link.linked_at
+        """,
+        params,
+    ).fetchall()
+
+
+def _usage(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "evidence_link_id": row["id"],
+        "instance_control_id": row["instance_control_id"],
+        "instance": {"id": row["instance_id"], "name": row["instance_name"], "type": INSTANCE_TYPE_TO_API[row["instance_type"]]},
+        "common_control": {"id": row["common_control_id"], "control_key": row["control_key"], "title": row["control_title"], "domain": row["domain"] or ""},
+        "link_mode": row["link_mode"],
+        "linked_at": iso(row["linked_at"]),
+    }
+
+
+def list_control_links(connection: Connection, instance_control_id: str, *, review_status: str | None,
+                       validity: str | None, cursor: str | None, limit: int) -> dict[str, Any]:
+    _require_instance_control(connection, instance_control_id)
+    links = _active_links(connection, "link.instance_control_id = %s", (instance_control_id,))
+    assets = {item["id"]: item for item in _load_assets(connection, "asset.id = ANY(%s)", ([link["evidence_asset_id"] for link in links],))} if links else {}
+    rows = []
+    for link in links:
+        item = assets[link["evidence_asset_id"]]
+        if not _matches(item, review_status, validity, None):
+            continue
+        public = _public(item)
+        latest, usable = public.pop("latest_version"), public.pop("usable_version")
+        rows.append({
+            "evidence_link": {
+                "id": link["id"],
+                "created_at": iso(link["linked_at"]),
+                "created_by": link["linked_by"],
+                "updated_at": iso(link["unlinked_at"] or link["linked_at"]),
+                "updated_by": link["unlinked_by"] or link["linked_by"],
+                "record_version": 1,
+                "instance_control_id": link["instance_control_id"],
+                "evidence_asset_id": link["evidence_asset_id"],
+                "link_mode": link["link_mode"],
+                "evidence_version_id": link["snapshot_version_id"],
+                "resolved_usable_version_id": usable["id"] if usable else None,
+                "purpose": link["purpose"] or "primary",
+                "status": "active",
+                "linked_by": actor(link["linked_by"], link["linked_by_name"]),
+                "linked_at": iso(link["linked_at"]),
+                "unlinked_at": None,
+            },
+            "evidence_asset": public,
+            "latest_version": latest,
+            "usable_version": usable,
+        })
+    return _page(rows, cursor, limit)
+
+
+# --- writes -----------------------------------------------------------------------
+
+def _require_instance_control(connection: Connection, instance_control_id: str) -> dict[str, Any]:
+    row = connection.execute(
+        """
+        SELECT control.id, control.instance_id, common.control_key, common.title, instance.name AS instance_name
+        FROM grc.instance_controls AS control
+        JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+        JOIN grc.instances AS instance ON instance.id = control.instance_id
+        WHERE control.id = %s
+        """,
+        (instance_control_id,),
+    ).fetchone()
+    if row is None:
+        raise ApiProblem(404, "INSTANCE_CONTROL_NOT_FOUND", "통제 항목을 찾을 수 없습니다.")
+    return row
+
+
+def _audit(connection: Connection, instance_id: str, caller: Caller, event_type: str, subject_type: str,
+           subject_id: str, after: dict[str, Any]) -> None:
+    connection.execute("INSERT INTO audit.audit_streams (instance_id) VALUES (%s) ON CONFLICT (instance_id) DO NOTHING", (instance_id,))
+    connection.execute(
+        """
+        INSERT INTO audit.audit_events (audit_stream_id, actor_id, event_type, subject_type, subject_id, after_state)
+        SELECT id, %s, %s, %s, %s, %s FROM audit.audit_streams WHERE instance_id = %s
+        """,
+        (caller.id, event_type, subject_type, subject_id, json.dumps(after, ensure_ascii=False), instance_id),
+    )
+
+
+def find_idempotent_upload(connection: Connection, caller: Caller, idempotency_key: str) -> str | None:
+    row = connection.execute(
+        """
+        SELECT evidence_asset_id FROM evidence.evidence_versions
+        WHERE submitted_by = %s AND metadata->>'idempotency_key' = %s
+        """,
+        (caller.id, idempotency_key),
+    ).fetchone()
+    return row["evidence_asset_id"] if row else None
+
+
+def prepare_upload(connection: Connection, form: dict[str, Any]) -> dict[str, Any]:
+    """Validate everything that does not need the file, before any bytes are stored."""
+
+    classification = form.get("classification") or ""
+    if classification not in CLASSIFICATIONS:
+        raise ApiProblem(422, "INVALID_CLASSIFICATION", f"classification은 {', '.join(sorted(CLASSIFICATIONS))} 중 하나여야 합니다.")
+    instance_control_id = form.get("instance_control_id")
+    if not instance_control_id:
+        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "현재(Sprint 1)는 통제 항목에서만 업로드할 수 있습니다. 통제 없이 등록은 Sprint 2에 지원합니다.")
+    if form.get("verification_result_ids"):
+        raise ApiProblem(422, "NOT_SUPPORTED_YET", "verification_result_ids 연결은 아직 지원하지 않습니다.")
+
+    control = _require_instance_control(connection, instance_control_id)
+    extra_controls = [value for value in form.get("additional_instance_control_ids", []) if value and value != instance_control_id]
+    for extra in extra_controls:
+        _require_instance_control(connection, extra)
+
+    request = None
+    if form.get("evidence_request_id"):
+        request = connection.execute(
+            """
+            SELECT request.*, current.evidence_version_id AS current_version_id, current.submission_no,
+                   (SELECT decision FROM evidence.evidence_version_reviews
+                    WHERE evidence_version_id = current.evidence_version_id
+                    ORDER BY reviewed_at DESC, id DESC LIMIT 1) AS current_decision
+            FROM evidence.evidence_requests AS request
+            LEFT JOIN evidence.v_request_current_submission AS current ON current.evidence_request_id = request.id
+            WHERE request.id = %s
+            """,
+            (form["evidence_request_id"],),
+        ).fetchone()
+        if request is None or request["instance_control_id"] != instance_control_id:
+            raise ApiProblem(404, "EVIDENCE_REQUEST_NOT_FOUND", "이 통제 항목의 증적 요청을 찾을 수 없습니다.")
+        if request["state"] == "cancelled" or request["current_decision"] == "accepted" or (request["current_version_id"] and request["current_decision"] is None):
+            raise ApiProblem(409, "REQUEST_NOT_OPEN", "확인 대기 중이거나 완료·취소된 요청에는 제출할 수 없습니다.")
+
+    valid_until = kst_date(form["expires_at"], "expires_at") if form.get("expires_at") else None
+    coverage = (
+        kst_date(form["coverage_start"], "coverage_start") if form.get("coverage_start") else None,
+        kst_date(form["coverage_end"], "coverage_end") if form.get("coverage_end") else None,
+    )
+    return {"classification": classification, "control": control, "extra_controls": extra_controls, "request": request,
+            "valid_until": valid_until, "coverage": coverage}
+
+
+def object_key() -> str:
+    return f"evidence/{ids.TENANT}/{datetime.now(timezone.utc):%Y/%m}/{uuid.uuid4()}"
+
+
+def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], checked: CheckedFile, key: str,
+                  storage_version_id: str | None, title: str | None, idempotency_key: str | None) -> str:
+    """Insert asset, version, links, request submission and audit event in the caller's transaction."""
+
+    control = plan["control"]
+    asset_id = ids.next_id(connection, ids.EVIDENCE_ASSET)
+    version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
+    connection.execute(
+        """
+        INSERT INTO evidence.evidence_assets (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification)
+        VALUES (%s, %s, %s, %s, %s, %s, 'manual_upload', %s)
+        """,
+        (asset_id, f"EVD-{int(asset_id[-6:]):03d}", control["instance_id"], caller.id,
+         (title or "").strip() or checked.original_filename.rsplit(".", 1)[0], checked.media_type, plan["classification"]),
+    )
+    metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
+                "storage_version_id": storage_version_id, "media_type": checked.media_type}
+    if idempotency_key:
+        metadata["idempotency_key"] = idempotency_key
+    connection.execute(
+        """
+        INSERT INTO evidence.evidence_versions
+            (id, evidence_asset_id, version_no, storage_reference, sha256, content_status, submitted_by, valid_until, metadata)
+        VALUES (%s, %s, 1, %s, %s, 'available', %s, %s, %s)
+        """,
+        (version_id, asset_id, key, checked.digest, caller.id, plan["valid_until"], json.dumps(metadata, ensure_ascii=False)),
+    )
+    start, end = plan["coverage"]
+    if start or end:
+        connection.execute(
+            "INSERT INTO evidence.evidence_version_coverages (evidence_version_id, instance_id, coverage_start, coverage_end) VALUES (%s, %s, %s, %s)",
+            (version_id, control["instance_id"], start, end),
+        )
+    for instance_control_id in [control["id"], *plan["extra_controls"]]:
+        connection.execute(
+            """
+            INSERT INTO evidence.control_evidence_links (id, instance_control_id, evidence_asset_id, link_mode, purpose, linked_by)
+            VALUES (%s, %s, %s, 'rolling', 'primary', %s)
+            """,
+            (ids.next_id(connection, ids.EVIDENCE_LINK), instance_control_id, asset_id, caller.id),
+        )
+    request = plan["request"]
+    if request is not None:
+        connection.execute(
+            """
+            INSERT INTO evidence.evidence_request_submissions (request_id, evidence_version_id, submission_no, submitted_by)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (request["id"], version_id, (request["submission_no"] or 0) + 1, caller.id),
+        )
+        connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request["id"],))
+    _audit(connection, control["instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
+           {"evidence_asset_id": asset_id, "sha256": checked.digest, "size_bytes": checked.size_bytes, "storage_reference": key})
+    return asset_id
+
+
+def get_library_item(connection: Connection, evidence_id: str) -> dict[str, Any]:
+    items = _load_assets(connection, "asset.id = %s", (evidence_id,))
+    if not items:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    return _public(items[0])
+
+
+def create_request(connection: Connection, caller: Caller, body: dict[str, Any]) -> dict[str, Any]:
+    missing = [field for field in ("instance_control_id", "title", "acceptance_criteria", "requested_from_ids", "due_at", "classification") if not body.get(field)]
+    if missing:
+        raise ApiProblem(422, "MISSING_FIELDS", f"필수 항목이 없습니다: {', '.join(missing)}")
+    title = str(body["title"]).strip()
+    if not title or len(title) > 300:
+        raise ApiProblem(422, "INVALID_TITLE", "title은 1~300자여야 합니다.")
+    if body["classification"] not in CLASSIFICATIONS:
+        raise ApiProblem(422, "INVALID_CLASSIFICATION", f"classification은 {', '.join(sorted(CLASSIFICATIONS))} 중 하나여야 합니다.")
+    if body.get("recurrence") and body["recurrence"] not in FREQUENCIES:
+        raise ApiProblem(422, "INVALID_RECURRENCE", "recurrence 값이 올바르지 않습니다.")
+    assignees = body["requested_from_ids"]
+    if not isinstance(assignees, list) or len(assignees) != 1:
+        raise ApiProblem(422, "SINGLE_ASSIGNEE_ONLY", "현재는 담당자 1명만 지정할 수 있습니다 (requested_from_ids에 1개).")
+    assignee = connection.execute("SELECT id, display_name FROM iam.users WHERE id = %s AND status = 'active'", (assignees[0],)).fetchone()
+    if assignee is None:
+        raise ApiProblem(422, "UNKNOWN_ASSIGNEE", "담당자를 찾을 수 없습니다.")
+    try:
+        due_at = datetime.fromisoformat(str(body["due_at"]).replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ApiProblem(422, "INVALID_DATETIME", "due_at은 RFC 3339 날짜·시각이어야 합니다.") from error
+    if due_at.tzinfo is None:
+        raise ApiProblem(422, "INVALID_DATETIME", "due_at에 시간대(예: Z, +09:00)를 포함하세요.")
+    period_start = kst_date(body["target_period_start"], "target_period_start") if body.get("target_period_start") else None
+    period_end = kst_date(body["target_period_end"], "target_period_end") if body.get("target_period_end") else None
+    if period_start and period_end and period_end < period_start:
+        raise ApiProblem(422, "INVALID_PERIOD", "대상 기간의 끝이 시작보다 빠릅니다.")
+
+    control = _require_instance_control(connection, body["instance_control_id"])
+    request_id = ids.next_id(connection, ids.EVIDENCE_REQUEST)
+    row = connection.execute(
+        """
+        INSERT INTO evidence.evidence_requests
+            (id, instance_control_id, assignee_id, requested_by, title, request_policy, due_at, target_period_start, target_period_end, state)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'open')
+        RETURNING *
+        """,
+        (request_id, control["id"], assignee["id"], caller.id, title, str(body["acceptance_criteria"]).strip(), due_at, period_start, period_end),
+    ).fetchone()
+    _audit(connection, control["instance_id"], caller, "evidence_request.created", "evidence_request", request_id,
+           {"title": title, "assignee_id": assignee["id"], "due_at": iso(due_at)})
+
+    overdue = row["due_at"] < datetime.now(timezone.utc)
+    return {
+        "id": row["id"],
+        "created_at": iso(row["created_at"]),
+        "created_by": caller.id,
+        "updated_at": iso(row["updated_at"]),
+        "updated_by": caller.id,
+        "record_version": 1,
+        "instance_control_id": control["id"],
+        "title": row["title"],
+        "acceptance_criteria": row["request_policy"],
+        "requested_from_ids": [assignee["id"]],
+        "due_at": iso(row["due_at"]),
+        "recurrence": body.get("recurrence"),
+        "classification": body["classification"],
+        "status": "open",
+        "due_state": "overdue" if overdue else "on_time",
+        "current_version_id": None,
+        "assignee": actor(assignee["id"], assignee["display_name"]),
+        "target_period_start": start_of_day_utc(period_start),
+        "target_period_end": end_of_day_utc(period_end),
+        "display_state": "not_submitted",
+        "submissions": [],
+        "instance_control": {"id": control["id"], "control_key": control["control_key"], "title": control["title"], "instance_name": control["instance_name"]},
+    }
+
+
+def delete_object_quietly(key: str) -> None:
+    """Roll back an object after the DB transaction failed; never mask the original error."""
+
+    try:
+        storage.delete(key)
+    except Exception:  # noqa: BLE001 - cleanup must not replace the DB error being raised
+        logger.exception("Could not delete orphaned evidence object %s; remove it manually", key)

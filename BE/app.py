@@ -1,9 +1,9 @@
 """GapZer0 API route and Swagger bootstrap.
 
-The OpenAPI document is the route source of truth.  This service deliberately
-returns 501 for business operations until persistence and domain behavior are
-implemented; it nevertheless exposes the complete, reviewable HTTP surface to
-the frontend and API consumers.
+The OpenAPI document is the route source of truth.  Operations with a handler in
+``HANDLERS`` run their domain behavior; every other documented operation returns a
+structured 501 until it is implemented, so the complete HTTP surface stays
+reviewable by the frontend and API consumers.
 """
 
 from __future__ import annotations
@@ -15,6 +15,13 @@ from typing import Any
 import yaml
 from flask import Flask, jsonify, send_file
 from flask_swagger_ui import get_swaggerui_blueprint
+
+from gapzero.errors import register_error_handlers
+from gapzero.evidence.file_check import max_upload_bytes
+from gapzero.evidence.handlers import HANDLERS as EVIDENCE_HANDLERS
+
+# operationId -> view function. Add each area's handlers here; unlisted operations stay 501.
+HANDLERS = {**EVIDENCE_HANDLERS}
 
 API_PREFIX = "/api/v1"
 OPENAPI_ROUTE = "/api/openapi.yaml"
@@ -81,7 +88,7 @@ def register_openapi_routes(app: Flask, document: dict[str, Any]) -> None:
             app.add_url_rule(
                 flask_path(openapi_path),
                 endpoint=operation_id,
-                view_func=not_implemented(operation_id),
+                view_func=HANDLERS.get(operation_id) or not_implemented(operation_id),
                 methods=[method.upper()],
             )
 
@@ -95,6 +102,9 @@ def create_app(spec_path: Path | None = None) -> Flask:
     app = Flask(__name__)
     app.config["OPENAPI_SPEC_PATH"] = resolved_spec_path
     app.config["OPENAPI_VERSION"] = document["openapi"]
+    # Reject oversized uploads before parsing; the evidence file check enforces the exact limit.
+    app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes() + 1024 * 1024
+    register_error_handlers(app)
 
     @app.get(OPENAPI_ROUTE)
     def openapi_document():
