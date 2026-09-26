@@ -84,6 +84,22 @@ def role_exists(cursor: psycopg.Cursor[Any], username: str) -> bool:
     return cursor.fetchone() is not None
 
 
+def role_password_statement(operation: str, username: str, password: str) -> sql.Composed:
+    """Compose PostgreSQL role DDL with a safely quoted password literal.
+
+    PostgreSQL does not accept a server-side bind parameter in ``CREATE ROLE``
+    or ``ALTER ROLE`` password clauses, so this intentionally uses psycopg's
+    client-side SQL literal adapter instead of interpolating a Python string.
+    """
+
+    if operation not in {"CREATE", "ALTER"}:
+        raise ValueError(f"Unsupported role operation: {operation}")
+    return sql.SQL(f"{operation} ROLE {{}} WITH LOGIN PASSWORD {{}}").format(
+        sql.Identifier(username),
+        sql.Literal(password),
+    )
+
+
 def bootstrap_database(settings: dict[str, str]) -> None:
     """Create or rotate the application login and create its database once."""
 
@@ -97,13 +113,19 @@ def bootstrap_database(settings: dict[str, str]) -> None:
             role_identifier = sql.Identifier(application_credentials["username"])
             if role_exists(cursor, application_credentials["username"]):
                 cursor.execute(
-                    sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD %s").format(role_identifier),
-                    (application_credentials["password"],),
+                    role_password_statement(
+                        "ALTER",
+                        application_credentials["username"],
+                        application_credentials["password"],
+                    )
                 )
             else:
                 cursor.execute(
-                    sql.SQL("CREATE ROLE {} WITH LOGIN PASSWORD %s").format(role_identifier),
-                    (application_credentials["password"],),
+                    role_password_statement(
+                        "CREATE",
+                        application_credentials["username"],
+                        application_credentials["password"],
+                    )
                 )
 
             database_identifier = sql.Identifier(settings["DB_NAME"])

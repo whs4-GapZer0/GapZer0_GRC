@@ -4,7 +4,13 @@ from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 
-from database import connect, database_settings, load_secret, required_environment
+from database import (
+    connect,
+    database_settings,
+    load_secret,
+    required_environment,
+    role_password_statement,
+)
 
 
 class DatabaseConfigurationTest(unittest.TestCase):
@@ -73,6 +79,18 @@ class DatabaseConfigurationTest(unittest.TestCase):
             connect_timeout=10,
             sslmode="require",
         )
+
+    def test_role_password_statement_escapes_password_as_a_literal(self) -> None:
+        statement = role_password_statement("CREATE", "gapzero_app", "pass'word")
+
+        self.assertEqual(
+            statement.as_string(None),
+            "CREATE ROLE \"gapzero_app\" WITH LOGIN PASSWORD 'pass''word'",
+        )
+
+    def test_role_password_statement_rejects_unknown_operation(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unsupported role operation"):
+            role_password_statement("DROP", "gapzero_app", "not-logged")
 
 
 if __name__ == "__main__":
