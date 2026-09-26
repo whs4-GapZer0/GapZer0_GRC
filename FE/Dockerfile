@@ -15,8 +15,11 @@ ENV PORT=3000
 
 WORKDIR /app
 
-COPY --from=build /app /app
+# Vinext's standalone output contains the compiled application and only the
+# packages required to run it. Do not copy the build-stage node_modules,
+# which includes the entire development toolchain.
+COPY --from=build /app/dist/standalone ./
 
 EXPOSE 3000
 
-CMD ["npm", "run", "start:ec2"]
+CMD ["node", "server.js"]

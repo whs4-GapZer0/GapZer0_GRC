@@ -180,6 +180,10 @@ jobs:
             --arg private_key "$TLS_PRIVATE_KEY_B64" '[
             "set -euo pipefail",
             "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
+            "# Reclaim images and cache left by immutable SHA-tagged deployments before downloading a new image.",
+            "docker container prune --force",
+            "docker image prune --all --force",
+            "docker builder prune --all --force || true",
             "docker pull \($image)",
             "docker pull \($api_image)",
             "docker pull \($proxy_image)",
@@ -196,7 +200,11 @@ jobs:
             "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped \($api_image)",
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
-            "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy"
+            "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
+            "# The new containers retain their images; this releases the previous deployment's images.",
+            "docker image prune --all --force",
+            "docker builder prune --all --force || true",
+            "docker system df"
           ]')"
           command_id="$(aws ssm send-command \
             --document-name AWS-RunShellScript \
