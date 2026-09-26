@@ -15,6 +15,9 @@ workflow:
   runtime role can read this secret but cannot read the RDS master secret.
 - `gapzero-grc`: immutable-tag ECR repository. The deployment workflow stores
   the frontend, Flask API, and Nginx images here with distinct immutable tags.
+- `/opt/gapzero/auth/session-secret`: a 64-character Flask session-signing
+  secret generated on the EC2 host at first application deployment. It is not
+  stored in GitHub, the image, or an AWS secret store.
 - three narrowly scoped roles for the EC2 runtime, GitHub OIDC deployment, and
   EventBridge Scheduler stopping the two resources.
 
@@ -25,7 +28,9 @@ by one hour.
 
 The EC2 public address changes after every stop/start. Do not attach an Elastic
 IP. The runtime uses IMDSv2 with a hop limit of two so Docker containers can
-obtain only the EC2 role's scoped credentials.
+obtain only the EC2 role's scoped credentials. The session-signing secret
+persists on the encrypted root volume for the host's lifetime and is never
+stored in the repository or GitHub Actions.
 
 The deployment starts three containers on an internal Docker network:
 

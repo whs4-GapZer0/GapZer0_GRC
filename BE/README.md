@@ -12,6 +12,11 @@ When deployed, use:
 - `/api/openapi.yaml` for the OpenAPI source; and
 - `/api/v1/...` for the documented API operations.
 
+The API and frontend proxy are private by default. Configure the IAM Identity
+Center SAML variables described in
+[the IAM Identity Center login guide](../docs/iam-identity-center-login-setup.md)
+before deploying.
+
 Run the focused route-contract test locally with:
 
 ```bash

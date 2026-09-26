@@ -4,3 +4,4 @@ gunicorn==23.0.0
 PyYAML==6.0.3
 boto3==1.43.103
 psycopg[binary]==3.3.6
+pysaml2==7.5.5

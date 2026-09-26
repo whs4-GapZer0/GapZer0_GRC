@@ -26,7 +26,7 @@ tags:
   - name: Issues
     description: 검증 경고에서 생성되는 개선과제·예외와 재시험을 관리합니다.
 security:
-  - oidc: []
+  - iamIdentityCenterSession: []
 paths:
   /instances:
     get:
@@ -701,9 +701,14 @@ paths:
           $ref: '#/components/responses/ValidationError'
 components:
   securitySchemes:
-    oidc:
-      type: openIdConnect
-      openIdConnectUrl: https://identity.gapzero.example.com/.well-known/openid-configuration
+    iamIdentityCenterSession:
+      type: apiKey
+      in: cookie
+      name: session
+      description: >-
+        Short-lived, HttpOnly application session established only after a
+        verified AWS IAM Identity Center SAML 2.0 response. Browser clients do
+        not set this cookie directly.
   parameters:
     Cursor:
       name: cursor

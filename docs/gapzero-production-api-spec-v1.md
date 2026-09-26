@@ -102,7 +102,7 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 
 | 헤더 | 적용 대상 | 목적 |
 | --- | --- | --- |
-| Authorization | 전체 API | OIDC access token 또는 서비스 토큰 |
+| Cookie `session` | 내부 사용자 API | IAM Identity Center SAML 로그인 뒤 서버가 발급한 짧은 수명의 HttpOnly 세션 |
 | X-Organization-Id | 테넌트 범위 API | 호출 조직을 명시 |
 | Idempotency-Key | POST 동작 | 중복 실행 방지 |
 | If-Match | 종결 등 상태 변경 | 낙관적 동시성 제어 |
@@ -175,7 +175,10 @@ ID는 부모 값을 물려받지 않는다. 인스턴스, 공통 통제, 인스�
 
 ### 5.1 인증
 
-- 사용자: OIDC Authorization Code + PKCE, 짧은 수명의 access token
+- 내부 실험 사용자: AWS IAM Identity Center SAML 2.0 SP-initiated 로그인 뒤,
+  서버가 발급한 1시간 HttpOnly·Secure 세션 cookie. IAM User 비밀번호·access key는
+  로그인 수단이 아니다.
+- 고객용 IdP와 서비스 토큰은 별도 외부 연동 단계에서 API 계약을 확장해 도입한다.
 - 파일 업로드 URL: 단일 자산·짧은 만료·콘텐츠 길이/체크섬/콘텐츠 유형 제한이 있는 서명 URL
 
 ### 5.2 권한

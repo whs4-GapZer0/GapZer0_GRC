@@ -215,6 +215,9 @@ jobs:
           DB_SECRET_ARN: ${{ steps.resources.outputs.db_secret_arn }}
           DB_ADMIN_SECRET_ARN: ${{ steps.resources.outputs.db_admin_secret_arn }}
           DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'none' }}
+          SAML_METADATA_B64: ${{ secrets.GAPZERO_SAML_IDP_METADATA_B64 }}
+          AUTH_ALLOWED_SUBJECTS: ${{ secrets.GAPZERO_AUTH_ALLOWED_SUBJECTS }}
+          AUTH_ALLOWED_EMAIL_DOMAINS: ${{ secrets.GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS }}
         shell: bash
         run: |
           set -euo pipefail
@@ -237,6 +240,13 @@ jobs:
           test -n "$TLS_CERT_B64"
           test -n "$TLS_CA_BUNDLE_B64"
           test -n "$TLS_PRIVATE_KEY_B64"
+          test -n "$SAML_METADATA_B64"
+          test -n "$AUTH_ALLOWED_SUBJECTS$AUTH_ALLOWED_EMAIL_DOMAINS"
+
+          # Allowlist data is encoded before being inserted into the remote
+          # shell script. The session key is generated only on EC2.
+          allowed_subjects_b64="$(printf %s "$AUTH_ALLOWED_SUBJECTS" | base64 | tr -d '\n')"
+          allowed_domains_b64="$(printf %s "$AUTH_ALLOWED_EMAIL_DOMAINS" | base64 | tr -d '\n')"
 
           commands="$(jq -cn \
             --arg region "$AWS_REGION" \
@@ -252,7 +262,10 @@ jobs:
             --arg database_action "$DATABASE_ACTION" \
             --arg certificate "$TLS_CERT_B64" \
             --arg ca_bundle "$TLS_CA_BUNDLE_B64" \
-            --arg private_key "$TLS_PRIVATE_KEY_B64" '[
+            --arg private_key "$TLS_PRIVATE_KEY_B64" \
+            --arg saml_metadata "$SAML_METADATA_B64" \
+            --arg allowed_subjects_b64 "$allowed_subjects_b64" \
+            --arg allowed_domains_b64 "$allowed_domains_b64" '[
             "set -euo pipefail",
             "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
             "# Reclaim images and cache left by immutable SHA-tagged deployments before downloading a new image.",
@@ -268,6 +281,14 @@ jobs:
             "printf %s \"\($private_key)\" | base64 --decode > /opt/gapzero/tls/private.key",
             "cat /opt/gapzero/tls/certificate.crt /opt/gapzero/tls/ca_bundle.crt > /opt/gapzero/tls/fullchain.pem",
             "chmod 600 /opt/gapzero/tls/private.key",
+            "install -d -m 755 /opt/gapzero/auth",
+            "printf %s \"\($saml_metadata)\" | base64 --decode > /opt/gapzero/auth/iam-identity-center-metadata.xml",
+            "chmod 644 /opt/gapzero/auth/iam-identity-center-metadata.xml",
+            "if [ ! -s /opt/gapzero/auth/session-secret ]; then umask 077; head -c 48 /dev/urandom | base64 | tr -d \"\\n\" > /opt/gapzero/auth/session-secret; fi",
+            "printf %s \"\($allowed_subjects_b64)\" | base64 --decode > /opt/gapzero/auth/allowed-subjects",
+            "printf %s \"\($allowed_domains_b64)\" | base64 --decode > /opt/gapzero/auth/allowed-domains",
+            "chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains",
+            "chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains",
             "docker network inspect gapzero-network >/dev/null 2>&1 || docker network create gapzero-network",
             "case \"\($database_action)\" in",
             "  bootstrap) docker run --rm --network gapzero-network -e \"AWS_REGION=\($region)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" -e \"DB_ADMIN_SECRET_ARN=\($db_admin_secret_arn)\" \($api_image) python database.py bootstrap ;;",
@@ -279,11 +300,11 @@ jobs:
             "docker rm -f gapzero-proxy || true",
             "docker rm -f gapzero-grc || true",
             "docker rm -f gapzero-api || true",
-            "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e \"AWS_REGION=\($region)\" -e \"EVIDENCE_BUCKET=\($evidence_bucket)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" \($api_image)",
+            "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e \"AWS_REGION=\($region)\" -e \"EVIDENCE_BUCKET=\($evidence_bucket)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" -e \"GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr\" -e \"GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata\" -e \"GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml\" -e \"GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret\" -e \"GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects\" -e \"GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains\" -v /opt/gapzero/auth:/opt/gapzero/auth:ro \($api_image)",
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
             "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
-            "# The new containers retain their images; this releases previous deployment images.",
+            "# The new containers retain their images; this releases images from the previous deployment.",
             "docker image prune --all --force",
             "docker builder prune --all --force || true",
             "docker system df"
