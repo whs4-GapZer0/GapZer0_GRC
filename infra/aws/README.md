@@ -4,9 +4,15 @@
 workflow:
 
 - `gapzero-web`: Amazon Linux 2023 `t3.micro`, HTTP only, no SSH ingress.
-- `gapzero-rds`: private, single-AZ PostgreSQL `db.t3.micro`, 20 GiB gp3,
-  with no application database or schema. Its generated administrator secret is
-  managed by RDS in Secrets Manager.
+- `gapzero-rds`: private, single-AZ PostgreSQL `db.t3.micro`, 20 GiB gp3.
+  Its RDS-managed administrator secret is used only for a one-time database
+  bootstrap; normal API runtime access is an app-only secret.
+- `gapzero-evidence-<account>-<region>`: private, versioned SSE-S3 storage.
+  Public access is blocked and a bucket policy denies non-TLS access. Objects
+  belong under `evidence/` or `exports/`; both current and non-current
+  `exports/` versions expire after one day.
+- `gapzero/application-db`: a generated `gapzero_app` login secret. The EC2
+  runtime role can read this secret but cannot read the RDS master secret.
 - `gapzero-grc`: immutable-tag ECR repository. The deployment workflow stores
   the frontend, Flask API, and Nginx images here with distinct immutable tags.
 - three narrowly scoped roles for the EC2 runtime, GitHub OIDC deployment, and
@@ -17,8 +23,9 @@ branch parameters. The workflow creates or refreshes two one-time schedules
 after it starts each resource; a later deployment moves their stop time forward
 by one hour.
 
-The EC2 public address changes after every stop/start. Do not attach a domain,
-Elastic IP, database schema, or application secrets in this bootstrap step.
+The EC2 public address changes after every stop/start. Do not attach an Elastic
+IP. The runtime uses IMDSv2 with a hop limit of two so Docker containers can
+obtain only the EC2 role's scoped credentials.
 
 The deployment starts three containers on an internal Docker network:
 
@@ -26,3 +33,14 @@ The deployment starts three containers on an internal Docker network:
 - `gapzero-api`: the Flask API, reachable only through the proxy; and
 - `gapzero-proxy`: the public TLS endpoint. It forwards `/api/*` to Flask and
   all other requests to the frontend.
+
+## Database initialization
+
+The application image includes `BE/database.py` and checked-in SQL migrations.
+The default push deployment does not run a database action. After this stack is
+updated, run the workflow manually with `database_action=bootstrap` exactly
+once. That operation creates the `gapzero` database and `gapzero_app` user,
+then applies migrations. It requires a temporary `secretsmanager:GetSecretValue`
+grant for the RDS master secret on the EC2 runtime role; remove that temporary
+grant immediately after it finishes. Future explicit `database_action=migrate`
+runs require only the app-only secret.

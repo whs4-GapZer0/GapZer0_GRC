@@ -1,0 +1,59 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from botocore.exceptions import ClientError
+
+from database import database_settings, load_secret, required_environment
+
+
+class DatabaseConfigurationTest(unittest.TestCase):
+    def test_database_settings_requires_every_non_secret_setting(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "AWS_REGION"):
+                database_settings()
+
+    def test_database_settings_returns_only_expected_values(self) -> None:
+        environment = {
+            "AWS_REGION": "ap-northeast-2",
+            "DB_HOST": "database.example.internal",
+            "DB_NAME": "gapzero",
+            "DB_SECRET_ARN": "arn:aws:secretsmanager:region:account:secret:application",
+        }
+
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(database_settings(), environment)
+
+    def test_required_environment_does_not_echo_missing_value(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "MISSING_VALUE") as error:
+                required_environment("MISSING_VALUE")
+
+        self.assertNotIn("secret-value", str(error.exception))
+
+    @patch("database.boto3.client")
+    def test_load_secret_reads_username_and_password(self, client_factory) -> None:
+        client_factory.return_value.get_secret_value.return_value = {
+            "SecretString": '{"username":"gapzero_app","password":"not-logged"}'
+        }
+
+        credentials = load_secret("application-secret", "ap-northeast-2")
+
+        self.assertEqual(credentials, {"username": "gapzero_app", "password": "not-logged"})
+        client_factory.assert_called_once_with("secretsmanager", region_name="ap-northeast-2")
+
+    @patch("database.boto3.client")
+    def test_load_secret_hides_aws_error_details(self, client_factory) -> None:
+        client_factory.return_value.get_secret_value.side_effect = ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "sensitive detail"}},
+            "GetSecretValue",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Unable to retrieve") as error:
+            load_secret("application-secret", "ap-northeast-2")
+
+        self.assertNotIn("sensitive detail", str(error.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

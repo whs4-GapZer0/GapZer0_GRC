@@ -17,3 +17,15 @@ Run the focused route-contract test locally with:
 ```bash
 PYTHONPATH=BE python3 -m unittest discover -s BE/tests -v
 ```
+
+## Database setup
+
+The deployed API receives `EVIDENCE_BUCKET`, `DB_HOST`, `DB_NAME`,
+`DB_SECRET_ARN`, and `AWS_REGION`. The first four locate protected runtime
+resources; the database password stays in Secrets Manager and is never injected
+as an environment variable.
+
+`database.py bootstrap` is a one-time administrator operation: it creates the
+`gapzero` database and the `gapzero_app` login using a separate administrator
+secret, then records each SQL migration in `schema_migrations`. The regular
+`database.py migrate` command reads only `DB_SECRET_ARN` as `gapzero_app`.

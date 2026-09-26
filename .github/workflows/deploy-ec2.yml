@@ -4,6 +4,16 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      database_action:
+        description: Run a controlled database action after deploying the API image.
+        required: true
+        default: none
+        type: choice
+        options:
+          - none
+          - bootstrap
+          - migrate
 
 permissions:
   contents: read
@@ -20,6 +30,7 @@ env:
   ECR_REPOSITORY: gapzero-grc
   EC2_NAME_TAG: gapzero-web
   RDS_IDENTIFIER: gapzero-rds
+  DB_NAME: gapzero
   PUBLIC_DOMAIN: whs4-gapzer0.kro.kr
   AUTO_STOP_MINUTES: "60"
 
@@ -55,8 +66,23 @@ jobs:
           test -n "$instance_id" && test "$instance_id" != "None"
 
           account_id="$(aws sts get-caller-identity --query Account --output text)"
+          db_host="$(aws rds describe-db-instances --db-instance-identifier "$RDS_IDENTIFIER" \
+            --query 'DBInstances[0].Endpoint.Address' --output text)"
+          db_admin_secret_arn="$(aws rds describe-db-instances --db-instance-identifier "$RDS_IDENTIFIER" \
+            --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)"
+          db_secret_arn="$(aws secretsmanager describe-secret --secret-id gapzero/application-db \
+            --query ARN --output text)"
+          evidence_bucket="gapzero-evidence-${account_id}-${AWS_REGION}"
+
+          test -n "$db_host" && test "$db_host" != "None"
+          test -n "$db_admin_secret_arn" && test "$db_admin_secret_arn" != "None"
+          test -n "$db_secret_arn" && test "$db_secret_arn" != "None"
           echo "instance_id=$instance_id" >> "$GITHUB_OUTPUT"
           echo "account_id=$account_id" >> "$GITHUB_OUTPUT"
+          echo "db_host=$db_host" >> "$GITHUB_OUTPUT"
+          echo "db_admin_secret_arn=$db_admin_secret_arn" >> "$GITHUB_OUTPUT"
+          echo "db_secret_arn=$db_secret_arn" >> "$GITHUB_OUTPUT"
+          echo "evidence_bucket=$evidence_bucket" >> "$GITHUB_OUTPUT"
 
       - name: Build and push the immutable application image
         id: image
@@ -84,6 +110,7 @@ jobs:
         env:
           INSTANCE_ID: ${{ steps.resources.outputs.instance_id }}
           ACCOUNT_ID: ${{ steps.resources.outputs.account_id }}
+          DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'none' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -99,6 +126,9 @@ jobs:
             --query 'DBInstances[0].DBInstanceStatus' --output text)"
           if [ "$db_state" = "stopped" ]; then
             aws rds start-db-instance --db-instance-identifier "$RDS_IDENTIFIER" >/dev/null
+          fi
+          if [ "$DATABASE_ACTION" != "none" ]; then
+            aws rds wait db-instance-available --db-instance-identifier "$RDS_IDENTIFIER"
           fi
 
           stop_at="$(date -u -d "+${AUTO_STOP_MINUTES} minutes" +'%Y-%m-%dT%H:%M:%S')"
@@ -146,6 +176,11 @@ jobs:
           TLS_CERT_B64: ${{ secrets.GAPZERO_TLS_CERT_B64 }}
           TLS_CA_BUNDLE_B64: ${{ secrets.GAPZERO_TLS_CA_BUNDLE_B64 }}
           TLS_PRIVATE_KEY_B64: ${{ secrets.GAPZERO_TLS_PRIVATE_KEY_B64 }}
+          EVIDENCE_BUCKET: ${{ steps.resources.outputs.evidence_bucket }}
+          DB_HOST: ${{ steps.resources.outputs.db_host }}
+          DB_SECRET_ARN: ${{ steps.resources.outputs.db_secret_arn }}
+          DB_ADMIN_SECRET_ARN: ${{ steps.resources.outputs.db_admin_secret_arn }}
+          DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'none' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -175,6 +210,12 @@ jobs:
             --arg image "$IMAGE_URI" \
             --arg api_image "$API_IMAGE_URI" \
             --arg proxy_image "$PROXY_IMAGE_URI" \
+            --arg evidence_bucket "$EVIDENCE_BUCKET" \
+            --arg db_host "$DB_HOST" \
+            --arg db_name "$DB_NAME" \
+            --arg db_secret_arn "$DB_SECRET_ARN" \
+            --arg db_admin_secret_arn "$DB_ADMIN_SECRET_ARN" \
+            --arg database_action "$DATABASE_ACTION" \
             --arg certificate "$TLS_CERT_B64" \
             --arg ca_bundle "$TLS_CA_BUNDLE_B64" \
             --arg private_key "$TLS_PRIVATE_KEY_B64" '[
@@ -197,11 +238,17 @@ jobs:
             "docker rm -f gapzero-proxy || true",
             "docker rm -f gapzero-grc || true",
             "docker rm -f gapzero-api || true",
-            "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped \($api_image)",
+            "case \"\($database_action)\" in",
+            "  bootstrap) docker run --rm --network gapzero-network -e \"AWS_REGION=\($region)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" -e \"DB_ADMIN_SECRET_ARN=\($db_admin_secret_arn)\" \($api_image) python database.py bootstrap ;;",
+            "  migrate) docker run --rm --network gapzero-network -e \"AWS_REGION=\($region)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" \($api_image) python database.py migrate ;;",
+            "  none) ;;",
+            "  *) echo \"Unsupported database action: \($database_action)\" >&2; exit 2 ;;",
+            "esac",
+            "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e \"AWS_REGION=\($region)\" -e \"EVIDENCE_BUCKET=\($evidence_bucket)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" \($api_image)",
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
             "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
-            "# The new containers retain their images; this releases previous deployment images.",
+            "# The new containers retain their images; this releases the previous deployment's images.",
             "docker image prune --all --force",
             "docker builder prune --all --force || true",
             "docker system df"

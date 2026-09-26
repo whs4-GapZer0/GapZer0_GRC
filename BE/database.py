@@ -1,0 +1,171 @@
+"""Initialize and migrate the GapZer0 PostgreSQL database.
+
+The normal ``migrate`` command authenticates only as ``gapzero_app`` through
+the app-only Secrets Manager secret. ``bootstrap`` is intentionally separate:
+it needs the RDS master secret one time to create the database and role, then
+applies the same migrations as the application user.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import boto3
+import psycopg
+from botocore.exceptions import ClientError
+from psycopg import sql
+
+
+MIGRATIONS_DIRECTORY = Path(__file__).resolve().parent / "migrations"
+REQUIRED_ENVIRONMENT = ("AWS_REGION", "DB_HOST", "DB_NAME", "DB_SECRET_ARN")
+
+
+def required_environment(name: str) -> str:
+    """Return a required environment value without echoing secret identifiers."""
+
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
+def database_settings() -> dict[str, str]:
+    """Load the non-secret connection settings provided by the deployment."""
+
+    return {name: required_environment(name) for name in REQUIRED_ENVIRONMENT}
+
+
+def load_secret(secret_id: str, region: str) -> dict[str, str]:
+    """Retrieve and validate a JSON username/password secret from Secrets Manager."""
+
+    client = boto3.client("secretsmanager", region_name=region)
+    try:
+        response = client.get_secret_value(SecretId=secret_id)
+    except ClientError as error:
+        raise RuntimeError("Unable to retrieve database credentials from Secrets Manager") from error
+
+    try:
+        secret = json.loads(response["SecretString"])
+        username = secret["username"]
+        password = secret["password"]
+    except (KeyError, TypeError, json.JSONDecodeError) as error:
+        raise RuntimeError("Database credentials must contain JSON username and password fields") from error
+
+    if not isinstance(username, str) or not username or not isinstance(password, str) or not password:
+        raise RuntimeError("Database credentials must contain non-empty username and password values")
+    return {"username": username, "password": password}
+
+
+def connect(settings: dict[str, str], credentials: dict[str, str], database: str) -> psycopg.Connection[Any]:
+    """Connect without emitting credentials in logs or exception messages."""
+
+    return psycopg.connect(
+        host=settings["DB_HOST"],
+        dbname=database,
+        user=credentials["username"],
+        password=credentials["password"],
+        connect_timeout=10,
+    )
+
+
+def database_exists(cursor: psycopg.Cursor[Any], database_name: str) -> bool:
+    cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (database_name,))
+    return cursor.fetchone() is not None
+
+
+def role_exists(cursor: psycopg.Cursor[Any], username: str) -> bool:
+    cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (username,))
+    return cursor.fetchone() is not None
+
+
+def bootstrap_database(settings: dict[str, str]) -> None:
+    """Create or rotate the application login and create its database once."""
+
+    admin_secret_arn = required_environment("DB_ADMIN_SECRET_ARN")
+    application_credentials = load_secret(settings["DB_SECRET_ARN"], settings["AWS_REGION"])
+    administrator_credentials = load_secret(admin_secret_arn, settings["AWS_REGION"])
+
+    with connect(settings, administrator_credentials, "postgres") as connection:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            role_identifier = sql.Identifier(application_credentials["username"])
+            if role_exists(cursor, application_credentials["username"]):
+                cursor.execute(
+                    sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD %s").format(role_identifier),
+                    (application_credentials["password"],),
+                )
+            else:
+                cursor.execute(
+                    sql.SQL("CREATE ROLE {} WITH LOGIN PASSWORD %s").format(role_identifier),
+                    (application_credentials["password"],),
+                )
+
+            database_identifier = sql.Identifier(settings["DB_NAME"])
+            if not database_exists(cursor, settings["DB_NAME"]):
+                cursor.execute(
+                    sql.SQL("CREATE DATABASE {} OWNER {}").format(database_identifier, role_identifier)
+                )
+            else:
+                cursor.execute(
+                    sql.SQL("ALTER DATABASE {} OWNER TO {}").format(database_identifier, role_identifier)
+                )
+
+
+def apply_migrations(settings: dict[str, str]) -> int:
+    """Apply each checked-in SQL migration exactly once as the application user."""
+
+    credentials = load_secret(settings["DB_SECRET_ARN"], settings["AWS_REGION"])
+    migrations = sorted(MIGRATIONS_DIRECTORY.glob("*.sql"))
+    if not migrations:
+        raise RuntimeError(f"No SQL migrations found in {MIGRATIONS_DIRECTORY}")
+
+    applied = 0
+    with connect(settings, credentials, settings["DB_NAME"]) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version text PRIMARY KEY,
+                    applied_at timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+
+            for migration in migrations:
+                version = migration.name
+                cursor.execute("SELECT 1 FROM schema_migrations WHERE version = %s", (version,))
+                if cursor.fetchone() is not None:
+                    continue
+
+                cursor.execute(migration.read_text(encoding="utf-8"))
+                cursor.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (version,))
+                applied += 1
+
+    return applied
+
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("bootstrap", "migrate"))
+    return parser.parse_args()
+
+
+def main() -> int:
+    arguments = parse_arguments()
+    settings = database_settings()
+
+    if arguments.command == "bootstrap":
+        bootstrap_database(settings)
+
+    applied = apply_migrations(settings)
+    print(f"Applied {applied} database migration(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

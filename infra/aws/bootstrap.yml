@@ -1,5 +1,9 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: GapZer0 Seoul MVP compute, empty PostgreSQL RDS, and GitHub OIDC deployment roles.
+Description: GapZer0 Seoul MVP compute, protected evidence storage, PostgreSQL RDS, and GitHub OIDC deployment roles.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
 
 Parameters:
   GitHubRepository:
@@ -73,8 +77,85 @@ Resources:
         - Key: Project
           Value: GapZer0
 
+  EvidenceBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: Private, versioned storage for evidence and short-lived exports.
+    Properties:
+      BucketName: !Sub 'gapzero-evidence-${AWS::AccountId}-${AWS::Region}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteExportsAfterOneDay
+            Prefix: exports/
+            Status: Enabled
+            ExpirationInDays: 1
+            NoncurrentVersionExpirationInDays: 1
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  EvidenceBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: Denies any request that does not use HTTPS.
+    Properties:
+      Bucket: !Ref EvidenceBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt EvidenceBucket.Arn
+              - !Sub '${EvidenceBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  ApplicationDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: Credentials for the least-privilege GapZer0 application database user.
+    Properties:
+      Name: gapzero/application-db
+      Description: GapZer0 application database credentials; the runtime role may read this secret only.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"gapzero_app"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\\'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
   WebRuntimeRole:
     Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: EC2 runtime access to ECR, Systems Manager, private evidence objects, and the application database secret.
     Properties:
       RoleName: gapzero-ec2-runtime
       AssumeRolePolicyDocument:
@@ -101,6 +182,24 @@ Resources:
                   - ecr:GetDownloadUrlForLayer
                   - ecr:BatchGetImage
                 Resource: !GetAtt EcrRepository.Arn
+        - PolicyName: EvidenceObjectsAndApplicationDatabaseSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AccessOnlyEvidenceAndExportsObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                Resource:
+                  - !Sub '${EvidenceBucket.Arn}/evidence/*'
+                  - !Sub '${EvidenceBucket.Arn}/exports/*'
+              - Sid: ReadOnlyApplicationDatabaseSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ApplicationDatabaseSecret
 
   WebInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -111,6 +210,9 @@ Resources:
 
   WebInstance:
     Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: SSM-managed runtime host using IMDSv2, including access from Docker containers.
     Properties:
       ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
       InstanceType: t3.micro
@@ -119,6 +221,7 @@ Resources:
         - !GetAtt WebSecurityGroup.GroupId
       MetadataOptions:
         HttpTokens: required
+        HttpPutResponseHopLimit: 2
       PropagateTagsToVolumeOnCreation: true
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
@@ -143,6 +246,11 @@ Resources:
 
   Database:
     Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: Private PostgreSQL instance; the application database and user are initialized by the controlled bootstrap command.
     Properties:
       DBInstanceIdentifier: gapzero-rds
       Engine: postgres
@@ -236,6 +344,10 @@ Resources:
                 Action:
                   - rds:DescribeDBInstances
                 Resource: '*'
+              - Sid: DiscoverOnlyApplicationDatabaseSecret
+                Effect: Allow
+                Action: secretsmanager:DescribeSecret
+                Resource: !Ref ApplicationDatabaseSecret
               - Sid: StartOnlyGapZer0Database
                 Effect: Allow
                 Action:
@@ -284,5 +396,14 @@ Outputs:
     Description: Temporary HTTP endpoint until a domain/TLS front end is added.
     Value: !GetAtt WebInstance.PublicDnsName
   RdsInstanceIdentifier:
-    Description: Empty PostgreSQL instance; no schema or initial database is created.
+    Description: PostgreSQL instance initialized through the explicit database bootstrap workflow.
     Value: !Ref Database
+  RdsEndpointAddress:
+    Description: Private PostgreSQL endpoint injected into the API container as DB_HOST.
+    Value: !GetAtt Database.Endpoint.Address
+  EvidenceBucketName:
+    Description: Private bucket used for evidence/ and short-lived exports/ objects.
+    Value: !Ref EvidenceBucket
+  ApplicationDatabaseSecretArn:
+    Description: App-only database secret the EC2 runtime role is allowed to read.
+    Value: !Ref ApplicationDatabaseSecret
