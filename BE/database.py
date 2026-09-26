@@ -226,8 +226,36 @@ def inspect_database(settings: dict[str, str]) -> dict[str, Any]:
                     f"{name} {data_type} ({nullability})"
                 )
 
+            catalog_counts: dict[str, int] = {}
+            expected_catalog_tables = {
+                ("catalog", "frameworks"),
+                ("catalog", "framework_releases"),
+                ("catalog", "common_controls"),
+                ("catalog", "common_control_revisions"),
+                ("catalog", "requirements"),
+                ("catalog", "control_requirement_mappings"),
+            }
+            if expected_catalog_tables.issubset(set(tables)):
+                cursor.execute(
+                    """
+                    SELECT 'frameworks', (SELECT count(*) FROM catalog.frameworks)
+                    UNION ALL
+                    SELECT 'framework_releases', (SELECT count(*) FROM catalog.framework_releases)
+                    UNION ALL
+                    SELECT 'common_controls', (SELECT count(*) FROM catalog.common_controls)
+                    UNION ALL
+                    SELECT 'common_control_revisions', (SELECT count(*) FROM catalog.common_control_revisions)
+                    UNION ALL
+                    SELECT 'requirements', (SELECT count(*) FROM catalog.requirements)
+                    UNION ALL
+                    SELECT 'control_requirement_mappings', (SELECT count(*) FROM catalog.control_requirement_mappings)
+                    """
+                )
+                catalog_counts = {name: count for name, count in cursor.fetchall()}
+
     return {
         "database": settings["DB_NAME"],
+        "catalog_counts": catalog_counts,
         "tables": [
             {
                 "schema": schema,

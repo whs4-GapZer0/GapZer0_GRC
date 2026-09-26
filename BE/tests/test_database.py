@@ -51,6 +51,7 @@ class DatabaseConfigurationTest(unittest.TestCase):
             result,
             {
                 "database": "gapzero",
+                "catalog_counts": {},
                 "tables": [
                     {
                         "schema": "gapzero",
@@ -58,6 +59,54 @@ class DatabaseConfigurationTest(unittest.TestCase):
                         "columns": ["version text (required)"],
                     }
                 ],
+            },
+        )
+
+    @patch("database.connect")
+    @patch("database.load_secret", return_value={"username": "app", "password": "not-logged"})
+    def test_inspect_database_includes_catalog_counts_when_schema_exists(
+        self, _load_secret, connect_factory
+    ) -> None:
+        cursor = connect_factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        catalog_tables = [
+            ("catalog", "frameworks"),
+            ("catalog", "framework_releases"),
+            ("catalog", "common_controls"),
+            ("catalog", "common_control_revisions"),
+            ("catalog", "requirements"),
+            ("catalog", "control_requirement_mappings"),
+        ]
+        cursor.fetchall.side_effect = [
+            catalog_tables,
+            [],
+            [
+                ("frameworks", 1),
+                ("framework_releases", 1),
+                ("common_controls", 121),
+                ("common_control_revisions", 121),
+                ("requirements", 207),
+                ("control_requirement_mappings", 379),
+            ],
+        ]
+
+        result = inspect_database(
+            {
+                "AWS_REGION": "ap-northeast-2",
+                "DB_HOST": "db.example.test",
+                "DB_NAME": "gapzero",
+                "DB_SECRET_ARN": "arn:example",
+            }
+        )
+
+        self.assertEqual(
+            result["catalog_counts"],
+            {
+                "frameworks": 1,
+                "framework_releases": 1,
+                "common_controls": 121,
+                "common_control_revisions": 121,
+                "requirements": 207,
+                "control_requirement_mappings": 379,
             },
         )
 
