@@ -101,7 +101,13 @@ def role_password_statement(operation: str, username: str, password: str) -> sql
 
 
 def bootstrap_database(settings: dict[str, str]) -> None:
-    """Create or rotate the application login and create its database once."""
+    """Create or rotate the application login and grant it access to the database.
+
+    RDS master users are not superusers and cannot ``SET ROLE`` to a newly
+    created login.  The database therefore remains owned by the master user;
+    the application role receives the database privileges it needs to create
+    its schema and run migrations.
+    """
 
     admin_secret_arn = required_environment("DB_ADMIN_SECRET_ARN")
     application_credentials = load_secret(settings["DB_SECRET_ARN"], settings["AWS_REGION"])
@@ -130,13 +136,12 @@ def bootstrap_database(settings: dict[str, str]) -> None:
 
             database_identifier = sql.Identifier(settings["DB_NAME"])
             if not database_exists(cursor, settings["DB_NAME"]):
-                cursor.execute(
-                    sql.SQL("CREATE DATABASE {} OWNER {}").format(database_identifier, role_identifier)
+                cursor.execute(sql.SQL("CREATE DATABASE {}").format(database_identifier))
+            cursor.execute(
+                sql.SQL("GRANT ALL PRIVILEGES ON DATABASE {} TO {}").format(
+                    database_identifier, role_identifier
                 )
-            else:
-                cursor.execute(
-                    sql.SQL("ALTER DATABASE {} OWNER TO {}").format(database_identifier, role_identifier)
-                )
+            )
 
 
 def apply_migrations(settings: dict[str, str]) -> int:
