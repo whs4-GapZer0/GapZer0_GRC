@@ -5,6 +5,7 @@ from unittest.mock import patch
 from botocore.exceptions import ClientError
 
 from database import (
+    MIGRATIONS_DIRECTORY,
     connect,
     database_settings,
     load_secret,
@@ -14,6 +15,10 @@ from database import (
 
 
 class DatabaseConfigurationTest(unittest.TestCase):
+    def test_migrations_are_stored_at_the_repository_root(self) -> None:
+        self.assertEqual(MIGRATIONS_DIRECTORY.parts[-2:], ("database", "migrations"))
+        self.assertTrue((MIGRATIONS_DIRECTORY / "001_create_gapzero_schema.sql").is_file())
+
     def test_database_settings_requires_every_non_secret_setting(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "AWS_REGION"):

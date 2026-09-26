@@ -21,7 +21,9 @@ from botocore.exceptions import ClientError
 from psycopg import sql
 
 
-MIGRATIONS_DIRECTORY = Path(__file__).resolve().parent / "migrations"
+# Keep SQL migrations at the repository root so schema ownership is explicit
+# and non-API contributors can work on the database without editing BE code.
+MIGRATIONS_DIRECTORY = Path(__file__).resolve().parents[1] / "database" / "migrations"
 REQUIRED_ENVIRONMENT = ("AWS_REGION", "DB_HOST", "DB_NAME", "DB_SECRET_ARN")
 APPLICATION_SCHEMA = "gapzero"
 

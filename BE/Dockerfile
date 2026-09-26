@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir --requirement /tmp/requirements.txt \
     && adduser --system --ingroup gapzero gapzero
 
 COPY BE /app/BE
+COPY database /app/database
 COPY docs/gapzero-openapi-v1.yaml /app/docs/gapzero-openapi-v1.yaml
 
 WORKDIR /app/BE

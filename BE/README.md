@@ -28,5 +28,5 @@ as an environment variable.
 `database.py bootstrap` is a one-time administrator operation: it creates the
 `gapzero` database and the `gapzero_app` login using a separate administrator
 secret, grants that login database access, then records each SQL migration in
-`schema_migrations`. The regular `database.py migrate` command reads only
-`DB_SECRET_ARN` as `gapzero_app`.
+`schema_migrations`. SQL files live in `database/migrations/`; the regular
+`database.py migrate` command reads only `DB_SECRET_ARN` as `gapzero_app`.

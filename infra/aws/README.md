@@ -36,7 +36,8 @@ The deployment starts three containers on an internal Docker network:
 
 ## Database initialization
 
-The application image includes `BE/database.py` and checked-in SQL migrations.
+The application image includes `BE/database.py` and the checked-in SQL files
+under `database/migrations/`.
 The default push deployment does not run a database action. To initialize a new
 database, update the stack with `AllowDatabaseBootstrapAdminSecretAccess=true`,
 then run the workflow manually with `database_action=bootstrap` exactly once.
