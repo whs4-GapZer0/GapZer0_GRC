@@ -6,7 +6,6 @@ import {
   Boxes,
   FileCheck2,
   LayoutDashboard,
-  MoreHorizontal,
   Search,
 } from "lucide-react";
 
@@ -92,9 +91,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
         </SidebarContent>
         <SidebarFooter className="px-3 pb-4">
           <SidebarSeparator />
-          <CurrentUserProfileLoader>
-            <MoreHorizontal className="size-4 text-white/35 group-data-[collapsible=icon]:hidden" />
-          </CurrentUserProfileLoader>
+          <CurrentUserProfileLoader />
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>

@@ -266,9 +266,7 @@ function DashboardSidebar({ user }: { user: CurrentUser | null }) {
       </SidebarContent>
 
       <SidebarFooter className="px-3 pb-4">
-        <CurrentUserProfile user={user}>
-          <MoreHorizontal className="size-4 text-white/35 group-data-[collapsible=icon]:hidden" />
-        </CurrentUserProfile>
+        <CurrentUserProfile user={user} />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

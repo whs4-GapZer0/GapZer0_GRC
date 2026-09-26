@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { MoreHorizontal } from "lucide-react";
 import {
   currentUserEmail,
   currentUserInitial,
@@ -10,12 +10,7 @@ import {
 } from "@/components/current-user";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 
-type CurrentUserProfileProps = {
-  user: CurrentUser | null;
-  children?: ReactNode;
-};
-
-export function CurrentUserProfile({ user, children }: CurrentUserProfileProps) {
+export function CurrentUserProfile({ user }: { user: CurrentUser | null }) {
   return (
     <div className="user-row">
       <Avatar className="user-avatar">
@@ -25,11 +20,11 @@ export function CurrentUserProfile({ user, children }: CurrentUserProfileProps) 
         <p>{currentUserName(user)}</p>
         <span>{currentUserEmail(user)}</span>
       </div>
-      {children}
+      <MoreHorizontal className="size-4 text-white/35 group-data-[collapsible=icon]:hidden" />
     </div>
   );
 }
 
-export function CurrentUserProfileLoader({ children }: { children?: ReactNode }) {
-  return <CurrentUserProfile user={useCurrentUser()}>{children}</CurrentUserProfile>;
+export function CurrentUserProfileLoader() {
+  return <CurrentUserProfile user={useCurrentUser()} />;
 }
