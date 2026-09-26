@@ -102,7 +102,7 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 
 | 헤더 | 적용 대상 | 목적 |
 | --- | --- | --- |
-| Authorization | 전체 API | OIDC access token 또는 서비스 토큰 |
+| Cookie `session` | 내부 사용자 API | IAM Identity Center SAML 로그인 뒤 서버가 발급한 짧은 수명의 HttpOnly 세션 |
 | X-Organization-Id | 테넌트 범위 API | 호출 조직을 명시 |
 | Idempotency-Key | POST 동작 | 중복 실행 방지 |
 | If-Match | 종결 등 상태 변경 | 낙관적 동시성 제어 |
@@ -138,7 +138,7 @@ API ID는 `RR TTTT SSSSSS` 형태의 12자리 숫자 문자열이다. 공백 없
 - 공통 통제: `080001000001`
 - 인스턴스 통제 항목: `090001000001`
 
-`RR` 값은 API 서버만 발급한다. v1에서 중요한 범주는 `01` 사용자·주체, `03` 인스턴스, `04` 프레임워크, `05` 프레임워크 발행본, `08` 공통 통제, `09` 인스턴스 통제 항목, `11` 증적 자산, `12` 증적 버전, `13` 증적 요청, `14` 증적 링크, `15` 검증 기준, `16` 검증 결과, `18` 이슈, `20` 예외, `21` 재시험이다. 새 종류는 이 표와 OpenAPI schema를 먼저 갱신한 뒤에만 추가한다.
+`RR` 값은 API 서버만 발급한다. v1에서 중요한 범주는 `01` 사용자·주체, `03` 인스턴스, `04` 프레임워크, `05` 프레임워크 발행본, `08` 공통 통제, `09` 인스턴스 통제 항목, `11` 증적 자산, `12` 증적 버전, `13` 증적 요청, `14` 증적 링크, `15` 검증 기준, `16` 검증 결과, `18` 이슈, `20` 예외, `21` 재시험, `22` 증적 수집 작업, `23` 증적 요청 제출, `25` 감사 증적 묶음이다. 새 종류는 이 표와 OpenAPI schema를 먼저 갱신한 뒤에만 추가한다.
 
 사람이 읽는 이름과 코드는 별도 필드로 둔다. 예를 들어 `고객 서비스 A`와 `GZ-GOV-001`은 화면 표시와 검색에 쓰고, URL에는 숫자 ID만 사용한다. 화면의 인스턴스 주소는 `/instances/030001000001`, 통제 항목 상세 주소는 `/instance-controls/090001000001`처럼 한 개의 숫자 ID를 사용한다. 단, Common Control은 특정 Framework Release의 불변 카탈로그 행이므로 상세 주소를 `/framework-releases/050001000001/080001000001`처럼 `releaseId`와 `controlId` 두 숫자 ID로 한정한다. `/instances/customer-service-a/controls/gz-gov-001` 같은 표시 이름·코드 기반 주소는 사용하지 않는다.
 
@@ -175,7 +175,10 @@ ID는 부모 값을 물려받지 않는다. 인스턴스, 공통 통제, 인스�
 
 ### 5.1 인증
 
-- 사용자: OIDC Authorization Code + PKCE, 짧은 수명의 access token
+- 내부 실험 사용자: AWS IAM Identity Center SAML 2.0 SP-initiated 로그인 뒤,
+  서버가 발급한 1시간 HttpOnly·Secure 세션 cookie. IAM User 비밀번호·access key는
+  로그인 수단이 아니다.
+- 고객용 IdP와 서비스 토큰은 별도 외부 연동 단계에서 API 계약을 확장해 도입한다.
 - 파일 업로드 URL: 단일 자산·짧은 만료·콘텐츠 길이/체크섬/콘텐츠 유형 제한이 있는 서명 URL
 
 ### 5.2 권한
@@ -274,14 +277,35 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 
 | 메서드 | 경로 | 용도 |
 | --- | --- | --- |
-| GET | /evidence | 증적 관리 목록 |
-| GET | /evidence/{evidenceId} | 증적 상세 |
-| POST | /evidence-upload | 파일 업로드; 본문의 `instance_control_id`로 연결 대상 지정 |
-| GET/POST | /evidence-requests | 증적 요청 목록/생성 |
+| GET | /evidence | 증적 관리 목록 (`source_type` 필터 포함) |
+| GET | /evidence/summary | 상단 현황: 확인 대기, 7일 이내 만료, 요청 기한 초과 건수 |
+| GET | /evidence/{evidenceId} | 증적 상세. `include=versions,usages`로 버전 이력과 연결 통제를 함께 조회 |
+| POST | /evidence-upload | 파일 업로드. `instance_control_id`가 있으면 연결, 없으면 `reviewer_id` 필수 |
+| POST | /evidence/{evidenceId}/versions | 새 버전 등록 (덮어쓰기 없음) |
+| POST | /evidence-versions/{versionId}/reviews | 증적 확인·반려 (제출 요건 확인. 통제 Pass/Fail 판정 아님) |
+| GET | /evidence-versions/{versionId}/download | 권한 확인 후 짧은 수명의 presigned 다운로드 URL |
+| POST | /instance-controls/{instanceControlId}/evidence-links | 기존 증적 연결 (파일 재업로드 없음) |
+| POST | /evidence-links/{linkId}/unlink | 연결 해제 (행 삭제 없이 `unlinked_at` 기록) |
+| GET/POST | /evidence-requests | 증적 요청 목록/생성 (`target_period_*` 포함) |
+| POST | /evidence-requests/{requestId}/submissions | 요청에 제출·재제출 (새 파일 또는 기존 증적) |
+| GET/POST | /evidence/{evidenceId}/collection-jobs | 수집 작업 이력(최근 상태) / 지금 수집 (비동기 작업) |
+| GET | /collection-jobs/{jobId} | 수집 작업 상태·실패 사유 |
+| POST | /audit-packages | 감사 증적 묶음 미리보기(draft) 생성, 선정 버전 고정 |
+| GET | /audit-packages/{packageId} | 감사 묶음 조회 |
+| POST | /audit-packages/{packageId}/exports | ZIP(files/, manifest.csv, missing.csv, bundle.json) 생성 후 presigned URL |
 
 증적 관리 목록은 권한 있는 인스턴스만 조회하며 `instance_id`, `review_status`, `validity_status`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `instance_control_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 통제 상세의 Evidence 탭은 하위 `evidence-links`만 조회하고, 업로드·요청 버튼은 각각 전역 `POST /evidence-upload`, `POST /evidence-requests`를 현재 `instance_control_id`와 함께 호출한다.
 
 수동 PDF/JSON/DOCX/XLSX/ZIP 업로드는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 독립 검토가 accepted가 되기 전까지 바뀌지 않는다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드에 사용할 수 없다.
+
+#### 7.4.1 증적 확인·재사용·감사 묶음 규칙
+
+- **파일 저장:** EC2의 API 서버가 파일을 받아 크기·확장자·실제 형식을 검사하고 SHA-256을 계산한 뒤 비공개 S3 버킷에 저장한다. RDS에는 객체 키(`storage_reference`), 해시, 크기, 상태 같은 메타데이터만 기록한다. S3 저장이 실패하면 DB에 아무것도 쓰지 않고, DB 트랜잭션이 실패하면 방금 저장한 객체를 삭제한다.
+- **증적 확인과 준수 판정 분리:** `POST /evidence-versions/{versionId}/reviews`는 요청한 대상·기간·필수 항목·서명 충족 여부만 판단한다(accepted/rejected). 통제 준수 여부(passed/failed)는 검증·재시험 API가 판단한다. 제출자 본인은 확인할 수 없고(403), 반려 사유는 필수이며(422), 최초 결론만 기록된다(409).
+- **요청 상태:** `display_state`(not_submitted/submitted/completed/rejected)는 현재 제출 버전의 확인 상태로 서버가 계산한다. 기한 초과는 not_submitted 또는 rejected이면서 `due_at`이 지난 경우다. 완료된 요청은 제출 버전이 나중에 만료돼도 완료를 유지한다.
+- **링크 증적:** URL만 등록한 버전은 `storage_state=not_stored`(원본 미보관)이며 다운로드·감사 ZIP 파일에서 제외하고 `missing.csv`에 링크와 사유를 남긴다.
+- **감사 묶음 선정:** 기준 시점에 적용된 통제 → 그 시점에 활성이던 연결 → 그 시점까지 확인 완료·유효·원본 보관된 버전 중 최고 버전. 기준 시점 이후 확인된 버전은 제외한다. 선정 결과는 `audit_package_*`에 고정하고 내보내기는 이 결과만 사용한다.
+- **자동 수집:** 원본 저장까지 끝난 경우에만 버전을 만들고 최초 상태는 pending_review다. 권한 부족(`permission_denied`)을 설정 없음(`not_configured`)으로 보고하지 않는다.
 
 ### 7.5 시험, 이슈, 개선, 예외
 

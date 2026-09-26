@@ -21,7 +21,9 @@ from botocore.exceptions import ClientError
 from psycopg import sql
 
 
-MIGRATIONS_DIRECTORY = Path(__file__).resolve().parent / "migrations"
+# Keep SQL migrations at the repository root so schema ownership is explicit
+# and non-API contributors can work on the database without editing BE code.
+MIGRATIONS_DIRECTORY = Path(__file__).resolve().parents[1] / "database" / "migrations"
 REQUIRED_ENVIRONMENT = ("AWS_REGION", "DB_HOST", "DB_NAME", "DB_SECRET_ARN")
 APPLICATION_SCHEMA = "gapzero"
 
@@ -189,9 +191,85 @@ def apply_migrations(settings: dict[str, str]) -> int:
     return applied
 
 
+def inspect_database(settings: dict[str, str]) -> dict[str, Any]:
+    """Return non-system tables and their columns without changing the database."""
+
+    credentials = load_secret(settings["DB_SECRET_ARN"], settings["AWS_REGION"])
+    with connect(settings, credentials, settings["DB_NAME"]) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT table_schema, table_name
+                FROM information_schema.tables
+                WHERE table_type = 'BASE TABLE'
+                  AND table_schema <> 'information_schema'
+                  AND table_schema NOT LIKE 'pg\\_%' ESCAPE '\\'
+                ORDER BY table_schema, table_name
+                """
+            )
+            tables = [tuple(row) for row in cursor.fetchall()]
+
+            cursor.execute(
+                """
+                SELECT table_schema, table_name, column_name, data_type,
+                       is_nullable, column_default
+                FROM information_schema.columns
+                WHERE table_schema <> 'information_schema'
+                  AND table_schema NOT LIKE 'pg\\_%' ESCAPE '\\'
+                ORDER BY table_schema, table_name, ordinal_position
+                """
+            )
+            columns_by_table: dict[tuple[str, str], list[str]] = {table: [] for table in tables}
+            for schema, table, name, data_type, nullable, _default in cursor.fetchall():
+                nullability = "nullable" if nullable == "YES" else "required"
+                columns_by_table.setdefault((schema, table), []).append(
+                    f"{name} {data_type} ({nullability})"
+                )
+
+            catalog_counts: dict[str, int] = {}
+            expected_catalog_tables = {
+                ("catalog", "frameworks"),
+                ("catalog", "framework_releases"),
+                ("catalog", "common_controls"),
+                ("catalog", "common_control_revisions"),
+                ("catalog", "requirements"),
+                ("catalog", "control_requirement_mappings"),
+            }
+            if expected_catalog_tables.issubset(set(tables)):
+                cursor.execute(
+                    """
+                    SELECT 'frameworks', (SELECT count(*) FROM catalog.frameworks)
+                    UNION ALL
+                    SELECT 'framework_releases', (SELECT count(*) FROM catalog.framework_releases)
+                    UNION ALL
+                    SELECT 'common_controls', (SELECT count(*) FROM catalog.common_controls)
+                    UNION ALL
+                    SELECT 'common_control_revisions', (SELECT count(*) FROM catalog.common_control_revisions)
+                    UNION ALL
+                    SELECT 'requirements', (SELECT count(*) FROM catalog.requirements)
+                    UNION ALL
+                    SELECT 'control_requirement_mappings', (SELECT count(*) FROM catalog.control_requirement_mappings)
+                    """
+                )
+                catalog_counts = {name: count for name, count in cursor.fetchall()}
+
+    return {
+        "database": settings["DB_NAME"],
+        "catalog_counts": catalog_counts,
+        "tables": [
+            {
+                "schema": schema,
+                "name": table,
+                "columns": columns_by_table[(schema, table)],
+            }
+            for schema, table in tables
+        ],
+    }
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("bootstrap", "migrate"))
+    parser.add_argument("command", choices=("bootstrap", "migrate", "inspect"))
     return parser.parse_args()
 
 
@@ -202,8 +280,13 @@ def main() -> int:
     if arguments.command == "bootstrap":
         bootstrap_database(settings)
 
-    applied = apply_migrations(settings)
-    print(f"Applied {applied} database migration(s).")
+    if arguments.command in {"bootstrap", "migrate"}:
+        applied = apply_migrations(settings)
+        print(f"Applied {applied} database migration(s).")
+    else:
+        # Keep output under the GitHub Actions log limit while retaining every
+        # table, column name, type, and nullability for production inspection.
+        print(json.dumps(inspect_database(settings), ensure_ascii=False, separators=(",", ":")))
     return 0
 
 

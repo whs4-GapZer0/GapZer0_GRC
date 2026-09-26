@@ -4,6 +4,11 @@ Description: GapZer0 Seoul MVP compute, protected evidence storage, PostgreSQL R
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    ref:
+      - at: infra/aws/README.md
+        has: MVP topology and runtime-secret constraint
+        scope: stack
 
 Parameters:
   GitHubRepository:

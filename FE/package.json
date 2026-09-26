@@ -10,7 +10,8 @@
     "build": "vinext build",
     "start": "vinext start",
     "start:ec2": "vinext start --hostname 0.0.0.0 --port 3000",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next"
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "test:workflow": "node --experimental-strip-types --test tests/local-workflow.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

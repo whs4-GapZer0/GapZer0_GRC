@@ -26,7 +26,7 @@ tags:
   - name: Issues
     description: 검증 경고에서 생성되는 개선과제·예외와 재시험을 관리합니다.
 security:
-  - oidc: []
+  - iamIdentityCenterSession: []
 paths:
   /instances:
     get:
@@ -242,6 +242,27 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/InstanceControlEvidenceLinkList'
+    post:
+      tags: [Evidence, Controls]
+      operationId: linkEvidence
+      summary: Link an existing Evidence Asset to this Instance Control without uploading the file again
+      description: |
+        서버는 호출자가 대상 증적 자산을 열람·연결할 권한이 있는지, 같은 테넌트인지 검사한다.
+        같은 통제 항목과 자산 사이에 활성 연결이 이미 있으면 409를 반환한다.
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceLink'
+      responses:
+        '201':
+          description: Active link created
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/InstanceControlEvidenceLink' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /instance-controls/{instanceControlId}/verification:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
@@ -285,6 +306,9 @@ paths:
         - name: validity_status
           in: query
           schema: { type: string, enum: [valid, expiring, expired, no_expiry, no_usable_version] }
+        - name: source_type
+          in: query
+          schema: { type: string, enum: [manual_upload, link, connector] }
       responses:
         '200':
           $ref: '#/components/responses/EvidenceAssetList'
@@ -294,9 +318,18 @@ paths:
     get:
       tags: [Evidence]
       operationId: getEvidence
+      summary: Evidence detail; `include=versions,usages` adds the side-panel version history and linked controls
+      parameters:
+        - name: include
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { type: string, enum: [versions, usages] }
       responses:
         '200':
-          $ref: '#/components/responses/EvidenceAsset'
+          $ref: '#/components/responses/EvidenceDetail'
         '404':
           $ref: '#/components/responses/NotFound'
   /evidence-upload:
@@ -344,6 +377,234 @@ paths:
           $ref: '#/components/responses/EvidenceRequestCreated'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /evidence/summary:
+    get:
+      tags: [Evidence]
+      operationId: getEvidenceSummary
+      summary: Counts for the three summary tiles of the Evidence screen
+      description: 목록과 같은 조직 범위·권한 조건으로 집계한다. 만료·만료 임박·기한 초과는 저장값이 아니라 기준 시각으로 계산한다.
+      parameters:
+        - name: instance_id
+          in: query
+          schema: { $ref: '#/components/schemas/InstanceId' }
+      responses:
+        '200':
+          description: Evidence summary counts
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/EvidenceSummary' } }
+  /evidence/{evidenceId}/versions:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      operationId: createEvidenceVersion
+      summary: Register the next immutable version of an Evidence Asset
+      description: |
+        기존 파일을 덮어쓰지 않고 다음 version_no를 만든다. 새 버전은 pending_review로 시작하며,
+        확인이 끝나기 전까지 rolling 연결의 usable 버전은 바뀌지 않는다.
+      x-required-roles: [evidence_submitter, control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateEvidenceVersion'
+      responses:
+        '201':
+          description: Version created
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/EvidenceVersion' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/ValidationError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-versions/{versionId}/reviews:
+    parameters:
+      - $ref: '#/components/parameters/VersionId'
+    post:
+      tags: [Evidence]
+      operationId: reviewEvidenceVersion
+      summary: Accept or reject a pending evidence version (submission requirements only, not control Pass/Fail)
+      description: |
+        append-only. 제출자 본인은 403, 이미 결론이 난 버전은 409(최초 처리만 성공),
+        반려 사유 없는 반려는 422, 파일 검사가 끝나지 않은 버전은 409를 반환한다.
+      x-required-roles: [reviewer]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ReviewEvidenceVersion'
+      responses:
+        '201':
+          description: Review recorded
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/EvidenceVersion' } }
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-versions/{versionId}/download:
+    parameters:
+      - $ref: '#/components/parameters/VersionId'
+    get:
+      tags: [Evidence]
+      operationId: getEvidenceDownload
+      summary: Issue a short-lived presigned object-storage URL after an access check
+      description: 다운로드와 권한 거부를 모두 감사 이벤트로 기록한다. 원본 미보관 링크 증적이나 검사 미완료 버전은 409.
+      responses:
+        '200':
+          description: Presigned download link
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/DownloadLink' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /evidence-links/{linkId}/unlink:
+    parameters:
+      - $ref: '#/components/parameters/LinkId'
+    post:
+      tags: [Evidence, Controls]
+      operationId: unlinkEvidence
+      summary: End an active Instance Control evidence link; the row is kept with unlinked_at for past audits
+      x-required-roles: [control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Link ended
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/InstanceControlEvidenceLink' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /evidence-requests/{requestId}/submissions:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Evidence]
+      operationId: submitEvidenceRequest
+      summary: Submit or resubmit evidence for a request
+      description: |
+        새 파일(multipart) 또는 접근 가능한 기존 자산(JSON)을 제출한다. 버전 생성, 통제 연결, 제출 기록을
+        하나의 트랜잭션으로 처리하며 이전 제출과 반려 사유는 유지한다. 확인 대기·완료 요청은 409,
+        대상·기간 불일치는 422를 반환한다.
+      x-required-roles: [evidence_submitter]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/SubmitEvidenceRequest'
+      responses:
+        '201':
+          description: Submission recorded; returns the updated request
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/EvidenceRequest' } }
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence/{evidenceId}/collection-jobs:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceId'
+    get:
+      tags: [Evidence]
+      operationId: listCollectionJobs
+      summary: Collection jobs of one Evidence Asset, newest first (limit=1 for the latest status in the side panel)
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paged collection jobs
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/CollectionJobPage' } }
+    post:
+      tags: [Evidence]
+      operationId: startCollectionJob
+      summary: Start an asynchronous connector collection for an Evidence Asset
+      description: |
+        자동 수집이 설정된 자산만 허용(그 외 409). 같은 Idempotency-Key 재시도는 기존 작업을 반환한다.
+        원본 저장이 끝난 경우에만 새 Evidence Version(pending_review)을 만든다.
+      x-required-roles: [control_owner]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Collection job accepted
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/CollectionJob' } }
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /collection-jobs/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [Evidence]
+      operationId: getCollectionJob
+      responses:
+        '200':
+          description: Collection job state
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/CollectionJob' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /audit-packages:
+    post:
+      tags: [Evidence]
+      operationId: createAuditPackage
+      summary: Create a draft audit evidence bundle (preview) for an Instance at a point in time
+      description: |
+        기준 시점에 적용된 통제, 그 시점의 연결, 그 시점까지 확인 완료·유효하고 원본이 보관된 최고 버전을 선정해
+        audit_package_* 테이블에 고정한다. 이후 내보내기는 이 선정 결과와 같다.
+      x-required-roles: [control_owner, auditor]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/CreateAuditPackage'
+      responses:
+        '201':
+          description: Draft package with fixed selection
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/AuditPackage' } }
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /audit-packages/{packageId}:
+    parameters:
+      - $ref: '#/components/parameters/PackageId'
+    get:
+      tags: [Evidence]
+      operationId: getAuditPackage
+      responses:
+        '200':
+          description: Audit package with its fixed selection
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/AuditPackage' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /audit-packages/{packageId}/exports:
+    parameters:
+      - $ref: '#/components/parameters/PackageId'
+    post:
+      tags: [Evidence]
+      operationId: exportAuditPackage
+      summary: Build the ZIP (files/, manifest.csv, missing.csv, bundle.json) and return a presigned URL
+      description: 파일은 버전당 한 번만 포함하고, 저장된 SHA-256과 객체가 다르면 실패한다. ZIP은 임시 보관 후 정리한다.
+      x-required-roles: [control_owner, auditor]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Export ready
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/DownloadLink' } }
+        '409':
+          $ref: '#/components/responses/Conflict'
   /issues:
     get:
       tags: [Issues]
@@ -457,9 +718,14 @@ paths:
           $ref: '#/components/responses/ValidationError'
 components:
   securitySchemes:
-    oidc:
-      type: openIdConnect
-      openIdConnectUrl: https://identity.gapzero.example.com/.well-known/openid-configuration
+    iamIdentityCenterSession:
+      type: apiKey
+      in: cookie
+      name: session
+      description: >-
+        Short-lived, HttpOnly application session established only after a
+        verified AWS IAM Identity Center SAML 2.0 response. Browser clients do
+        not set this cookie directly.
   parameters:
     Cursor:
       name: cursor
@@ -546,6 +812,36 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Id'
+    VersionId:
+      name: versionId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    LinkId:
+      name: linkId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    PackageId:
+      name: packageId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
   requestBodies:
     CreateInstance:
       required: true
@@ -567,10 +863,20 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [file, instance_control_id, classification]
+            description: |
+              file 또는 original_url 중 하나는 필수. instance_control_id가 없으면(증적 관리 화면 등록) reviewer_id가 필수이며
+              owner_instance_id로 관리 범위를 지정한다. 서버는 크기·확장자·실제 형식을 검사하고 SHA-256을 계산한 뒤
+              원본을 객체 저장소에 보관하고, DB에는 위치와 메타데이터만 기록한다.
+            required: [classification]
             properties:
               file: { type: string, format: binary }
+              original_url: { $ref: '#/components/schemas/AllowedUri' }
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+              owner_instance_id: { $ref: '#/components/schemas/InstanceId' }
+              reviewer_id: { $ref: '#/components/schemas/Id' }
+              expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
+              coverage_start: { $ref: '#/components/schemas/NullableTimestamp' }
+              coverage_end: { $ref: '#/components/schemas/NullableTimestamp' }
               additional_instance_control_ids:
                 type: array
                 uniqueItems: true
@@ -601,6 +907,79 @@ components:
               due_at: { type: string, format: date-time }
               recurrence: { $ref: '#/components/schemas/Frequency' }
               classification: { $ref: '#/components/schemas/Classification' }
+              target_period_start: { $ref: '#/components/schemas/NullableTimestamp' }
+              target_period_end: { $ref: '#/components/schemas/NullableTimestamp' }
+    CreateEvidenceVersion:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            additionalProperties: false
+            description: file 또는 original_url 중 하나는 필수. URL만 있으면 원본 미보관으로 기록한다.
+            properties:
+              file: { type: string, format: binary }
+              original_url: { $ref: '#/components/schemas/AllowedUri' }
+              expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
+              coverage_start: { $ref: '#/components/schemas/NullableTimestamp' }
+              coverage_end: { $ref: '#/components/schemas/NullableTimestamp' }
+    ReviewEvidenceVersion:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [decision]
+            properties:
+              decision: { type: string, enum: [accepted, rejected] }
+              comment: { type: string, maxLength: 5000, description: Required when decision is rejected. }
+    CreateEvidenceLink:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [evidence_asset_id]
+            properties:
+              evidence_asset_id: { $ref: '#/components/schemas/Id' }
+              link_mode: { type: string, enum: [rolling, snapshot], default: rolling }
+              evidence_version_id: { $ref: '#/components/schemas/NullableId' }
+              purpose: { type: string, enum: [primary, supporting, source, remediation_proof], default: primary }
+    SubmitEvidenceRequest:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            additionalProperties: false
+            description: 새 자료 제출. 재제출이면 직전 제출 자산의 다음 버전으로 등록한다.
+            properties:
+              file: { type: string, format: binary }
+              original_url: { $ref: '#/components/schemas/AllowedUri' }
+              title: { type: string, minLength: 1, maxLength: 300 }
+              expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            description: 접근 가능한 기존 자산의 usable 버전을 제출하고 통제에 연결한다. 파일은 다시 올리지 않는다.
+            required: [evidence_asset_id]
+            properties:
+              evidence_asset_id: { $ref: '#/components/schemas/Id' }
+    CreateAuditPackage:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [instance_id, as_of_at]
+            properties:
+              instance_id: { $ref: '#/components/schemas/InstanceId' }
+              as_of_at: { $ref: '#/components/schemas/Timestamp' }
+              time_zone: { type: string, default: Asia/Seoul }
     CreateIssue:
       required: true
       content:
@@ -729,6 +1108,12 @@ components:
         ETag: { $ref: '#/components/headers/ETag' }
       content:
         application/json: { schema: { $ref: '#/components/schemas/EvidenceAsset' } }
+    EvidenceDetail:
+      description: Evidence asset with latest/usable versions and, when requested, version history and usages
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/EvidenceDetail' } }
     EvidenceAssetList:
       description: Paged Evidence Library rows with latest and usable version summaries
       content:
@@ -1199,7 +1584,20 @@ components:
             asset_key: { type: string }
             title: { type: string }
             media_type: { type: string }
-            source_type: { type: string, enum: [manual_upload] }
+            source_type: { type: string, enum: [manual_upload, link, connector] }
+            connector:
+              oneOf:
+                - { type: string, enum: [mock, aws_iam, github] }
+                - type: 'null'
+            owner_instance:
+              allOf:
+                - $ref: '#/components/schemas/InstanceReference'
+              readOnly: true
+              description: Instance that manages this asset.
+            default_reviewer:
+              oneOf:
+                - $ref: '#/components/schemas/ActorReference'
+                - type: 'null'
             owner_id: { $ref: '#/components/schemas/Id' }
             classification: { $ref: '#/components/schemas/Classification' }
             retention_policy_id: { $ref: '#/components/schemas/Id' }
@@ -1251,6 +1649,9 @@ components:
             resolved_usable_version_id: { $ref: '#/components/schemas/NullableId' }
             purpose: { type: string, enum: [primary, supporting, source, remediation_proof] }
             status: { type: string, enum: [active, superseded, removed] }
+            linked_by: { $ref: '#/components/schemas/ActorReference' }
+            linked_at: { $ref: '#/components/schemas/Timestamp' }
+            unlinked_at: { $ref: '#/components/schemas/NullableTimestamp' }
       oneOf:
         - properties:
             link_mode: { const: rolling }
@@ -1273,6 +1674,161 @@ components:
           oneOf:
             - $ref: '#/components/schemas/EvidenceVersionSummary'
             - type: 'null'
+    EvidenceVersion:
+      allOf:
+        - $ref: '#/components/schemas/EvidenceVersionSummary'
+        - type: object
+          required: [evidence_asset_id, source_type, content_status, storage_state]
+          properties:
+            evidence_asset_id: { $ref: '#/components/schemas/Id' }
+            source_type: { type: string, enum: [manual_upload, link, connector] }
+            connector:
+              oneOf:
+                - { type: string, enum: [mock, aws_iam, github] }
+                - type: 'null'
+            file_name: { type: [string, 'null'] }
+            size_bytes: { type: [integer, 'null'], minimum: 0 }
+            digest:
+              oneOf:
+                - $ref: '#/components/schemas/Digest'
+                - type: 'null'
+            content_status: { type: string, enum: [pending, available, quarantined, unavailable] }
+            storage_state:
+              type: string
+              enum: [stored, not_stored]
+              description: not_stored means only original_url is kept; such versions are excluded from audit ZIP files.
+            original_url:
+              oneOf:
+                - $ref: '#/components/schemas/AllowedUri'
+                - type: 'null'
+            source_generated_at: { $ref: '#/components/schemas/NullableTimestamp' }
+            collected_at: { $ref: '#/components/schemas/NullableTimestamp' }
+            coverage:
+              oneOf:
+                - type: object
+                  required: [instance_id, start, end]
+                  properties:
+                    instance_id: { $ref: '#/components/schemas/InstanceId' }
+                    start: { $ref: '#/components/schemas/NullableTimestamp' }
+                    end: { $ref: '#/components/schemas/NullableTimestamp' }
+                - type: 'null'
+            reviewer:
+              oneOf:
+                - $ref: '#/components/schemas/ActorReference'
+                - type: 'null'
+            reviewed_by:
+              oneOf:
+                - $ref: '#/components/schemas/ActorReference'
+                - type: 'null'
+            reviewed_at: { $ref: '#/components/schemas/NullableTimestamp' }
+            review_comment: { type: [string, 'null'] }
+    EvidenceUsage:
+      type: object
+      required: [evidence_link_id, instance_control_id, instance, common_control, link_mode, linked_at]
+      properties:
+        evidence_link_id: { $ref: '#/components/schemas/Id' }
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        instance: { $ref: '#/components/schemas/InstanceReference' }
+        common_control: { $ref: '#/components/schemas/CommonControlReference' }
+        link_mode: { type: string, enum: [rolling, snapshot] }
+        linked_at: { $ref: '#/components/schemas/Timestamp' }
+    EvidenceDetail:
+      allOf:
+        - $ref: '#/components/schemas/EvidenceLibraryItem'
+        - type: object
+          properties:
+            versions:
+              type: array
+              description: Newest first. Returned with include=versions.
+              items: { $ref: '#/components/schemas/EvidenceVersion' }
+            usages:
+              type: array
+              description: Active links only. Returned with include=usages.
+              items: { $ref: '#/components/schemas/EvidenceUsage' }
+    EvidenceSummary:
+      type: object
+      required: [as_of, pending_review, expiring_within_7_days, overdue_requests]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        pending_review: { type: integer, minimum: 0 }
+        expiring_within_7_days: { type: integer, minimum: 0 }
+        overdue_requests: { type: integer, minimum: 0 }
+    EvidenceRequestSubmission:
+      type: object
+      required: [id, submission_no, evidence_version_id, evidence_asset_id, version_no, submitted_by, submitted_at, review_status]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        submission_no: { type: integer, minimum: 1 }
+        evidence_version_id: { $ref: '#/components/schemas/Id' }
+        evidence_asset_id: { $ref: '#/components/schemas/Id' }
+        evidence_title: { type: string }
+        version_no: { type: integer, minimum: 1 }
+        submitted_by: { $ref: '#/components/schemas/ActorReference' }
+        submitted_at: { $ref: '#/components/schemas/Timestamp' }
+        review_status: { type: string, enum: [pending_review, accepted, rejected, needs_information] }
+        review_comment: { type: [string, 'null'] }
+    DownloadLink:
+      type: object
+      required: [url, expires_at, file_name]
+      properties:
+        url: { type: string, format: uri, description: Presigned object-storage URL. Never persisted. }
+        expires_at: { $ref: '#/components/schemas/Timestamp' }
+        file_name: { type: string }
+    CollectionJob:
+      type: object
+      required: [id, evidence_asset_id, connector, status, requested_at]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        evidence_asset_id: { $ref: '#/components/schemas/Id' }
+        connector: { type: string, enum: [mock, aws_iam, github] }
+        status: { type: string, enum: [queued, running, succeeded, failed] }
+        failure_code:
+          oneOf:
+            - type: string
+              enum: [permission_denied, source_unavailable, not_configured, storage_failed]
+              description: permission_denied must never be reported as not_configured.
+            - type: 'null'
+        failure_detail: { type: [string, 'null'] }
+        created_version_id: { $ref: '#/components/schemas/NullableId' }
+        requested_at: { $ref: '#/components/schemas/Timestamp' }
+        finished_at: { $ref: '#/components/schemas/NullableTimestamp' }
+    AuditPackageRow:
+      type: object
+      required: [instance_control_id, control_key, control_title, result]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        control_key: { type: string }
+        control_title: { type: string }
+        result: { type: string, enum: [included, missing] }
+        evidence_asset_id: { $ref: '#/components/schemas/NullableId' }
+        evidence_title: { type: [string, 'null'] }
+        evidence_version_id: { $ref: '#/components/schemas/NullableId' }
+        version_no: { type: [integer, 'null'] }
+        missing_reason:
+          oneOf:
+            - type: string
+              enum: [no_linked_evidence, no_accepted_version, accepted_after_as_of, expired_at_as_of, original_not_stored]
+            - type: 'null'
+        original_url: { type: [string, 'null'] }
+    AuditPackage:
+      type: object
+      required: [id, instance, as_of_at, time_zone, status, included_version_count, missing_control_count, reproducible_since, rows]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        instance: { $ref: '#/components/schemas/InstanceReference' }
+        as_of_at: { $ref: '#/components/schemas/Timestamp' }
+        time_zone: { type: string }
+        status: { type: string, enum: [draft, sealed] }
+        included_version_count: { type: integer, minimum: 0, description: Distinct evidence versions (files). }
+        missing_control_count: { type: integer, minimum: 0, description: Controls with no included version. }
+        reproducible_since:
+          allOf:
+            - $ref: '#/components/schemas/Timestamp'
+          description: Earliest as_of_at for which link and applicability history exists.
+        rows:
+          type: array
+          description: Missing rows first.
+          items: { $ref: '#/components/schemas/AuditPackageRow' }
     EvidenceRequest:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -1289,6 +1845,18 @@ components:
             status: { type: string, enum: [draft, open, submitted, in_review, accepted, rejected, cancelled, superseded] }
             due_state: { type: string, enum: [on_time, overdue] }
             current_version_id: { $ref: '#/components/schemas/NullableId' }
+            display_state:
+              type: string
+              enum: [not_submitted, submitted, completed, rejected]
+              readOnly: true
+              description: 현재 제출 버전의 확인 상태로 서버가 계산한다. 완료된 요청은 버전이 나중에 만료돼도 completed를 유지한다.
+            assignee: { $ref: '#/components/schemas/ActorReference' }
+            target_period_start: { $ref: '#/components/schemas/NullableTimestamp' }
+            target_period_end: { $ref: '#/components/schemas/NullableTimestamp' }
+            submissions:
+              type: array
+              readOnly: true
+              items: { $ref: '#/components/schemas/EvidenceRequestSubmission' }
     Issue:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -1462,6 +2030,12 @@ components:
       $ref: '#/components/schemas/PageException'
     TimelineEventPage:
       $ref: '#/components/schemas/PageTimelineEvent'
+    CollectionJobPage:
+      type: object
+      required: [data, page]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/CollectionJob' } }
+        page: { $ref: '#/components/schemas/PageMeta' }
     PageMeta:
       type: object
       required: [next_cursor, limit]
