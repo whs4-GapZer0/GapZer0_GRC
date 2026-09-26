@@ -219,17 +219,11 @@ def inspect_database(settings: dict[str, str]) -> dict[str, Any]:
                 ORDER BY table_schema, table_name, ordinal_position
                 """
             )
-            columns_by_table: dict[tuple[str, str], list[dict[str, str | None]]] = {
-                table: [] for table in tables
-            }
-            for schema, table, name, data_type, nullable, default in cursor.fetchall():
+            columns_by_table: dict[tuple[str, str], list[str]] = {table: [] for table in tables}
+            for schema, table, name, data_type, nullable, _default in cursor.fetchall():
+                nullability = "nullable" if nullable == "YES" else "required"
                 columns_by_table.setdefault((schema, table), []).append(
-                    {
-                        "name": name,
-                        "data_type": data_type,
-                        "nullable": nullable,
-                        "default": default,
-                    }
+                    f"{name} {data_type} ({nullability})"
                 )
 
     return {
@@ -262,7 +256,9 @@ def main() -> int:
         applied = apply_migrations(settings)
         print(f"Applied {applied} database migration(s).")
     else:
-        print(json.dumps(inspect_database(settings), ensure_ascii=False, indent=2))
+        # Keep output under the GitHub Actions log limit while retaining every
+        # table, column name, type, and nullability for production inspection.
+        print(json.dumps(inspect_database(settings), ensure_ascii=False, separators=(",", ":")))
     return 0
 
 

@@ -55,14 +55,7 @@ class DatabaseConfigurationTest(unittest.TestCase):
                     {
                         "schema": "gapzero",
                         "name": "schema_migrations",
-                        "columns": [
-                            {
-                                "name": "version",
-                                "data_type": "text",
-                                "nullable": "NO",
-                                "default": None,
-                            }
-                        ],
+                        "columns": ["version text (required)"],
                     }
                 ],
             },
