@@ -84,7 +84,7 @@ jobs:
           echo "db_secret_arn=$db_secret_arn" >> "$GITHUB_OUTPUT"
           echo "evidence_bucket=$evidence_bucket" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push the immutable application image
+      - name: Build new or reuse immutable application images
         id: image
         if: github.event_name == 'push'
         shell: bash
@@ -95,14 +95,39 @@ jobs:
           app_image="$registry/$ECR_REPOSITORY:${GITHUB_SHA}"
           api_image="$registry/$ECR_REPOSITORY:api-${GITHUB_SHA}"
           proxy_image="$registry/$ECR_REPOSITORY:nginx-${GITHUB_SHA}"
-          aws ecr get-login-password --region "$AWS_REGION" \
-            | docker login --username AWS --password-stdin "$registry"
-          docker build --pull --tag "$app_image" ./FE
-          docker build --pull --file ./BE/Dockerfile --tag "$api_image" .
-          docker build --pull --file ./FE/nginx.Dockerfile --tag "$proxy_image" ./FE
-          docker push "$app_image"
-          docker push "$api_image"
-          docker push "$proxy_image"
+
+          image_exists() {
+            aws ecr describe-images \
+              --repository-name "$ECR_REPOSITORY" \
+              --image-ids "imageTag=$1" >/dev/null 2>&1
+          }
+
+          app_exists=false
+          api_exists=false
+          proxy_exists=false
+          image_exists "${GITHUB_SHA}" && app_exists=true
+          image_exists "api-${GITHUB_SHA}" && api_exists=true
+          image_exists "nginx-${GITHUB_SHA}" && proxy_exists=true
+
+          # GitHub Actions' "Re-run jobs" retains the original push event and
+          # SHA. ECR tags are immutable, so only build and push a tag that is
+          # not already present; the deploy step below always uses all three.
+          if [ "$app_exists" = false ] || [ "$api_exists" = false ] || [ "$proxy_exists" = false ]; then
+            aws ecr get-login-password --region "$AWS_REGION" \
+              | docker login --username AWS --password-stdin "$registry"
+          fi
+          if [ "$app_exists" = false ]; then
+            docker build --pull --tag "$app_image" ./FE
+            docker push "$app_image"
+          fi
+          if [ "$api_exists" = false ]; then
+            docker build --pull --file ./BE/Dockerfile --tag "$api_image" .
+            docker push "$api_image"
+          fi
+          if [ "$proxy_exists" = false ]; then
+            docker build --pull --file ./FE/nginx.Dockerfile --tag "$proxy_image" ./FE
+            docker push "$proxy_image"
+          fi
           echo "app_uri=$app_image" >> "$GITHUB_OUTPUT"
           echo "api_uri=$api_image" >> "$GITHUB_OUTPUT"
           echo "proxy_uri=$proxy_image" >> "$GITHUB_OUTPUT"
