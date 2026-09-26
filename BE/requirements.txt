@@ -1,5 +1,7 @@
 Flask==3.1.2
-flask-swagger-ui==4.11.1
+# Swagger UI 5 renders the checked-in OpenAPI 3.1.1 contract.  The 4.x bundle
+# only recognizes OpenAPI 3.0.x and displays the document as invalid.
+flask-swagger-ui==5.32.6
 gunicorn==23.0.0
 PyYAML==6.0.3
 boto3==1.43.103

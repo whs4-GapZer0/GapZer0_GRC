@@ -78,6 +78,14 @@ class ApiBootstrapTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"GapZer0 GRC API", response.data)
 
+        # The API contract is OpenAPI 3.1.1.  Swagger UI 4.x renders that
+        # document as invalid, so keep the compatible UI bundle pinned and
+        # verify that the served asset is the expected major version.
+        version_response = self.client.get(f"{SWAGGER_ROUTE}/VERSION")
+        self.assertEqual(version_response.status_code, 200)
+        self.assertEqual(version_response.data.strip(), b"v5.32.6")
+        version_response.close()
+
     def test_every_documented_operation_is_registered(self) -> None:
         documented = load_openapi(SPEC_PATH)["paths"]
         rules = {(rule.rule, method) for rule in self.app.url_map.iter_rules() for method in rule.methods}
