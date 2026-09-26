@@ -1,34 +1,23 @@
 /* eslint-disable @next/next/no-html-link-for-pages */
-import { ArrowLeft, Download, FileArchive, Plus } from "lucide-react";
+import { ArrowLeft, FileArchive, Plus } from "lucide-react";
 import { notFound } from "next/navigation";
 
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
-import { StatusBadge } from "@/components/status-badge";
+import { InstanceControlRegister } from "@/components/instance-control-register";
 import { getInstance, getInstanceControlSummary, getInstanceOverview, listInstanceControls } from "@/lib/api-instance-service";
-import type { LatestJudgment, Timestamp } from "@/lib/api-types";
+import type { Timestamp } from "@/lib/api-types";
 import { compliancePercent, instanceTypeLabels } from "@/lib/instance-display";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-const judgmentLabels: Record<LatestJudgment, string> = {
-  passed: "통과",
-  failed: "개선 필요",
-  untested: "미시험",
-  blocked: "시험 불가",
-  inconclusive: "판정 보류",
-};
 
 function formatDate(timestamp: Timestamp) {
   return timestamp.slice(0, 10).replaceAll("-", ".");
 }
 
-function formatShortDate(timestamp: Timestamp | null) {
-  return timestamp ? `${timestamp.slice(5, 7)}/${timestamp.slice(8, 10)}` : "—";
-}
 
 export default async function InstanceManagementPage({ params }: { params: Promise<{ instanceId: string }> }) {
   const { instanceId } = await params;
@@ -65,16 +54,7 @@ export default async function InstanceManagementPage({ params }: { params: Promi
           })}
         </div>
       </section>
-      <section className="mt-6 overflow-hidden rounded-lg border bg-card" aria-labelledby="control-table-title">
-        <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between"><div><h2 id="control-table-title" className="font-semibold">Common Control</h2><p className="mt-1 text-sm text-muted-foreground">행을 선택하면 통제 항목 상세의 검증·재시험 탭으로 이동합니다.</p></div><Button type="button" variant="outline"><Download aria-hidden="true" /> 최신 증적 내보내기</Button></div>
-        <Table>
-          <colgroup><col className="w-[31%]" /><col className="w-[16%]" /><col className="w-[18%]" /><col className="w-[13%]" /><col className="w-[7%]" /><col className="w-[15%]" /></colgroup>
-          <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">Common Control</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">도메인</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최신 판정</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">최근 시험일</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">증적</TableHead><TableHead className="h-14 px-4 text-xs font-semibold tracking-[0.08em] text-muted-foreground">담당</TableHead></TableRow></TableHeader>
-          <TableBody>
-            {register.data.map((row) => <TableRow key={row.instance_control_id}><TableCell className="px-4 py-4 align-middle"><Button asChild variant="link" className="h-auto w-full min-w-0 justify-start p-0 text-left text-foreground hover:no-underline"><a className="block min-w-0" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs text-muted-foreground">{row.common_control.control_key}</span><span className="mt-1 block font-semibold leading-5">{row.common_control.title}</span></a></Button></TableCell><TableCell className="px-4 py-4 align-middle text-sm leading-5">{row.common_control.domain}</TableCell><TableCell className="px-4 py-4 align-middle"><StatusBadge status={judgmentLabels[row.latest_judgment]} /></TableCell><TableCell className="px-4 py-4 align-middle text-sm">{formatShortDate(row.latest_tested_at)}</TableCell><TableCell className="px-4 py-4 text-center align-middle text-sm">{row.evidence_count}</TableCell><TableCell className="px-4 py-4 align-middle text-sm">{row.owner.display_name}</TableCell></TableRow>)}
-          </TableBody>
-        </Table>
-      </section>
+      <InstanceControlRegister rows={register.data} />
     </AppShell>
   );
 }
