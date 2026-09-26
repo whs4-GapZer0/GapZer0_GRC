@@ -32,9 +32,10 @@ Resources:
   WebSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: GapZer0 public HTTP and HTTPS; administration uses Systems Manager.
+      # Keep the deployed description unchanged: changing it replaces the security group.
+      GroupDescription: GapZer0 MVP HTTP only; administration uses Systems Manager.
       SecurityGroupIngress:
-        - Description: Public HTTP; the web proxy redirects requests to HTTPS.
+        - Description: Temporary public HTTP access until a domain and TLS endpoint are configured.
           IpProtocol: tcp
           FromPort: 80
           ToPort: 80
