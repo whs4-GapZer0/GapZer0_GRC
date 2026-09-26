@@ -137,12 +137,21 @@ paths:
     get:
       tags: [Frameworks]
       operationId: listFrameworks
+      summary: List frameworks with release history and the latest published release ID
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
       responses:
         '200':
           $ref: '#/components/responses/FrameworkList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/CatalogUnavailable'
   /framework-releases/{releaseId}:
     parameters:
       - $ref: '#/components/parameters/ReleaseId'
@@ -152,8 +161,16 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/FrameworkRelease'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/CatalogUnavailable'
   /framework-releases/{releaseId}/{controlId}:
     parameters:
       - $ref: '#/components/parameters/ReleaseId'
@@ -504,7 +521,7 @@ components:
       in: path
       required: true
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: '#/components/schemas/FrameworkReleaseId'
     ControlId:
       name: controlId
       in: path
@@ -639,6 +656,18 @@ components:
                 type: array
                 items: { $ref: '#/components/schemas/Id' }
   responses:
+    BadRequest:
+      description: Invalid request parameter
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    Forbidden:
+      description: Caller is not allowed to read the catalog
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    CatalogUnavailable:
+      description: Catalog database or verified access context is unavailable or not configured
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Instance:
       description: Instance
       headers:
@@ -770,9 +799,13 @@ components:
   schemas:
     Id:
       type: string
-      pattern: '^[1-9][0-9]{11}$'
+      pattern: '^[0-9]{12}$'
       description: Twelve-digit numeric resource ID. JSON keeps it as a string to preserve the exact value in JavaScript clients.
       example: '090001000001'
+    FrameworkReleaseId:
+      type: string
+      pattern: '^05[0-9]{10}$'
+      example: '050001000001'
     InstanceId:
       type: string
       pattern: '^03[0-9]{10}$'
@@ -1000,18 +1033,37 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [framework_key, title, authority]
+          required: [framework_key, title, authority, releases, latest_release_id]
           properties:
             framework_key: { type: string }
             title: { type: string }
             authority: { type: string }
             source_license_note: { type: string }
+            latest_release_id:
+              description: Newest published release by source_published_at then ID; null if none is published
+              oneOf:
+                - $ref: '#/components/schemas/FrameworkReleaseId'
+                - type: 'null'
+            releases:
+              type: array
+              description: Published, superseded and archived releases, ordered by source_published_at DESC then ID DESC; draft and review are excluded
+              items: { $ref: '#/components/schemas/FrameworkReleaseSummary' }
+    FrameworkReleaseSummary:
+      type: object
+      required: [id, version, status, source_published_at, effective_at]
+      properties:
+        id: { $ref: '#/components/schemas/FrameworkReleaseId' }
+        version: { type: string }
+        status: { type: string, enum: [published, superseded, archived] }
+        source_published_at: { type: string, format: date }
+        effective_at: { type: string, format: date }
     FrameworkRelease:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
           required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status, common_control_count, common_controls]
           properties:
+            id: { $ref: '#/components/schemas/FrameworkReleaseId' }
             framework_id: { $ref: '#/components/schemas/Id' }
             version: { type: string }
             source_uri: { $ref: '#/components/schemas/AllowedUri' }
@@ -1029,13 +1081,14 @@ components:
     CommonControlSummary:
       type: object
       additionalProperties: false
-      required: [id, control_key, control_class, title, domain, responsible_role, mapped_isms_p_items, mapped_csf_items, instance_control_count]
+      required: [id, control_key, control_class, title, statement, domain, responsible_role, mapped_isms_p_items, mapped_csf_items, instance_control_count]
       properties:
         id: { $ref: '#/components/schemas/CommonControlId' }
         control_key: { type: string }
         legacy_display_key: { type: string }
         control_class: { type: string, enum: [common, enhancement, local] }
         title: { type: string }
+        statement: { type: string }
         domain: { type: string }
         responsible_role: { type: string }
         mapped_isms_p_items: { type: array, items: { type: string } }

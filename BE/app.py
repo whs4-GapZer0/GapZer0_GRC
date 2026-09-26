@@ -1,9 +1,7 @@
-"""GapZer0 API route and Swagger bootstrap.
+"""Contract-driven routes, framework HTTP handlers, and Swagger UI.
 
-The OpenAPI document is the route source of truth.  This service deliberately
-returns 501 for business operations until persistence and domain behavior are
-implemented; it nevertheless exposes the complete, reviewable HTTP surface to
-the frontend and API consumers.
+Framework handlers require a configured DB reader and verified access context.
+Other business operations still return 501 until implemented.
 """
 
 from __future__ import annotations
@@ -15,6 +13,8 @@ from typing import Any
 import yaml
 from flask import Flask, jsonify, send_file
 from flask_swagger_ui import get_swaggerui_blueprint
+from framework_api import HANDLERS
+from framework_repository import PostgresFrameworkReader
 
 API_PREFIX = "/api/v1"
 OPENAPI_ROUTE = "/api/openapi.yaml"
@@ -81,12 +81,12 @@ def register_openapi_routes(app: Flask, document: dict[str, Any]) -> None:
             app.add_url_rule(
                 flask_path(openapi_path),
                 endpoint=operation_id,
-                view_func=not_implemented(operation_id),
+                view_func=HANDLERS.get(operation_id, not_implemented(operation_id)),
                 methods=[method.upper()],
             )
 
 
-def create_app(spec_path: Path | None = None) -> Flask:
+def create_app(spec_path: Path | None = None, *, config: dict[str, Any] | None = None) -> Flask:
     """Create the API service and mount Swagger UI plus contract-driven routes."""
 
     resolved_spec_path = (spec_path or default_spec_path()).resolve()
@@ -95,6 +95,9 @@ def create_app(spec_path: Path | None = None) -> Flask:
     app = Flask(__name__)
     app.config["OPENAPI_SPEC_PATH"] = resolved_spec_path
     app.config["OPENAPI_VERSION"] = document["openapi"]
+    app.config["FRAMEWORK_READER"] = PostgresFrameworkReader()
+    if config:
+        app.config.update(config)
 
     @app.get(OPENAPI_ROUTE)
     def openapi_document():
