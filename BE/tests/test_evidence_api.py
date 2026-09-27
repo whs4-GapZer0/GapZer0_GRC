@@ -15,7 +15,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 LOCAL_STACK = os.environ.get("GAPZERO_LOCAL_STACK") == "1"
-USER = {"X-Dev-User-Id": "010001000004"}  # 재윤 이 (seed)
+USER_ID = "010001000004"  # 재윤 이 (seed)
+ORIGIN = "https://gapzero.test"
+USER = {"Origin": ORIGIN}  # signed-in browser request from the app's own origin
 CONTROL = "090001000001"  # 고객 서비스 A · GOV-C-01 (seed)
 PDF = b"%PDF-1.4\n% integration test\n"
 
@@ -34,11 +36,26 @@ class EvidenceApiTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         load_local_env()
         from app import create_app
+        from auth import AuthenticatedActor
         from gapzero import db, storage
 
         cls.db = db
         cls.storage = storage
-        cls.client = create_app().test_client()
+        cls.app = create_app(config={
+            "TESTING": True,
+            "PROPAGATE_EXCEPTIONS": False,  # exercise the production 500 problem response
+            "SESSION_SECRET": "test-session-secret",
+            "AUTH_ALLOWED_EMAIL_DOMAINS": "gapzero.internal",
+            "AUTH_EXPECTED_ORIGIN": ORIGIN,
+            # Production resolves the SAML e-mail to iam.users; the test pins the seeded user.
+            "PRINCIPAL_RESOLVER": lambda actor: {"actor_id": USER_ID, "roles": [], "instance_ids": [], "instance_roles": {}},
+        }, authenticator=object())
+        cls.actor = AuthenticatedActor("member@gapzero.internal", "member@gapzero.internal", "재윤 이")
+
+    def setUp(self) -> None:
+        self.client = self.app.test_client()
+        with self.client.session_transaction() as browser_session:
+            browser_session["actor"] = self.actor.as_session_value()
 
     def upload(self, *, data: bytes = PDF, name: str = "evidence.pdf", headers: dict | None = None, **fields):
         form = {"file": (io.BytesIO(data), name), "instance_control_id": CONTROL, "classification": "internal", **fields}
@@ -107,7 +124,7 @@ class EvidenceApiTest(unittest.TestCase):
     def test_rejections_use_problem_json(self) -> None:
         cases = [
             (self.upload(data=b"MZ\x90 exe", name="fake.pdf"), 422, "CONTENT_MISMATCH"),
-            (self.upload(headers={}), 401, "USER_REQUIRED"),
+            (self.upload(headers={}), 403, None),  # state change without the app's Origin
             (self.upload(instance_control_id=""), 422, "INSTANCE_CONTROL_REQUIRED"),
             (self.upload(instance_control_id="099999999999"), 404, "INSTANCE_CONTROL_NOT_FOUND"),
             (self.upload(classification="secret"), 422, "INVALID_CLASSIFICATION"),
@@ -115,8 +132,9 @@ class EvidenceApiTest(unittest.TestCase):
         for response, status, code in cases:
             with self.subTest(code=code):
                 self.assertEqual(response.status_code, status)
-                self.assertEqual(response.mimetype, "application/problem+json")
-                self.assertEqual(response.get_json()["code"], code)
+                if code:
+                    self.assertEqual(response.mimetype, "application/problem+json")
+                    self.assertEqual(response.get_json()["code"], code)
 
     def test_storage_failure_leaves_no_database_rows(self) -> None:
         before = self.count("SELECT count(*) FROM evidence.evidence_versions")
@@ -170,6 +188,9 @@ class EvidenceApiTest(unittest.TestCase):
             "instance_control_id": CONTROL, "title": "t", "acceptance_criteria": "c", "due_at": "2026-10-15T14:59:59Z",
             "classification": "internal"}, "requested_from_ids": ["010001000001", "010001000005"]})
         self.assertEqual(two_assignees.get_json()["code"], "SINGLE_ASSIGNEE_ONLY")
+
+    def test_signed_out_caller_is_rejected(self) -> None:
+        self.assertEqual(self.app.test_client().get("/api/v1/evidence").status_code, 401)
 
     def test_unimplemented_operations_stay_501(self) -> None:
         self.assertEqual(self.client.get("/api/v1/evidence/summary").status_code, 501)

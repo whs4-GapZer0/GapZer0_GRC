@@ -102,7 +102,7 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 
 | 헤더 | 적용 대상 | 목적 |
 | --- | --- | --- |
-| Authorization | 전체 API | OIDC access token 또는 서비스 토큰 |
+| Cookie `session` | 내부 사용자 API | IAM Identity Center SAML 로그인 뒤 서버가 발급한 짧은 수명의 HttpOnly 세션 |
 | X-Organization-Id | 테넌트 범위 API | 호출 조직을 명시 |
 | Idempotency-Key | POST 동작 | 중복 실행 방지 |
 | If-Match | 종결 등 상태 변경 | 낙관적 동시성 제어 |
@@ -175,7 +175,10 @@ ID는 부모 값을 물려받지 않는다. 인스턴스, 공통 통제, 인스�
 
 ### 5.1 인증
 
-- 사용자: OIDC Authorization Code + PKCE, 짧은 수명의 access token
+- 내부 실험 사용자: AWS IAM Identity Center SAML 2.0 SP-initiated 로그인 뒤,
+  서버가 발급한 1시간 HttpOnly·Secure 세션 cookie. IAM User 비밀번호·access key는
+  로그인 수단이 아니다.
+- 고객용 IdP와 서비스 토큰은 별도 외부 연동 단계에서 API 계약을 확장해 도입한다.
 - 파일 업로드 URL: 단일 자산·짧은 만료·콘텐츠 길이/체크섬/콘텐츠 유형 제한이 있는 서명 URL
 
 ### 5.2 권한
@@ -240,6 +243,19 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET | /framework-releases/{releaseId} | release 상세와 이 release에 속한 Common Control 목록 |
 | GET | /framework-releases/{releaseId}/{controlId} | 해당 release의 Common Control 상세 |
 | GET | /framework-releases/{releaseId}/{controlId}/instance-controls | 해당 Common Control에서 생성된 통제 항목 목록 |
+
+`GET /frameworks`는 프레임워크 단위로 페이지를 나눈 `{data, page}`를 반환한다.
+각 프레임워크의 `releases`에는 발행된 release와 과거 발행본(`published`, `superseded`, `archived`)의 ID·버전·상태·발행일·적용일을 포함한다.
+정렬은 발행일 내림차순, 같은 날짜면 ID 내림차순이다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며, 없으면 `null`이다.
+FE는 이 ID로 release 카탈로그를 조회한다. `limit`은 기본 50, 최대 100이고 다음 페이지에는 응답의 `page.next_cursor`를 그대로 전달한다.
+
+release 목록의 통제 요약에는 FE의 운영 문장 표시를 위한 `statement`를 포함한다.
+`releaseId`는 `05`로 시작하는 12자리 숫자 문자열이며, 잘못된 ID·페이지 인자는 400, 조회할 수 없는 발행본은 404를 반환한다.
+인증 실패는 401, 접근 권한 부족은 403, DB 또는 인증 연동 미구성·일시 장애는 503이며 오류 형식은 `application/problem+json`이다.
+
+구현 상태: 두 API의 HTTP 처리와 PostgreSQL 조회 SQL이 구현되어 있다. 운영 DB 접근과 분리해 `BE/sql/framework_reader_contract.sql`의 기준 스키마에서 통합 테스트한다.
+기존 RDS의 실제 DDL과 조회 컬럼·관계 대조, 운영 데이터 및 인증 연결은 배포 전에 별도로 확인해야 한다.
+기본 DB reader는 등록되어 있다. SAML 로그인 세션이 없으면 401을 반환하며, 로그인 후에도 카탈로그 조직·인스턴스 권한 컨텍스트가 연결되지 않으면 `503 CATALOG_NOT_CONFIGURED`를 반환한다. 병합된 실제 DDL은 `database/migrations/`에 있으며 기준 스키마와의 대조는 별도 작업이다. 상세 진행 상태와 테스트 방법은 `BE/README.md`를 참조한다.
 
 `GET /framework-releases/{releaseId}`의 `common_controls`는 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 이는 해당 release가 소유한 고정 카탈로그 전체이며 전역 `/common-controls` 목록은 제공하지 않는다. 통제 생성·수정 API도 없고, 목록의 행은 `GET /framework-releases/{releaseId}/{controlId}`로만 연다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 

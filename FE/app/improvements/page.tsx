@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/app-shell";
-import { ImprovementExceptionPage } from "@/components/improvement-exception-page";
-
-export default function ImprovementsPage() {
-  return <AppShell current="improvements" title="개선·예외"><ImprovementExceptionPage /></AppShell>;
+import { ApiImprovementsPage } from "@/components/api-improvements-page";
+export default async function ImprovementsPage({ searchParams }: { searchParams: Promise<{ control?: string }> }) {
+  const { control = "" } = await searchParams;
+  return <AppShell current="improvements" title="개선과제·예외"><ApiImprovementsPage initialControl={control} /></AppShell>;
 }

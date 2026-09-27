@@ -26,7 +26,7 @@ tags:
   - name: Issues
     description: 검증 경고에서 생성되는 개선과제·예외와 재시험을 관리합니다.
 security:
-  - oidc: []
+  - iamIdentityCenterSession: []
 paths:
   /instances:
     get:
@@ -137,12 +137,21 @@ paths:
     get:
       tags: [Frameworks]
       operationId: listFrameworks
+      summary: List frameworks with release history and the latest published release ID
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
       responses:
         '200':
           $ref: '#/components/responses/FrameworkList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/CatalogUnavailable'
   /framework-releases/{releaseId}:
     parameters:
       - $ref: '#/components/parameters/ReleaseId'
@@ -152,8 +161,16 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/FrameworkRelease'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/CatalogUnavailable'
   /framework-releases/{releaseId}/{controlId}:
     parameters:
       - $ref: '#/components/parameters/ReleaseId'
@@ -701,9 +718,14 @@ paths:
           $ref: '#/components/responses/ValidationError'
 components:
   securitySchemes:
-    oidc:
-      type: openIdConnect
-      openIdConnectUrl: https://identity.gapzero.example.com/.well-known/openid-configuration
+    iamIdentityCenterSession:
+      type: apiKey
+      in: cookie
+      name: session
+      description: >-
+        Short-lived, HttpOnly application session established only after a
+        verified AWS IAM Identity Center SAML 2.0 response. Browser clients do
+        not set this cookie directly.
   parameters:
     Cursor:
       name: cursor
@@ -765,7 +787,7 @@ components:
       in: path
       required: true
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: '#/components/schemas/FrameworkReleaseId'
     ControlId:
       name: controlId
       in: path
@@ -969,6 +991,9 @@ components:
             properties:
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
               alert_id: { $ref: '#/components/schemas/Id' }
+              existing_issue_id:
+                $ref: '#/components/schemas/Id'
+                description: Explicitly convert the matching open issue to the requested workstream.
               severity: { type: string, enum: [critical, high, medium, low] }
               title: { type: string, minLength: 1, maxLength: 300 }
               description: { type: string, minLength: 1, maxLength: 10000 }
@@ -985,6 +1010,9 @@ components:
             properties:
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
               alert_id: { $ref: '#/components/schemas/Id' }
+              existing_issue_id:
+                $ref: '#/components/schemas/Id'
+                description: Explicitly convert the matching open issue to the requested workstream.
               severity: { type: string, enum: [critical, high, medium, low] }
               title: { type: string, minLength: 1, maxLength: 300 }
               description: { type: string, minLength: 1, maxLength: 10000 }
@@ -1013,6 +1041,18 @@ components:
                 type: array
                 items: { $ref: '#/components/schemas/Id' }
   responses:
+    BadRequest:
+      description: Invalid request parameter
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    Forbidden:
+      description: Caller is not allowed to read the catalog
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    CatalogUnavailable:
+      description: Catalog database or verified access context is unavailable or not configured
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Instance:
       description: Instance
       headers:
@@ -1153,6 +1193,10 @@ components:
       pattern: '^[0-9]{12}$'
       description: Twelve-digit numeric resource ID. The first two digits are the resource kind and may start with 0 (e.g. 01 users, 03 instances). JSON keeps it as a string to preserve the exact value in JavaScript clients.
       example: '090001000001'
+    FrameworkReleaseId:
+      type: string
+      pattern: '^05[0-9]{10}$'
+      example: '050001000001'
     InstanceId:
       type: string
       pattern: '^03[0-9]{10}$'
@@ -1219,7 +1263,7 @@ components:
             name: { type: string }
             type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
             parent_id: { $ref: '#/components/schemas/NullableId' }
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
             status: { type: string, enum: [active, retired] }
             instance_summary:
@@ -1380,23 +1424,45 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
-          required: [framework_key, title, authority]
+          required: [framework_key, title, authority, releases, latest_release_id]
           properties:
             framework_key: { type: string }
             title: { type: string }
             authority: { type: string }
             source_license_note: { type: string }
+            latest_release_id:
+              description: Newest published release by source_published_at then ID; null if none is published
+              oneOf:
+                - $ref: '#/components/schemas/FrameworkReleaseId'
+                - type: 'null'
+            releases:
+              type: array
+              description: Published, superseded and archived releases, ordered by source_published_at DESC then ID DESC; draft and review are excluded
+              items: { $ref: '#/components/schemas/FrameworkReleaseSummary' }
+    FrameworkReleaseSummary:
+      type: object
+      required: [id, version, status, source_published_at, effective_at]
+      properties:
+        id: { $ref: '#/components/schemas/FrameworkReleaseId' }
+        version: { type: string }
+        status: { type: string, enum: [published, superseded, archived] }
+        source_published_at: { type: [string, "null"], format: date }
+        effective_at: { type: [string, "null"], format: date }
     FrameworkRelease:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
         - type: object
           required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status, common_control_count, common_controls]
           properties:
+            id: { $ref: '#/components/schemas/FrameworkReleaseId' }
             framework_id: { $ref: '#/components/schemas/Id' }
             version: { type: string }
-            source_uri: { $ref: '#/components/schemas/AllowedUri' }
-            source_published_at: { type: string, format: date }
-            effective_at: { type: string, format: date }
+            source_uri:
+              oneOf:
+                - { $ref: '#/components/schemas/AllowedUri' }
+                - { type: 'null' }
+            source_published_at: { type: [string, "null"], format: date }
+            effective_at: { type: [string, "null"], format: date }
             content_digest: { $ref: '#/components/schemas/Digest' }
             change_summary: { type: string }
             status: { type: string, enum: [draft, review, published, superseded, archived] }
@@ -1409,13 +1475,14 @@ components:
     CommonControlSummary:
       type: object
       additionalProperties: false
-      required: [id, control_key, control_class, title, domain, responsible_role, mapped_isms_p_items, mapped_csf_items, instance_control_count]
+      required: [id, control_key, control_class, title, statement, domain, responsible_role, mapped_isms_p_items, mapped_csf_items, instance_control_count]
       properties:
         id: { $ref: '#/components/schemas/CommonControlId' }
         control_key: { type: string }
         legacy_display_key: { type: string }
         control_class: { type: string, enum: [common, enhancement, local] }
         title: { type: string }
+        statement: { type: string }
         domain: { type: string }
         responsible_role: { type: string }
         mapped_isms_p_items: { type: array, items: { type: string } }
@@ -1457,7 +1524,7 @@ components:
             instance_id: { $ref: '#/components/schemas/InstanceId' }
             common_control: { $ref: '#/components/schemas/CommonControlReference', readOnly: true }
             instance: { $ref: '#/components/schemas/InstanceReference', readOnly: true }
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             frequency: { $ref: '#/components/schemas/Frequency' }
             name: { type: string }
             operational_note: { type: string }
@@ -1540,7 +1607,7 @@ components:
               oneOf:
                 - $ref: '#/components/schemas/ActorReference'
                 - type: 'null'
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             classification: { $ref: '#/components/schemas/Classification' }
             retention_policy_id: { $ref: '#/components/schemas/Id' }
             status: { type: string, enum: [active, archived, quarantined] }
@@ -1781,7 +1848,7 @@ components:
             title: { type: string }
             acceptance_criteria: { type: string }
             requested_from_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
-            due_at: { $ref: '#/components/schemas/Timestamp' }
+            due_at: { type: [string, 'null'], format: date-time }
             recurrence: { $ref: '#/components/schemas/Frequency' }
             classification: { $ref: '#/components/schemas/Classification' }
             status: { type: string, enum: [draft, open, submitted, in_review, accepted, rejected, cancelled, superseded] }
@@ -1807,14 +1874,14 @@ components:
           properties:
             instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
             instance_control: { $ref: '#/components/schemas/IssueInstanceControlReference', readOnly: true }
-            alert_id: { $ref: '#/components/schemas/Id' }
+            alert_id: { $ref: '#/components/schemas/NullableId' }
             severity: { type: string, enum: [critical, high, medium, low] }
             title: { type: string }
             description: { type: string }
             root_cause: { type: string }
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
-            due_at: { $ref: '#/components/schemas/Timestamp' }
+            due_at: { type: [string, 'null'], format: date-time }
             status: { type: string, enum: [open, in_progress, pending_retest, closed] }
             workstream: { type: string, enum: [remediation, exception_review] }
             closure_eligibility: { $ref: '#/components/schemas/IssueClosureEligibility' }
@@ -1836,15 +1903,15 @@ components:
         - type: object
           required: [issue_id, instance_control_id, exception_type, risk_rationale, compensating_controls, expiry_at, review_at, status]
           properties:
-            issue_id: { $ref: '#/components/schemas/Id' }
+            issue_id: { $ref: '#/components/schemas/NullableId' }
             instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
             instance_control: { $ref: '#/components/schemas/IssueInstanceControlReference', readOnly: true }
             exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
             risk_rationale: { type: string }
             compensating_controls: { type: string }
             residual_risk: { type: string, enum: [high, medium, low] }
-            expiry_at: { $ref: '#/components/schemas/Timestamp' }
-            review_at: { $ref: '#/components/schemas/Timestamp' }
+            expiry_at: { type: [string, 'null'], format: date-time }
+            review_at: { type: [string, 'null'], format: date-time }
             status: { type: string, enum: [open, active, expired, closed] }
             expiry_state: { type: string, enum: [active, expiring_within_7_days, expired] }
             closure_reason:

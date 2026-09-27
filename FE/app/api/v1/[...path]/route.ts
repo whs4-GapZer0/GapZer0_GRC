@@ -1,0 +1,29 @@
+import type { NextRequest } from "next/server";
+
+async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+  const { path } = await context.params;
+  if (!path.length || path.some(part => !/^[a-zA-Z0-9_-]+$/.test(part))) {
+    return Response.json({ detail: "Invalid API path" }, { status: 400 });
+  }
+  const url = new URL("/api/v1/" + path.join("/"), process.env.GRC_API_ORIGIN ?? "http://127.0.0.1:5000");
+  url.search = request.nextUrl.search;
+  try {
+    const headers = new Headers();
+    for (const key of ["content-type", "idempotency-key", "authorization", "cookie", "origin"]) {
+      const value = request.headers.get(key);
+      if (value) headers.set(key, value);
+    }
+    const upstream = await fetch(url, {
+      method: request.method, headers, cache: "no-store", redirect: "manual",
+      body: request.method === "POST" ? await request.text() : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+    const responseHeaders = new Headers({ "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
+    if (upstream.headers.has("location")) responseHeaders.set("location", upstream.headers.get("location")!);
+    return new Response(await upstream.text(), { status: upstream.status, headers: responseHeaders });
+  } catch {
+    return Response.json({ detail: "백엔드에 연결할 수 없습니다. BE/local_run.py를 실행하세요." }, { status: 502 });
+  }
+}
+export const GET = proxy;
+export const POST = proxy;
