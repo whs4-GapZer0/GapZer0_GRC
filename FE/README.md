@@ -5,7 +5,8 @@ GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통�
 ## 주요 경로
 
 - `/` — 운영 개요
-- `/controls` — 프레임워크 전체 카탈로그와 통제 정의 상세
+- `/controls` — API에서 최신 release를 확인해 해당 카탈로그 화면으로 이동
+- `/framework-releases/:releaseId` — 선택한 release의 카탈로그와 release 이력 조회
 - `/instances` — 조직 범위 인스턴스 목록과 준수 요약
 - `/instances/:scopeId` — 숫자형 조직 범위 ID로 보는 통제 관리
 - `/control-items/:itemId` — 숫자형 통제 항목 ID로 보는 상세
@@ -24,6 +25,19 @@ GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통�
 - AI 기능, 알림 시스템, 전역 용어 통일은 이번 범위에 포함하지 않습니다.
 
 대시보드 집계 검증: `node --experimental-strip-types --test tests/dashboard-model.test.mjs`
+
+## 프레임워크 release 탐색
+
+- 프레임워크 메뉴의 `/controls` 진입 시 같은 출처의 `GET /api/v1/frameworks`를 세션 쿠키와 함께 조회합니다. 페이지네이션을 끝까지 조회하고 서버의 `latest_release_id`를 사용합니다. 버전 문자열이나 배열 순서로 최신 버전을 추정하지 않습니다.
+- GapZer0 프레임워크가 하나면 우선 선택합니다. 단일 프레임워크도 자동 선택하며, 여러 후보가 모호하면 사용자가 선택합니다. 최신 발행본이 없으면 안내와 release 이력을 제공합니다.
+- `/framework-releases/{releaseId}`에서 `GET /api/v1/framework-releases/{releaseId}`의 통제 목록·분류·담당 역할·매핑·생성된 통제 수를 표시합니다. 정적 v0.1 데이터로 대체하지 않습니다.
+- `추적성 보기`는 `/frameworks` 응답의 release 버전, 상태, 발행일, 시행일과 최신/현재 표시를 제공합니다. 과거 release를 선택하면 URL과 카탈로그가 함께 바뀝니다.
+- 기존 `/controls?class=...&mapping=...&control=...` 링크의 필터와 통제 선택은 최신 release 이동 시 보존합니다. release 이력에서 다른 버전을 선택하면 필터는 초기화합니다.
+- 로딩, 빈 목록, 최신 발행본 없음, 401/403/404/503 및 잘못된 응답을 구분하고 재시도를 제공합니다. 로컬 FE만 실행할 경우 API 서버가 없으므로 실제 응답이 제공되지 않습니다. 개발 환경에도 같은 출처의 `/api` 라우팅이 필요합니다.
+- 통제 요약 패널은 카탈로그 응답 필드만 표시합니다. 상세 전용 API 및 생성된 통제 관계 목록 API는 후속 업무이며, 기존 정적 운영·평가 기준이나 목업 관계 목록을 다른 release의 정보처럼 표시하지 않습니다. `변경 제안` 버튼 제거는 이번 두 WBS 업무에 포함하지 않았습니다.
+- BE의 운영 DB 스키마·접근 범위 설정 및 RDS 통합 검증은 별도입니다. 메인 대시보드의 데모 카탈로그 수치가 운영 API 결과와 같다고 가정하지 않습니다.
+
+검증: `npm run test:framework`.
 
 ## 실행 및 검증
 
