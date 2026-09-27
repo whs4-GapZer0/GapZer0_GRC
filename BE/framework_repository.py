@@ -1,9 +1,4 @@
-"""PostgreSQL catalog reader.
-
-Column/relationship assumptions are defined in sql/framework_reader_contract.sql.
-That reference DDL is NOT an automatic production migration. Adapt these queries
-to the existing RDS schema when its DDL becomes available.
-"""
+"""Read-only queries against database/migrations. Shared catalog, scoped operations."""
 
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -55,89 +50,83 @@ class PostgresFrameworkReader:
         except (psycopg.Error, BotoCoreError, RuntimeError, OSError):
             raise CatalogUnavailable("Catalog read failed") from None
 
-    def list_frameworks(self, access: CatalogAccess, *, after: str | None, limit: int):
+    def list_frameworks(self, access, *, after, limit):
         with self._snapshot() as cursor:
-            cursor.execute("""
-                SELECT id, framework_key, title, authority, source_license_note,
-                       created_at, created_by, updated_at, updated_by, record_version
-                FROM catalog.frameworks
-                WHERE organization_id = %(organization)s
-                  AND (%(after)s::text IS NULL OR id > %(after)s)
-                ORDER BY id
-                LIMIT %(limit)s
-            """, {"organization": access.organization_id, "after": after, "limit": limit})
-            frameworks = cursor.fetchall()
-            if not frameworks:
-                return []
-            cursor.execute("""
-                SELECT framework_id, id, version, status, source_published_at, effective_at
-                FROM catalog.framework_releases
-                WHERE organization_id = %(organization)s
-                  AND framework_id = ANY(%(frameworks)s::text[])
-                  AND status = ANY(%(states)s::text[])
-                ORDER BY source_published_at DESC, id DESC
-            """, {"organization": access.organization_id,
-                  "frameworks": [row["id"] for row in frameworks], "states": VISIBLE_STATES})
-            by_id = {row["id"]: row for row in frameworks}
-            for framework in frameworks:
-                framework["releases"] = []
-                framework["latest_release_id"] = None
-                if framework["source_license_note"] is None:
-                    del framework["source_license_note"]
-            for release in cursor.fetchall():
-                framework = by_id[release.pop("framework_id")]
-                framework["releases"].append(release)
-                if release["status"] == "published" and framework["latest_release_id"] is None:
-                    framework["latest_release_id"] = release["id"]
-            return json_values(frameworks)
+            cursor.execute("""SELECT id, framework_key, title, authority, created_at, source_license_note
+                FROM catalog.frameworks WHERE (%s::text IS NULL OR id>%s) ORDER BY id LIMIT %s""", (after, after, limit))
+            rows = cursor.fetchall()
+            for row in rows:
+                if row['source_license_note'] is None:
+                    del row['source_license_note']
+                cursor.execute("""SELECT id, version, status, source_published_at, effective_at
+                    FROM catalog.framework_releases WHERE framework_id=%s AND status=ANY(%s)
+                    ORDER BY source_published_at DESC NULLS LAST, published_at DESC NULLS LAST, created_at DESC, id DESC""", (row['id'], VISIBLE_STATES))
+                row['releases'] = cursor.fetchall()
+                row['latest_release_id'] = next((r['id'] for r in row['releases'] if r['status']=='published'), None)
+            return json_values(rows)
 
-    def get_release(self, access: CatalogAccess, release_id: str):
-        parameters = {"organization": access.organization_id, "release": release_id,
-                      "instances": list(access.allowed_instance_ids), "states": VISIBLE_STATES}
+    def _release(self, cursor, release_id):
+        cursor.execute("""SELECT id, framework_id, version, source_uri, source_published_at, effective_at,
+            content_digest, status, change_summary, supersedes_id, created_at FROM catalog.framework_releases
+            WHERE id=%s AND status=ANY(%s)""", (release_id, VISIBLE_STATES))
+        row = cursor.fetchone()
+        if row:
+            if row['change_summary'] is None:
+                del row['change_summary']
+            if len(row['content_digest']) == 64:
+                row['content_digest'] = 'sha256:' + row['content_digest']
+        return row
+
+    def _controls(self, cursor, access, release_id, control_id=None):
+        cursor.execute("""SELECT c.id, c.framework_release_id, c.control_key, c.legacy_display_key,
+            c.control_class, c.title, c.status, c.supersedes_id, c.created_at,
+            v.version, v.domain, v.objective, v.statement, v.scope_statement, v.responsible_role,
+            v.implementation_guidance, v.assessment_question, v.mapped_isms_p_items, v.mapped_csf_items,
+            v.stakeholders, v.evidence_requirements, v.isms_p_limitation, v.csf_coverage,
+            (SELECT count(*) FROM grc.instance_controls i WHERE i.common_control_id=c.id
+                AND i.instance_id=ANY(%(instances)s::text[])) AS instance_control_count
+            FROM catalog.common_controls c JOIN LATERAL
+                (SELECT * FROM catalog.common_control_revisions WHERE common_control_id=c.id ORDER BY id DESC LIMIT 1) v ON true
+            WHERE c.framework_release_id=%(release)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+            ORDER BY c.control_key,c.id""", {'instances':list(access.allowed_instance_ids), 'release':release_id, 'control':control_id})
+        return [{k:v for k,v in r.items() if v is not None or k=='supersedes_id'} for r in cursor.fetchall()]
+
+    def get_release(self, access, release_id):
         with self._snapshot() as cursor:
-            cursor.execute("""
-                SELECT r.id, r.framework_id, r.version, r.source_uri,
-                       r.source_published_at, r.effective_at, r.content_digest,
-                       r.status, r.change_summary, r.supersedes_id,
-                       r.created_at, r.created_by, r.updated_at, r.updated_by, r.record_version
-                FROM catalog.framework_releases r
-                JOIN catalog.frameworks f
-                  ON f.id = r.framework_id AND f.organization_id = r.organization_id
-                WHERE r.id = %(release)s AND r.organization_id = %(organization)s
-                  AND r.status = ANY(%(states)s::text[])
-            """, parameters)
-            release = cursor.fetchone()
-            if release is None:
+            row = self._release(cursor, release_id)
+            if row is None:
                 return None
-            if release["change_summary"] is None:
-                del release["change_summary"]
-            cursor.execute("""
-                SELECT c.id, c.control_key, v.control_class, v.title, v.statement,
-                       v.domain, v.responsible_role,
-                       COALESCE(m.isms_p, ARRAY[]::text[]) AS mapped_isms_p_items,
-                       COALESCE(m.csf, ARRAY[]::text[]) AS mapped_csf_items,
-                       (SELECT count(*) FROM grc.instance_controls i
-                        WHERE i.common_control_revision_id = v.id
-                          AND i.organization_id = %(organization)s
-                          AND i.instance_id = ANY(%(instances)s::text[])) AS instance_control_count
-                FROM catalog.common_control_revisions v
-                JOIN catalog.common_controls c
-                  ON c.id = v.common_control_id AND c.organization_id = v.organization_id
-                LEFT JOIN LATERAL (
-                    SELECT array_agg(DISTINCT q.requirement_key ORDER BY q.requirement_key)
-                               FILTER (WHERE q.framework_key = 'ISMS-P') AS isms_p,
-                           array_agg(DISTINCT q.requirement_key ORDER BY q.requirement_key)
-                               FILTER (WHERE q.framework_key = 'NIST-CSF') AS csf
-                    FROM catalog.control_requirement_mappings m
-                    JOIN catalog.requirements q
-                      ON q.id = m.requirement_id AND q.organization_id = m.organization_id
-                    WHERE m.common_control_revision_id = v.id
-                      AND m.organization_id = %(organization)s
-                ) m ON true
-                WHERE v.framework_release_id = %(release)s
-                  AND v.organization_id = %(organization)s
-                ORDER BY c.control_key, c.id
-            """, parameters)
-            release["common_controls"] = cursor.fetchall()
-            release["common_control_count"] = len(release["common_controls"])
-            return json_values(release)
+            keys = {'id','control_key','legacy_display_key','control_class','title','statement','domain',
+                'responsible_role','mapped_isms_p_items','mapped_csf_items','instance_control_count'}
+            row['common_controls'] = [{k:v for k,v in c.items() if k in keys} for c in self._controls(cursor,access,release_id)]
+            row['common_control_count'] = len(row['common_controls'])
+            return json_values(row)
+
+    def get_control(self, access, release_id, control_id):
+        with self._snapshot() as cursor:
+            if self._release(cursor, release_id) is None:
+                return None
+            rows = self._controls(cursor, access, release_id, control_id)
+            return json_values(rows[0]) if rows else None
+
+    def list_instance_controls(self, access, release_id, control_id, *, after, limit, status, owner_id):
+        with self._snapshot() as cursor:
+            if self._release(cursor, release_id) is None or not self._controls(cursor,access,release_id,control_id):
+                return None
+            cursor.execute("""SELECT i.id AS instance_control_id,
+                json_build_object('id',n.id,'name',n.name,'type',n.instance_type) AS instance,
+                CASE WHEN u.id IS NULL THEN NULL ELSE json_build_object('id',u.id,'display_name',u.display_name) END AS owner,
+                r.operational_state, CASE WHEN r.latest_judgment IN ('passed','failed','blocked','inconclusive')
+                    THEN r.latest_judgment ELSE 'untested' END AS latest_judgment,
+                (SELECT count(*) FROM evidence.control_evidence_links e WHERE e.instance_control_id=i.id
+                    AND e.unlinked_at IS NULL) AS evidence_link_count
+                FROM grc.instance_controls i JOIN grc.instances n ON n.id=i.instance_id
+                JOIN grc.v_instance_control_register r ON r.instance_control_id=i.id
+                LEFT JOIN iam.users u ON u.id=i.owner_id
+                WHERE i.common_control_id=%(control)s AND i.instance_id=ANY(%(instances)s::text[])
+                    AND (%(after)s::text IS NULL OR i.id>%(after)s)
+                    AND (%(status)s::text IS NULL OR r.operational_state=%(status)s)
+                    AND (%(owner)s::text IS NULL OR i.owner_id=%(owner)s)
+                ORDER BY i.id LIMIT %(limit)s""", {'control':control_id,'instances':list(access.allowed_instance_ids),
+                    'after':after,'limit':limit,'status':status,'owner':owner_id})
+            return json_values(cursor.fetchall())

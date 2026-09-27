@@ -83,6 +83,27 @@ def release():
 
 
 class FrameworkHttpTest(unittest.TestCase):
+    def test_new_routes_fail_closed_and_sanitize_repository_errors(self):
+        paths = ["/api/v1/framework-releases/050001000001/080001000001",
+                 "/api/v1/framework-releases/050001000001/080001000001/instance-controls"]
+        for path in paths:
+            self.assertEqual(self.app.test_client().get(path).status_code, 401)
+        self.authenticate.side_effect = CatalogAccessError(403)
+        for path in paths:
+            self.assertEqual(self.client.get(path).status_code, 403)
+        self.reader.get_control.assert_not_called()
+        self.reader.list_instance_controls.assert_not_called()
+        self.authenticate.side_effect = None
+        self.reader.get_control.side_effect = CatalogUnavailable("private database password")
+        self.reader.list_instance_controls.side_effect = CatalogUnavailable("private database password")
+        for path in paths:
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("password", response.get_data(as_text=True))
+        self.app.config["CATALOG_AUTHENTICATE"] = None
+        for path in paths:
+            self.assertEqual(self.client.get(path).json["code"], "CATALOG_NOT_CONFIGURED")
+
     def setUp(self):
         self.reader = Mock(spec=FrameworkReader)
         self.access = CatalogAccess("organization-a", ("030001000001",))

@@ -2,7 +2,7 @@
 
 This service registers the HTTP operations in
 `docs/gapzero-openapi-v1.yaml` and serves the same source document to Swagger
-UI. The framework list and release catalog routes use a PostgreSQL reader.
+UI. The four framework catalog read routes use a PostgreSQL reader.
 Other documented business operations return `501 Not Implemented` until their
 implementations are delivered.
 
@@ -32,7 +32,11 @@ PYTHONPATH=BE python3 -m unittest discover -s BE/tests -v
   catalog, including control statements, ISMS-P/CSF mappings and accessible
   instance-control counts.
 
-The SAML session guard applies to both routes. `CATALOG_AUTHENTICATE` must also
+- `GET /api/v1/framework-releases/{releaseId}/{controlId}`: Common Control detail.
+- `GET /api/v1/framework-releases/{releaseId}/{controlId}/instance-controls`: authorized
+  instance controls; cursor pagination, `status` (operational state) and exact `owner_id` filters.
+
+The SAML session guard applies to all four routes. `CATALOG_AUTHENTICATE` must also
 resolve the signed-in actor to a verified `CatalogAccess` organization and
 allowed instance IDs; SAML sign-in alone does not establish this DB scope.
 Without a session the response is 401. Without catalog access configuration it
@@ -43,36 +47,46 @@ is `503 CATALOG_NOT_CONFIGURED`. Raw request headers never grant access.
 application Secrets Manager credentials. Tests may override the reader and
 catalog access resolver without disabling the SAML session guard.
 
-SQL is parameterized and runs in a read-only, repeatable-read transaction with
-a 10-second statement timeout. Connections close after each request. Draft and
-review releases are hidden; newest published release selection uses publication
-date then ID descending. Mapping arrays are deduplicated. Empty authorized
-instance lists produce zero counts. Invalid input returns 400, unavailable
-releases 404 and database failures 503, without exposing connection details.
+SQL is parameterized and uses a read-only repeatable-read snapshot and a 10-second
+statement timeout. Catalog tables are shared (no organization column); verified
+allowed instance IDs restrict operational lists and counts. An empty scope returns
+empty lists and zero counts. Draft/review releases are hidden. Release ordering is
+source_published_at, published_at, created_at, ID descending (nulls last).
 
 ### Schema compatibility and integration tests
 
-The original reader was implemented against the explicit development contract
-in `BE/sql/framework_reader_contract.sql`. This is NOT an automatic migration.
-The newly merged production DDL now lives in `database/migrations/`; reconcile
-the reader's organization, release/revision, ID and mapping assumptions with
-those migrations before production use. This conflict-resolution change keeps
-the existing reader behavior; it does not claim production-schema compatibility.
+The reader now uses `database/migrations/0001` through `0004` directly. Release
+membership is on `common_controls`; revisions use bigint IDs. Like the existing
+register view, the latest revision ID for each release-owned control is selected.
+Mapping arrays come from that revision. No cross-release control fallback occurs.
+Catalog metadata exposes only real `id` and `created_at`, without invented actors
+or record versions. Missing source URI/dates remain null; bare SHA-256 digests gain
+the API `sha256:` prefix. Missing owners remain null, and IAM owner IDs are text.
+
+Operational state follows `grc.v_instance_control_register`, including its existing
+latest-test ordering and evidence rules. Pending/running/missing judgments become
+`untested`. `evidence_link_count` counts active links (unlinked_at IS NULL), not
+usable versions. No new issue/exception workflow calculation is introduced.
+
+Invalid queries return 400, missing or mismatched release/control pairs 404,
+DB failures 503. Existing controls with no accessible instances return 200 and an
+empty page. Cursors are tied to release, control and filters; access is rechecked
+on every page. Tests apply the actual migrations and v0.1 seed to temporary DBs.
 
 Run real PostgreSQL tests on a disposable local instance, never RDS:
 
 ```powershell
-docker run --detach --rm --name gapzero-catalog-api-test --publish 127.0.0.1:55439:5432 --env POSTGRES_PASSWORD=local-catalog-test-only --tmpfs /var/lib/postgresql postgres:18
+docker run --detach --rm --name gapzero-catalog-api-test --publish 127.0.0.1:15439:5432 --env POSTGRES_PASSWORD=local-catalog-test-only --tmpfs /var/lib/postgresql postgres:18
 docker exec gapzero-catalog-api-test pg_isready -U postgres
 $env:PYTHONPATH = "$PWD/BE"
-$env:FRAMEWORK_TEST_ADMIN_DSN = 'host=127.0.0.1 port=55439 dbname=postgres user=postgres password=local-catalog-test-only connect_timeout=5'
+$env:FRAMEWORK_TEST_ADMIN_DSN = 'host=127.0.0.1 port=15439 dbname=postgres user=postgres password=local-catalog-test-only connect_timeout=5'
 BE/.venv/Scripts/python.exe -m unittest discover -s BE/tests -v
 docker stop gapzero-catalog-api-test
 ```
 
 Wait for `pg_isready` to succeed. The suite creates random test-only databases
 and removes them afterward. PostgreSQL integration tests are explicitly skipped
-without `FRAMEWORK_TEST_ADMIN_DSN`. They verify the reference schema, not RDS.
+without `FRAMEWORK_TEST_ADMIN_DSN`. They verify repository migrations, not the deployed RDS state.
 
 ## Database setup
 

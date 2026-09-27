@@ -245,17 +245,32 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 | GET | /framework-releases/{releaseId}/{controlId}/instance-controls | 해당 Common Control에서 생성된 통제 항목 목록 |
 
 `GET /frameworks`는 프레임워크 단위로 페이지를 나눈 `{data, page}`를 반환한다.
+
+현재 DB 조회 구현은 `database/migrations/0001`~`0004`를 기준으로 한다.
+카탈로그는 공용이며, 검증된 접근 범위의 인스턴스만 통제 항목 목록과 건수에 포함한다.
+Common Control은 요청한 release 소속인지 확인한 뒤 해당 통제의 최신 revision을 조회한다.
+발행본 불변성은 발행·동기화 경로에서 보장해야 하며 조회 API가 별도 스냅샷을 생성하지 않는다.
+DB에 없는 생성자·수정자·record_version은 카탈로그 응답에 만들지 않는다.
+등록되지 않은 원문 URI·발행일·시행일과 미지정 담당자는 `null`이다.
+
+생성된 통제 항목 목록은 `limit`(기본 50, 최대 100), `cursor`, `status`(운영 상태),
+`owner_id`(IAM 사용자 문자열 ID)를 지원한다. 커서는 release·통제·필터가 같을 때만 재사용한다.
+운영 상태와 최신 판정 선택은 `grc.v_instance_control_register`의 기존 규칙을 사용하며,
+진행 중·계획·미실행 판정은 `untested`로 표현한다. 증적 수는 해제되지 않은 링크 수이다.
+존재하는 통제에 조회 가능한 인스턴스가 없으면 빈 목록을 반환하고,
+release와 통제의 소속 관계가 맞지 않으면 404를 반환한다.
+운영 연결에는 DB 접속 설정과 서버 측 `CATALOG_AUTHENTICATE` 권한 resolver 구성이 필요하다.
 각 프레임워크의 `releases`에는 발행된 release와 과거 발행본(`published`, `superseded`, `archived`)의 ID·버전·상태·발행일·적용일을 포함한다.
-정렬은 발행일 내림차순, 같은 날짜면 ID 내림차순이다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며, 없으면 `null`이다.
+정렬은 `source_published_at`, `published_at`, `created_at`, ID 순으로 내림차순이며 없는 날짜는 뒤로 보낸다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며, 없으면 `null`이다.
 FE는 이 ID로 release 카탈로그를 조회한다. `limit`은 기본 50, 최대 100이고 다음 페이지에는 응답의 `page.next_cursor`를 그대로 전달한다.
 
 release 목록의 통제 요약에는 FE의 운영 문장 표시를 위한 `statement`를 포함한다.
 `releaseId`는 `05`로 시작하는 12자리 숫자 문자열이며, 잘못된 ID·페이지 인자는 400, 조회할 수 없는 발행본은 404를 반환한다.
 인증 실패는 401, 접근 권한 부족은 403, DB 또는 인증 연동 미구성·일시 장애는 503이며 오류 형식은 `application/problem+json`이다.
 
-구현 상태: 두 API의 HTTP 처리와 PostgreSQL 조회 SQL이 구현되어 있다. 운영 DB 접근과 분리해 `BE/sql/framework_reader_contract.sql`의 기준 스키마에서 통합 테스트한다.
-기존 RDS의 실제 DDL과 조회 컬럼·관계 대조, 운영 데이터 및 인증 연결은 배포 전에 별도로 확인해야 한다.
-기본 DB reader는 등록되어 있다. SAML 로그인 세션이 없으면 401을 반환하며, 로그인 후에도 카탈로그 조직·인스턴스 권한 컨텍스트가 연결되지 않으면 `503 CATALOG_NOT_CONFIGURED`를 반환한다. 병합된 실제 DDL은 `database/migrations/`에 있으며 기준 스키마와의 대조는 별도 작업이다. 상세 진행 상태와 테스트 방법은 `BE/README.md`를 참조한다.
+구현 상태: 위 네 API의 HTTP 처리와 PostgreSQL 조회 SQL이 구현되어 있다. 저장소의 실제 마이그레이션과 초기 데이터를 로컬 PostgreSQL에 적용해 통합 테스트한다.
+배포된 RDS의 마이그레이션 적용 상태, 운영 데이터 및 인증 연결은 배포 전에 별도로 확인해야 한다.
+기본 DB reader는 등록되어 있다. SAML 로그인 세션이 없으면 401을 반환하며, 로그인 후에도 검증된 카탈로그 접근·인스턴스 권한 컨텍스트가 연결되지 않으면 `503 CATALOG_NOT_CONFIGURED`를 반환한다. 상세 진행 상태와 테스트 방법은 `BE/README.md`를 참조한다.
 
 `GET /framework-releases/{releaseId}`의 `common_controls`는 control_class, 보안 도메인, 담당자, 카탈로그에 내장된 ISMS-P·CSF 매핑, 생성된 통제 항목 수를 포함한다. 이는 해당 release가 소유한 고정 카탈로그 전체이며 전역 `/common-controls` 목록은 제공하지 않는다. 통제 생성·수정 API도 없고, 목록의 행은 `GET /framework-releases/{releaseId}/{controlId}`로만 연다. 상세의 “생성된 통제 항목”은 별도 관계 API가 반환한 실제 통제 항목만 표시하며, 임의로 조직 범위 목록 일부를 잘라 보여주지 않는다. 원본 ID가 없는 현재 화면의 임시 행 식별자는 운영 데이터에서 stable id와 provenance로 대체한다.
 

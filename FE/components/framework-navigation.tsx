@@ -57,7 +57,7 @@ function ReleaseHistoryContents({ currentId, onSelect }: { currentId?: string; o
     <ul className="space-y-2">{item.releases.map(release => <li key={release.id}>
       <Link href={releasePath(release.id)} onClick={onSelect} aria-current={currentId === release.id ? "page" : undefined} className="block space-y-2 rounded-lg border p-3 hover:bg-accent focus-visible:outline-ring">
         <span className="flex flex-wrap items-center gap-2"><strong>v{release.version}</strong><Badge variant="secondary">{{ published: "발행", superseded: "대체됨", archived: "보관" }[release.status]}</Badge>{latestRelease(item) === release.id && <Badge>최신</Badge>}{currentId === release.id && <Badge variant="outline">현재 조회 중</Badge>}</span>
-        <span className="block text-xs text-muted-foreground">발행일 {release.source_published_at} · 시행일 {release.effective_at}</span>
+        <span className="block text-xs text-muted-foreground">발행일 {release.source_published_at ?? "미등록"} · 시행일 {release.effective_at ?? "미등록"}</span>
         <span className="block break-all font-mono text-xs">{release.id}</span>
       </Link>
     </li>)}</ul>

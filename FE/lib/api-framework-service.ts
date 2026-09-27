@@ -3,7 +3,7 @@ import { z } from "zod";
 const releaseId = z.string().regex(/^05\d{10}$/);
 const releaseSummary = z.object({
   id: releaseId, version: z.string(), status: z.enum(["published", "superseded", "archived"]),
-  source_published_at: z.string(), effective_at: z.string(),
+  source_published_at: z.string().nullable(), effective_at: z.string().nullable(),
 });
 const frameworkSchema = z.object({
   id: z.string(), framework_key: z.string(), title: z.string(),
@@ -67,7 +67,7 @@ export async function getFrameworkRelease(id: string, signal?: AbortSignal): Pro
   return release;
 }
 export function defaultFramework(items: Framework[]): Framework | undefined {
-  const gapzero = items.filter(item => item.framework_key.toLowerCase() === "gapzero");
+  const gapzero = items.filter(item => ["gapzero", "gapzero-framework"].includes(item.framework_key.toLowerCase()));
   return gapzero.length === 1 ? gapzero[0] : items.length === 1 ? items[0] : undefined;
 }
 export function latestRelease(framework: Framework): string | null {

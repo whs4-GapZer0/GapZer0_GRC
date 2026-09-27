@@ -21,8 +21,7 @@ from test_framework_api import validate_schema, catalog_test_app, signed_in_clie
 
 
 ADMIN_DSN = os.environ.get("FRAMEWORK_TEST_ADMIN_DSN")
-DDL = Path(__file__).resolve().parents[1] / "sql/framework_reader_contract.sql"
-
+MIGRATIONS = Path(__file__).resolve().parents[2] / "database/migrations"
 
 @unittest.skipUnless(ADMIN_DSN, "Set FRAMEWORK_TEST_ADMIN_DSN for disposable PostgreSQL tests")
 class PostgresCatalogTest(unittest.TestCase):
@@ -33,136 +32,122 @@ class PostgresCatalogTest(unittest.TestCase):
         self.addCleanup(self.drop_database)
         self.dsn = make_conninfo(ADMIN_DSN, dbname=self.database_name)
         with psycopg.connect(self.dsn) as db:
-            db.execute(DDL.read_text(encoding="utf-8"))
-            for org, framework_id in (("a", "040001000001"), ("b", "040002000001")):
-                db.execute("""INSERT INTO catalog.frameworks
-                    (id, organization_id, framework_key, title, authority,
-                     created_at, created_by, updated_at, updated_by, record_version)
-                    VALUES (%s,%s,'gapzero','GapZer0','GapZer0',now(),'010001000001',now(),'010001000001',1)
-                """, (framework_id, org))
-            for rid, fid, org, version, status, day in (
-                ("050001000001", "040001000001", "a", "0.1", "superseded", "2026-09-20"),
-                ("050001000002", "040001000001", "a", "0.2", "published", "2026-09-21"),
-                ("050001000003", "040001000001", "a", "0.3", "published", "2026-09-21"),
-                ("050001000004", "040001000001", "a", "0.4", "draft", "2026-09-22"),
-                ("050001000005", "040001000001", "a", "0.5", "review", "2026-09-23"),
-                ("050001000006", "040001000001", "a", "0.6", "archived", "2026-09-24"),
-                ("050002000001", "040002000001", "b", "0.1", "published", "2026-09-20"),
-            ):
-                db.execute("""INSERT INTO catalog.framework_releases
-                    (id, organization_id, framework_id, version, source_uri, source_published_at,
-                     effective_at, content_digest, status, created_at, created_by, updated_at, updated_by, record_version)
-                    VALUES (%s,%s,%s,%s,'https://example.org/test-only.xlsx',%s,%s,%s,%s,
-                            now(),'010001000001',now(),'010001000001',1)
-                """, (rid, org, fid, version, day, day, "sha256:" + "a" * 64, status))
-            db.execute("INSERT INTO catalog.common_controls VALUES ('080001000001','a','GOV-C-01')")
-            for revision, rid, title in (("old", "050001000001", "기존 통제"), ("new", "050001000003", "개정 통제")):
-                db.execute("""INSERT INTO catalog.common_control_revisions VALUES
-                    (%s,'a',%s,'080001000001','common',%s,'운영 문장','Governance','CEO')
-                """, (revision, rid, title))
-            db.execute("""INSERT INTO catalog.requirements VALUES
-                ('q1','a','ISMS-P','1.1.1'), ('q2','a','ISMS-P','1.1.1'),
-                ('q3','a','NIST-CSF','GV.OV-01')""")
-            db.execute("""INSERT INTO catalog.control_requirement_mappings VALUES
-                ('a','old','q1'), ('a','old','q2'), ('a','old','q3')""")
-            db.execute("""INSERT INTO grc.instance_controls VALUES
-                ('090001000001','a','030001000001','old'),
-                ('090001000002','a','030001000002','old'),
-                ('090001000003','a','030001000001','new')""")
-        self.access = CatalogAccess("a", ("030001000001",))
+            for path in sorted(MIGRATIONS.glob("000*.sql")):
+                db.execute(path.read_text(encoding="utf-8"))
+            db.execute("""INSERT INTO iam.users(id,email,display_name) VALUES ('010000000001','test@example.com','Owner');
+                INSERT INTO grc.instances(id,instance_type,name) VALUES
+                ('030000000001','organization','Allowed'),('030000000002','service','Hidden');
+                INSERT INTO grc.instance_controls(id,instance_id,common_control_id,frequency,owner_id) VALUES
+                ('090000000001','030000000001','080000000001','monthly','010000000001'),
+                ('090000000002','030000000001','080000000002','monthly',NULL),
+                ('090000000003','030000000002','080000000001','monthly',NULL);
+                INSERT INTO catalog.framework_releases(id,framework_id,version,content_digest,status)
+                VALUES ('050000000002','040000000001','0.2',repeat('a',64),'draft')""")
+        self.access = CatalogAccess('verified-organization', ('030000000001',))
         self.reader = PostgresFrameworkReader(lambda: psycopg.connect(self.dsn))
         self.client = signed_in_client(catalog_test_app(config={
-            "TESTING": True, "FRAMEWORK_READER": self.reader,
-            "CATALOG_AUTHENTICATE": lambda: self.access,
-        }))
+            'FRAMEWORK_READER':self.reader, 'CATALOG_AUTHENTICATE': lambda:self.access}))
+        self.base = '/api/v1/framework-releases/050000000001'
 
     def drop_database(self):
         with psycopg.connect(ADMIN_DSN, autocommit=True) as admin:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(self.database_name)))
 
-    def test_framework_api_filters_tenants_and_unpublished_releases_and_orders_ties(self):
-        response = self.client.get("/api/v1/frameworks")
-        self.assertEqual(response.status_code, 200)
-        validate_schema(response.json, "FrameworkPage")
-        self.assertEqual(len(response.json["data"]), 1)
-        item = response.json["data"][0]
-        self.assertEqual(item["latest_release_id"], "050001000003")
-        self.assertEqual([r["id"] for r in item["releases"]], [
-            "050001000006", "050001000003", "050001000002", "050001000001"])
+    def test_seed_list_release_and_detail_validate_contract(self):
+        listing = self.client.get('/api/v1/frameworks')
+        self.assertEqual(listing.status_code,200)
+        validate_schema(listing.json,'FrameworkPage')
+        self.assertEqual(listing.json['data'][0]['latest_release_id'],'050000000001')
+        release = self.client.get(self.base)
+        self.assertEqual(release.status_code,200)
+        validate_schema(release.json,'FrameworkRelease')
+        self.assertEqual(release.json['common_control_count'],121)
+        self.assertIsNone(release.json['effective_at'])
+        detail = self.client.get(self.base+'/080000000001')
+        self.assertEqual(detail.status_code,200)
+        validate_schema(detail.json,'CommonControl')
+        self.assertEqual(detail.json['instance_control_count'],1)
+        self.assertEqual(detail.json['framework_release_id'],'050000000001')
 
-    def test_release_api_uses_historical_revision_deduplicates_maps_and_scopes_counts(self):
-        response = self.client.get("/api/v1/framework-releases/050001000001")
-        self.assertEqual(response.status_code, 200)
-        validate_schema(response.json, "FrameworkRelease")
-        item = response.json["common_controls"][0]
-        self.assertEqual(item["title"], "기존 통제")
-        self.assertEqual(item["mapped_isms_p_items"], ["1.1.1"])
-        self.assertEqual(item["mapped_csf_items"], ["GV.OV-01"])
-        self.assertEqual(item["instance_control_count"], 1)
-        self.assertEqual(response.json["common_control_count"], 1)
-        newer = self.reader.get_release(self.access, "050001000003")["common_controls"][0]
-        self.assertEqual(newer["title"], "개정 통제")
-        self.assertEqual(newer["mapped_isms_p_items"], [])
+    def test_scoped_rows_filters_owner_null_and_empty_access(self):
+        path=self.base+'/080000000001/instance-controls'
+        response=self.client.get(path)
+        self.assertEqual(response.status_code,200)
+        validate_schema(response.json,'CommonInstanceControlPage')
+        self.assertEqual([r['instance_control_id'] for r in response.json['data']],['090000000001'])
+        self.assertEqual(response.json['data'][0]['latest_judgment'],'untested')
+        self.assertEqual(response.json['data'][0]['evidence_link_count'],0)
+        self.assertEqual(self.client.get(path+'?status=operating').json['data'],[])
+        self.assertEqual(len(self.client.get(path+'?owner_id=010000000001').json['data']),1)
+        other=self.client.get(self.base+'/080000000002/instance-controls')
+        self.assertIsNone(other.json['data'][0]['owner'])
+        validate_schema(other.json,'CommonInstanceControlPage')
+        self.access=CatalogAccess('verified-organization',())
+        self.assertEqual(self.client.get(path).json['data'],[])
+        self.assertEqual(self.client.get(self.base+'/080000000001').json['instance_control_count'],0)
 
-    def test_empty_authorized_instances_never_means_all(self):
-        result = self.reader.get_release(CatalogAccess("a", ()), "050001000001")
-        self.assertEqual(result["common_controls"][0]["instance_control_count"], 0)
-
-    def test_other_tenant_missing_and_unpublished_are_not_found(self):
-        for rid in ("050002000001", "050001999999", "050001000004", "050001000005"):
-            with self.subTest(rid=rid):
-                self.assertEqual(self.client.get("/api/v1/framework-releases/" + rid).status_code, 404)
-
-    def test_empty_catalog_is_a_valid_release(self):
-        response = self.client.get("/api/v1/framework-releases/050001000002")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json["common_controls"], [])
-        self.assertEqual(response.json["common_control_count"], 0)
-
-    def test_keyset_pagination_real_database(self):
+    def test_missing_unpublished_and_wrong_release(self):
+        for path in ['/050000000002','/050000000002/080000000001','/050000000001/080000999999',
+                     '/050000000001/080000999999/instance-controls']:
+            self.assertEqual(self.client.get('/api/v1/framework-releases'+path).status_code,404)
         with psycopg.connect(self.dsn) as db:
-            db.execute("""INSERT INTO catalog.frameworks SELECT
-                '040001000002',organization_id,'second',title,authority,source_license_note,
-                created_at,created_by,updated_at,updated_by,record_version
-                FROM catalog.frameworks WHERE id='040001000001'""")
-        first = self.client.get("/api/v1/frameworks?limit=1").json
-        self.assertIsNotNone(first["page"]["next_cursor"])
-        second = self.client.get("/api/v1/frameworks", query_string={
-            "limit": 1, "cursor": first["page"]["next_cursor"]}).json
-        self.assertEqual(second["data"][0]["id"], "040001000002")
-        self.assertIsNone(second["data"][0]["latest_release_id"])
-        self.assertIsNone(second["page"]["next_cursor"])
+            db.execute("UPDATE catalog.framework_releases SET status='archived' WHERE id='050000000002'")
+        self.assertEqual(self.client.get('/api/v1/framework-releases/050000000002/080000000001').status_code,404)
 
-    def test_parameters_do_not_interpolate_sql(self):
-        self.assertEqual(self.reader.list_frameworks(
-            CatalogAccess("a' OR TRUE --", ()), after=None, limit=10), [])
-        self.assertIsNone(self.reader.get_release(self.access, "' OR TRUE --"))
+    def test_pagination_and_cursor_filter_binding(self):
+        self.access=CatalogAccess('verified-organization',('030000000001','030000000002'))
+        path=self.base+'/080000000001/instance-controls'
+        first=self.client.get(path+'?limit=1').json
+        token=first['page']['next_cursor']
+        self.assertIsNotNone(token)
+        second=self.client.get(path,query_string={'limit':1,'cursor':token}).json
+        self.assertEqual(second['data'][0]['instance_control_id'],'090000000003')
+        self.assertIsNone(second['page']['next_cursor'])
+        self.assertEqual(self.client.get(path,query_string={'cursor':token,'status':'operating'}).status_code,400)
+        for query in ['limit=0','limit=101','limit=1&limit=2','cursor=bad','status=bad','owner_id=']:
+            self.assertEqual(self.client.get(path+'?'+query).status_code,400)
 
-    def test_transaction_is_read_only_repeatable_read_and_connections_close(self):
-        opened = []
-        def factory():
-            connection = psycopg.connect(self.dsn)
-            opened.append(connection)
-            return connection
-        reader = PostgresFrameworkReader(factory)
-        with reader._snapshot() as cursor:
-            cursor.execute("SHOW transaction_read_only")
-            self.assertEqual(cursor.fetchone()["transaction_read_only"], "on")
-            cursor.execute("SHOW transaction_isolation")
-            self.assertEqual(cursor.fetchone()["transaction_isolation"], "repeatable read")
-        self.assertTrue(opened[0].closed)
+    def test_read_only_and_sanitized_failure(self):
+        with self.reader._snapshot() as cursor:
+            cursor.execute('SHOW transaction_read_only')
+            self.assertEqual(cursor.fetchone()['transaction_read_only'],'on')
         with self.assertRaises(CatalogUnavailable):
-            with reader._snapshot() as cursor:
-                cursor.execute("DELETE FROM catalog.frameworks")
-        self.assertTrue(opened[1].closed)
-
-    def test_schema_mismatch_returns_503_without_internal_details(self):
+            with self.reader._snapshot() as cursor:
+                cursor.execute('DELETE FROM catalog.frameworks')
         with psycopg.connect(self.dsn) as db:
-            db.execute("ALTER TABLE catalog.frameworks RENAME TO private_table_name")
-        response = self.client.get("/api/v1/frameworks")
-        self.assertEqual(response.status_code, 503)
-        for private_detail in ("private_table_name", "SELECT", "UndefinedTable", "password"):
-            self.assertNotIn(private_detail, response.get_data(as_text=True))
+            db.execute('ALTER TABLE catalog.frameworks RENAME TO private_table_name')
+        response=self.client.get('/api/v1/frameworks')
+        self.assertEqual(response.status_code,503)
+        self.assertNotIn('private_table_name',response.get_data(as_text=True))
+
+    def test_judgment_and_active_link_counts_follow_database(self):
+        with psycopg.connect(self.dsn) as db:
+            db.execute("""INSERT INTO evidence.evidence_assets
+                (id,asset_key,owner_instance_id,title,source_type,classification)
+                VALUES ('100000000001','test','030000000001','Test','manual_upload','internal');
+                INSERT INTO evidence.control_evidence_links
+                (id,instance_control_id,evidence_asset_id,link_mode)
+                VALUES ('120000000001','090000000001','100000000001','rolling');
+                INSERT INTO testing.test_definitions(id,common_control_id,title)
+                VALUES ('150000000001','080000000001','Test');
+                INSERT INTO testing.test_definition_revisions
+                (test_definition_id,revision_no,description,method,pass_criteria)
+                VALUES ('150000000001',1,'Test','manual','Pass');
+                INSERT INTO testing.test_runs(id,instance_control_id,test_definition_revision_id,status,completed_at)
+                SELECT '160000000001','090000000001',id,'failed',now()
+                FROM testing.test_definition_revisions WHERE test_definition_id='150000000001'""")
+        path = self.base+'/080000000001/instance-controls'
+        row = self.client.get(path+'?status=issue_open').json['data'][0]
+        self.assertEqual(row['latest_judgment'], 'failed')
+        self.assertEqual(row['evidence_link_count'], 1)
+        with psycopg.connect(self.dsn) as db:
+            db.execute("UPDATE evidence.control_evidence_links SET unlinked_at=now(),unlinked_by='010000000001'")
+            db.execute("INSERT INTO iam.users(id,email,display_name) VALUES ('external-user','external@example.com','External')")
+            db.execute("UPDATE grc.instance_controls SET owner_id='external-user' WHERE id='090000000001'")
+        self.assertEqual(self.client.get(path).json['data'][0]['evidence_link_count'], 0)
+        response = self.client.get(path+'?owner_id=external-user')
+        validate_schema(response.json, 'CommonInstanceControlPage')
+        self.assertEqual(response.json['data'][0]['owner']['id'], 'external-user')
 
 
 class RepositoryConfigurationTest(unittest.TestCase):

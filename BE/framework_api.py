@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
@@ -32,13 +33,17 @@ class CatalogAccess:
 
 
 class FrameworkReader(Protocol):
+    def get_control(self, access, release_id, control_id): ...
+
+    def list_instance_controls(self, access, release_id, control_id, *, after, limit, status, owner_id): ...
+
     def list_frameworks(
         self, access: CatalogAccess, *, after: str | None, limit: int
     ) -> list[dict[str, Any]]:
         """Return up to limit frameworks ordered by id, each with releases.
 
         IDs must be greater than after. Releases are ordered newest first by
-        source_published_at and id. Only published, superseded and archived
+        source_published_at, published_at, created_at and id (nulls last). Only published, superseded and archived
         releases are visible. latest_release_id selects a published release.
         """
         ...
@@ -49,7 +54,8 @@ class FrameworkReader(Protocol):
         """Return one authorized release and its fixed catalog, or None.
 
         Read metadata, release revisions and counts in one consistent snapshot.
-        Do not resolve a historical release through the current revision.
+        Controls belong to the requested release; each uses its latest revision,
+        matching the existing database register view.
         """
         ...
 
@@ -164,7 +170,70 @@ def get_framework_release(releaseId: str):
     return response
 
 
+CONTROL_ID = re.compile(r"08[0-9]{10}\Z")
+OPERATIONAL_STATES = {"not_ready", "evidence_due", "under_review", "issue_open", "exception_active", "retest_due", "operating"}
+
+
+def control_read(releaseId, controlId, *, listing=False):
+    if not RELEASE_ID.fullmatch(releaseId) or not CONTROL_ID.fullmatch(controlId):
+        return problem(400, "INVALID_CATALOG_ID", "Invalid release or control ID")
+    configured = dependencies()
+    if not isinstance(configured, tuple):
+        return configured
+    access, reader = configured
+    try:
+        if listing:
+            if any(len(request.args.getlist(k)) > 1 for k in ("limit", "cursor", "status", "owner_id")):
+                raise ValueError()
+            raw = request.args.get("limit", "50")
+            if not re.fullmatch(r"[0-9]{1,3}", raw) or not 1 <= int(raw) <= 100:
+                raise ValueError()
+            limit = int(raw)
+            status, owner = request.args.get("status"), request.args.get("owner_id")
+            if status is not None and status not in OPERATIONAL_STATES:
+                raise ValueError()
+            if owner is not None and (not owner.strip() or len(owner) > 256):
+                raise ValueError()
+            scope = hashlib.sha256(f"{releaseId}:{controlId}:{status}:{owner}".encode()).hexdigest()[:32]
+            prefix = f"instances:v1:{scope}:"
+            def encode(value):
+                return base64.urlsafe_b64encode((prefix + value).encode()).decode().rstrip("=")
+            after = None
+            if "cursor" in request.args:
+                token = request.args["cursor"]
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", token):
+                    raise ValueError()
+                decoded = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True).decode("ascii")
+                after = decoded[len(prefix):]
+                if not decoded.startswith(prefix) or not re.fullmatch(r"09[0-9]{10}", after) or encode(after) != token:
+                    raise ValueError()
+            rows = reader.list_instance_controls(access, releaseId, controlId, after=after, limit=limit+1, status=status, owner_id=owner)
+            result = None if rows is None else {"data": rows[:limit], "page": {
+                "limit": limit, "next_cursor": encode(rows[limit-1]["instance_control_id"]) if len(rows)>limit else None}}
+        else:
+            result = reader.get_control(access, releaseId, controlId)
+    except (ValueError, UnicodeError, binascii.Error):
+        return problem(400, "INVALID_QUERY", "Invalid pagination or filter")
+    except CatalogUnavailable:
+        return problem(503, "CATALOG_UNAVAILABLE", "Catalog is temporarily unavailable")
+    if result is None:
+        return problem(404, "CONTROL_NOT_FOUND", "Control not found in release")
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+def get_common_control(releaseId, controlId):
+    return control_read(releaseId, controlId)
+
+
+def list_common_instance_controls(releaseId, controlId):
+    return control_read(releaseId, controlId, listing=True)
+
+
 HANDLERS = {
+    "getFrameworkReleaseCommonControl": get_common_control,
+    "listCommonInstanceControls": list_common_instance_controls,
     "listFrameworks": list_frameworks,
     "getFrameworkRelease": get_framework_release,
 }

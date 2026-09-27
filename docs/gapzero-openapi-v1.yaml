@@ -39,7 +39,7 @@ paths:
         - $ref: '#/components/parameters/Q'
         - name: type
           in: query
-          schema: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+          schema: { type: string, enum: [organization, legal_entity, business_unit, system, service, data_domain, location] }
         - name: owner_id
           in: query
           schema: { $ref: '#/components/schemas/Id' }
@@ -181,6 +181,14 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/CommonControl'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/CatalogUnavailable'
         '404':
           $ref: '#/components/responses/NotFound'
   /framework-releases/{releaseId}/{controlId}/instance-controls:
@@ -194,11 +202,29 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Status'
-        - $ref: '#/components/parameters/OwnerFilter'
+        - name: status
+          in: query
+          description: Filter the operational_state computed by grc.v_instance_control_register
+          schema:
+            type: string
+            enum: [not_ready, evidence_due, under_review, issue_open, exception_active, retest_due, operating]
+        - name: owner_id
+          in: query
+          description: Exact iam.users text ID
+          schema: { type: string, minLength: 1, maxLength: 256 }
       responses:
         '200':
           $ref: '#/components/responses/CommonInstanceControlList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/CatalogUnavailable'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /instance-controls/{instanceControlId}:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
@@ -853,7 +879,7 @@ components:
             required: [name, type, owner_id]
             properties:
               name: { type: string, minLength: 1, maxLength: 200 }
-              type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+              type: { type: string, enum: [organization, legal_entity, business_unit, system, service, data_domain, location] }
               parent_id: { $ref: '#/components/schemas/NullableId' }
               owner_id: { $ref: '#/components/schemas/Id' }
     UploadEvidence:
@@ -1255,7 +1281,7 @@ components:
           properties:
             id: { $ref: '#/components/schemas/InstanceId' }
             name: { type: string }
-            type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+            type: { type: string, enum: [organization, legal_entity, business_unit, system, service, data_domain, location] }
             parent_id: { $ref: '#/components/schemas/NullableId' }
             owner_id: { $ref: '#/components/schemas/Id' }
             owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
@@ -1394,7 +1420,7 @@ components:
       properties:
         id: { $ref: '#/components/schemas/InstanceId' }
         name: { type: string }
-        type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
+        type: { type: string, enum: [organization, legal_entity, business_unit, system, service, data_domain, location] }
     InstanceControlRegister:
       type: object
       required: [instance_id, as_of, compliance, data, page]
@@ -1414,9 +1440,15 @@ components:
         latest_judgment: { type: string, enum: [passed, failed, untested, blocked, inconclusive] }
         latest_tested_at: { $ref: '#/components/schemas/NullableTimestamp' }
         evidence_count: { type: integer, minimum: 0 }
+    CatalogResourceMeta:
+      type: object
+      required: [id, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        created_at: { type: string, format: date-time }
     Framework:
       allOf:
-        - $ref: '#/components/schemas/ResourceMeta'
+        - $ref: '#/components/schemas/CatalogResourceMeta'
         - type: object
           required: [framework_key, title, authority, releases, latest_release_id]
           properties:
@@ -1425,13 +1457,13 @@ components:
             authority: { type: string }
             source_license_note: { type: string }
             latest_release_id:
-              description: Newest published release by source_published_at then ID; null if none is published
+              description: Newest published release by source_published_at, published_at, created_at then ID (descending, nulls last); null if none is published
               oneOf:
                 - $ref: '#/components/schemas/FrameworkReleaseId'
                 - type: 'null'
             releases:
               type: array
-              description: Published, superseded and archived releases, ordered by source_published_at DESC then ID DESC; draft and review are excluded
+              description: Published, superseded and archived releases, ordered by source_published_at, published_at, created_at then ID (descending, nulls last); draft and review are excluded
               items: { $ref: '#/components/schemas/FrameworkReleaseSummary' }
     FrameworkReleaseSummary:
       type: object
@@ -1440,20 +1472,23 @@ components:
         id: { $ref: '#/components/schemas/FrameworkReleaseId' }
         version: { type: string }
         status: { type: string, enum: [published, superseded, archived] }
-        source_published_at: { type: string, format: date }
-        effective_at: { type: string, format: date }
+        source_published_at: { type: [string, 'null'], format: date }
+        effective_at: { type: [string, 'null'], format: date }
     FrameworkRelease:
       allOf:
-        - $ref: '#/components/schemas/ResourceMeta'
+        - $ref: '#/components/schemas/CatalogResourceMeta'
         - type: object
           required: [framework_id, version, source_uri, source_published_at, effective_at, content_digest, status, common_control_count, common_controls]
           properties:
             id: { $ref: '#/components/schemas/FrameworkReleaseId' }
             framework_id: { $ref: '#/components/schemas/Id' }
             version: { type: string }
-            source_uri: { $ref: '#/components/schemas/AllowedUri' }
-            source_published_at: { type: string, format: date }
-            effective_at: { type: string, format: date }
+            source_uri:
+              oneOf:
+                - $ref: '#/components/schemas/AllowedUri'
+                - type: 'null'
+            source_published_at: { type: [string, 'null'], format: date }
+            effective_at: { type: [string, 'null'], format: date }
             content_digest: { $ref: '#/components/schemas/Digest' }
             change_summary: { type: string }
             status: { type: string, enum: [draft, review, published, superseded, archived] }
@@ -1481,7 +1516,7 @@ components:
         instance_control_count: { type: integer, minimum: 0 }
     CommonControl:
       allOf:
-        - $ref: '#/components/schemas/ResourceMeta'
+        - $ref: '#/components/schemas/CatalogResourceMeta'
         - type: object
           required: [framework_release_id, control_key, control_class, version, title, domain, objective, statement, responsible_role, assessment_question, mapped_isms_p_items, mapped_csf_items, status]
           properties:
@@ -1498,6 +1533,10 @@ components:
             scope_statement: { type: string }
             responsible_role: { type: string }
             implementation_guidance: { type: string }
+            stakeholders: { type: string }
+            evidence_requirements: { type: string }
+            isms_p_limitation: { type: string }
+            csf_coverage: { type: string }
             assessment_question: { type: string }
             mapped_isms_p_items: { type: array, items: { type: string } }
             mapped_csf_items: { type: array, items: { type: string } }
@@ -1571,7 +1610,14 @@ components:
       properties:
         instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
         instance: { $ref: '#/components/schemas/InstanceReference' }
-        owner: { $ref: '#/components/schemas/ActorReference' }
+        owner:
+          oneOf:
+            - type: object
+              required: [id, display_name]
+              properties:
+                id: { type: string }
+                display_name: { type: string }
+            - type: 'null'
         operational_state: { type: string, enum: [not_ready, evidence_due, under_review, issue_open, exception_active, retest_due, operating] }
         latest_judgment: { type: string, enum: [passed, failed, untested, blocked, inconclusive] }
         evidence_link_count: { type: integer, minimum: 0 }

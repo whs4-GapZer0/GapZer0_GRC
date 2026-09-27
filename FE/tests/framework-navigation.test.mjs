@@ -10,6 +10,14 @@ const framework = { id: '040001000001', framework_key: 'gapzero', title: 'GapZer
 const catalog = { ...current, framework_id: framework.id, common_control_count: 0, common_controls: [] };
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 
+test('accepts production seed key and unknown publication dates', async () => {
+  const seeded = { ...framework, framework_key: 'gapzero-framework' };
+  assert.equal(defaultFramework([{ ...framework, framework_key: 'other' }, seeded]), seeded);
+  const undated = { ...catalog, source_published_at: null, effective_at: null };
+  globalThis.fetch = async () => json(undated);
+  assert.deepEqual(await getFrameworkRelease(current.id), undated);
+});
+
 test('uses backend latest ID, not first entry or lexical version sorting', () => {
   assert.equal(latestRelease(framework), current.id);
   assert.equal(latestRelease({ ...framework, latest_release_id: null }), null);
