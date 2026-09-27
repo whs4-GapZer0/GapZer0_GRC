@@ -37,6 +37,7 @@ export function useCurrentUser() {
           credentials: "same-origin",
           signal: controller.signal,
         });
+        if (response.status === 401) { signInAgain(); return; }
         const payload: unknown = await response.json();
 
         if (!response.ok || !isCurrentUser(payload)) {
@@ -45,7 +46,7 @@ export function useCurrentUser() {
         setUser(payload);
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
-        signInAgain();
+        console.error("사용자 정보를 불러오지 못했습니다. 백엔드 연결을 확인하세요.");
       }
     }
 

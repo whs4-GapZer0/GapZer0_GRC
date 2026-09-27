@@ -1,0 +1,32 @@
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+const loaded = await import(pathToFileURL(createRequire(import.meta.url).resolve(process.env.PLAYWRIGHT_MODULE || "playwright")).href);
+const { chromium } = loaded.default ?? loaded;
+const base = process.env.GRC_TEST_BASE_URL || "http://localhost:5176";
+const browser = await chromium.launch({channel:"chrome",headless:true});
+try {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const dashboardRequests = [];
+  const recordRequest = request => dashboardRequests.push(new URL(request.url()).pathname);
+  page.on("request", recordRequest);
+  await page.goto(base + "/");
+  await page.waitForLoadState("networkidle");
+  assert.equal(await page.locator("header").getByRole("button", {name:/알림/}).count(), 0);
+  assert.ok(!dashboardRequests.some(path => path === "/api/v1/issues" || path === "/api/v1/exceptions"));
+  page.off("request", recordRequest);
+  const session = await page.request.get(base + "/api/auth/session");
+  assert.equal(session.status(),200);
+  await page.goto(base + "/instances");
+  await page.getByRole("link", {name:"고객 서비스 A",exact:true}).waitFor();
+  assert.ok(!page.url().includes("/api/auth/login"));
+  await page.goto(base + "/control-items/090001000002?tab=evidence");
+  const tab = page.getByRole("tab", {name:"증적",exact:true});
+  await tab.waitFor();
+  assert.equal(await tab.getAttribute("aria-selected"), "true");
+  await page.getByText("기존 증적 연결", {exact:true}).waitFor();
+  assert.deepEqual(errors, []);
+  console.log("PASS: local session, no 404 login redirect, updated Evidence tab retained, no common notification UI or dashboard polling, no browser errors.");
+} finally { await browser.close(); }
