@@ -1191,7 +1191,7 @@ components:
     Id:
       type: string
       pattern: '^[0-9]{12}$'
-      description: Twelve-digit numeric resource ID. JSON keeps it as a string to preserve the exact value in JavaScript clients.
+      description: Twelve-digit numeric resource ID. The first two digits are the resource kind and may start with 0 (e.g. 01 users, 03 instances). JSON keeps it as a string to preserve the exact value in JavaScript clients.
       example: '090001000001'
     FrameworkReleaseId:
       type: string

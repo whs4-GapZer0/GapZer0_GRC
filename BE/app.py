@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 import yaml
 from flask import Flask, g, jsonify, redirect, request, send_file, session
 from flask_swagger_ui import get_swaggerui_blueprint
-from framework_api import HANDLERS
+from framework_api import HANDLERS as FRAMEWORK_HANDLERS
 from domain_api import IMPLEMENTED, handler as domain_handler
 from domain_store import Store
 from integration_auth import resolve_principal, catalog_access
@@ -33,6 +33,13 @@ from auth import (
     SAMLAuthenticator,
     settings_from_environment,
 )
+from gapzero.errors import register_error_handlers
+from gapzero.evidence.file_check import max_upload_bytes
+from gapzero.evidence.handlers import HANDLERS as EVIDENCE_HANDLERS
+
+# operationId -> view function for PostgreSQL-backed operations. Add each area's
+# handlers here; unlisted operations stay 501 (the SAML guard still applies).
+HANDLERS = {**FRAMEWORK_HANDLERS, **EVIDENCE_HANDLERS}
 
 API_PREFIX = "/api/v1"
 OPENAPI_ROUTE = "/api/openapi.yaml"
@@ -274,6 +281,9 @@ def create_app(
     app.config["OPENAPI_SPEC_PATH"] = resolved_spec_path
     app.config["OPENAPI_VERSION"] = document["openapi"]
     app.config.setdefault("FRAMEWORK_READER", PostgresFrameworkReader())
+    # Reject oversized uploads before parsing; the evidence file check enforces the exact limit.
+    app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes() + 1024 * 1024
+    register_error_handlers(app)
 
     @app.before_request
     def require_authenticated_session():

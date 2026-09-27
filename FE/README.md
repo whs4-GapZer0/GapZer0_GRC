@@ -59,3 +59,21 @@ npm run start
 ## 최신 main 병합 범위
 
 메인 대시보드 및 통제별 증적·검증 화면을 유지하고 Issues·History를 DB API에 연결했습니다. DB에서 생성한 통제의 이전·다음 이동과 대시보드 목록은 페이지를 모두 조회합니다. 메인 대시보드의 개선과제·예외 집계는 팀원의 기존 localStorage 방식이므로 DB 개선·예외 화면과 동기화되지 않습니다. 해당 집계의 API 전환은 별도 연동 사항입니다. 공통 알림 UI는 포함하지 않습니다.
+
+## 증적 화면 데이터 모드
+
+증적 관리·통제 증적 탭·감사 증적 묶음은 `NEXT_PUBLIC_EVIDENCE_API`로 데이터 출처를 고릅니다(빌드/dev 시점에 결정).
+
+| 값 | 동작 |
+|---|---|
+| (없음) / `mock` | 브라우저 메모리의 샘플 데이터. 화면에 `SAMPLE DATA` 표시. 배포 기본값 |
+| `live` | 실제 API(`/api/v1/evidence…`). 아직 서버에 없는 기능(확인·반려, 다운로드, 새 버전, 연결, 자동 수집, 감사 묶음)은 501 안내를 표시 |
+
+로컬에서 live로 확인:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d   # 저장소 루트
+python BE/dev_setup.py                            # 로컬 DB 마이그레이션·시드, S3Mock 준비
+python BE/evidence_dev_run.py                     # API :5000 (loopback 전용, 시드 사용자로 동작)
+cd FE && NEXT_PUBLIC_EVIDENCE_API=live npm run dev
+```
