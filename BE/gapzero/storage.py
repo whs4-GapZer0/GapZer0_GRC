@@ -1,0 +1,75 @@
+"""Private evidence object storage (S3 in AWS, MinIO locally via S3_ENDPOINT_URL).
+
+Only object keys are stored in PostgreSQL; bytes never touch the database and
+browsers never receive a permanent object URL.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import boto3
+from botocore.config import Config
+
+PRESIGNED_URL_SECONDS = 300
+
+
+@lru_cache(maxsize=1)
+def _client() -> Any:
+    return boto3.client(
+        "s3",
+        region_name=os.environ.get("AWS_REGION", "ap-northeast-2"),
+        endpoint_url=os.environ.get("S3_ENDPOINT_URL") or None,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"} if os.environ.get("S3_ENDPOINT_URL") else {}),
+    )
+
+
+def bucket() -> str:
+    name = os.environ.get("EVIDENCE_BUCKET")
+    if not name:
+        raise RuntimeError("Missing required environment variable: EVIDENCE_BUCKET")
+    return name
+
+
+def put_file(key: str, path: Path, sha256_hex: str, content_type: str) -> str | None:
+    """Upload a checked file with a server-verified SHA-256. Returns the S3 version id, if versioning is on."""
+
+    extra: dict[str, str] = {}
+    if not os.environ.get("S3_ENDPOINT_URL"):
+        # AWS: request SSE-S3 explicitly (the bucket default also enforces it). MinIO rejects it without KMS.
+        extra["ServerSideEncryption"] = "AES256"
+    with path.open("rb") as body:
+        response = _client().put_object(
+            Bucket=bucket(),
+            Key=key,
+            Body=body,
+            ContentType=content_type,
+            ChecksumSHA256=base64.b64encode(bytes.fromhex(sha256_hex)).decode(),
+            **extra,
+        )
+    return response.get("VersionId")
+
+
+def delete(key: str) -> None:
+    _client().delete_object(Bucket=bucket(), Key=key)
+
+
+def presigned_get(key: str, file_name: str) -> str:
+    return _client().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": bucket(),
+            "Key": key,
+            "ResponseContentDisposition": f"attachment; filename*=UTF-8''{_quote(file_name)}",
+        },
+        ExpiresIn=PRESIGNED_URL_SECONDS,
+    )
+
+
+def _quote(value: str) -> str:
+    return quote(value, safe="")

@@ -40,6 +40,8 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "INF-C-01": { schedule: "일 1회", sources: "AWS S3·KMS · Azure Key Vault · Prowler", cadence: "daily" },
   "INF-E-01": { schedule: "일 1회", sources: "Prowler · TLS 설정 수집", cadence: "daily" },
   "PHY-C-01": { schedule: "분기 + 인사 변경 시", sources: "배지·도어 시뮬레이터 · NetBox", cadence: "quarterly" },
+  "AST-C-06": { schedule: "월 1회", sources: "취약점스캐너(Trivy)", trigger: "EOL 소프트웨어 발견 시 조치 확인", cadence: "monthly" },
+  "AST-E-01": { schedule: "월 1회", sources: "AWS SG·NACL·Flow Logs · NetBox", trigger: "네트워크 구성 변경 시 즉시 재검증", cadence: "monthly" },
 };
 
 export type ControlVerificationInput = {
@@ -247,7 +249,36 @@ function PhysicalAlarmBoard() {
   ]} problem={{ rule: "비인가·반복 실패 출입의 경보·조치", target: "door-lab-02", observed: "alarm=ACTIVE · acknowledged_at 없음", expected: "경보 생성 후 담당자 확인·해결 기록", source: "ThingsBoard CE Alarms · 출입 이벤트 시뮬레이터" }} title="물리 접근 이상 경보 검증 매트릭스" />;
 }
 
+function AssetEolScanBoard() {
+  return <EvidenceMatrix
+    title="자산 EOL 스캔 검증 매트릭스"
+    columns={["버전", "EOL 상태", "조치 현황"]}
+    rows={[
+      { label: "openssl", cells: [{ value: "1.1.1", source: "Trivy.package_version", status: "개선 필요" }, { value: "EOL", source: "Trivy.eol_status", status: "개선 필요" }, { value: "패치 예정 등록됨", source: "RemediationLog", status: "개선 필요" }] },
+      { label: "node", cells: [{ value: "24.x", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "업그레이드 완료 (2026-08-01)", source: "RemediationLog", status: "통과" }] },
+      { label: "python", cells: [{ value: "3.11", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "-", source: "RemediationLog", status: "통과" }] },
+      { label: "nginx", cells: [{ value: "1.25", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "-", source: "RemediationLog", status: "통과" }] },
+    ]}
+    problem={{ rule: "EOL 패키지는 패치 완료 또는 승인된 예외 처리가 있어야 함", expected: "패치 완료 또는 예외 승인 등록", source: "Trivy scan report · package_inventory" }}
+  />;
+}
+
+function AssetNetworkConfigBoard() {
+  return <EvidenceMatrix
+    title="자산 네트워크 구성 대조 매트릭스"
+    columns={["자산대장 등록 구성", "AWS 실제 구성", "일치 여부"]}
+    rows={[
+      { label: "rds-customer-prod", cells: [{ value: "VPC-A · sg-app-db", source: "AssetRegister.network_config", status: "통과" }, { value: "VPC-A · sg-app-db", source: "AWS.describe_instances", status: "통과" }, { value: "일치", source: "calculated.diff", status: "통과" }] },
+      { label: "ec2-batch-worker", cells: [{ value: "VPC-A · sg-internal", source: "AssetRegister.network_config", status: "개선 필요" }, { value: "VPC-B · sg-public", source: "AWS.describe_instances", status: "개선 필요" }, { value: "불일치(미승인 이전)", source: "calculated.diff", status: "개선 필요" }] },
+      { label: "s3-backup-bucket", cells: [{ value: "Private", source: "AssetRegister.network_config", status: "개선 필요" }, { value: "Public Read 허용", source: "AWS.get_bucket_acl", status: "개선 필요" }, { value: "불일치", source: "calculated.diff", status: "개선 필요" }] },
+    ]}
+    problem={{ rule: "자산대장 등록 구성과 실제 클라우드 구성이 일치해야 함", expected: "자산대장 구성 = AWS 실제 구성", source: "AssetRegister · AWS Config" }}
+  />;
+}
+
 function DomainContent({ controlId, domain }: { controlId: string; domain: DomainKey }) {
+  if (controlId === "AST-E-01") return <AssetNetworkConfigBoard />;
+  if (controlId === "AST-C-06") return <AssetEolScanBoard />;
   if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard /> : <HrLifecycleBoard />;
   if (domain === "continuity") return <BackupReliabilityBoard />;
   if (domain === "protection") return controlId === "INF-E-01" ? <TransportProtectionBoard /> : <StoredDataProtectionBoard />;
@@ -284,9 +315,50 @@ export type ManualEvidenceContract = {
   joinKey?: string;
   passFormula: string;
   failFormula: string;
+  checklist?: string[];
 };
 
 export function getManualEvidenceContract(control: ControlVerificationInput): ManualEvidenceContract {
+  const manualEvidenceOverrides: Record<string, ManualEvidenceContract> = {
+    // ── Governance (17) ──
+    "GOV-C-01": { kind: "register", file: "관리체계_점검결과_보고서.pdf, 경영진_회의록_승인이력.xlsx", sheetOrScope: "review_findings, approval_log", fields: ["참석자", "승인 일자", "후속조치 사항"], passFormula: "점검결과 보고서 제출 AND 승인일자·후속조치 기재", failFormula: "점검결과 미제출 OR 회의록에 결정 사항 누락", checklist: ["관리체계 점검결과 보고서가 제출되었는가?", "경영진 회의록에 참석자, 승인 일자, 후속조치 사항이 모두 기재되어 있는가?", "결정 사항이 누락된 회의록이 없는가?"] },
+    "GOV-C-02": { kind: "ocr", file: "정보보호_정책서_승인본.pdf", sheetOrScope: "문서 OCR 추출", fields: ["승인자 서명", "서명 일자"], passFormula: "서명·일자 필드 검출됨", failFormula: "미승인본이거나 서명·일자 없음", checklist: ["정보보호 정책서 승인본에서 승인자 서명과 서명 일자가 OCR로 인식되는가?", "미승인본이 아닌 최종 승인본인지 확인했는가?", "서명 또는 일자가 인식되지 않는 경우 원본을 재확인했는가?"] },
+    "GOV-C-03": { kind: "register", file: "정책_검토및개정_이력대장.xlsx", sheetOrScope: "review_log, revision_history", fields: ["검토일자", "버전", "개정사유", "승인자"], passFormula: "검토주기 내 검토일자 기재 AND 개정 시 변경이력 존재", failFormula: "검토일자 없음 OR 개정이력 누락", checklist: ["정책 검토주기 내 검토일자가 기재되어 있는가?", "개정이 있었던 경우 버전, 개정사유, 승인자가 이력에 남아있는가?", "검토일자나 개정이력이 누락된 정책이 없는가?"] },
+    "GOV-C-04": { kind: "register", file: "위험관리_연간계획.xlsx", sheetOrScope: "goals, approval", fields: ["목표값", "기한", "담당자", "경영진 서명"], passFormula: "목표값·기한·담당자 명시 AND 서명란 확인", failFormula: "목표값 미기재 OR 승인서 없음", checklist: ["위험관리 연간계획에 목표값·기한·담당자가 모두 명시되어 있는가?", "경영진 서명(승인)이 확인되는가?", "목표값이 빠져있거나 승인서가 없는 계획이 없는가?"] },
+    "GOV-C-05": { kind: "register", file: "위험선호도_허용치_정의서.xlsx", sheetOrScope: "risk_appetite, risk_tolerance, approval_log", fields: ["위험유형", "허용한계 수치", "승인일자"], passFormula: "위험유형별 허용한계 수치 명시 AND 승인일자 확인", failFormula: "수치 기준 부재 OR 승인 누락", checklist: ["위험유형별로 허용한계 수치가 구체적으로 명시되어 있는가?", "정의서에 승인일자가 기재되어 있는가?", "수치 기준이 없거나 승인이 누락된 위험유형이 없는가?"] },
+    "GOV-C-06": { kind: "register", file: "위험대응_계획서.xlsx", sheetOrScope: "risk_register, response_plan, approval_log", fields: ["대응방식(수용/회피/전가/감소)", "담당자", "기한", "승인기록"], passFormula: "대응방식·담당자·기한 명시 AND 승인기록 확인", failFormula: "대응방식 미기재 위험 존재", checklist: ["위험별로 대응방식(수용/회피/전가/감소)·담당자·기한이 명시되어 있는가?", "승인기록이 확인되는가?", "대응방식이 기재되지 않은 위험이 없는가?"] },
+    "GOV-C-07": { kind: "register", file: "위험보고_공유이력.xlsx", sheetOrScope: "procedure, communication_log", fields: ["중요도", "보고기한", "실제 전달일자"], passFormula: "실제 전달일자가 기한 내", failFormula: "기한 초과 전달 OR 이력 부재", checklist: ["위험 중요도별 보고기한이 정의되어 있는가?", "실제 전달일자가 보고기한 이내인가?", "전달 이력이 누락되거나 기한을 넘긴 건이 없는가?"] },
+    "GOV-C-08": { kind: "register", file: "위험등록부.xlsx", sheetOrScope: "risk_register, methodology, assessment_log", fields: ["위험 등급", "산정근거", "평가일자"], passFormula: "전영역 위험이 등급·근거와 함께 기재 AND 연1회 평가일자 확인", failFormula: "평가범위 누락 OR 등급 근거 없음", checklist: ["전 영역의 위험이 위험등록부에 등급·산정근거와 함께 기재되어 있는가?", "연 1회 이상 평가일자가 확인되는가?", "평가 범위가 누락되거나 등급 근거가 없는 위험이 없는가?"] },
+    "GOV-C-09": { kind: "register", file: "CISO_CPO_지정서.pdf, 경영진_회의록.xlsx", sheetOrScope: "attendance_log", fields: ["성명", "직위", "지정일", "참석 서명"], passFormula: "직위 필드 존재(OCR 검출) AND 회의록에 경영진 참석 서명 확인", failFormula: "지정서 미제출·직위 필드 공란 OR 참석기록 없음", checklist: ["CISO/CPO 지정서에 성명·직위·지정일이 모두 확인되는가?", "경영진 회의록에 참석 서명이 남아있는가?", "지정서가 미제출되었거나 참석기록이 없는 경우가 없는가?"] },
+    "GOV-C-10": { kind: "register", file: "RACI_위험관리_역할표.xlsx", sheetOrScope: "raci_matrix, org_chart_snapshot", fields: ["활동", "책임자 성명", "승인자 성명"], passFormula: "책임자·승인자 성명 기재 AND 조직도상 성명·직위 일치", failFormula: "책임자 공란 OR 조직도 불일치", checklist: ["활동별로 책임자·승인자 성명이 RACI 표에 기재되어 있는가?", "표의 성명·직위가 조직도와 일치하는가?", "책임자가 공란이거나 조직도와 불일치하는 항목이 없는가?"] },
+    "GOV-C-11": { kind: "register", file: "위험관리_자원산정_예산안.xlsx", sheetOrScope: "resource_estimate, budget_approval", fields: ["금액", "인력", "승인 금액"], passFormula: "자원 산정서 금액·인력과 예산 승인기록의 승인 금액 일치", failFormula: "승인 누락 OR 산정 대비 집행 불일치", checklist: ["자원 산정서의 금액·인력이 예산 승인기록의 승인 금액과 일치하는가?", "승인 누락 없이 모든 산정 항목이 승인되었는가?", "산정 대비 집행이 불일치하는 항목이 없는가?"] },
+    "GOV-E-01": { kind: "register", file: "미션_위험관리_연계표.xlsx", sheetOrScope: "mission_alignment, approval_log", fields: ["사업목표", "위험 우선순위", "승인일자"], passFormula: "사업목표별 위험 우선순위 매핑 기재 AND 승인일자 확인", failFormula: "매핑 누락 항목 존재", checklist: ["사업목표별로 위험 우선순위가 매핑되어 있는가?", "연계표에 승인일자가 기재되어 있는가?", "매핑이 누락된 사업목표가 없는가?"] },
+    "GOV-E-02": { kind: "register", file: "이해관계자_요구사항_대장.xlsx", sheetOrScope: "stakeholder_requirements, mapping_log", fields: ["요구사항", "반영 정책·통제"], passFormula: "요구사항별 반영 정책·통제 연결 기재", failFormula: "반영처 미기재 요구 존재", checklist: ["이해관계자 요구사항별로 반영된 정책·통제가 연결되어 있는가?", "요구사항 목록이 최신 상태로 관리되고 있는가?", "반영처가 기재되지 않은 요구사항이 없는가?"] },
+    "GOV-E-03": { kind: "register", file: "외부이해관계자_소통이력.xlsx", sheetOrScope: "communication_log, dependency_map", fields: ["일자", "대상", "논의 내용"], passFormula: "반기 내 일자·대상·논의 내용 기재 확인", failFormula: "해당 기간 소통 이력 부재", checklist: ["반기 내 외부 이해관계자 소통 일자·대상·논의 내용이 기재되어 있는가?", "의존관계(dependency)가 최신으로 반영되어 있는가?", "해당 기간 소통 이력이 누락되지 않았는가?"] },
+    "GOV-E-04": { kind: "ocr", file: "위험전략_검토보고서.pdf", sheetOrScope: "문서 OCR 추출", fields: ["요구사항·위험 포괄성 평가결과", "경영진 승인"], passFormula: "평가결과 AND 경영진 승인 기재", failFormula: "평가결과 또는 승인 기재 없음", checklist: ["위험전략 검토보고서에 요구사항·위험 포괄성 평가결과가 기재되어 있는가?", "경영진 승인이 문서에서 확인되는가?", "평가결과나 승인 중 하나라도 누락된 경우가 없는가?"] },
+    "GOV-E-05": { kind: "comparison", file: "ERM_통합_위험등록부.xlsx", sheetOrScope: "cyber_risk_ids, erm_register_crossref", fields: ["위험 ID", "등재 여부", "경영진 보고 반영 여부"], leftSource: "사이버보안 위험 항목(개별 식별)", rightSource: "전사 통합(ERM) 위험등록부", joinKey: "risk_id", passFormula: "공통 식별자로 전사 등재 AND 경영진 보고자료 반영 확인", failFormula: "미등재 위험 존재", checklist: ["사이버보안 위험 항목이 공통 식별자(risk_id)로 전사 통합(ERM) 위험등록부에 등재되어 있는가?", "경영진 보고자료에 해당 위험이 반영되어 있는가?", "ERM 등록부에 등재되지 않은 사이버보안 위험이 없는가?"] },
+    "GOV-E-06": { kind: "register", file: "전략적기회_논의기록.xlsx", sheetOrScope: "opportunity_list, discussion_log", fields: ["기회 항목", "검토결과(추진/보류)", "경영진 의견"], passFormula: "기회 항목별 검토결과와 경영진 의견 기재", failFormula: "논의기록 없음", checklist: ["전략적 기회 항목별로 검토결과(추진/보류)가 기재되어 있는가?", "경영진 의견이 논의기록에 남아있는가?", "논의기록이 없는 기회 항목이 없는가?"] },
+
+    // ── Legal & compliance (9, LCM-L-04는 이미 정확함) ──
+    "LCM-E-01": { kind: "register", file: "법규_계약_보안요구사항_등록부.xlsx", sheetOrScope: "requirement_register, contract_clause_map", fields: ["법적근거", "책임자", "준수상태", "계약 보안조항"], passFormula: "항목별 법적근거·책임자·준수상태 기재 AND 최근 계약에 보안조항 포함", failFormula: "등록부 누락 항목 OR 계약에 조항 미반영", checklist: ["법규·계약 요구사항 항목별로 법적근거·책임자·준수상태가 기재되어 있는가?", "최근 계약서에 보안조항이 포함되어 있는가?", "등록부에 누락된 항목이나 조항 미반영 계약이 없는가?"] },
+    "LCM-L-01": { kind: "register", file: "동의화면_캡처.png, 개인정보_동의이력.xlsx", sheetOrScope: "consent_log, minor_guardian_consent", fields: ["수집목적", "수집항목", "보유기간", "법정대리인 동의(아동 대상 시)"], passFormula: "필수 고지사항 확인 AND 아동 대상 시 법정대리인 별도 존재", failFormula: "고지사항 누락 OR 법정대리인 확인 없음", checklist: ["동의화면에 수집목적·수집항목·보유기간이 모두 고지되어 있는가?", "아동 대상 서비스인 경우 법정대리인 동의가 별도로 확인되는가?", "필수 고지사항이 누락된 동의 건이 없는가?"] },
+    "LCM-L-02": { kind: "register", file: "주민등록번호_처리목록.xlsx", sheetOrScope: "processing_list, legal_basis", fields: ["처리 항목", "구체적 법적근거", "대체수단(아이핀 등)"], passFormula: "항목별 법적근거 기재 AND 온라인 가입화면 대체수단 존재", failFormula: "근거 미기재 OR 대체수단 부재", checklist: ["주민등록번호 처리 항목별로 구체적 법적근거가 기재되어 있는가?", "온라인 가입화면에 아이핀 등 대체수단이 존재하는가?", "법적근거가 없거나 대체수단이 없는 처리 항목이 없는가?"] },
+    "LCM-L-03": { kind: "register", file: "개인정보_간접수집_현황표.xlsx", sheetOrScope: "indirect_collection, notification_log", fields: ["출처", "법정근거", "통지일자"], passFormula: "출처·법정근거 기재 AND 법정 통지대상 건 통지일자 확인", failFormula: "통지대상 건 통지 누락", checklist: ["간접수집 건별로 출처와 법정근거가 기재되어 있는가?", "법정 통지대상 건에 통지일자가 확인되는가?", "통지가 누락된 대상 건이 없는가?"] },
+    "LCM-L-05": { kind: "register", file: "목적외이용_제공_승인대장.xlsx", sheetOrScope: "approval_log, legal_basis", fields: ["처리 건", "법적근거 조문", "승인자", "승인일자"], passFormula: "건별 법적근거 조문과 승인자·일자 기재 확인", failFormula: "근거 없는 처리 건 존재", checklist: ["목적외이용·제공 처리 건별로 법적근거 조문이 기재되어 있는가?", "승인자와 승인일자가 확인되는가?", "법적근거가 없는 처리 건이 없는가?"] },
+    "LCM-L-06": { kind: "register", file: "정보주체_권리요청_접수대장.xlsx", sheetOrScope: "request_log, processing_list, notification_log", fields: ["접수일자", "처리완료일자", "결과 통지기록"], passFormula: "처리완료일자가 법정기한(열람·정정 10일 등) 이내 AND 결과 통지기록 존재", failFormula: "기한 초과 처리 건 존재", checklist: ["정보주체 권리요청 접수일자와 처리완료일자가 모두 기록되어 있는가?", "처리완료일자가 법정기한(열람·정정 10일 등) 이내인가?", "결과 통지기록이 없거나 기한을 초과한 건이 없는가?"] },
+    "LCM-L-07": { kind: "register", file: "정보주체_통지_발송기록.xlsx", sheetOrScope: "target_list, send_log", fields: ["대상자 목록 산출기준", "통지일자", "대상자 수"], passFormula: "대상자 목록 산출기준 확인 AND 연1회 이상 통지 실적 기록 존재", failFormula: "통지 누락 OR 미발송", checklist: ["정보주체 통지 대상자 목록의 산출기준이 확인되는가?", "연 1회 이상 통지 실적(통지일자·대상자 수)이 기록되어 있는가?", "통지가 누락되거나 미발송된 대상자 그룹이 없는가?"] },
+    "LCM-L-08": { kind: "register", file: "개인정보_제3자제공_대장.xlsx", sheetOrScope: "provision_log, consent_log, transfer_security_log", fields: ["제공 근거(동의/법령)", "수령자", "제공 항목", "전송·접근통제 조치"], passFormula: "제공 건별 법적근거 또는 동의 확인 AND 전송·접근통제 조치 기록 존재", failFormula: "근거 없는 제공 건 존재 OR 보호조치 기록 누락", checklist: ["제3자 제공 건별로 제공 근거(동의/법령)와 수령자·제공 항목이 기재되어 있는가?", "전송·접근통제 보호조치 기록이 존재하는가?", "법적근거가 없거나 보호조치 기록이 누락된 제공 건이 없는가?"] },
+    "LCM-L-09": { kind: "register", file: "개인정보_국외이전_현황.xlsx", sheetOrScope: "transfer_country_list, consent_log, contract_review", fields: ["이전국가", "수령자", "고지·동의 또는 적법요건", "보호조치 계약사항"], passFormula: "국외이전 건별 고지·동의 또는 적법요건 충족 확인 AND 보호조치 계약 존재", failFormula: "고지·동의 누락 OR 보호조치 계약 미비", checklist: ["국외이전 건별로 이전국가·수령자·고지·동의(또는 적법요건)가 기재되어 있는가?", "보호조치 계약사항이 확인되는가?", "고지·동의가 누락되거나 보호조치 계약이 미비한 이전 건이 없는가?"] },
+
+    // ── Asset management (6, C-01은 이미 fallback으로 충분, C-06/E-01은 automatic으로 이동) ──
+    "AST-C-02": { kind: "register", file: "소프트웨어_서비스_목록.xlsx", sheetOrScope: "approved_software, exception_log", fields: ["리소스 ID", "서비스명", "미승인 여부", "조치기록"], passFormula: "자동대조 결과 미승인 항목 0건 OR 발견 즉시 조치 기록 존재", failFormula: "미승인 SaaS·서비스 발견 후 미조치", checklist: ["소프트웨어·서비스 목록에 리소스 ID·서비스명·미승인 여부가 기재되어 있는가?", "미승인 SaaS·서비스가 발견된 경우 즉시 조치기록이 남아있는가?", "미조치 상태로 방치된 미승인 항목이 없는가?"] },
+    "AST-C-03": { kind: "register", file: "공급자_목록_현황.xlsx", sheetOrScope: "supplier_list, contract_index", fields: ["공급자", "제공 서비스", "계약·SLA 첨부"], passFormula: "공급자 목록 건수·내용이 계약 현황과 일치 AND 계약·SLA 첨부 확인", failFormula: "미등록 공급자 OR 첨부 누락 발견", checklist: ["공급자 목록의 건수·내용이 계약 현황과 일치하는가?", "공급자별로 계약서·SLA가 첨부되어 있는가?", "목록에 없는 미등록 공급자나 첨부 누락 건이 없는가?"] },
+    "AST-C-04": { kind: "register", file: "자산_중요도_평가표.xlsx", sheetOrScope: "criticality_rating, owner_approval", fields: ["자산", "중요도 등급", "접근권", "소유자"], passFormula: "자산별 중요도 등급·접근권·소유자 확인", failFormula: "미평가 자산 존재", checklist: ["자산별로 중요도 등급·접근권·소유자가 평가표에 기재되어 있는가?", "평가 기준이 최신 자산 목록과 일치하는가?", "중요도 평가가 누락된 자산이 없는가?"] },
+    "AST-C-05": { kind: "register", file: "데이터_목록_개인정보현황표.xlsx", sheetOrScope: "data_inventory, pii_flow_map", fields: ["처리목적", "보유기간", "흐름"], passFormula: "데이터목록과 개인정보 현황표 항목이 문서 대조 결과 일치", failFormula: "불일치 발견 후 미조치", checklist: ["데이터 목록과 개인정보 현황표의 처리목적·보유기간·흐름이 서로 일치하는가?", "대조 결과 불일치 항목이 있다면 조치기록이 남아있는가?", "불일치가 발견됐는데 미조치 상태인 항목이 없는가?"] },
+    "AST-C-07": { kind: "register", file: "하드웨어_폐기대장.xlsx", sheetOrScope: "disposal_log", fields: ["담당자 서명", "확인자 서명", "처리방법(초기화/물리파쇄 등)"], passFormula: "담당자·확인자 서명 AND 처리방법 기재 확인", failFormula: "확인증 없는 폐기 건 존재", checklist: ["폐기 건별로 담당자 서명과 확인자 서명이 모두 있는가?", "처리방법(초기화/물리파쇄 등)이 기재되어 있는가?", "확인증(서명·처리방법 기록) 없이 폐기된 건이 없는가?"] },
+    "AST-E-02": { kind: "register", file: "통합자산_종료점검기록.xlsx", sheetOrScope: "decommission_checklist, residual_access_check", fields: ["종료 자산", "접근권한 잔존 확인", "데이터 잔존 확인"], passFormula: "종료 자산 목록에 대해 잔존점검 기록 업로드 AND 잔존 0건 확인", failFormula: "종료 후 접근권한·데이터 잔존 발견", checklist: ["종료된 자산 목록 전체에 대해 잔존점검 기록이 업로드되어 있는가?", "접근권한 잔존 확인 결과가 0건인가?", "데이터 잔존이 발견된 종료 자산이 없는가?"] },
+  };
+  if (manualEvidenceOverrides[control.id]) return manualEvidenceOverrides[control.id];
   if (control.id === "LCM-L-04") return { kind: "comparison", file: "마케팅_동의이력.xlsx", sheetOrScope: "consent_log · opt_out_log · send_log", fields: ["고객 ID", "동의 상태", "철회 시각", "발송 시각"], leftSource: "수신거부 처리 기록", rightSource: "발송대장", joinKey: "customer_id", passFormula: "antiJoin(철회일 이전 발송) = 0건", failFormula: "철회 후 발송 건수 > 0" };
   if (control.id.startsWith("AST-")) return { kind: "comparison", file: "자산수명주기_대조표.xlsx", sheetOrScope: "asset_inventory · owner_register · lifecycle_register", fields: ["자산 ID", "소유자", "분류", "상태", "최근 검토일"], leftSource: "운영 자산 목록", rightSource: "소유자·수명주기 대장", joinKey: "asset_id", passFormula: "leftOnly + rightOnly + ownerMissing + overdueReview = 0건", failFormula: "미등록·소유자/분류 누락·검토 기한 경과 자산 > 0" };
   if (control.id.startsWith("GOV-")) return { kind: "ocr", file: "경영진_정책_승인증적.pdf", sheetOrScope: "문서 OCR 추출", fields: ["승인자", "승인 일자", "시행일 또는 결정사항", "서명 또는 전자결재 참조"], passFormula: "requiredFieldCount = 4 AND confidence ≥ 0.85", failFormula: "필수 필드 누락 OR confidence < 0.85" };
@@ -304,6 +376,7 @@ export function getManualEvidenceContract(control: ControlVerificationInput): Ma
 }
 
 function manualReviewChecks(control: ControlVerificationInput, contract: ManualEvidenceContract) {
+  if (contract.checklist) return contract.checklist;
   if (control.id.startsWith("IAM-")) return [
     "승인 역할표에 없는 활성 특권 권한이 없는가?",
     "특권 계정마다 최근 검토일이 있고, 내부 검토 기한을 넘지 않았는가?",

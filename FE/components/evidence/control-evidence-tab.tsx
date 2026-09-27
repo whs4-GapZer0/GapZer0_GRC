@@ -75,6 +75,10 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
       setRequests(requestPage.data);
       setLinks(linkItems);
       setLoading(false);
+    }).catch((error) => {
+      if (cancelled) return;
+      setNotice(problemNotice(error));
+      setLoading(false);
     });
     return () => { cancelled = true; };
   }, [instanceControlId]);

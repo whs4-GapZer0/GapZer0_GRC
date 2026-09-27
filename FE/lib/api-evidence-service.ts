@@ -1,10 +1,10 @@
 // Data access for the Evidence screens.
-// Each function mirrors one HTTP operation (see the comment above it) and currently
-// resolves against the in-memory rows in lib/evidence-mock-data.ts. When the BE is
-// ready, replace only the function bodies with `fetch` calls to `${API_BASE_URL}...`;
-// the signatures follow docs/gapzero-openapi-v1.yaml plus the PROPOSED evidence
-// operations. Business rules the server must enforce (self-review, rejection reason,
-// duplicate links, storage checks) are reproduced here so the UI handles the errors.
+// Each function mirrors one HTTP operation (see the comment above it). Two modes:
+// - mock (default): in-memory rows from lib/evidence-mock-data.ts. Business rules the server
+//   enforces (self-review, rejection reason, duplicate links, storage checks) are reproduced
+//   here so the UI handles the same errors.
+// - live (`NEXT_PUBLIC_EVIDENCE_API=live` at build/dev time): real calls in lib/api-evidence-live.ts.
+//   Operations the server does not have yet fail with a clear 501 notice instead of fake data.
 
 import type {
   ActorReference,
@@ -56,16 +56,13 @@ import {
   type VersionRow,
 } from "@/lib/evidence-mock-data";
 import { findInstance } from "@/lib/grc-mock-data";
+import * as live from "@/lib/api-evidence-live";
+import { ApiProblem } from "@/lib/api-problem";
 
+export { ApiProblem };
 export const API_BASE_URL = "/api/v1";
-
-/** `application/problem+json` error body, thrown by every mutating function. */
-export class ApiProblem extends Error {
-  constructor(public status: number, public code: string, message: string) {
-    super(message);
-    this.name = "ApiProblem";
-  }
-}
+export const EVIDENCE_API_MODE: "mock" | "live" = process.env.NEXT_PUBLIC_EVIDENCE_API === "live" ? "live" : "mock";
+const LIVE = EVIDENCE_API_MODE === "live";
 
 const EXPIRING_WINDOW_DAYS = 7;
 const DAY_MS = 86_400_000;
@@ -303,6 +300,7 @@ function matchesValidity(item: EvidenceLibraryItem, filter: EvidenceValidityStat
 
 /** `GET /evidence` — only assets in Instances the caller may read. */
 export async function listEvidence(params: ListEvidenceParams = {}): Promise<EvidenceLibraryItemPage> {
+  if (LIVE) return live.listEvidence(params);
   const query = params.q?.trim().toLocaleLowerCase();
   const data = db.assets
     .map(toLibraryItem)
@@ -320,6 +318,7 @@ export async function listEvidence(params: ListEvidenceParams = {}): Promise<Evi
 
 /** PROPOSED `GET /evidence/summary` — counts for the three top cards. */
 export async function getEvidenceSummary(): Promise<EvidenceSummary> {
+  if (LIVE) return live.getEvidenceSummary();
   const items = db.assets.map(toLibraryItem);
   return {
     as_of: now(),
@@ -331,6 +330,7 @@ export async function getEvidenceSummary(): Promise<EvidenceSummary> {
 
 /** `GET /evidence/{evidenceId}` — PROPOSED to include `versions` and `usages` for the side panel. */
 export async function getEvidence(evidenceId: EvidenceAssetId): Promise<EvidenceDetail | undefined> {
+  if (LIVE) return live.getEvidence(evidenceId);
   const asset = db.assets.find((row) => row.id === evidenceId);
   if (!asset) return undefined;
   return clone({
@@ -342,6 +342,7 @@ export async function getEvidence(evidenceId: EvidenceAssetId): Promise<Evidence
 
 /** `GET /instance-controls/{instanceControlId}/evidence-links` */
 export async function listInstanceControlEvidenceLinks(instanceControlId: InstanceControlId): Promise<InstanceControlEvidenceLinkItem[]> {
+  if (LIVE) return live.listInstanceControlEvidenceLinks(instanceControlId);
   const links = activeLinks((link) => link.instance_control_id === instanceControlId);
   return clone(links.map((link) => {
     const asset = db.assets.find((row) => row.id === link.evidence_asset_id)!;
@@ -376,6 +377,7 @@ export type ListEvidenceRequestsParams = {
 
 /** `GET /evidence-requests` */
 export async function listEvidenceRequests(params: ListEvidenceRequestsParams = {}): Promise<EvidenceRequestPage> {
+  if (LIVE) return live.listEvidenceRequests(params);
   const data = db.requests
     .filter((request) => (!params.instance_control_id || request.instance_control_id === params.instance_control_id)
       && (!params.due_state || (params.due_state === "overdue") === isOverdue(request)))
@@ -386,6 +388,7 @@ export async function listEvidenceRequests(params: ListEvidenceRequestsParams = 
 
 /** `GET /evidence/{evidenceId}/collection-jobs` — newest first; the panel asks for `limit: 1`. */
 export async function listCollectionJobs(evidenceId: EvidenceAssetId, params: { limit?: number } = {}): Promise<{ data: CollectionJob[]; page: { next_cursor: string | null; limit: number } }> {
+  if (LIVE) return { data: [], page: { next_cursor: null, limit: params.limit ?? 50 } }; // automatic collection is Sprint 2
   const data = db.jobs.filter((row) => row.evidence_asset_id === evidenceId).sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at)).slice(0, params.limit ?? 50);
   return { data: clone(data), page: { next_cursor: null, limit: params.limit ?? 50 } };
 }
@@ -471,6 +474,7 @@ export type UploadEvidenceInput = VersionInput & {
 
 /** `POST /evidence-upload` (multipart). Creates asset + v1, then link and submission in one transaction. */
 export async function uploadEvidence(input: UploadEvidenceInput): Promise<EvidenceLibraryItem> {
+  if (LIVE) return live.uploadEvidence(input);
   if (!input.title.trim()) throw new ApiProblem(422, "TITLE_REQUIRED", "증적명을 입력하세요.");
   if (!input.instance_control_id && !input.reviewer) throw new ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자를 지정해야 합니다.");
   const asset: AssetRow = {
@@ -494,6 +498,7 @@ export async function uploadEvidence(input: UploadEvidenceInput): Promise<Eviden
 
 /** PROPOSED `POST /evidence/{evidenceId}/versions` — never overwrites; always a new version. */
 export async function createEvidenceVersion(evidenceId: EvidenceAssetId, input: VersionInput): Promise<EvidenceVersionDetail> {
+  if (LIVE) live.notYetAvailable("새 버전 등록");
   const asset = db.assets.find((row) => row.id === evidenceId);
   if (!asset) throw new ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.");
   return clone(toVersionDetail(insertVersion(asset, input)));
@@ -503,6 +508,7 @@ export type ReviewInput = { decision: "accepted" | "rejected"; comment?: string 
 
 /** PROPOSED `POST /evidence-versions/{versionId}/reviews` — append-only; first decision wins. */
 export async function reviewEvidenceVersion(versionId: EvidenceVersionId, input: ReviewInput): Promise<EvidenceVersionDetail> {
+  if (LIVE) live.notYetAvailable("증적 확인·반려");
   const version = db.versions.find((row) => row.id === versionId);
   if (!version) throw new ApiProblem(404, "NOT_FOUND", "증적 버전을 찾을 수 없습니다.");
   if (version.submitted_by.id === CURRENT_USER.id) throw new ApiProblem(403, "SELF_REVIEW_FORBIDDEN", "본인이 제출한 증적은 확인하거나 반려할 수 없습니다.");
@@ -519,6 +525,7 @@ export async function reviewEvidenceVersion(versionId: EvidenceVersionId, input:
 
 /** PROPOSED `GET /evidence-versions/{versionId}/download` — short-lived presigned S3 URL. */
 export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise<{ url: string; expires_at: Timestamp; file_name: string }> {
+  if (LIVE) live.notYetAvailable("다운로드");
   const version = db.versions.find((row) => row.id === versionId);
   if (!version) throw new ApiProblem(404, "NOT_FOUND", "증적 버전을 찾을 수 없습니다.");
   if (!version.storage_reference) throw new ApiProblem(409, "ORIGINAL_NOT_STORED", "원본이 보관되지 않은 링크 증적입니다. 원본 URL로 확인하세요.");
@@ -528,6 +535,7 @@ export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise
 
 /** PROPOSED `POST /evidence/{evidenceId}/collection-jobs` — async job; the version is created only after storage succeeds. */
 export async function startCollectionJob(evidenceId: EvidenceAssetId): Promise<CollectionJob> {
+  if (LIVE) live.notYetAvailable("자동 수집");
   const asset = db.assets.find((row) => row.id === evidenceId);
   if (!asset || asset.source_type !== "connector" || !asset.connector) throw new ApiProblem(409, "NOT_A_CONNECTOR_ASSET", "자동 수집이 설정된 증적이 아닙니다.");
   const running = db.jobs.find((row) => row.evidence_asset_id === evidenceId && (row.status === "queued" || row.status === "running"));
@@ -539,6 +547,7 @@ export async function startCollectionJob(evidenceId: EvidenceAssetId): Promise<C
 
 /** PROPOSED `GET /collection-jobs/{jobId}` — the mock finishes the job on the first poll. */
 export async function getCollectionJob(jobId: Id): Promise<CollectionJob | undefined> {
+  if (LIVE) live.notYetAvailable("자동 수집");
   const job = db.jobs.find((row) => row.id === jobId);
   if (!job) return undefined;
   if (job.status === "running") {
@@ -561,12 +570,14 @@ export async function getCollectionJob(jobId: Id): Promise<CollectionJob | undef
 
 /** `POST /instance-controls/{instanceControlId}/evidence-links` (operationId linkEvidence) — reuse without re-uploading. */
 export async function linkEvidence(instanceControlId: InstanceControlId, evidenceId: EvidenceAssetId): Promise<void> {
+  if (LIVE) live.notYetAvailable("기존 증적 연결");
   if (!db.assets.some((row) => row.id === evidenceId)) throw new ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.");
   insertLink(instanceControlId, evidenceId);
 }
 
 /** PROPOSED `POST /evidence-links/{linkId}/unlink` — records `unlinked_at`; the row is kept for past audits. */
 export async function unlinkEvidence(linkId: EvidenceLinkId): Promise<void> {
+  if (LIVE) live.notYetAvailable("연결 해제");
   const link = db.links.find((row) => row.id === linkId && row.unlinked_at === null);
   if (!link) throw new ApiProblem(404, "NOT_FOUND", "활성 연결을 찾을 수 없습니다.");
   link.unlinked_at = nowIso();
@@ -585,6 +596,7 @@ export type CreateEvidenceRequestInput = {
 
 /** `POST /evidence-requests` */
 export async function createEvidenceRequest(input: CreateEvidenceRequestInput): Promise<EvidenceRequest> {
+  if (LIVE) return live.createEvidenceRequest(input);
   if (!input.title.trim()) throw new ApiProblem(422, "TITLE_REQUIRED", "요청 항목을 입력하세요.");
   const row: RequestRow = {
     id: nextId("13"),
@@ -621,6 +633,7 @@ export type SubmitEvidenceRequestInput =
  * `existing`: submits the usable version of an accessible asset and links it; no file is uploaded again.
  */
 export async function submitEvidenceRequest(requestId: EvidenceRequestId, input: SubmitEvidenceRequestInput): Promise<EvidenceRequest> {
+  if (LIVE) return live.submitEvidenceRequest(requestId, input);
   const request = db.requests.find((row) => row.id === requestId);
   if (!request) throw new ApiProblem(404, "NOT_FOUND", "증적 요청을 찾을 수 없습니다.");
   const state = requestDisplayState(request);
@@ -669,6 +682,7 @@ function missingReasonFor(versions: VersionRow[], asOf: Timestamp): AuditPackage
  * later ZIP (`POST /audit-packages/{id}/exports`) contains exactly these versions.
  */
 export async function createAuditPackage(instanceId: InstanceId, asOfAt: Timestamp): Promise<AuditPackagePreview> {
+  if (LIVE) live.notYetAvailable("감사 증적 묶음");
   if (Date.parse(asOfAt) < Date.parse(REPRODUCIBLE_SINCE)) throw new ApiProblem(422, "AS_OF_BEFORE_HISTORY", "연결 이력이 없는 기간이라 과거 상태를 재현할 수 없습니다.");
   if (Date.parse(asOfAt) > clock) throw new ApiProblem(422, "AS_OF_IN_FUTURE", "기준 일시는 현재 이전이어야 합니다.");
   const instance = findInstance(instanceId);
@@ -717,6 +731,7 @@ export async function createAuditPackage(instanceId: InstanceId, asOfAt: Timesta
 
 /** PROPOSED `POST /audit-packages/{packageId}/exports` — builds the ZIP on demand and returns a presigned URL. */
 export async function exportAuditPackage(packageId: Id): Promise<{ url: string; expires_at: Timestamp; file_name: string }> {
+  if (LIVE) live.notYetAvailable("감사 증적 묶음 내보내기");
   return { url: `https://gapzero-evidence.s3.ap-northeast-2.amazonaws.com/exports/${packageId}.zip?X-Amz-Expires=300`, expires_at: new Date(Date.parse(MOCK_NOW) + 300_000).toISOString(), file_name: `audit-package-${packageId}.zip` };
 }
 

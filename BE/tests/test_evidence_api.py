@@ -1,0 +1,252 @@
+"""Sprint 1 evidence API against the local stack (PostgreSQL + S3Mock).
+
+Runs only when the stack is prepared; otherwise every test is skipped:
+
+    docker compose -f docker-compose.dev.yml up -d
+    python BE/dev_setup.py
+    GAPZERO_LOCAL_STACK=1 PYTHONPATH=BE python -m unittest discover -s BE/tests
+"""
+
+import io
+import os
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+LOCAL_STACK = os.environ.get("GAPZERO_LOCAL_STACK") == "1"
+USER_ID = "010001000004"  # 재윤 이 (seed)
+ORIGIN = "https://gapzero.test"
+USER = {"Origin": ORIGIN}  # signed-in browser request from the app's own origin
+CONTROL = "090001000001"  # 고객 서비스 A · GOV-C-01 (seed)
+PDF = b"%PDF-1.4\n% integration test\n"
+
+
+def load_local_env() -> None:
+    for line in (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key, value)
+
+
+@unittest.skipUnless(LOCAL_STACK, "set GAPZERO_LOCAL_STACK=1 after docker compose up and BE/dev_setup.py")
+class EvidenceApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        load_local_env()
+        from app import create_app
+        from auth import AuthenticatedActor
+        from gapzero import db, storage
+
+        cls.db = db
+        cls.storage = storage
+        cls.app = create_app(config={
+            "TESTING": True,
+            "PROPAGATE_EXCEPTIONS": False,  # exercise the production 500 problem response
+            "SESSION_SECRET": "test-session-secret",
+            "AUTH_ALLOWED_EMAIL_DOMAINS": "gapzero.internal",
+            "AUTH_EXPECTED_ORIGIN": ORIGIN,
+            # Production resolves the SAML e-mail to iam.users; the test pins the seeded user.
+            "PRINCIPAL_RESOLVER": lambda actor: {"actor_id": USER_ID, "roles": [], "instance_ids": [], "instance_roles": {}},
+        }, authenticator=object())
+        cls.actor = AuthenticatedActor("member@gapzero.internal", "member@gapzero.internal", "재윤 이")
+
+    def setUp(self) -> None:
+        self.client = self.app.test_client()
+        with self.client.session_transaction() as browser_session:
+            browser_session["actor"] = self.actor.as_session_value()
+
+    def upload(self, *, data: bytes = PDF, name: str = "evidence.pdf", headers: dict | None = None, **fields):
+        form = {"file": (io.BytesIO(data), name), "instance_control_id": CONTROL, "classification": "internal", **fields}
+        return self.client.post("/api/v1/evidence-upload", headers=headers if headers is not None else USER, data=form, content_type="multipart/form-data")
+
+    def count(self, sql: str, *params) -> int:
+        with self.db.transaction() as connection:
+            return connection.execute(sql, params).fetchone()["count"]
+
+    # --- GET /evidence, GET /evidence/{id}, GET /instance-controls/{id}/evidence-links ---
+
+    def test_list_separates_latest_and_usable_versions(self) -> None:
+        rows = {row["id"]: row for row in self.client.get("/api/v1/evidence?limit=100").get_json()["data"]}
+        iam_report = rows["110001000001"]
+        self.assertEqual(iam_report["latest_version"]["version_no"], 5)
+        self.assertEqual(iam_report["latest_version"]["review_status"], "pending_review")
+        self.assertEqual(iam_report["usable_version"]["version_no"], 4)
+        self.assertEqual(iam_report["active_usage_count"], 3)
+        self.assertEqual(rows["110001000008"]["source_type"], "link")
+
+    def test_list_filters_and_pages_on_the_server(self) -> None:
+        pending = self.client.get("/api/v1/evidence?review_status=pending_review&limit=100").get_json()["data"]
+        self.assertTrue(pending)
+        self.assertTrue(all(row["latest_version"]["review_status"] == "pending_review" for row in pending))
+        first = self.client.get("/api/v1/evidence?limit=2").get_json()
+        self.assertEqual(len(first["data"]), 2)
+        second = self.client.get(f"/api/v1/evidence?limit=2&cursor={first['page']['next_cursor']}").get_json()
+        self.assertNotEqual(first["data"][0]["id"], second["data"][0]["id"])
+        self.assertEqual(self.client.get("/api/v1/evidence?review_status=bogus").status_code, 400)
+
+    def test_detail_include_adds_history_and_usages_only_when_asked(self) -> None:
+        plain = self.client.get("/api/v1/evidence/110001000001").get_json()
+        self.assertNotIn("versions", plain)
+        detail = self.client.get("/api/v1/evidence/110001000001?include=versions,usages").get_json()
+        self.assertEqual([version["version_no"] for version in detail["versions"]], [5, 4, 3])
+        self.assertEqual(len(detail["usages"]), 3)
+        self.assertEqual(self.client.get("/api/v1/evidence/119999999999").status_code, 404)
+
+    def test_control_links_exclude_unlinked_rows(self) -> None:
+        rows = self.client.get("/api/v1/instance-controls/090001000160/evidence-links").get_json()["data"]
+        self.assertEqual([row["evidence_asset"]["id"] for row in rows], ["110001000008"])  # 자산 목록 link was unlinked on 9/5
+        self.assertEqual(self.client.get("/api/v1/instance-controls/099999999999/evidence-links").status_code, 404)
+
+    # --- POST /evidence-upload ---
+
+    def test_upload_stores_object_and_records_version(self) -> None:
+        response = self.upload(title="업로드 테스트")
+        self.assertEqual(response.status_code, 201, response.get_json())
+        asset = response.get_json()
+        detail = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions,usages").get_json()
+        version = detail["versions"][0]
+        self.assertEqual((version["version_no"], version["review_status"], version["storage_state"]), (1, "pending_review", "stored"))
+        self.assertEqual(version["size_bytes"], len(PDF))
+        self.assertEqual([usage["instance_control_id"] for usage in detail["usages"]], [CONTROL])
+        with self.db.transaction() as connection:
+            key = connection.execute("SELECT storage_reference FROM evidence.evidence_versions WHERE id = %s", (version["id"],)).fetchone()["storage_reference"]
+        self.assertEqual(self.storage._client().get_object(Bucket=self.storage.bucket(), Key=key)["Body"].read(), PDF)
+
+    def test_same_idempotency_key_returns_first_result(self) -> None:
+        key = str(uuid.uuid4())
+        first = self.upload(headers={**USER, "Idempotency-Key": key})
+        second = self.upload(headers={**USER, "Idempotency-Key": key})
+        self.assertEqual((first.status_code, second.status_code), (201, 200))
+        self.assertEqual(first.get_json()["id"], second.get_json()["id"])
+
+    def test_rejections_use_problem_json(self) -> None:
+        cases = [
+            (self.upload(data=b"MZ\x90 exe", name="fake.pdf"), 422, "CONTENT_MISMATCH"),
+            (self.upload(headers={}), 403, None),  # state change without the app's Origin
+            (self.upload(instance_control_id=""), 422, "INSTANCE_CONTROL_REQUIRED"),
+            (self.upload(instance_control_id="099999999999"), 404, "INSTANCE_CONTROL_NOT_FOUND"),
+            (self.upload(classification="secret"), 422, "INVALID_CLASSIFICATION"),
+        ]
+        for response, status, code in cases:
+            with self.subTest(code=code):
+                self.assertEqual(response.status_code, status)
+                if code:
+                    self.assertEqual(response.mimetype, "application/problem+json")
+                    self.assertEqual(response.get_json()["code"], code)
+
+    def test_storage_failure_leaves_no_database_rows(self) -> None:
+        before = self.count("SELECT count(*) FROM evidence.evidence_versions")
+        with patch.object(self.storage, "put_file", side_effect=RuntimeError("S3 down")):
+            response = self.upload()
+        self.assertEqual((response.status_code, response.get_json()["code"]), (500, "INTERNAL_ERROR"))
+        self.assertNotIn("S3 down", response.get_data(as_text=True))
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_versions"), before)
+
+    def test_database_failure_removes_the_stored_object(self) -> None:
+        from gapzero.evidence import service
+
+        stored_keys = []
+        real_put = self.storage.put_file
+
+        def remember(key, *args, **kwargs):
+            stored_keys.append(key)
+            return real_put(key, *args, **kwargs)
+
+        with patch.object(self.storage, "put_file", side_effect=remember), \
+             patch.object(service, "record_upload", side_effect=RuntimeError("DB down")):
+            response = self.upload()
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(stored_keys), 1)
+        with self.assertRaises(Exception):
+            self.storage._client().head_object(Bucket=self.storage.bucket(), Key=stored_keys[0])
+
+    def test_upload_to_request_records_submission_once(self) -> None:
+        created = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "업로드 연동 요청", "acceptance_criteria": "서명 포함",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+        }).get_json()
+        self.assertEqual(self.upload(evidence_request_id=created["id"]).status_code, 201)
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_request_submissions WHERE request_id = %s", created["id"]), 1)
+        self.assertEqual(self.upload(evidence_request_id=created["id"]).get_json()["code"], "REQUEST_NOT_OPEN")
+
+    # --- POST /evidence-requests ---
+
+    def test_create_request_validates_and_persists(self) -> None:
+        response = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "분기 권한 목록", "acceptance_criteria": "시스템별 권한 보유자",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-10-15T14:59:59Z", "classification": "internal",
+            "target_period_start": "2026-07-01T00:00:00+09:00", "target_period_end": "2026-09-30T23:59:59+09:00",
+        })
+        self.assertEqual(response.status_code, 201, response.get_json())
+        body = response.get_json()
+        self.assertEqual((body["status"], body["display_state"], body["assignee"]["display_name"]), ("open", "not_submitted", "김대리"))
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_requests WHERE id = %s AND state = 'open'", body["id"]), 1)
+
+        two_assignees = self.client.post("/api/v1/evidence-requests", headers=USER, json={**{
+            "instance_control_id": CONTROL, "title": "t", "acceptance_criteria": "c", "due_at": "2026-10-15T14:59:59Z",
+            "classification": "internal"}, "requested_from_ids": ["010001000001", "010001000005"]})
+        self.assertEqual(two_assignees.get_json()["code"], "SINGLE_ASSIGNEE_ONLY")
+
+    def test_signed_out_caller_is_rejected(self) -> None:
+        self.assertEqual(self.app.test_client().get("/api/v1/evidence").status_code, 401)
+
+    # --- GET /evidence-requests, GET /evidence/summary ---
+
+    def test_request_list_computes_state_from_latest_submission(self) -> None:
+        rows = {row["id"]: row for row in self.client.get(f"/api/v1/evidence-requests?instance_control_id={CONTROL}&limit=100").get_json()["data"]}
+        self.assertEqual(rows["130001000002"]["display_state"], "submitted")
+        self.assertEqual([item["submission_no"] for item in rows["130001000002"]["submissions"]], [1, 2])
+        self.assertEqual(rows["130001000003"]["display_state"], "rejected")
+        self.assertTrue(rows["130001000003"]["submissions"][-1]["review_comment"])
+        self.assertEqual((rows["130001000004"]["display_state"], rows["130001000004"]["status"]), ("completed", "accepted"))
+        self.assertTrue(all(row["instance_control_id"] == CONTROL for row in rows.values()))
+
+    def test_overdue_filter_and_summary_agree(self) -> None:
+        overdue = self.client.get("/api/v1/evidence-requests?due_state=overdue&limit=100").get_json()["data"]
+        self.assertIn("130001000007", [row["id"] for row in overdue])  # due 9/20, never submitted
+        self.assertTrue(all(row["display_state"] in ("not_submitted", "rejected") for row in overdue))
+        summary = self.client.get("/api/v1/evidence/summary").get_json()
+        self.assertEqual(summary["overdue_requests"], len(overdue))
+        pending = self.client.get("/api/v1/evidence?review_status=pending_review&limit=100").get_json()["data"]
+        self.assertEqual(summary["pending_review"], len(pending))
+        self.assertEqual(self.client.get("/api/v1/evidence-requests?instance_control_id=099999999999").status_code, 404)
+
+    def test_created_request_appears_in_list(self) -> None:
+        created = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "목록 반영 확인", "acceptance_criteria": "c",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+        }).get_json()
+        listed = self.client.get(f"/api/v1/evidence-requests?instance_control_id={CONTROL}&limit=100").get_json()["data"]
+        row = next(row for row in listed if row["id"] == created["id"])
+        self.assertEqual((row["display_state"], row["assignee"]["id"], row["due_state"]), ("not_submitted", "010001000001", "on_time"))
+
+    def test_unimplemented_operations_stay_501(self) -> None:
+        self.assertEqual(self.client.get("/api/v1/evidence-versions/120001000001/download").status_code, 501)
+
+
+@unittest.skipUnless(LOCAL_STACK, "set GAPZERO_LOCAL_STACK=1 after docker compose up and BE/dev_setup.py")
+class LocalDemoIdentityTest(unittest.TestCase):
+    """BE/evidence_dev_run.py: the team's loopback-only LOCAL_DEMO skips SAML; the configured seed user acts."""
+
+    def test_local_demo_uses_configured_user_for_writes(self) -> None:
+        load_local_env()
+        from app import create_app
+        from domain_store import Store
+        from local_catalog import LocalCatalog
+
+        store = Store(":memory:")
+        app = create_app(config={"DOMAIN_STORE": store, "LOCAL_DEMO": True, "FRAMEWORK_READER": LocalCatalog(store),
+                                 "LOCAL_EVIDENCE_USER_ID": USER_ID, "TESTING": True})
+        client = app.test_client()
+        response = client.post("/api/v1/evidence-requests", environ_base={"REMOTE_ADDR": "127.0.0.1"}, json={
+            "instance_control_id": CONTROL, "title": "로컬 데모", "acceptance_criteria": "c",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal"})
+        self.assertEqual(response.status_code, 201, response.get_json())
+        remote = client.get("/api/v1/evidence", environ_base={"REMOTE_ADDR": "10.0.0.5"})
+        self.assertEqual(remote.status_code, 403)  # LOCAL_DEMO stays loopback-only
+
+
+if __name__ == "__main__":
+    unittest.main()

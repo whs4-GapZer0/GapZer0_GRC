@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { AlertTriangle, CheckCircle2, CircleCheck, CircleDot, CircleX, Clock3, Link2, Upload, XCircle } from "lucide-react";
 
-import { ApiProblem, type NewFile } from "@/lib/api-evidence-service";
+import { ApiProblem, EVIDENCE_API_MODE, type NewFile } from "@/lib/api-evidence-service";
 import type { StatusTone } from "@/lib/evidence-display";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ export function EvidenceBadge({ label, tone }: { label: string; tone: StatusTone
 }
 
 export function SampleDataBadge() {
+  if (EVIDENCE_API_MODE === "live") return null;
   return <Badge variant="outline" className="font-mono text-[0.65rem] tracking-[0.08em]">SAMPLE DATA</Badge>;
 }
 
@@ -54,7 +55,8 @@ export function EvidenceSourceFields({ value, onChange }: { value: SourceValue; 
   const readFile = (list: FileList | null): NewFile | null => {
     const file = list?.[0];
     setFileName(file?.name ?? "");
-    return file ? { name: file.name, size: file.size, type: file.type } : null;
+    // Keep the File itself: live mode uploads its bytes; mock mode only reads name/size/type.
+    return file ?? null;
   };
 
   return <div className="grid gap-3">

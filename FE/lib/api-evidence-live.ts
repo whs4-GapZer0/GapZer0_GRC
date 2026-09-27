@@ -1,0 +1,169 @@
+// Live implementations of the evidence data functions: real HTTP calls to the Flask API.
+// lib/api-evidence-service.ts dispatches here when NEXT_PUBLIC_EVIDENCE_API=live.
+//
+// Browser: same-origin `/api/v1/...` (nginx in AWS, the Vite proxy locally) with the login cookie.
+// Server rendering: the API's internal address (GRC_API_ORIGIN), forwarding the page request's cookie,
+// the same way lib/grc-api.ts does for the other screens.
+
+import { ApiProblem } from "@/lib/api-problem";
+import type {
+  EvidenceAssetId,
+  EvidenceDetail,
+  EvidenceLibraryItem,
+  EvidenceLibraryItemPage,
+  EvidenceRequest,
+  EvidenceRequestId,
+  EvidenceRequestPage,
+  EvidenceSummary,
+  InstanceControlEvidenceLinkItem,
+  InstanceControlId,
+} from "@/lib/api-types";
+
+/** Operations the server does not implement yet (Sprint 2). Fail clearly instead of guessing a body. */
+export function notYetAvailable(feature: string): never {
+  throw new ApiProblem(501, "NOT_IMPLEMENTED", `${feature} 기능은 아직 서버에 구현되지 않았습니다 (Sprint 2 예정).`);
+}
+
+async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const onServer = typeof window === "undefined";
+  const origin = onServer ? (process.env.GRC_API_ORIGIN ?? (process.env.NODE_ENV === "production" ? "http://gapzero-api:8000" : "http://127.0.0.1:5000")) : "";
+  const headers = new Headers(init.headers);
+  if (onServer) {
+    const { headers: requestHeaders } = await import("next/headers");
+    const cookie = (await requestHeaders()).get("cookie");
+    if (cookie) headers.set("cookie", cookie);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${origin}/api/v1${path}`, { ...init, headers, cache: "no-store", credentials: "same-origin", signal: init.signal ?? AbortSignal.timeout(60_000) });
+  } catch {
+    throw new ApiProblem(0, "API_UNREACHABLE", "API에 연결할 수 없습니다. 백엔드가 실행 중인지 확인하세요.");
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 501) throw new ApiProblem(501, "NOT_IMPLEMENTED", "아직 서버에 구현되지 않은 기능입니다 (Sprint 2 예정).");
+    if (response.status === 401) throw new ApiProblem(401, "AUTHENTICATION_REQUIRED", "로그인이 필요합니다. 페이지를 새로고침해 다시 로그인하세요.");
+    throw new ApiProblem(response.status, body?.code ?? `HTTP_${response.status}`, body?.detail ?? `요청을 처리하지 못했습니다 (${response.status}).`);
+  }
+  return body as T;
+}
+
+function query(params: object): string {
+  const entries = Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== "");
+  return entries.length ? `?${new URLSearchParams(entries.map(([key, value]) => [key, String(value)]))}` : "";
+}
+
+/** Follow `next_cursor` so callers that expect every row (e.g. a control's links) get them all. */
+async function allRows<T>(path: string, params: object = {}): Promise<T[]> {
+  const rows: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: { data: T[]; page: { next_cursor: string | null } } = await call(path + query({ ...params, limit: 100, cursor: cursor ?? undefined }));
+    rows.push(...page.data);
+    cursor = page.page.next_cursor;
+  } while (cursor);
+  return rows;
+}
+
+const jsonPost = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+  body: JSON.stringify(body),
+});
+
+export function listEvidence(params: object): Promise<EvidenceLibraryItemPage> {
+  return call(`/evidence${query(params)}`);
+}
+
+export function getEvidenceSummary(): Promise<EvidenceSummary> {
+  return call("/evidence/summary");
+}
+
+export async function getEvidence(evidenceId: EvidenceAssetId): Promise<EvidenceDetail | undefined> {
+  try {
+    return await call(`/evidence/${encodeURIComponent(evidenceId)}?include=versions,usages`);
+  } catch (error) {
+    if (error instanceof ApiProblem && error.status === 404) return undefined;
+    throw error;
+  }
+}
+
+export function listInstanceControlEvidenceLinks(instanceControlId: InstanceControlId): Promise<InstanceControlEvidenceLinkItem[]> {
+  return allRows(`/instance-controls/${encodeURIComponent(instanceControlId)}/evidence-links`);
+}
+
+export async function listEvidenceRequests(params: { instance_control_id?: InstanceControlId; due_state?: "on_time" | "overdue" }): Promise<EvidenceRequestPage> {
+  const data = await allRows<EvidenceRequest>("/evidence-requests", params);
+  return { data, page: { next_cursor: null, limit: data.length } };
+}
+
+export type LiveUploadInput = {
+  title: string;
+  file?: unknown;
+  original_url?: string;
+  instance_control_id?: InstanceControlId;
+  evidence_request_id?: EvidenceRequestId;
+  expires_at?: string | null;
+  coverage_start?: string | null;
+  coverage_end?: string | null;
+};
+
+/** `POST /evidence-upload` (multipart). The server re-checks the file and stores it in S3 before recording it. */
+export function uploadEvidence(input: LiveUploadInput): Promise<EvidenceLibraryItem> {
+  if (!input.instance_control_id) throw new ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "현재(Sprint 1)는 통제 항목의 증적 탭에서만 업로드할 수 있습니다. 통제 없이 등록은 Sprint 2에 지원합니다.");
+  if (!(input.file instanceof Blob)) {
+    if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 Sprint 2에 지원합니다. 원본 파일을 첨부하세요.");
+    throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");
+  }
+  const form = new FormData();
+  form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  form.set("title", input.title.trim());
+  form.set("instance_control_id", input.instance_control_id);
+  form.set("classification", "internal");
+  for (const key of ["evidence_request_id", "expires_at", "coverage_start", "coverage_end"] as const) {
+    if (input[key]) form.set(key, input[key]!);
+  }
+  // No Content-Type header: the browser adds the multipart boundary itself.
+  return call("/evidence-upload", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: form, signal: AbortSignal.timeout(120_000) });
+}
+
+export function createEvidenceRequest(input: {
+  instance_control_id: InstanceControlId; title: string; acceptance_criteria: string; assignee: { id: string };
+  due_at: string; target_period_start?: string | null; target_period_end?: string | null;
+}): Promise<EvidenceRequest> {
+  return call("/evidence-requests", jsonPost({
+    instance_control_id: input.instance_control_id,
+    title: input.title.trim(),
+    acceptance_criteria: input.acceptance_criteria.trim(),
+    requested_from_ids: [input.assignee.id],
+    due_at: input.due_at,
+    classification: "internal",
+    target_period_start: input.target_period_start ?? undefined,
+    target_period_end: input.target_period_end ?? undefined,
+  }));
+}
+
+/**
+ * First submission of a new file: `POST /evidence-upload` with `evidence_request_id` records the
+ * submission in the same transaction. Resubmission and "submit an existing asset" need Sprint 2 APIs.
+ */
+export async function submitEvidenceRequest(
+  requestId: EvidenceRequestId,
+  input: { mode: "new"; title?: string; file?: unknown; original_url?: string; expires_at?: string | null } | { mode: "existing" },
+): Promise<EvidenceRequest> {
+  if (input.mode === "existing") notYetAvailable("기존 증적 선택 제출");
+  const requests = await allRows<EvidenceRequest>("/evidence-requests");
+  const request = requests.find((row) => row.id === requestId);
+  if (!request) throw new ApiProblem(404, "NOT_FOUND", "증적 요청을 찾을 수 없습니다.");
+  if ((request.submissions ?? []).length > 0) notYetAvailable("반려 후 재제출(새 버전 등록)");
+  await uploadEvidence({
+    ...input,
+    title: input.title?.trim() || request.title,
+    instance_control_id: request.instance_control_id,
+    evidence_request_id: requestId,
+    coverage_start: request.target_period_start ?? null,
+    coverage_end: request.target_period_end ?? null,
+  });
+  const updated = (await allRows<EvidenceRequest>("/evidence-requests", { instance_control_id: request.instance_control_id })).find((row) => row.id === requestId);
+  return updated ?? request;
+}
