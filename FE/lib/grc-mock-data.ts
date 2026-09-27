@@ -285,6 +285,17 @@ export function findControlItem(itemId: string) {
   };
 }
 
+export function getControlItemNeighbors(itemId: string) {
+  const currentRoute = controlItemRoutes.find((item) => item.id === itemId) ?? controlItemRoutes[0];
+  const routesInScope = controlItemRoutes.filter((route) => route.scopeId === currentRoute.scopeId);
+  const currentIndex = routesInScope.findIndex((route) => route.id === currentRoute.id);
+
+  return {
+    previous: currentIndex > 0 ? routesInScope[currentIndex - 1] : null,
+    next: currentIndex < routesInScope.length - 1 ? routesInScope[currentIndex + 1] : null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // API-shaped mock responses (lib/api-types.ts). The screens above still use the
 // legacy shapes; these exports are for migrating them to the API contract.
