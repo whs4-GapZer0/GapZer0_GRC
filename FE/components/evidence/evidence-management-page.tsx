@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Archive, CheckCircle2, Download, FilePlus2, FileUp, History, Link2, RefreshCw, Search, ShieldCheck, XCircle } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
+import { currentUserName, useCurrentUser } from "@/components/current-user";
 import { EvidenceBadge, EvidenceSourceFields, NoticeBar, RejectDialog, SampleDataBadge, problemNotice, sourcePayload, type Notice, type SourceValue } from "@/components/evidence/evidence-shared";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { ActorReference, CollectionJob, EvidenceDetail, EvidenceLibraryItem, EvidenceRequest, EvidenceSourceType, EvidenceSummary, EvidenceVersionDetail } from "@/lib/api-types";
 import {
   ApiProblem,
+  EVIDENCE_API_MODE,
   createEvidenceVersion,
   getCollectionJob,
   getEvidence,
@@ -76,6 +78,8 @@ export type EvidenceManagementPageProps = {
   initialOverdue: EvidenceRequest[];
   initialDetail: EvidenceDetail | null;
   instances: Array<{ id: string; name: string }>;
+  /** Live mode: shown when the first server-side load failed (e.g. not signed in, API down). */
+  initialNotice?: Notice;
 };
 
 const SPLIT_LAYOUT_QUERY = "(min-width: 80rem)"; // Tailwind xl, where the list keeps ~36rem beside the sidebar
@@ -87,7 +91,8 @@ function statusParams(filter: StatusFilter) {
   return { review_status: filter } as const;
 }
 
-export function EvidenceManagementPage({ initialItems, initialSummary, initialOverdue, initialDetail, instances }: EvidenceManagementPageProps) {
+export function EvidenceManagementPage({ initialItems, initialSummary, initialOverdue, initialDetail, instances, initialNotice = null }: EvidenceManagementPageProps) {
+  const signedInUser = useCurrentUser();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [items, setItems] = useState(initialItems);
@@ -100,7 +105,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const [query, setQuery] = useState("");
   const [detail, setDetail] = useState<EvidenceDetail | null>(initialDetail);
   const [job, setJob] = useState<CollectionJob | undefined>();
-  const [notice, setNotice] = useState<Notice>(null);
+  const [notice, setNotice] = useState<Notice>(initialNotice);
   const [registerOpen, setRegisterOpen] = useState(false);
   const [versionOpen, setVersionOpen] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<EvidenceVersionDetail | null>(null);
@@ -134,13 +139,19 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   useEffect(() => {
     let cancelled = false;
     listEvidence({ q: query, instance_id: instanceId === "all" ? undefined : instanceId, source_type: source === "all" ? undefined : source, ...statusParams(status) })
-      .then((page) => { if (!cancelled) setItems(page.data); });
+      .then((page) => { if (!cancelled) setItems(page.data); })
+      .catch((error) => { if (!cancelled) setNotice(problemNotice(error)); });
     return () => { cancelled = true; };
   }, [instanceId, query, source, status]);
 
   const select = async (id: string) => {
-    setDetail((await getEvidence(id)) ?? null);
-    setJob((await listCollectionJobs(id, { limit: 1 })).data[0]);
+    try {
+      setDetail((await getEvidence(id)) ?? null);
+      setJob((await listCollectionJobs(id, { limit: 1 })).data[0]);
+    } catch (error) {
+      setNotice(problemNotice(error));
+      return;
+    }
     // Below the split breakpoint the detail sits under the list; bring it into view.
     if (!window.matchMedia(SPLIT_LAYOUT_QUERY).matches) document.getElementById(DETAIL_PANEL_ID)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
@@ -177,7 +188,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
       </div>}
     />
 
-    <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><SampleDataBadge /><span>기준 {formatDateTime(summary.as_of)} (KST) · 로그인 사용자 {CURRENT_USER.display_name} · 확인자 권한</span></div>
+    <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><SampleDataBadge /><span>기준 {formatDateTime(summary.as_of)} (KST) · 로그인 사용자 {EVIDENCE_API_MODE === "live" ? currentUserName(signedInUser) : `${CURRENT_USER.display_name} · 확인자 권한`}</span></div>
 
     <section aria-label="증적 현황" className="grid gap-3 sm:grid-cols-3">
       <SummaryTile active={view === "list" && status === "pending_review"} description="최신 버전이 확인을 기다리는 증적" label="확인 대기" onClick={() => showStatus("pending_review")} tone="wait" unit="건" value={summary.pending_review} />

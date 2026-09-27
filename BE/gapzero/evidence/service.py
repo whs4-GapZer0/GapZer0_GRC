@@ -570,31 +570,130 @@ def create_request(connection: Connection, caller: Caller, body: dict[str, Any])
     _audit(connection, control["instance_id"], caller, "evidence_request.created", "evidence_request", request_id,
            {"title": title, "assignee_id": assignee["id"], "due_at": iso(due_at)})
 
-    overdue = row["due_at"] < datetime.now(timezone.utc)
+    request = {**row, "assignee_name": assignee["display_name"], "control_key": control["control_key"],
+               "control_title": control["title"], "instance_name": control["instance_name"]}
+    return _request_out(request, [], classification=body["classification"], recurrence=body.get("recurrence"))
+
+
+# --- evidence requests (read) ----------------------------------------------------
+
+REQUEST_STATUS = {"not_submitted": "open", "submitted": "in_review", "completed": "accepted", "rejected": "rejected"}
+
+
+def _request_out(request: dict[str, Any], submissions: list[dict[str, Any]], *, classification: str = "internal",
+                 recurrence: str | None = None) -> dict[str, Any]:
+    """Shape one request. ``display_state`` follows the review of the latest submission."""
+
+    current = submissions[-1] if submissions else None
+    if current is None:
+        display_state = "not_submitted"
+    else:
+        display_state = {"accepted": "completed", "rejected": "rejected"}.get(current["review_status"], "submitted")
+    overdue = (display_state in ("not_submitted", "rejected") and request["due_at"] is not None
+               and request["due_at"] < datetime.now(timezone.utc))
     return {
-        "id": row["id"],
-        "created_at": iso(row["created_at"]),
-        "created_by": caller.id,
-        "updated_at": iso(row["updated_at"]),
-        "updated_by": caller.id,
+        "id": request["id"],
+        "created_at": iso(request["created_at"]),
+        "created_by": request["requested_by"],
+        "updated_at": iso(request["updated_at"]),
+        "updated_by": request["requested_by"],
         "record_version": 1,
-        "instance_control_id": control["id"],
-        "title": row["title"],
-        "acceptance_criteria": row["request_policy"],
-        "requested_from_ids": [assignee["id"]],
-        "due_at": iso(row["due_at"]),
-        "recurrence": body.get("recurrence"),
-        "classification": body["classification"],
-        "status": "open",
+        "instance_control_id": request["instance_control_id"],
+        "title": request["title"],
+        "acceptance_criteria": request["request_policy"] or "",
+        "requested_from_ids": [request["assignee_id"]] if request["assignee_id"] else [],
+        "due_at": iso(request["due_at"]),
+        "recurrence": recurrence,
+        # The DB has no classification column yet; requests are internal unless the creator said otherwise.
+        "classification": classification,
+        "status": REQUEST_STATUS[display_state],
         "due_state": "overdue" if overdue else "on_time",
-        "current_version_id": None,
-        "assignee": actor(assignee["id"], assignee["display_name"]),
-        "target_period_start": start_of_day_utc(period_start),
-        "target_period_end": end_of_day_utc(period_end),
-        "display_state": "not_submitted",
-        "submissions": [],
-        "instance_control": {"id": control["id"], "control_key": control["control_key"], "title": control["title"], "instance_name": control["instance_name"]},
+        "current_version_id": current["evidence_version_id"] if current else None,
+        "assignee": actor(request["assignee_id"], request["assignee_name"]),
+        "target_period_start": start_of_day_utc(request["target_period_start"]),
+        "target_period_end": end_of_day_utc(request["target_period_end"]),
+        "display_state": display_state,
+        "submissions": submissions,
+        "instance_control": {"id": request["instance_control_id"], "control_key": request["control_key"],
+                             "title": request["control_title"], "instance_name": request["instance_name"]},
     }
+
+
+def _load_requests(connection: Connection, instance_control_id: str | None) -> list[dict[str, Any]]:
+    requests = connection.execute(
+        """
+        SELECT request.*, assignee.display_name AS assignee_name, common.control_key, common.title AS control_title,
+               instance.name AS instance_name
+        FROM evidence.evidence_requests AS request
+        JOIN grc.instance_controls AS control ON control.id = request.instance_control_id
+        JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+        JOIN grc.instances AS instance ON instance.id = control.instance_id
+        LEFT JOIN iam.users AS assignee ON assignee.id = request.assignee_id
+        WHERE request.state NOT IN ('draft', 'cancelled') AND (%(control)s::text IS NULL OR request.instance_control_id = %(control)s)
+        ORDER BY request.due_at NULLS LAST, request.id
+        """,
+        {"control": instance_control_id},
+    ).fetchall()
+    submissions: dict[str, list[dict[str, Any]]] = {}
+    for row in connection.execute(
+        """
+        SELECT submission.*, version.evidence_asset_id, version.version_no, asset.title AS evidence_title,
+               submitter.display_name AS submitted_by_name, review.decision, review.comment
+        FROM evidence.evidence_request_submissions AS submission
+        JOIN evidence.evidence_versions AS version ON version.id = submission.evidence_version_id
+        JOIN evidence.evidence_assets AS asset ON asset.id = version.evidence_asset_id
+        LEFT JOIN iam.users AS submitter ON submitter.id = submission.submitted_by
+        LEFT JOIN LATERAL (
+            SELECT decision, comment FROM evidence.evidence_version_reviews
+            WHERE evidence_version_id = version.id ORDER BY reviewed_at DESC, id DESC LIMIT 1
+        ) AS review ON true
+        WHERE submission.request_id = ANY(%s)
+        ORDER BY submission.request_id, submission.submission_no
+        """,
+        ([request["id"] for request in requests],),
+    ).fetchall():
+        submissions.setdefault(row["request_id"], []).append({
+            "id": str(row["id"]),
+            "submission_no": row["submission_no"],
+            "evidence_version_id": row["evidence_version_id"],
+            "evidence_asset_id": row["evidence_asset_id"],
+            "evidence_title": row["evidence_title"],
+            "version_no": row["version_no"],
+            "submitted_by": actor(row["submitted_by"], row["submitted_by_name"]),
+            "submitted_at": iso(row["submitted_at"]),
+            "review_status": row["decision"] or "pending_review",
+            "review_comment": row["comment"],
+        })
+    return [_request_out(request, submissions.get(request["id"], [])) for request in requests]
+
+
+def list_requests(connection: Connection, *, instance_control_id: str | None, due_state: str | None,
+                  due_before: datetime | None, cursor: str | None, limit: int) -> dict[str, Any]:
+    if instance_control_id:
+        _require_instance_control(connection, instance_control_id)
+    rows = [
+        row for row in _load_requests(connection, instance_control_id)
+        if (not due_state or row["due_state"] == due_state)
+        and (not due_before or (row["due_at"] and datetime.fromisoformat(row["due_at"].replace("Z", "+00:00")) < due_before))
+    ]
+    return _page(rows, cursor, limit)
+
+
+def summary(connection: Connection, *, instance_id: str | None) -> dict[str, Any]:
+    items = list_evidence(connection, q=None, instance_id=instance_id, review_status=None, validity=None,
+                          source_type=None, cursor=None, limit=10**9)["data"]
+    requests = [row for row in _load_requests(connection, None)
+                if row["due_state"] == "overdue" and (not instance_id or _control_instance(connection, row["instance_control_id"]) == instance_id)]
+    return {
+        "as_of": iso(datetime.now(timezone.utc)),
+        "pending_review": sum(1 for item in items if item["latest_version"] and item["latest_version"]["review_status"] == "pending_review"),
+        "expiring_within_7_days": sum(1 for item in items if item["usable_version"] and item["usable_version"]["validity_status"] == "expiring"),
+        "overdue_requests": len(requests),
+    }
+
+
+def _control_instance(connection: Connection, instance_control_id: str) -> str:
+    return connection.execute("SELECT instance_id FROM grc.instance_controls WHERE id = %s", (instance_control_id,)).fetchone()["instance_id"]
 
 
 def delete_object_quietly(key: str) -> None:

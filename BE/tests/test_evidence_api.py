@@ -192,8 +192,60 @@ class EvidenceApiTest(unittest.TestCase):
     def test_signed_out_caller_is_rejected(self) -> None:
         self.assertEqual(self.app.test_client().get("/api/v1/evidence").status_code, 401)
 
+    # --- GET /evidence-requests, GET /evidence/summary ---
+
+    def test_request_list_computes_state_from_latest_submission(self) -> None:
+        rows = {row["id"]: row for row in self.client.get(f"/api/v1/evidence-requests?instance_control_id={CONTROL}&limit=100").get_json()["data"]}
+        self.assertEqual(rows["130001000002"]["display_state"], "submitted")
+        self.assertEqual([item["submission_no"] for item in rows["130001000002"]["submissions"]], [1, 2])
+        self.assertEqual(rows["130001000003"]["display_state"], "rejected")
+        self.assertTrue(rows["130001000003"]["submissions"][-1]["review_comment"])
+        self.assertEqual((rows["130001000004"]["display_state"], rows["130001000004"]["status"]), ("completed", "accepted"))
+        self.assertTrue(all(row["instance_control_id"] == CONTROL for row in rows.values()))
+
+    def test_overdue_filter_and_summary_agree(self) -> None:
+        overdue = self.client.get("/api/v1/evidence-requests?due_state=overdue&limit=100").get_json()["data"]
+        self.assertIn("130001000007", [row["id"] for row in overdue])  # due 9/20, never submitted
+        self.assertTrue(all(row["display_state"] in ("not_submitted", "rejected") for row in overdue))
+        summary = self.client.get("/api/v1/evidence/summary").get_json()
+        self.assertEqual(summary["overdue_requests"], len(overdue))
+        pending = self.client.get("/api/v1/evidence?review_status=pending_review&limit=100").get_json()["data"]
+        self.assertEqual(summary["pending_review"], len(pending))
+        self.assertEqual(self.client.get("/api/v1/evidence-requests?instance_control_id=099999999999").status_code, 404)
+
+    def test_created_request_appears_in_list(self) -> None:
+        created = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "목록 반영 확인", "acceptance_criteria": "c",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+        }).get_json()
+        listed = self.client.get(f"/api/v1/evidence-requests?instance_control_id={CONTROL}&limit=100").get_json()["data"]
+        row = next(row for row in listed if row["id"] == created["id"])
+        self.assertEqual((row["display_state"], row["assignee"]["id"], row["due_state"]), ("not_submitted", "010001000001", "on_time"))
+
     def test_unimplemented_operations_stay_501(self) -> None:
-        self.assertEqual(self.client.get("/api/v1/evidence/summary").status_code, 501)
+        self.assertEqual(self.client.get("/api/v1/evidence-versions/120001000001/download").status_code, 501)
+
+
+@unittest.skipUnless(LOCAL_STACK, "set GAPZERO_LOCAL_STACK=1 after docker compose up and BE/dev_setup.py")
+class LocalDemoIdentityTest(unittest.TestCase):
+    """BE/evidence_dev_run.py: the team's loopback-only LOCAL_DEMO skips SAML; the configured seed user acts."""
+
+    def test_local_demo_uses_configured_user_for_writes(self) -> None:
+        load_local_env()
+        from app import create_app
+        from domain_store import Store
+        from local_catalog import LocalCatalog
+
+        store = Store(":memory:")
+        app = create_app(config={"DOMAIN_STORE": store, "LOCAL_DEMO": True, "FRAMEWORK_READER": LocalCatalog(store),
+                                 "LOCAL_EVIDENCE_USER_ID": USER_ID, "TESTING": True})
+        client = app.test_client()
+        response = client.post("/api/v1/evidence-requests", environ_base={"REMOTE_ADDR": "127.0.0.1"}, json={
+            "instance_control_id": CONTROL, "title": "로컬 데모", "acceptance_criteria": "c",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal"})
+        self.assertEqual(response.status_code, 201, response.get_json())
+        remote = client.get("/api/v1/evidence", environ_base={"REMOTE_ADDR": "10.0.0.5"})
+        self.assertEqual(remote.status_code, 403)  # LOCAL_DEMO stays loopback-only
 
 
 if __name__ == "__main__":

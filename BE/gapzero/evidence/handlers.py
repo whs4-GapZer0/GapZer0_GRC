@@ -5,6 +5,7 @@ Registered by operationId in ``app.py``; every other documented operation stays 
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from flask import Response, jsonify, request
@@ -120,10 +121,38 @@ def create_evidence_request() -> tuple[Response, int, dict[str, str]]:
     return jsonify(created), 201, {"Location": f"/api/v1/evidence-requests/{created['id']}"}
 
 
+def list_evidence_requests() -> Response:
+    due_before = None
+    if request.args.get("due_before"):
+        try:
+            due_before = datetime.fromisoformat(request.args["due_before"].replace("Z", "+00:00"))
+        except ValueError as error:
+            raise ApiProblem(400, "INVALID_DATETIME", "due_before는 RFC 3339 날짜·시각이어야 합니다.") from error
+        if due_before.tzinfo is None:
+            raise ApiProblem(400, "INVALID_DATETIME", "due_before에 시간대(예: Z, +09:00)를 포함하세요.")
+    with db.transaction() as connection:
+        page = service.list_requests(
+            connection,
+            instance_control_id=request.args.get("instance_control_id"),
+            due_state=_enum_arg("due_state", {"on_time", "overdue"}),
+            due_before=due_before,
+            cursor=request.args.get("cursor"),
+            limit=_limit(),
+        )
+    return jsonify(page)
+
+
+def get_evidence_summary() -> Response:
+    with db.transaction() as connection:
+        return jsonify(service.summary(connection, instance_id=request.args.get("instance_id")))
+
+
 HANDLERS = {
     "listEvidence": list_evidence,
     "getEvidence": get_evidence,
     "listInstanceControlEvidenceLinks": list_instance_control_evidence_links,
     "uploadEvidence": upload_evidence,
     "createEvidenceRequest": create_evidence_request,
+    "listEvidenceRequests": list_evidence_requests,
+    "getEvidenceSummary": get_evidence_summary,
 }
