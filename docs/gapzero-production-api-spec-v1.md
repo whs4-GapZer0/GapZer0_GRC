@@ -246,11 +246,11 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 `GET /frameworks`는 프레임워크 단위로 페이지를 나눈 `{data, page}`를 반환한다.
 
-현재 DB 조회 구현은 `database/migrations/0001`~`0004`를 기준으로 한다.
+현재 DB 조회 구현은 `database/migrations/0001`~`0005`를 기준으로 한다.
 카탈로그는 공용이며, 검증된 접근 범위의 인스턴스만 통제 항목 목록과 건수에 포함한다.
 Common Control은 요청한 release 소속인지 확인한 뒤 해당 통제의 최신 revision을 조회한다.
 발행본 불변성은 발행·동기화 경로에서 보장해야 하며 조회 API가 별도 스냅샷을 생성하지 않는다.
-DB에 없는 생성자·수정자·record_version은 카탈로그 응답에 만들지 않는다.
+프레임워크와 release의 생성자·수정자·record_version은 `0005`가 추가한 DB 컬럼에서 조회한다. 해당 컬럼이 없는 Common Control에는 임의로 만들지 않는다.
 등록되지 않은 원문 URI·발행일·시행일과 미지정 담당자는 `null`이다.
 
 생성된 통제 항목 목록은 `limit`(기본 50, 최대 100), `cursor`, `status`(운영 상태),
@@ -259,7 +259,7 @@ DB에 없는 생성자·수정자·record_version은 카탈로그 응답에 만�
 진행 중·계획·미실행 판정은 `untested`로 표현한다. 증적 수는 해제되지 않은 링크 수이다.
 존재하는 통제에 조회 가능한 인스턴스가 없으면 빈 목록을 반환하고,
 release와 통제의 소속 관계가 맞지 않으면 404를 반환한다.
-운영 연결에는 DB 접속 설정과 서버 측 `CATALOG_AUTHENTICATE` 권한 resolver 구성이 필요하다.
+기본 권한 연동은 활성 IAM 사용자와 현재 DB 권한을 조회해 `workspace` 및 허용된 인스턴스 범위를 구성한다. 운영 연결에는 DB 접속 설정과 `0005` 적용이 필요하다.
 각 프레임워크의 `releases`에는 발행된 release와 과거 발행본(`published`, `superseded`, `archived`)의 ID·버전·상태·발행일·적용일을 포함한다.
 정렬은 `source_published_at`, `published_at`, `created_at`, ID 순으로 내림차순이며 없는 날짜는 뒤로 보낸다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며, 없으면 `null`이다.
 FE는 이 ID로 release 카탈로그를 조회한다. `limit`은 기본 50, 최대 100이고 다음 페이지에는 응답의 `page.next_cursor`를 그대로 전달한다.

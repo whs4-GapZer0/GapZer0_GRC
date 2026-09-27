@@ -1,3 +1,4 @@
--- Retired development-only schema. Do not apply it.
--- The reader and integration tests use database/migrations/0001 through 0004.
--- This file intentionally contains no DDL.
+-- DEPRECATED reference-only DDL. Do not apply the earlier parallel schema.
+-- The repository and integration tests now use the actual migration chain:
+-- database/migrations/0001_*.sql through 0005_workflow_api_integration.sql.
+-- Run BE/database.py migrate using the configured application role.

@@ -51,8 +51,10 @@ class PostgresFrameworkReader:
             raise CatalogUnavailable("Catalog read failed") from None
 
     def list_frameworks(self, access, *, after, limit):
+        if access.organization_id != "workspace":
+            return []
         with self._snapshot() as cursor:
-            cursor.execute("""SELECT id, framework_key, title, authority, created_at, source_license_note
+            cursor.execute("""SELECT id, framework_key, title, authority, created_at, source_license_note, created_by, updated_at, updated_by, record_version
                 FROM catalog.frameworks WHERE (%s::text IS NULL OR id>%s) ORDER BY id LIMIT %s""", (after, after, limit))
             rows = cursor.fetchall()
             for row in rows:
@@ -67,7 +69,7 @@ class PostgresFrameworkReader:
 
     def _release(self, cursor, release_id):
         cursor.execute("""SELECT id, framework_id, version, source_uri, source_published_at, effective_at,
-            content_digest, status, change_summary, supersedes_id, created_at FROM catalog.framework_releases
+            content_digest, status, change_summary, supersedes_id, created_at, created_by, updated_at, updated_by, record_version FROM catalog.framework_releases
             WHERE id=%s AND status=ANY(%s)""", (release_id, VISIBLE_STATES))
         row = cursor.fetchone()
         if row:
@@ -92,6 +94,8 @@ class PostgresFrameworkReader:
         return [{k:v for k,v in r.items() if v is not None or k=='supersedes_id'} for r in cursor.fetchall()]
 
     def get_release(self, access, release_id):
+        if access.organization_id != "workspace":
+            return None
         with self._snapshot() as cursor:
             row = self._release(cursor, release_id)
             if row is None:
@@ -103,6 +107,8 @@ class PostgresFrameworkReader:
             return json_values(row)
 
     def get_control(self, access, release_id, control_id):
+        if access.organization_id != "workspace":
+            return None
         with self._snapshot() as cursor:
             if self._release(cursor, release_id) is None:
                 return None
@@ -110,6 +116,8 @@ class PostgresFrameworkReader:
             return json_values(rows[0]) if rows else None
 
     def list_instance_controls(self, access, release_id, control_id, *, after, limit, status, owner_id):
+        if access.organization_id != "workspace":
+            return None
         with self._snapshot() as cursor:
             if self._release(cursor, release_id) is None or not self._controls(cursor,access,release_id,control_id):
                 return None

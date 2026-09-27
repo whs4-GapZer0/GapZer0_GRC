@@ -1,0 +1,63 @@
+export type Page<T> = { data: T[]; page: { next_cursor: string | null; limit: number; total_estimate?: number } };
+export type ControlIdentity = {
+  id: string; instance_id: string; common_control_id: string; owner_id: string;
+  instance: { id: string; name: string; type: string };
+  common_control: { id: string; control_key: string; title: string; domain: string };
+};
+export type VerificationAlert = {
+  id: string; instance_control_id: string; title: string; finding_summary: string;
+  source_reference: string; detected_at: string; resolution_state: "open" | "resolved"; resolution_id: string | null;
+};
+export type IssueRecord = {
+  id: string; instance_control_id: string; alert_id: string | null; title: string; description: string;
+  owner_id: string; owner: { id: string; display_name: string }; due_at: string | null;
+  status: string; workstream: string; created_at: string;
+  instance_control: { id: string; name: string; instance_name: string };
+  closure_eligibility: { can_close: boolean; blockers: string[] };
+};
+export type ExceptionRecord = {
+  id: string; issue_id: string | null; instance_control_id: string; exception_type: string;
+  risk_rationale: string; compensating_controls: string; status: string;
+  expiry_at: string | null; review_at: string | null; expiry_state: string;
+  instance_control: { id: string; name: string; instance_name: string };
+};
+export type TimelineEvent = {
+  id: string; type: string; subject_type: string; subject_id: string; occurred_at: string;
+  summary: string; actor: { id: string; display_name: string } | null;
+};
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const origin = typeof window === "undefined" ? (process.env.GRC_API_ORIGIN ?? (process.env.NODE_ENV === "production" ? "http://gapzero-api:8000" : "http://127.0.0.1:5000")) : "";
+  const headers = new Headers(init.headers);
+  if (typeof window === "undefined") {
+    const { headers: requestHeaders } = await import("next/headers");
+    const incoming = await requestHeaders();
+    if (incoming.get("cookie")) headers.set("cookie", incoming.get("cookie")!);
+  }
+  let response: Response;
+  try {
+    response = await fetch(origin + "/api/v1" + path, { ...init, headers, cache: "no-store", signal: init.signal ?? AbortSignal.timeout(15000) });
+  } catch {
+    throw new Error("API에 연결할 수 없습니다. 백엔드가 실행 중인지 확인하세요.");
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(body?.detail ?? "API 요청 실패 (" + response.status + ")");
+  return body as T;
+}
+export async function allPages<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+  const data: T[] = [];
+  let cursor: string | null = null;
+  const seen = new Set<string>();
+  do {
+    const suffix: string = cursor ? "&cursor=" + encodeURIComponent(cursor) : "";
+    const result: Page<T> = await api<Page<T>>(path + (path.includes("?") ? "&" : "?") + "limit=100" + suffix, { signal });
+    data.push(...result.data);
+    cursor = result.page.next_cursor;
+    if (cursor && seen.has(cursor)) throw new Error("API가 중복 페이지 커서를 반환했습니다.");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return data;
+}
+export function post<T>(path: string, body: unknown, key: string) {
+  return api<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(body) });
+}

@@ -30,6 +30,7 @@ def catalog_test_app(config=None):
         "TESTING": True,
         "SESSION_SECRET": "catalog-test-session-secret",
         "AUTH_ALLOWED_EMAIL_DOMAINS": "gapzero.internal",
+        "PRINCIPAL_RESOLVER": lambda actor: {"actor_id":"010001000001", "roles":[], "instance_ids":[]},
         **(config or {}),
     }, authenticator=FakeAuthenticator())
 
@@ -192,7 +193,7 @@ class FrameworkHttpTest(unittest.TestCase):
         self.reader.get_release.assert_not_called()
 
     def test_unconfigured_integration_fails_closed(self):
-        client = signed_in_client(catalog_test_app())
+        client = signed_in_client(catalog_test_app(config={"CATALOG_AUTHENTICATE": None}))
         for path in ("/api/v1/frameworks", "/api/v1/framework-releases/050001000001"):
             response = client.get(path, headers={"Authorization": "Bearer unverified", "X-Organization-Id": "other"})
             self.assertEqual(response.status_code, 503)

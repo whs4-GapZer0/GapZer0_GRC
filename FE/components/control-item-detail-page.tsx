@@ -1,8 +1,11 @@
 "use client";
 
+import type { ControlIdentity } from "@/lib/grc-api";
+import { ControlIssuesPanel, ControlHistoryPanel } from "@/components/control-workflow-panels";
+
 import { useEffect, useId, useState } from "react";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, FilePlus2, ShieldAlert } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowLeft, ArrowRight, Bot, CheckCircle2 } from "lucide-react";
 
 import { ControlEvidenceTab } from "@/components/evidence/control-evidence-tab";
 import { ControlVerificationCycle, DomainVerificationDashboard, getControlVerificationProfile, getManualEvidenceContract } from "@/components/control-verification-dashboard";
@@ -12,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { frameworkCatalog } from "@/lib/framework-catalog";
-import { findCommonControl, findControlItem, getControlItemNeighbors } from "@/lib/grc-mock-data";
+import { findCommonControl, findControlItem } from "@/lib/grc-mock-data";
 
 type TestResultRecord = { id: string; title: string; file: string; uploader: string; submittedAt: string; review: string; result: string; retest: string; rationale: string };
 
@@ -337,13 +340,14 @@ function EventEvidenceTimeline() {
   return <section className="bg-muted/20 px-4 py-5"><div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div><p className="font-semibold">사건 판단에 사용한 자동 수집 기록</p><p className="mt-1 text-sm text-muted-foreground">사건에 연결된 원본 기록의 시간·대상·감지 값을 그대로 표시합니다.</p></div><Badge className="w-fit" variant="destructive">INC-2026-041 · 조사 중</Badge></div><ol className="mt-4 overflow-hidden rounded-xl border bg-card">{events.map((event, index) => <li className="grid gap-2 border-b p-3 last:border-b-0 md:grid-cols-[4.5rem_10rem_8rem_minmax(0,1fr)_minmax(10rem,.9fr)_7rem] md:items-center" key={`${event.time}-${event.source}`}><p className="text-sm font-semibold text-primary">{index + 1}. {event.time}</p><p className="text-sm font-medium">{event.source}</p><p className="text-sm">{event.target}</p><p className="text-sm">{event.observed}</p><p className="text-xs text-muted-foreground">원본: {event.field}</p><Badge className="w-fit" variant="destructive">{event.status}</Badge></li>)}</ol></section>;
 }
 
-export function ControlItemDetailPage() {
-  const routeParams = useParams<{ itemId?: string }>();
+export function ControlItemDetailPage({ identity, neighbors }: { identity: ControlIdentity; neighbors: { previous: { id: string } | null; next: { id: string } | null } }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const instanceControlId = routeParams?.itemId ?? "090001000001";
-  const { instance, control } = findControlItem(instanceControlId);
-  const neighbors = getControlItemNeighbors(instanceControlId);
+  const instanceControlId = identity.id;
+  const original = findControlItem(instanceControlId);
+  const instance = { ...original.instance, id: identity.instance.id, name: identity.instance.name };
+  const catalogControl = findCommonControl(identity.common_control.control_key);
+  const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain };
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
   const previewDomain = searchParams?.get("previewDomain");
@@ -410,14 +414,9 @@ export function ControlItemDetailPage() {
         <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>증적별 시험 결과</CardTitle><CardDescription>실패 증적은 재시험으로 이어지고, 제출·검토 상태와 분리해 판정합니다.</CardDescription></CardHeader><CardContent className="divide-y p-0">{evidenceRecords.map((record) => <article className="grid gap-3 p-4 md:grid-cols-[minmax(0,1.1fr)_7rem_7rem_8rem_minmax(0,1fr)] md:items-center" key={record.id}><div><p className="font-medium">{record.title}</p><p className="mt-1 text-xs text-muted-foreground">{record.id} · 제출자 {record.uploader}</p></div><p className="text-sm">{record.submittedAt}</p><StatusBadge status={record.result} /><p className="text-sm">{record.retest}</p><p className="text-sm leading-6 text-muted-foreground">{record.rationale}</p></article>)}{isEventDashboard ? <EventEvidenceTimeline /> : null}</CardContent></Card>
       </div></TabsContent>
 
-      <TabsContent className="mt-0" value="issue"><Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 경고</CardTitle><CardDescription className="mt-1">실패한 증적 검증을 개선과제 또는 예외로 처리합니다. Fail이 개선과제를 자동 생성하지는 않습니다.</CardDescription></div><Badge className="w-fit" variant="destructive">검증 실패 1건</Badge></div></CardHeader><CardContent className="p-4"><article className="remediation-warning flex flex-col gap-4 rounded-xl border p-4 lg:flex-row lg:items-center lg:justify-between"><div className="flex gap-3"><span className="remediation-warning-icon grid size-10 shrink-0 place-items-center rounded-full"><AlertTriangle className="size-5" aria-hidden="true" /></span><div><p className="font-semibold">KRI 임계치 변경 승인 근거 누락</p><p className="mt-1 text-sm leading-6 text-muted-foreground">EVD-2403에 변경 승인자와 적용일이 확인되지 않았습니다. 위험 수준과 보상통제 존재 여부를 검토해 처리 방식을 선택하세요.</p><p className="mt-2 text-xs text-muted-foreground">발견 2026-09-18 · 제출자 김대리 · 재시험 2026-09-26</p></div></div><div className="flex shrink-0 flex-wrap gap-2"><Button onClick={() => submitNotice("예외 검토 초안을 등록했습니다.")} variant="outline"><ShieldAlert aria-hidden="true" /> 예외 처리</Button><Button onClick={() => submitNotice("김대리에게 개선과제를 등록했습니다.")}><FilePlus2 aria-hidden="true" /> 개선과제 등록</Button></div></article></CardContent></Card></TabsContent>
+      <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>
 
-      <TabsContent className="mt-0" value="history"><Card><CardHeader className="border-b"><div className="flex items-start justify-between gap-3"><div><CardTitle>운영 변경 이력</CardTitle><CardDescription className="mt-1">증적·검증·적용성·기준선 연결을 감사 가능한 커밋형 이력으로 확인합니다.</CardDescription></div><Badge variant="secondary">4개 기록</Badge></div></CardHeader><CardContent className="p-6"><div className="ml-1 border-l-2 border-primary/25 pl-5">{[
-        ["7ea40f2", "검증 판정 변경", "EVD-2403을 개선 필요로 판정하고 재시험 일정을 등록했습니다.", "2026-09-18 · 육은서"],
-        ["b92dc47", "증적 추가 및 제출", "risk-kpi-kri-improvement-plan.xlsx를 김대리가 제출했습니다.", "2026-09-12 · 김대리"],
-        ["f3ad91b", "통제 적용성 재확인", "본사 보안 플랫폼 범위에서 적용 상태와 담당자를 확인했습니다.", "2026-09-12 · 육은서"],
-        ["c019ab4", "Framework v0.1 기준선 연결", `${control.id}의 ISMS-P 및 CSF 매핑 기준선을 연결했습니다.`, "2026-09-01 · 시스템"],
-      ].map(([hash, title, copy, meta], index) => <article className={index === 0 ? "relative" : "relative mt-5"} key={hash}><span className="absolute -left-[1.56rem] top-1.5 size-2.5 rounded-full bg-primary ring-4 ring-card" /><div className="flex flex-wrap items-center gap-2"><code className="rounded bg-muted px-1.5 py-0.5 text-xs">{hash}</code><strong>{title}</strong></div><p className="mt-2 text-sm text-muted-foreground">{copy}</p><p className="mt-1 text-xs text-muted-foreground">{meta}</p></article>)}</div></CardContent></Card></TabsContent>
+      <TabsContent className="mt-0" value="history"><ControlHistoryPanel controlId={identity.id} /></TabsContent>
     </Tabs>
 
   </div>;

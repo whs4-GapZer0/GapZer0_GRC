@@ -7,3 +7,8 @@ output
 **/.pytest_cache
 **/.vite
 **/.wrangler
+
+**/.venv
+**/instance
+**/*.sqlite3*
+**/.env*

@@ -1,3 +1,5 @@
+> 2026-09-27 Sprint 1 전용 버전: 실행 방법과 현재 구현 범위는 [Sprint 1 안내](../docs/sprint1-guide.md)를 먼저 확인하세요.
+
 # GapZer0 Flask API bootstrap
 
 This service registers the HTTP operations in
@@ -47,6 +49,12 @@ is `503 CATALOG_NOT_CONFIGURED`. Raw request headers never grant access.
 application Secrets Manager credentials. Tests may override the reader and
 catalog access resolver without disabling the SAML session guard.
 
+The default principal resolver now reads active IAM users and current DB grants.
+`catalog_access` supplies the single `workspace` context to all four readers;
+other workspace identifiers are rejected. This requires migration 0005 and runtime
+DB connectivity. The explicit SQLite demo only supports framework/release lists;
+the two PostgreSQL-only control detail/relationship routes return 503 in that mode.
+
 SQL is parameterized and uses a read-only repeatable-read snapshot and a 10-second
 statement timeout. Catalog tables are shared (no organization column); verified
 allowed instance IDs restrict operational lists and counts. An empty scope returns
@@ -55,12 +63,13 @@ source_published_at, published_at, created_at, ID descending (nulls last).
 
 ### Schema compatibility and integration tests
 
-The reader now uses `database/migrations/0001` through `0004` directly. Release
+The reader now uses `database/migrations/0001` through `0005` directly. Release
 membership is on `common_controls`; revisions use bigint IDs. Like the existing
 register view, the latest revision ID for each release-owned control is selected.
 Mapping arrays come from that revision. No cross-release control fallback occurs.
-Catalog metadata exposes only real `id` and `created_at`, without invented actors
-or record versions. Missing source URI/dates remain null; bare SHA-256 digests gain
+Framework and release metadata includes the audit columns added by migration 0005;
+Common Control metadata retains `id` and `created_at`. No metadata is fabricated by
+the reader. Missing source URI/dates remain null; bare SHA-256 digests gain
 the API `sha256:` prefix. Missing owners remain null, and IAM owner IDs are text.
 
 Operational state follows `grc.v_instance_control_register`, including its existing
