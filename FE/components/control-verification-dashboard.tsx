@@ -249,8 +249,36 @@ function PhysicalAlarmBoard() {
   ]} problem={{ rule: "비인가·반복 실패 출입의 경보·조치", target: "door-lab-02", observed: "alarm=ACTIVE · acknowledged_at 없음", expected: "경보 생성 후 담당자 확인·해결 기록", source: "ThingsBoard CE Alarms · 출입 이벤트 시뮬레이터" }} title="물리 접근 이상 경보 검증 매트릭스" />;
 }
 
+function AssetEolScanBoard() {
+  return <EvidenceMatrix
+    title="자산 EOL 스캔 검증 매트릭스"
+    columns={["버전", "EOL 상태", "조치 현황"]}
+    rows={[
+      { label: "openssl", cells: [{ value: "1.1.1", source: "Trivy.package_version", status: "개선 필요" }, { value: "EOL", source: "Trivy.eol_status", status: "개선 필요" }, { value: "패치 예정 등록됨", source: "RemediationLog", status: "개선 필요" }] },
+      { label: "node", cells: [{ value: "24.x", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "업그레이드 완료 (2026-08-01)", source: "RemediationLog", status: "통과" }] },
+      { label: "python", cells: [{ value: "3.11", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "-", source: "RemediationLog", status: "통과" }] },
+      { label: "nginx", cells: [{ value: "1.25", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "-", source: "RemediationLog", status: "통과" }] },
+    ]}
+    problem={{ rule: "EOL 패키지는 패치 완료 또는 승인된 예외 처리가 있어야 함", expected: "패치 완료 또는 예외 승인 등록", source: "Trivy scan report · package_inventory" }}
+  />;
+}
+
+function AssetNetworkConfigBoard() {
+  return <EvidenceMatrix
+    title="자산 네트워크 구성 대조 매트릭스"
+    columns={["자산대장 등록 구성", "AWS 실제 구성", "일치 여부"]}
+    rows={[
+      { label: "rds-customer-prod", cells: [{ value: "VPC-A · sg-app-db", source: "AssetRegister.network_config", status: "통과" }, { value: "VPC-A · sg-app-db", source: "AWS.describe_instances", status: "통과" }, { value: "일치", source: "calculated.diff", status: "통과" }] },
+      { label: "ec2-batch-worker", cells: [{ value: "VPC-A · sg-internal", source: "AssetRegister.network_config", status: "개선 필요" }, { value: "VPC-B · sg-public", source: "AWS.describe_instances", status: "개선 필요" }, { value: "불일치(미승인 이전)", source: "calculated.diff", status: "개선 필요" }] },
+      { label: "s3-backup-bucket", cells: [{ value: "Private", source: "AssetRegister.network_config", status: "개선 필요" }, { value: "Public Read 허용", source: "AWS.get_bucket_acl", status: "개선 필요" }, { value: "불일치", source: "calculated.diff", status: "개선 필요" }] },
+    ]}
+    problem={{ rule: "자산대장 등록 구성과 실제 클라우드 구성이 일치해야 함", expected: "자산대장 구성 = AWS 실제 구성", source: "AssetRegister · AWS Config" }}
+  />;
+}
+
 function DomainContent({ controlId, domain }: { controlId: string; domain: DomainKey }) {
-  if (controlId === "AST-E-01") return <NetworkPolicyBoard />;
+  if (controlId === "AST-E-01") return <AssetNetworkConfigBoard />;
+  if (controlId === "AST-C-06") return <AssetEolScanBoard />;
   if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard /> : <HrLifecycleBoard />;
   if (domain === "continuity") return <BackupReliabilityBoard />;
   if (domain === "protection") return controlId === "INF-E-01" ? <TransportProtectionBoard /> : <StoredDataProtectionBoard />;
