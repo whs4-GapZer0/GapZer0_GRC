@@ -78,6 +78,9 @@ export type EvidenceManagementPageProps = {
   instances: Array<{ id: string; name: string }>;
 };
 
+const SPLIT_LAYOUT_QUERY = "(min-width: 80rem)"; // Tailwind xl, where the list keeps ~36rem beside the sidebar
+const DETAIL_PANEL_ID = "evidence-detail-panel";
+
 function statusParams(filter: StatusFilter) {
   if (filter === "expiring" || filter === "expired") return { validity_status: filter } as const;
   if (filter === "all") return {};
@@ -138,6 +141,8 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const select = async (id: string) => {
     setDetail((await getEvidence(id)) ?? null);
     setJob((await listCollectionJobs(id, { limit: 1 })).data[0]);
+    // Below the split breakpoint the detail sits under the list; bring it into view.
+    if (!window.matchMedia(SPLIT_LAYOUT_QUERY).matches) document.getElementById(DETAIL_PANEL_ID)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const run = async (action: () => Promise<string>) => {
@@ -199,19 +204,19 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
         <div className="relative flex-1"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden="true" /><Input aria-label="증적명 검색" className="pl-9" onChange={(event) => setQuery(event.target.value)} placeholder="증적명 또는 EVD 번호 검색" value={query} /></div>
       </section>
 
-      <section className="mt-4 grid items-start gap-4 2xl:grid-cols-[minmax(0,1.45fr)_minmax(24rem,.75fr)]">
+      {/* 좌: 목록, 우: 상세. 상세는 화면에 고정(sticky)되어 목록이 길어져도 스크롤 없이 보인다. */}
+      <section className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
         <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <Table className="min-w-[60rem] table-fixed">
-            <colgroup><col className="w-[26%]" /><col className="w-[13%]" /><col className="w-[13%]" /><col className="w-[13%]" /><col className="w-[12%]" /><col className="w-[8%]" /><col className="w-[15%]" /></colgroup>
+          <Table className="min-w-[32rem] table-fixed">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="px-4">증적명</TableHead>
-                <TableHead>버전</TableHead>
-                <TableHead>수집 방식</TableHead>
-                <TableHead>최신 버전 상태</TableHead>
-                <TableHead>유효기한</TableHead>
-                <TableHead className="text-right">사용처</TableHead>
-                <TableHead className="px-4">제출자</TableHead>
+                <TableHead className="w-[38%] px-4">증적명</TableHead>
+                <TableHead className="w-[14%]">버전</TableHead>
+                <TableHead className="w-[13%] xl:hidden 2xl:table-cell">수집 방식</TableHead>
+                <TableHead className="w-[18%]">최신 버전 상태</TableHead>
+                <TableHead className="w-[18%]">유효기한</TableHead>
+                <TableHead className="w-[12%] text-right">사용처</TableHead>
+                <TableHead className="w-[13%] px-4 xl:hidden 2xl:table-cell">제출자</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -221,7 +226,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
                 return <TableRow data-state={detail?.id === item.id ? "selected" : undefined} key={item.id}>
                   <TableCell className="px-4 py-3">
                     <Button className="h-auto w-full min-w-0 justify-start overflow-hidden p-0 text-left text-foreground hover:no-underline" onClick={() => select(item.id)} type="button" variant="link">
-                      <span className="min-w-0"><span className="block truncate font-semibold">{item.title}</span><span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.asset_key} · {item.owner_instance?.name}</span></span>
+                      <span className="min-w-0"><span className="block truncate font-semibold">{item.title}</span><span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.asset_key} · {item.owner_instance?.name}<span className="hidden xl:inline 2xl:hidden"> · {sourceLabel(item.source_type, item.connector)}</span></span></span>
                     </Button>
                   </TableCell>
                   <TableCell className="text-sm">
@@ -229,11 +234,11 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
                     {differs ? <span className="block text-xs text-muted-foreground">사용 가능 v{item.usable_version!.version_no}</span> : null}
                     {item.latest_version && !item.usable_version ? <span className="block text-xs text-destructive">사용 가능 없음</span> : null}
                   </TableCell>
-                  <TableCell className="text-sm">{sourceLabel(item.source_type, item.connector)}</TableCell>
+                  <TableCell className="text-sm xl:hidden 2xl:table-cell">{sourceLabel(item.source_type, item.connector)}</TableCell>
                   <TableCell><EvidenceBadge {...latestStatus} /></TableCell>
                   <TableCell><EvidenceBadge label={validityLabel(item.usable_version?.validity_status, item.usable_version?.expires_at)} tone={item.usable_version ? validityTone(item.usable_version.validity_status) : "neutral"} /></TableCell>
                   <TableCell className="text-right text-sm font-semibold">{item.active_usage_count}곳</TableCell>
-                  <TableCell className="px-4 text-sm">{item.latest_version?.submitted_by.display_name ?? "—"}</TableCell>
+                  <TableCell className="px-4 text-sm xl:hidden 2xl:table-cell">{item.latest_version?.submitted_by.display_name ?? "—"}</TableCell>
                 </TableRow>;
               })}
               {items.length === 0 ? <TableRow><TableCell className="py-12 text-center text-muted-foreground" colSpan={7}>조건에 맞는 증적이 없습니다.</TableCell></TableRow> : null}
@@ -262,7 +267,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
             return `확인 완료: v${version.version_no}. 연결된 모든 통제의 사용 가능 버전에 반영했습니다.`;
           })}
           onReject={setRejectTarget}
-        /> : <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">목록에서 증적을 선택하세요.</CardContent></Card>}
+        /> : <Card className="xl:sticky xl:top-4"><CardContent className="py-12 text-center text-sm text-muted-foreground">목록에서 증적을 선택하세요.</CardContent></Card>}
       </section>
     </>}
 
@@ -355,7 +360,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
   const pending = detail.versions.find((version) => version.review_status === "pending_review");
   const downloadable = usable ?? latest;
 
-  return <aside aria-label="선택한 증적 상세" className="2xl:sticky 2xl:top-4">
+  return <aside aria-label="선택한 증적 상세" className="scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
     <Card>
       <CardHeader className="gap-2 border-b">
         <CardDescription className="font-mono text-xs">{detail.asset_key} · {detail.owner_instance?.name} · {sourceLabel(detail.source_type, detail.connector)}</CardDescription>
