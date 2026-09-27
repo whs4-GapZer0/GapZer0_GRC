@@ -91,7 +91,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const [summary, setSummary] = useState(initialSummary);
   const [overdue, setOverdue] = useState(initialOverdue);
   const [view, setView] = useState<View>(searchParams?.get("view") === "overdue" ? "overdue" : "list");
-  const [instanceId, setInstanceId] = useState("all");
+  const [instanceId, setInstanceId] = useState(searchParams.get("instance") ?? "all");
   const [status, setStatus] = useState<StatusFilter>("all");
   const [source, setSource] = useState<"all" | EvidenceSourceType>("all");
   const [query, setQuery] = useState("");
@@ -101,6 +101,17 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const [registerOpen, setRegisterOpen] = useState(false);
   const [versionOpen, setVersionOpen] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<EvidenceVersionDetail | null>(null);
+  const requestedEvidence = searchParams.get("evidence");
+  useEffect(() => {
+    if (!requestedEvidence) return;
+    let cancelled = false;
+    getEvidence(requestedEvidence).then(next => {
+      if (cancelled) return;
+      setDetail(next ?? null);
+      if (!next) setNotice({ kind: "error", message: "요청한 증적을 찾을 수 없습니다." });
+    }).catch(error => { if (!cancelled) setNotice(problemNotice(error)); });
+    return () => { cancelled = true; };
+  }, [requestedEvidence]);
 
   const refresh = useCallback(async (selectedId = detail?.id) => {
     const [page, nextSummary, overduePage, nextDetail] = await Promise.all([

@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/table";
 import { commonControls, controlItemsForCommonControl, normalizeControlCode, type ControlClass } from "@/lib/grc-mock-data";
 import { frameworkStats } from "@/lib/framework-catalog";
+import { matchesMapping, type MappingFilter } from "@/lib/catalog-mapping";
 import { frameworkControlDetails } from "@/lib/framework-control-details";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -39,12 +40,15 @@ const classSummary: Array<{ id: "전체" | ControlClass; label: string; count: n
 const domains = ["전체 도메인", ...Array.from(new Set(commonControls.map((control) => control.domain)))];
 
 export function CommonControlListPage() {
-  const [selectedClass, setSelectedClass] = useState<"전체" | ControlClass>("전체");
+  const searchParams = useSearchParams();
+  const initialClass = searchParams.get("class");
+  const [selectedClass, setSelectedClass] = useState<"전체" | ControlClass>(initialClass === "Common" || initialClass === "Enhancement" || initialClass === "Local" ? initialClass : "전체");
+  const initialMapping = searchParams.get("mapping");
+  const [mapping, setMapping] = useState<MappingFilter>(initialMapping === "isms" || initialMapping === "csf" || initialMapping === "both" ? initialMapping : "all");
   const [selectedDomain, setSelectedDomain] = useState("전체 도메인");
   const [query, setQuery] = useState("");
   const [selectedControl, setSelectedControl] = useState<(typeof commonControls)[number] | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const searchParams = useSearchParams();
   const router = useRouter();
   const requestedControl = useMemo(() => {
     const requestedControlId = searchParams.get("control");
@@ -63,14 +67,15 @@ export function CommonControlListPage() {
         .join(" ")
         .toLowerCase()
         .includes(keyword);
-      return classMatches && domainMatches && queryMatches;
+      return classMatches && domainMatches && queryMatches && matchesMapping(control, mapping);
     });
-  }, [query, selectedClass, selectedDomain]);
+  }, [query, selectedClass, selectedDomain, mapping]);
 
   function resetFilters() {
     setSelectedClass("전체");
     setSelectedDomain("전체 도메인");
     setQuery("");
+    setMapping("all");
   }
 
   function openControl(control: (typeof commonControls)[number]) {
@@ -147,6 +152,7 @@ export function CommonControlListPage() {
           </div>
         </div>
 
+        <div className="px-4 sm:px-5"><label className="flex flex-wrap items-center gap-2 text-sm">매핑 기준<select aria-label="매핑 기준 필터" className="rounded-md border bg-background px-3 py-2" value={mapping} onChange={event => setMapping(event.target.value as MappingFilter)}><option value="all">전체 매핑</option><option value="isms">ISMS-P 연결</option><option value="csf">NIST CSF 연결</option><option value="both">양쪽 모두 연결</option></select></label></div>
         <Table className="min-w-[40rem]">
           <colgroup>
             <col className="w-[34%]" />

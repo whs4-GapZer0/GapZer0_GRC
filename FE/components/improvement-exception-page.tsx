@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +71,7 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
 }
 
 export function ImprovementExceptionPage({ controls, initialControlId, initialNow }: { controls: ControlOption[]; initialControlId: string; initialNow: string }) {
+  const searchParams = useSearchParams();
   const { records, ready, error, save } = useLocalWorkflow();
   const initialControl = controls.find(control => control.controlId === initialControlId) ?? controls.find(control => control.judgment === "failed") ?? controls[0];
   const [controlId, setControlId] = useState(initialControl?.controlId ?? "");
@@ -78,9 +80,9 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
   const [dueOn, setDueOn] = useState("");
   const [rationale, setRationale] = useState("");
   const [reference, setReference] = useState("");
-  const [selectedId, setSelectedId] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [instanceFilter, setInstanceFilter] = useState("all");
+  const [selectedId, setSelectedId] = useState(searchParams.get("issue") ?? "");
+  const [filter, setFilter] = useState(searchParams.get("filter") === "open" ? "open" : "all");
+  const [instanceFilter, setInstanceFilter] = useState(searchParams.get("instance") ?? "all");
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [now, setNow] = useState(new Date(initialNow));
@@ -90,7 +92,7 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
   }, []);
   const notifications = records.filter(record => exceptionReview(record, now));
   const visible = records.filter(record => (instanceFilter === "all" || record.instanceId === instanceFilter) &&
-    (filter === "all" || (filter === "exceptions" ? !!record.exception && record.exception.status !== "rejected" : filter === "review" ? !!exceptionReview(record, now) : record.state === "closed")));
+    (filter === "all" || (filter === "open" ? record.state !== "closed" : filter === "exceptions" ? !!record.exception && record.exception.status !== "rejected" : filter === "review" ? !!exceptionReview(record, now) : record.state === "closed")));
   const selected = visible.find(record => record.id === selectedId) ?? visible[0];
   const instanceOptions = Array.from(new Map(controls.map(control => [control.instanceId, control.instanceName])).entries());
   function attempt(action: () => void) {
@@ -152,7 +154,7 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
     </details>
     <div className="mb-4 flex flex-wrap gap-3">
       <Field label="Instance 필터"><select className={selectClass} value={instanceFilter} onChange={event => setInstanceFilter(event.target.value)}><option value="all">전체 Instance</option>{instanceOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></Field>
-      <Field label="과제 상태 필터"><select className={selectClass} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">전체 과제</option><option value="exceptions">예외</option><option value="review">재검토 필수</option><option value="closed">종결</option></select></Field>
+      <Field label="과제 상태 필터"><select className={selectClass} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">전체 과제</option><option value="open">미완료</option><option value="exceptions">예외</option><option value="review">재검토 필수</option><option value="closed">종결</option></select></Field>
     </div>
     <section className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(20rem,1fr)]">
       <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">

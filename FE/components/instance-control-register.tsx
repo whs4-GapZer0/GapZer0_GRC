@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { InstanceControlRegisterRow, LatestJudgment } from "@/lib/api-types";
@@ -9,9 +10,10 @@ const labels: Record<LatestJudgment, string> = {
   passed: "Pass", failed: "Fail", untested: "미시험", blocked: "시험 불가", inconclusive: "판정 보류",
 };
 export function InstanceControlRegister({ rows }: { rows: InstanceControlRegisterRow[] }) {
+  const searchParams = useSearchParams();
   const [query, setQuery] = useState("");
-  const [domain, setDomain] = useState("");
-  const [judgment, setJudgment] = useState("");
+  const [domain, setDomain] = useState(searchParams.get("domain") ?? "");
+  const [judgment, setJudgment] = useState(searchParams.get("judgment") ?? "");
   const domains = [...new Set(rows.map(row => row.common_control.domain))];
   const filtered = useMemo(() => rows.filter(row =>
     (!domain || row.common_control.domain === domain) &&
