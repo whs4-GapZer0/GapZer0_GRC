@@ -991,6 +991,9 @@ components:
             properties:
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
               alert_id: { $ref: '#/components/schemas/Id' }
+              existing_issue_id:
+                $ref: '#/components/schemas/Id'
+                description: Explicitly convert the matching open issue to the requested workstream.
               severity: { type: string, enum: [critical, high, medium, low] }
               title: { type: string, minLength: 1, maxLength: 300 }
               description: { type: string, minLength: 1, maxLength: 10000 }
@@ -1007,6 +1010,9 @@ components:
             properties:
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
               alert_id: { $ref: '#/components/schemas/Id' }
+              existing_issue_id:
+                $ref: '#/components/schemas/Id'
+                description: Explicitly convert the matching open issue to the requested workstream.
               severity: { type: string, enum: [critical, high, medium, low] }
               title: { type: string, minLength: 1, maxLength: 300 }
               description: { type: string, minLength: 1, maxLength: 10000 }
@@ -1257,7 +1263,7 @@ components:
             name: { type: string }
             type: { type: string, enum: [legal_entity, business_unit, system, service, data_domain, location] }
             parent_id: { $ref: '#/components/schemas/NullableId' }
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
             status: { type: string, enum: [active, retired] }
             instance_summary:
@@ -1440,8 +1446,8 @@ components:
         id: { $ref: '#/components/schemas/FrameworkReleaseId' }
         version: { type: string }
         status: { type: string, enum: [published, superseded, archived] }
-        source_published_at: { type: string, format: date }
-        effective_at: { type: string, format: date }
+        source_published_at: { type: [string, "null"], format: date }
+        effective_at: { type: [string, "null"], format: date }
     FrameworkRelease:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'
@@ -1451,9 +1457,12 @@ components:
             id: { $ref: '#/components/schemas/FrameworkReleaseId' }
             framework_id: { $ref: '#/components/schemas/Id' }
             version: { type: string }
-            source_uri: { $ref: '#/components/schemas/AllowedUri' }
-            source_published_at: { type: string, format: date }
-            effective_at: { type: string, format: date }
+            source_uri:
+              oneOf:
+                - { $ref: '#/components/schemas/AllowedUri' }
+                - { type: 'null' }
+            source_published_at: { type: [string, "null"], format: date }
+            effective_at: { type: [string, "null"], format: date }
             content_digest: { $ref: '#/components/schemas/Digest' }
             change_summary: { type: string }
             status: { type: string, enum: [draft, review, published, superseded, archived] }
@@ -1515,7 +1524,7 @@ components:
             instance_id: { $ref: '#/components/schemas/InstanceId' }
             common_control: { $ref: '#/components/schemas/CommonControlReference', readOnly: true }
             instance: { $ref: '#/components/schemas/InstanceReference', readOnly: true }
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             frequency: { $ref: '#/components/schemas/Frequency' }
             name: { type: string }
             operational_note: { type: string }
@@ -1598,7 +1607,7 @@ components:
               oneOf:
                 - $ref: '#/components/schemas/ActorReference'
                 - type: 'null'
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             classification: { $ref: '#/components/schemas/Classification' }
             retention_policy_id: { $ref: '#/components/schemas/Id' }
             status: { type: string, enum: [active, archived, quarantined] }
@@ -1839,7 +1848,7 @@ components:
             title: { type: string }
             acceptance_criteria: { type: string }
             requested_from_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
-            due_at: { $ref: '#/components/schemas/Timestamp' }
+            due_at: { type: [string, 'null'], format: date-time }
             recurrence: { $ref: '#/components/schemas/Frequency' }
             classification: { $ref: '#/components/schemas/Classification' }
             status: { type: string, enum: [draft, open, submitted, in_review, accepted, rejected, cancelled, superseded] }
@@ -1865,14 +1874,14 @@ components:
           properties:
             instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
             instance_control: { $ref: '#/components/schemas/IssueInstanceControlReference', readOnly: true }
-            alert_id: { $ref: '#/components/schemas/Id' }
+            alert_id: { $ref: '#/components/schemas/NullableId' }
             severity: { type: string, enum: [critical, high, medium, low] }
             title: { type: string }
             description: { type: string }
             root_cause: { type: string }
-            owner_id: { $ref: '#/components/schemas/Id' }
+            owner_id: { $ref: '#/components/schemas/NullableId' }
             owner: { $ref: '#/components/schemas/ActorReference', readOnly: true }
-            due_at: { $ref: '#/components/schemas/Timestamp' }
+            due_at: { type: [string, 'null'], format: date-time }
             status: { type: string, enum: [open, in_progress, pending_retest, closed] }
             workstream: { type: string, enum: [remediation, exception_review] }
             closure_eligibility: { $ref: '#/components/schemas/IssueClosureEligibility' }
@@ -1894,15 +1903,15 @@ components:
         - type: object
           required: [issue_id, instance_control_id, exception_type, risk_rationale, compensating_controls, expiry_at, review_at, status]
           properties:
-            issue_id: { $ref: '#/components/schemas/Id' }
+            issue_id: { $ref: '#/components/schemas/NullableId' }
             instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
             instance_control: { $ref: '#/components/schemas/IssueInstanceControlReference', readOnly: true }
             exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
             risk_rationale: { type: string }
             compensating_controls: { type: string }
             residual_risk: { type: string, enum: [high, medium, low] }
-            expiry_at: { $ref: '#/components/schemas/Timestamp' }
-            review_at: { $ref: '#/components/schemas/Timestamp' }
+            expiry_at: { type: [string, 'null'], format: date-time }
+            review_at: { type: [string, 'null'], format: date-time }
             status: { type: string, enum: [open, active, expired, closed] }
             expiry_state: { type: string, enum: [active, expiring_within_7_days, expired] }
             closure_reason:

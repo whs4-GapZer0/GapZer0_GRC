@@ -1,7 +1,8 @@
 """GapZer0 API route and Swagger bootstrap.
 
 The OpenAPI document is the route source of truth. Framework read handlers use
-PostgreSQL; other business operations remain 501 scaffolds. The SAML session
+PostgreSQL. Instance/issue/exception handlers use the canonical workflow views;
+unassigned business operations remain 501 scaffolds. The SAML session
 guard protects both implemented and scaffolded routes.
 """
 
@@ -20,6 +21,9 @@ import yaml
 from flask import Flask, g, jsonify, redirect, request, send_file, session
 from flask_swagger_ui import get_swaggerui_blueprint
 from framework_api import HANDLERS
+from domain_api import IMPLEMENTED, handler as domain_handler
+from domain_store import Store
+from integration_auth import resolve_principal, catalog_access
 from framework_repository import PostgresFrameworkReader
 
 from auth import (
@@ -194,7 +198,7 @@ def register_openapi_routes(app: Flask, document: dict[str, Any]) -> None:
             app.add_url_rule(
                 flask_path(openapi_path),
                 endpoint=operation_id,
-                view_func=HANDLERS.get(operation_id, not_implemented(operation_id)),
+                view_func=(domain_handler(operation_id, document, operation) if operation_id in IMPLEMENTED and app.config.get("DOMAIN_STORE") else HANDLERS.get(operation_id, not_implemented(operation_id))),
                 methods=[method.upper()],
             )
 
@@ -212,6 +216,16 @@ def create_app(
     app = Flask(__name__)
     if config:
         app.config.update(config)
+
+    if app.config.get("LOCAL_DEMO") and not app.config.get("DOMAIN_STORE"):
+        raise ValueError("LOCAL_DEMO requires an explicit local store")
+    if app.config.get("LOCAL_DEMO") and app.config["DOMAIN_STORE"].connection_factory:
+        raise ValueError("LOCAL_DEMO cannot use PostgreSQL")
+    if not app.config.get("TESTING") and not app.config.get("LOCAL_DEMO"):
+        from framework_repository import application_connection
+        app.config.setdefault("DOMAIN_STORE", Store(connection_factory=application_connection))
+    app.config.setdefault("PRINCIPAL_RESOLVER", resolve_principal)
+    app.config.setdefault("CATALOG_AUTHENTICATE", catalog_access)
 
     session_secret = setting_value(
         app.config, "SESSION_SECRET", "GAPZERO_SESSION_SECRET"
@@ -263,6 +277,17 @@ def create_app(
 
     @app.before_request
     def require_authenticated_session():
+        if app.config.get("LOCAL_DEMO"):
+            from flask import request as local_request
+            if local_request.remote_addr not in {"127.0.0.1", "::1"}:
+                return problem(403, "Local only", "Local demo is loopback-only.")
+            if request.method in UNSAFE_HTTP_METHODS and request.headers.get("Origin"):
+                from urllib.parse import urlsplit as split_origin
+                local_origin = split_origin(request.headers["Origin"])
+                if local_origin.scheme != "http" or local_origin.hostname not in {"localhost", "127.0.0.1", "::1"}:
+                    return problem(403, "Invalid origin", "Use the local development server.")
+            g.actor = AuthenticatedActor("local-demo", "local@example.invalid", "로컬 개발자")
+            return None
         if request.endpoint in AUTH_PUBLIC_ENDPOINTS:
             return None
         actor = get_authenticated_actor(app)
@@ -277,6 +302,15 @@ def create_app(
         if request.method in UNSAFE_HTTP_METHODS and not is_same_origin_request(app):
             return problem(403, "Invalid request origin", "Use the GapZer0 web application.")
         g.actor = actor
+        if (request.endpoint in IMPLEMENTED and app.config.get("DOMAIN_STORE")) or request.endpoint in HANDLERS:
+            try:
+                request.environ["gapzero.principal"] = app.config["PRINCIPAL_RESOLVER"](actor)
+            except Exception as error:
+                from framework_api import CatalogAccessError
+                if isinstance(error, CatalogAccessError):
+                    return problem(error.status, "Access denied", "An active application account is required.")
+                app.logger.error("Principal lookup failed: %s", type(error).__name__)
+                return problem(503, "Authorization unavailable", "Application permissions could not be loaded.")
         return None
 
     @app.get("/healthz")
@@ -353,7 +387,7 @@ def create_app(
 
     @app.get("/api/auth/session")
     def check_session():
-        actor = get_authenticated_actor(app)
+        actor = g.actor if app.config.get("LOCAL_DEMO") else get_authenticated_actor(app)
         if actor is None:
             session.clear()
             return problem(401, "Authentication required", "Sign in through IAM Identity Center.")

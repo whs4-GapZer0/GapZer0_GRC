@@ -1,0 +1,849 @@
+[
+  {
+    "id": "080001000001",
+    "control_key": "GOV-C-01",
+    "title": "전략 결과 검토·방향 조정",
+    "domain": "Governance",
+    "display_order": 0
+  },
+  {
+    "id": "080001000002",
+    "control_key": "GOV-C-02",
+    "title": "조직 맥락 기반 사이버보안 정책 수립·시행",
+    "domain": "Governance",
+    "display_order": 1
+  },
+  {
+    "id": "080001000003",
+    "control_key": "GOV-C-03",
+    "title": "변화 반영 정책 검토·갱신·시행",
+    "domain": "Governance",
+    "display_order": 2
+  },
+  {
+    "id": "080001000004",
+    "control_key": "GOV-C-04",
+    "title": "위험관리 목표 수립·합의",
+    "domain": "Governance",
+    "display_order": 3
+  },
+  {
+    "id": "080001000005",
+    "control_key": "GOV-C-05",
+    "title": "위험선호도·위험허용치 관리",
+    "domain": "Governance",
+    "display_order": 4
+  },
+  {
+    "id": "080001000006",
+    "control_key": "GOV-C-06",
+    "title": "위험 대응 방향 수립·전달",
+    "domain": "Governance",
+    "display_order": 5
+  },
+  {
+    "id": "080001000007",
+    "control_key": "GOV-C-07",
+    "title": "내·외부 위험정보 보고·공유체계 수립",
+    "domain": "Governance",
+    "display_order": 6
+  },
+  {
+    "id": "080001000008",
+    "control_key": "GOV-C-08",
+    "title": "위험 산정·기록·분류·우선순위 표준화",
+    "domain": "Governance",
+    "display_order": 7
+  },
+  {
+    "id": "080001000009",
+    "control_key": "GOV-C-09",
+    "title": "경영진 책임성과 위험 인식 문화 조성",
+    "domain": "Governance",
+    "display_order": 8
+  },
+  {
+    "id": "080001000010",
+    "control_key": "GOV-C-10",
+    "title": "위험관리 역할·책임·권한 관리",
+    "domain": "Governance",
+    "display_order": 9
+  },
+  {
+    "id": "080001000011",
+    "control_key": "GOV-C-11",
+    "title": "위험 전략에 상응하는 자원 할당",
+    "domain": "Governance",
+    "display_order": 10
+  },
+  {
+    "id": "080001000012",
+    "control_key": "GOV-E-01",
+    "title": "조직 미션-위험관리 방향 연계",
+    "domain": "Governance",
+    "display_order": 11
+  },
+  {
+    "id": "080001000013",
+    "control_key": "GOV-E-02",
+    "title": "이해관계자 식별 및 요구사항 반영",
+    "domain": "Governance",
+    "display_order": 12
+  },
+  {
+    "id": "080001000014",
+    "control_key": "GOV-E-03",
+    "title": "외부 이해관계자 기대 파악·소통",
+    "domain": "Governance",
+    "display_order": 13
+  },
+  {
+    "id": "080001000015",
+    "control_key": "GOV-E-04",
+    "title": "위험 전략 검토 및 조정",
+    "domain": "Governance",
+    "display_order": 14
+  },
+  {
+    "id": "080001000016",
+    "control_key": "GOV-E-05",
+    "title": "사이버보안 위험관리 활동·결과의 ERM 통합",
+    "domain": "Governance",
+    "display_order": 15
+  },
+  {
+    "id": "080001000017",
+    "control_key": "GOV-E-06",
+    "title": "전략적 기회·긍정적 위험",
+    "domain": "Governance",
+    "display_order": 16
+  },
+  {
+    "id": "080001000018",
+    "control_key": "AST-C-01",
+    "title": "하드웨어 자산 인벤토리 유지",
+    "domain": "Asset management",
+    "display_order": 17
+  },
+  {
+    "id": "080001000019",
+    "control_key": "AST-C-02",
+    "title": "소프트웨어·서비스·시스템 인벤토리 유지",
+    "domain": "Asset management",
+    "display_order": 18
+  },
+  {
+    "id": "080001000020",
+    "control_key": "AST-C-03",
+    "title": "공급자 제공 서비스 인벤토리 유지",
+    "domain": "Asset management",
+    "display_order": 19
+  },
+  {
+    "id": "080001000021",
+    "control_key": "AST-C-04",
+    "title": "자산 우선순위화",
+    "domain": "Asset management",
+    "display_order": 20
+  },
+  {
+    "id": "080001000022",
+    "control_key": "AST-C-05",
+    "title": "데이터·메타데이터 인벤토리 유지",
+    "domain": "Asset management",
+    "display_order": 21
+  },
+  {
+    "id": "080001000023",
+    "control_key": "AST-C-06",
+    "title": "소프트웨어 수명주기 관리",
+    "domain": "Asset management",
+    "display_order": 22
+  },
+  {
+    "id": "080001000024",
+    "control_key": "AST-C-07",
+    "title": "하드웨어 수명주기 관리",
+    "domain": "Asset management",
+    "display_order": 23
+  },
+  {
+    "id": "080001000025",
+    "control_key": "AST-E-01",
+    "title": "승인된 네트워크 통신·데이터 흐름 표현 유지",
+    "domain": "Asset management",
+    "display_order": 24
+  },
+  {
+    "id": "080001000026",
+    "control_key": "AST-E-02",
+    "title": "통합 자산·데이터 수명주기",
+    "domain": "Asset management",
+    "display_order": 25
+  },
+  {
+    "id": "080001000027",
+    "control_key": "CON-C-01",
+    "title": "신뢰할 수 있는 백업의 확보와 데이터 복구 가능성 보장",
+    "domain": "Continuity",
+    "display_order": 26
+  },
+  {
+    "id": "080001000028",
+    "control_key": "CON-C-02",
+    "title": "정상·비정상 상황에서 기술 인프라의 요구 복원력 유지",
+    "domain": "Continuity",
+    "display_order": 27
+  },
+  {
+    "id": "080001000029",
+    "control_key": "CON-C-03",
+    "title": "적정 자원 용량 확보를 통한 시스템·서비스 가용성 보장",
+    "domain": "Continuity",
+    "display_order": 28
+  },
+  {
+    "id": "080001000030",
+    "control_key": "CON-C-04",
+    "title": "승인되고 일관된 대외 커뮤니케이션을 통한 정확한 복구 정보 제공과 신뢰 보호",
+    "domain": "Continuity",
+    "display_order": 29
+  },
+  {
+    "id": "080001000031",
+    "control_key": "CON-C-05",
+    "title": "대응 단계와 연계된 복구 계획의 적시·체계적 실행",
+    "domain": "Continuity",
+    "display_order": 30
+  },
+  {
+    "id": "080001000032",
+    "control_key": "CON-C-06",
+    "title": "위험·업무 영향 기반의 효과적이고 우선순위화된 복구 수행",
+    "domain": "Continuity",
+    "display_order": 31
+  },
+  {
+    "id": "080001000033",
+    "control_key": "CON-C-07",
+    "title": "오염·손상되지 않은 신뢰 가능한 복원 자산을 사용한 안전한 복구 보장",
+    "domain": "Continuity",
+    "display_order": 32
+  },
+  {
+    "id": "080001000034",
+    "control_key": "CON-C-08",
+    "title": "핵심 업무와 잔여 위험을 반영한 안전하고 지속 가능한 사고 후 운영 상태 수립",
+    "domain": "Continuity",
+    "display_order": 33
+  },
+  {
+    "id": "080001000035",
+    "control_key": "CON-E-01",
+    "title": "복구 진행상황의 지속적 전달",
+    "domain": "Continuity",
+    "display_order": 34
+  },
+  {
+    "id": "080001000036",
+    "control_key": "CON-E-02",
+    "title": "복원자산 무결성 검증 및 정상운영 상태 확인",
+    "domain": "Continuity",
+    "display_order": 35
+  },
+  {
+    "id": "080001000037",
+    "control_key": "CON-E-03",
+    "title": "복구 종료 기준",
+    "domain": "Continuity",
+    "display_order": 36
+  },
+  {
+    "id": "080001000038",
+    "control_key": "HRS-C-01",
+    "title": "인사 전 주기에 사이버보안 통합",
+    "domain": "Human resource security",
+    "display_order": 37
+  },
+  {
+    "id": "080001000039",
+    "control_key": "HRS-C-02",
+    "title": "전사 인력의 기본 사이버보안 인식과 안전한 업무 수행 역량 확보",
+    "domain": "Human resource security",
+    "display_order": 38
+  },
+  {
+    "id": "080001000040",
+    "control_key": "HRS-C-03",
+    "title": "전문 역할별 사이버보안 지식과 직무 수행 역량 확보",
+    "domain": "Human resource security",
+    "display_order": 39
+  },
+  {
+    "id": "080001000041",
+    "control_key": "IAM-C-01",
+    "title": "신원(Identity) 및 자격증명 수명주기(Credential Lifecycle) 관리",
+    "domain": "Identity and access management",
+    "display_order": 40
+  },
+  {
+    "id": "080001000042",
+    "control_key": "IAM-C-02",
+    "title": "사용자·서비스·장비의 Identity 검증을 통한 비인가 접근 방지",
+    "domain": "Identity and access management",
+    "display_order": 41
+  },
+  {
+    "id": "080001000043",
+    "control_key": "IAM-C-03",
+    "title": "정책 기반 권한 Lifecycle 관리와 최소 권한·직무 분리의 보장",
+    "domain": "Identity and access management",
+    "display_order": 42
+  },
+  {
+    "id": "080001000044",
+    "control_key": "IAM-E-01",
+    "title": "신원 확인·Credential Binding",
+    "domain": "Identity and access management",
+    "display_order": 43
+  },
+  {
+    "id": "080001000045",
+    "control_key": "IAM-E-02",
+    "title": "Identity Assertion 보호·전달·검증",
+    "domain": "Identity and access management",
+    "display_order": 44
+  },
+  {
+    "id": "080001000046",
+    "control_key": "IAM-L-01",
+    "title": "이용자 단말기 접근 보호",
+    "domain": "Identity and access management",
+    "display_order": 45
+  },
+  {
+    "id": "080001000047",
+    "control_key": "INF-C-01",
+    "title": "저장 데이터의 기밀성·무결성·가용성 보장",
+    "domain": "Information protection",
+    "display_order": 46
+  },
+  {
+    "id": "080001000048",
+    "control_key": "INF-E-01",
+    "title": "전송 데이터 기밀성·무결성·가용성",
+    "domain": "Information protection",
+    "display_order": 47
+  },
+  {
+    "id": "080001000049",
+    "control_key": "INF-E-02",
+    "title": "Data-in-Use 보호",
+    "domain": "Information protection",
+    "display_order": 48
+  },
+  {
+    "id": "080001000050",
+    "control_key": "INF-L-01",
+    "title": "개인정보 수집 제한",
+    "domain": "Information protection",
+    "display_order": 49
+  },
+  {
+    "id": "080001000051",
+    "control_key": "INF-L-02",
+    "title": "민감정보 및 고유식별정보의 처리 제한",
+    "domain": "Information protection",
+    "display_order": 50
+  },
+  {
+    "id": "080001000052",
+    "control_key": "INF-L-03",
+    "title": "처리목적 달성 후 개인정보 보유 시 조치",
+    "domain": "Information protection",
+    "display_order": 51
+  },
+  {
+    "id": "080001000053",
+    "control_key": "ISA-C-01",
+    "title": "위험관리 성과 평가·검토",
+    "domain": "Information security assurance",
+    "display_order": 52
+  },
+  {
+    "id": "080001000054",
+    "control_key": "ISA-C-02",
+    "title": "평가에서 개선사항 식별",
+    "domain": "Information security assurance",
+    "display_order": 53
+  },
+  {
+    "id": "080001000055",
+    "control_key": "ISA-C-03",
+    "title": "보안 시험·훈련에서 개선사항 식별",
+    "domain": "Information security assurance",
+    "display_order": 54
+  },
+  {
+    "id": "080001000056",
+    "control_key": "ISA-C-04",
+    "title": "운영 프로세스 수행에서 개선사항 식별",
+    "domain": "Information security assurance",
+    "display_order": 55
+  },
+  {
+    "id": "080001000057",
+    "control_key": "ISA-C-05",
+    "title": "사고대응 등 사이버보안 계획 수립·전달·유지·개선",
+    "domain": "Information security assurance",
+    "display_order": 56
+  },
+  {
+    "id": "080001000058",
+    "control_key": "IEM-C-01",
+    "title": "다중 출처 정보의 상관 분석을 통한 탐지 정확도와 사건 가시성 향상",
+    "domain": "Information security event management",
+    "display_order": 57
+  },
+  {
+    "id": "080001000059",
+    "control_key": "IEM-C-02",
+    "title": "이벤트의 영향도와 범위 평가를 통한 대응 수준 및 우선순위 결정 지원",
+    "domain": "Information security event management",
+    "display_order": 58
+  },
+  {
+    "id": "080001000060",
+    "control_key": "IEM-C-03",
+    "title": "이벤트 정보의 적시 전달 및 대응 연계",
+    "domain": "Information security event management",
+    "display_order": 59
+  },
+  {
+    "id": "080001000061",
+    "control_key": "IEM-C-04",
+    "title": "네트워크·네트워크 서비스의 이상 및 침해 징후에 대한 적시 탐지",
+    "domain": "Information security event management",
+    "display_order": 60
+  },
+  {
+    "id": "080001000062",
+    "control_key": "IEM-C-05",
+    "title": "인력 활동 및 기술 사용의 이상 탐지",
+    "domain": "Information security event management",
+    "display_order": 61
+  },
+  {
+    "id": "080001000063",
+    "control_key": "IEM-C-06",
+    "title": "엔드포인트·플랫폼·실행 환경 전반의 이상 및 침해 징후 탐지",
+    "domain": "Information security event management",
+    "display_order": 62
+  },
+  {
+    "id": "080001000064",
+    "control_key": "IEM-C-07",
+    "title": "로그의 생성과 가용성 확보를 통한 지속적 탐지·분석 지원",
+    "domain": "Information security event management",
+    "display_order": 63
+  },
+  {
+    "id": "080001000065",
+    "control_key": "IEM-C-08",
+    "title": "사고 경위와 근본 원인 규명을 통한 대응·재발 방지",
+    "domain": "Information security event management",
+    "display_order": 64
+  },
+  {
+    "id": "080001000066",
+    "control_key": "IEM-C-09",
+    "title": "조사 활동의 추적 가능성과 조사 기록의 증거 신뢰성 보장",
+    "domain": "Information security event management",
+    "display_order": 65
+  },
+  {
+    "id": "080001000067",
+    "control_key": "IEM-C-10",
+    "title": "사고 데이터·메타데이터 수집 및 증거 신뢰성 확보",
+    "domain": "Information security event management",
+    "display_order": 66
+  },
+  {
+    "id": "080001000068",
+    "control_key": "IEM-C-11",
+    "title": "사고 규모의 정확한 평가를 통한 대응 범위와 자원 수준 결정 지원",
+    "domain": "Information security event management",
+    "display_order": 67
+  },
+  {
+    "id": "080001000069",
+    "control_key": "IEM-C-12",
+    "title": "사고 관계자의 적시 인지와 의무 이행을 위한 사고 통지",
+    "domain": "Information security event management",
+    "display_order": 68
+  },
+  {
+    "id": "080001000070",
+    "control_key": "IEM-C-13",
+    "title": "대응 협업과 의사결정을 위한 통제된 사고 정보 공유 보장",
+    "domain": "Information security event management",
+    "display_order": 69
+  },
+  {
+    "id": "080001000071",
+    "control_key": "IEM-C-14",
+    "title": "선언된 사고에 대한 대응 계획의 신속한 실행과 대내외 협업 보장",
+    "domain": "Information security event management",
+    "display_order": 70
+  },
+  {
+    "id": "080001000072",
+    "control_key": "IEM-C-15",
+    "title": "사고의 일관된 분류와 위험 기반 대응 우선순위 설정",
+    "domain": "Information security event management",
+    "display_order": 71
+  },
+  {
+    "id": "080001000073",
+    "control_key": "IEM-C-16",
+    "title": "사고 수준에 맞는 책임·권한·자원의 적시 투입 보장",
+    "domain": "Information security event management",
+    "display_order": 72
+  },
+  {
+    "id": "080001000074",
+    "control_key": "IEM-C-17",
+    "title": "정의된 기준에 따른 일관된 사고 복구 개시",
+    "domain": "Information security event management",
+    "display_order": 73
+  },
+  {
+    "id": "080001000075",
+    "control_key": "IEM-C-18",
+    "title": "사고 확산 차단과 추가 피해 최소화를 위한 격리 및 확산 방지",
+    "domain": "Information security event management",
+    "display_order": 74
+  },
+  {
+    "id": "080001000076",
+    "control_key": "IEM-E-01",
+    "title": "이벤트 분석 접근방식",
+    "domain": "Information security event management",
+    "display_order": 75
+  },
+  {
+    "id": "080001000077",
+    "control_key": "IEM-E-02",
+    "title": "사고 선언 기준",
+    "domain": "Information security event management",
+    "display_order": 76
+  },
+  {
+    "id": "080001000078",
+    "control_key": "IEM-E-03",
+    "title": "사고 보고 초기 분류 및 대응 필요성 검증",
+    "domain": "Information security event management",
+    "display_order": 77
+  },
+  {
+    "id": "080001000079",
+    "control_key": "IEM-E-04",
+    "title": "사고 근절 범위",
+    "domain": "Information security event management",
+    "display_order": 78
+  },
+  {
+    "id": "080001000080",
+    "control_key": "LCM-E-01",
+    "title": "법률·규제·계약상 보안 요구사항 관리",
+    "domain": "Legal and compliance",
+    "display_order": 79
+  },
+  {
+    "id": "080001000081",
+    "control_key": "LCM-L-01",
+    "title": "개인정보 수집·이용",
+    "domain": "Legal and compliance",
+    "display_order": 80
+  },
+  {
+    "id": "080001000082",
+    "control_key": "LCM-L-02",
+    "title": "주민등록번호 처리 제한",
+    "domain": "Legal and compliance",
+    "display_order": 81
+  },
+  {
+    "id": "080001000083",
+    "control_key": "LCM-L-03",
+    "title": "개인정보 간접수집",
+    "domain": "Legal and compliance",
+    "display_order": 82
+  },
+  {
+    "id": "080001000084",
+    "control_key": "LCM-L-04",
+    "title": "마케팅 목적의 개인정보 수집·이용",
+    "domain": "Legal and compliance",
+    "display_order": 83
+  },
+  {
+    "id": "080001000085",
+    "control_key": "LCM-L-05",
+    "title": "개인정보 목적 외 이용 및 제공",
+    "domain": "Legal and compliance",
+    "display_order": 84
+  },
+  {
+    "id": "080001000086",
+    "control_key": "LCM-L-06",
+    "title": "정보주체 권리보장",
+    "domain": "Legal and compliance",
+    "display_order": 85
+  },
+  {
+    "id": "080001000087",
+    "control_key": "LCM-L-07",
+    "title": "정보주체에 대한 통지",
+    "domain": "Legal and compliance",
+    "display_order": 86
+  },
+  {
+    "id": "080001000088",
+    "control_key": "LCM-L-08",
+    "title": "개인정보 제3자 제공",
+    "domain": "Legal and compliance",
+    "display_order": 87
+  },
+  {
+    "id": "080001000089",
+    "control_key": "LCM-L-09",
+    "title": "개인정보 국외이전",
+    "domain": "Legal and compliance",
+    "display_order": 88
+  },
+  {
+    "id": "080001000090",
+    "control_key": "PHY-C-01",
+    "title": "물리적 환경의 이상과 비인가 행위에 대한 적시 탐지",
+    "domain": "Physical security",
+    "display_order": 89
+  },
+  {
+    "id": "080001000091",
+    "control_key": "PHY-C-02",
+    "title": "위험 기반 물리적 접근 통제를 통한 자산의 비인가 접촉 방지",
+    "domain": "Physical security",
+    "display_order": 90
+  },
+  {
+    "id": "080001000092",
+    "control_key": "PHY-C-03",
+    "title": "환경적 위협으로 인한 기술 자산의 손상과 서비스 중단 방지",
+    "domain": "Physical security",
+    "display_order": 91
+  },
+  {
+    "id": "080001000093",
+    "control_key": "PHY-L-01",
+    "title": "영상정보처리기기 설치·운영",
+    "domain": "Physical security",
+    "display_order": 92
+  },
+  {
+    "id": "080001000094",
+    "control_key": "APP-E-01",
+    "title": "SDLC 전 과정 보안 통합·성과관리",
+    "domain": "Application security",
+    "display_order": 93
+  },
+  {
+    "id": "080001000095",
+    "control_key": "SCF-C-01",
+    "title": "승인된 보안 구성의 수립·유지와 비인가 구성 변경 방지",
+    "domain": "Secure configuration",
+    "display_order": 94
+  },
+  {
+    "id": "080001000096",
+    "control_key": "SCF-C-02",
+    "title": "비인가 소프트웨어와 코드의 설치·실행 방지",
+    "domain": "Secure configuration",
+    "display_order": 95
+  },
+  {
+    "id": "080001000097",
+    "control_key": "SUP-C-01",
+    "title": "외부 서비스와 공급자 활동에서 발생하는 보안 이상 및 침해 징후 탐지",
+    "domain": "Supplier relationships security",
+    "display_order": 96
+  },
+  {
+    "id": "080001000098",
+    "control_key": "SUP-C-02",
+    "title": "외부 의존성 파악·전달",
+    "domain": "Supplier relationships security",
+    "display_order": 97
+  },
+  {
+    "id": "080001000099",
+    "control_key": "SUP-C-03",
+    "title": "공급망 위험관리 체계 수립·합의",
+    "domain": "Supplier relationships security",
+    "display_order": 98
+  },
+  {
+    "id": "080001000100",
+    "control_key": "SUP-C-04",
+    "title": "공급망 참여자 역할·책임 수립·조정",
+    "domain": "Supplier relationships security",
+    "display_order": 99
+  },
+  {
+    "id": "080001000101",
+    "control_key": "SUP-C-05",
+    "title": "공급망 위험 대응 요구사항의 계약 통합",
+    "domain": "Supplier relationships security",
+    "display_order": 100
+  },
+  {
+    "id": "080001000102",
+    "control_key": "SUP-C-06",
+    "title": "공급자·제3자 계약 전 위험·보안역량 평가",
+    "domain": "Supplier relationships security",
+    "display_order": 101
+  },
+  {
+    "id": "080001000103",
+    "control_key": "SUP-C-07",
+    "title": "공급자·제3자를 사고 계획·대응·복구에 포함",
+    "domain": "Supplier relationships security",
+    "display_order": 102
+  },
+  {
+    "id": "080001000104",
+    "control_key": "SUP-C-08",
+    "title": "공급자 관계 종료 후 보안조치 계획 및 이행",
+    "domain": "Supplier relationships security",
+    "display_order": 103
+  },
+  {
+    "id": "080001000105",
+    "control_key": "SUP-E-01",
+    "title": "공급망 위험평가·개선 프로세스의 ERM 통합",
+    "domain": "Supplier relationships security",
+    "display_order": 104
+  },
+  {
+    "id": "080001000106",
+    "control_key": "SUP-E-02",
+    "title": "공급자 위험도 우선순위화",
+    "domain": "Supplier relationships security",
+    "display_order": 105
+  },
+  {
+    "id": "080001000107",
+    "control_key": "SUP-E-03",
+    "title": "공급자 관계 전 기간 위험관리",
+    "domain": "Supplier relationships security",
+    "display_order": 106
+  },
+  {
+    "id": "080001000108",
+    "control_key": "SUP-E-04",
+    "title": "공급 제품·서비스 수명주기 보안·성과관리",
+    "domain": "Supplier relationships security",
+    "display_order": 107
+  },
+  {
+    "id": "080001000109",
+    "control_key": "SUP-E-05",
+    "title": "핵심 공급자 식별 및 도입 전 위험평가",
+    "domain": "Supplier relationships security",
+    "display_order": 108
+  },
+  {
+    "id": "080001000110",
+    "control_key": "SUP-L-01",
+    "title": "영업의 양도 등에 따른 개인정보 이전",
+    "domain": "Supplier relationships security",
+    "display_order": 109
+  },
+  {
+    "id": "080001000111",
+    "control_key": "SNS-C-01",
+    "title": "네트워크·환경의 비인가 논리적 접근과 사용 방지",
+    "domain": "System and network security",
+    "display_order": 110
+  },
+  {
+    "id": "080001000112",
+    "control_key": "TVM-C-01",
+    "title": "자산 취약점 식별·검증·기록",
+    "domain": "Threat and vulnerability management",
+    "display_order": 111
+  },
+  {
+    "id": "080001000113",
+    "control_key": "TVM-C-02",
+    "title": "내부·외부 위협 식별·기록",
+    "domain": "Threat and vulnerability management",
+    "display_order": 112
+  },
+  {
+    "id": "080001000114",
+    "control_key": "TVM-C-03",
+    "title": "취약점 악용 위협의 영향·발생가능성 식별·기록",
+    "domain": "Threat and vulnerability management",
+    "display_order": 113
+  },
+  {
+    "id": "080001000115",
+    "control_key": "TVM-C-04",
+    "title": "위협·취약점·영향으로 위험 산정·우선순위화",
+    "domain": "Threat and vulnerability management",
+    "display_order": 114
+  },
+  {
+    "id": "080001000116",
+    "control_key": "TVM-C-05",
+    "title": "위험 대응 선택·우선순위화·계획·추적·전달",
+    "domain": "Threat and vulnerability management",
+    "display_order": 115
+  },
+  {
+    "id": "080001000117",
+    "control_key": "TVM-C-06",
+    "title": "변경·예외를 위험평가로 관리·기록·추적",
+    "domain": "Threat and vulnerability management",
+    "display_order": 116
+  },
+  {
+    "id": "080001000118",
+    "control_key": "TVM-E-01",
+    "title": "위협 인텔리전스 수집·검증·관리",
+    "domain": "Threat and vulnerability management",
+    "display_order": 117
+  },
+  {
+    "id": "080001000119",
+    "control_key": "TVM-E-02",
+    "title": "취약점 제보 접수·분석·대응",
+    "domain": "Threat and vulnerability management",
+    "display_order": 118
+  },
+  {
+    "id": "080001000120",
+    "control_key": "TVM-E-03",
+    "title": "도입 전 HW·SW 진위성·무결성 검증",
+    "domain": "Threat and vulnerability management",
+    "display_order": 119
+  },
+  {
+    "id": "080001000121",
+    "control_key": "TVM-E-04",
+    "title": "CTI·조직 맥락 기반 보안 이벤트 분석",
+    "domain": "Threat and vulnerability management",
+    "display_order": 120
+  }
+]

@@ -1,3 +1,5 @@
+> 2026-09-27 Sprint 1 전용 버전: 실행 방법과 현재 구현 범위는 [Sprint 1 안내](../docs/sprint1-guide.md)를 먼저 확인하세요.
+
 # GapZer0 Flask API bootstrap
 
 This service registers the HTTP operations in
