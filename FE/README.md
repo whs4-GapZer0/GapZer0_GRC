@@ -1,3 +1,5 @@
+> 2026-09-27 Sprint 1 전용 버전: 실행 방법과 현재 구현 범위는 [Sprint 1 안내](../docs/sprint1-guide.md)를 먼저 확인하세요.
+
 # GapZer0 GRC FE
 
 GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통제 준수, 증적 수명주기, 개선과제·예외를 한 FE 프로젝트에서 관리합니다.
@@ -38,3 +40,8 @@ npm run start
 ```
 
 디자인 토큰과 Shadcn/ui 사용 기준은 [운영 대시보드 디자인 시스템](../docs/grc-operations-dashboard-design-system.md)을 따릅니다.
+
+
+## 최신 main 병합 범위
+
+메인 대시보드 및 통제별 증적·검증 화면을 유지하고 Issues·History를 DB API에 연결했습니다. DB에서 생성한 통제의 이전·다음 이동과 대시보드 목록은 페이지를 모두 조회합니다. 메인 대시보드의 개선과제·예외 집계는 팀원의 기존 localStorage 방식이므로 DB 개선·예외 화면과 동기화되지 않습니다. 해당 집계의 API 전환은 별도 연동 사항입니다. 공통 알림 UI는 포함하지 않습니다.

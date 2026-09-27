@@ -8,7 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useLocalWorkflow } from "@/hooks/use-local-workflow";
-import { listInstances } from "@/lib/api-instance-service";
+import { allInstances } from "@/lib/api-instance-service";
 import type { Instance } from "@/lib/api-types";
 import { loadDashboard } from "@/lib/dashboard-service";
 import { buildDashboard, daysAway, filterTasks, seoulDay, type DashboardSource, type DashboardTask, type TaskFilter } from "@/lib/dashboard-model";
@@ -127,7 +127,8 @@ export function OperationsDashboard() {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
-    listInstances().then(page => {
+    allInstances().then(data => {
+      const page = { data, page: { next_cursor: null } };
       if (!current) return;
       if (page.page.next_cursor) throw new Error("인스턴스 목록을 모두 불러오지 못했습니다.");
       setInstances(page.data); setError("");

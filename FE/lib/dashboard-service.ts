@@ -1,10 +1,10 @@
-import { listInstanceControls } from "@/lib/api-instance-service";
+import { listAllInstanceControls } from "@/lib/api-instance-service";
 import { getEvidence, getEvidenceSummary, listEvidenceRequests, listInstanceControlEvidenceLinks } from "@/lib/api-evidence-service";
 import type { DashboardSource } from "@/lib/dashboard-model";
 
 // Read-only demo adapter. Replace this boundary with the aggregate API later.
 export async function loadDashboard(instanceId: string): Promise<DashboardSource> {
-  const register = await listInstanceControls(instanceId);
+  const register = await listAllInstanceControls(instanceId);
   if (!register) throw new Error("선택한 인스턴스의 통제 목록을 찾을 수 없습니다.");
   if (register.page.next_cursor) throw new Error("전체 통제 목록을 불러오지 못했습니다.");
   const [linkGroups, requestGroups, summary] = await Promise.all([

@@ -1,7 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import {
   AlertTriangle,
-  Bell,
   BookOpenCheck,
   Boxes,
   FileCheck2,
@@ -114,10 +113,6 @@ export function AppShell({ children, current, title }: AppShellProps) {
               <Search aria-hidden="true" />
               <span className="hidden sm:inline">Search controls, evidence, people</span>
               <Kbd>⌘ K</Kbd>
-            </Button>
-            <Button type="button" variant="outline" size="icon" className="icon-button" aria-label="알림">
-              <Bell aria-hidden="true" />
-              <span aria-hidden="true" />
             </Button>
           </div>
         </header>
