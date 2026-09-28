@@ -216,16 +216,21 @@ def create_from_alert(s, data, p, as_exception=False):
 
 def execute(s, operation, params, data, p, args):
     if operation == "createInstance":
-        actor(s, data["owner_id"])
+        # The owner defaults to the signed-in caller. A client cannot know the
+        # twelve-digit account id of the person at the keyboard, so requiring it
+        # in the request body made the form unusable outside the local demo.
+        # An explicit owner_id is still honoured when one is supplied.
+        owner_id = data.get("owner_id") or p["actor_id"]
+        actor(s, owner_id)
         if data.get("parent_id"):
             instance(s, data["parent_id"], p)
         catalog = s.all("SELECT * FROM grc_common_controls WHERE status='published' ORDER BY display_order,id")
         row = dict(id=uid("03"), name=data["name"].strip(), type=data["type"], parent_id=data.get("parent_id"),
-                   owner_id=data["owner_id"], status="active", provisioned_count=len(catalog), created_at=now(), created_by=p["actor_id"])
+                   owner_id=owner_id, status="active", provisioned_count=len(catalog), created_at=now(), created_by=p["actor_id"])
         s.insert("grc_instances", row)
         for cc in catalog:
             s.insert("grc_instance_controls", dict(id=uid("09"), instance_id=row["id"],
-                      common_control_id=cc["id"], owner_id=data["owner_id"], created_at=row["created_at"]))
+                      common_control_id=cc["id"], owner_id=owner_id, created_at=row["created_at"]))
         return instance_json(s, row, True)
     if operation == "listInstances":
         rows = s.all("SELECT * FROM grc_instances ORDER BY id")
