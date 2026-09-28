@@ -192,6 +192,29 @@ class DomainApiTest(unittest.TestCase):
         denied = {"gapzero.principal": {**principal, "instance_ids": []}}
         self.assertEqual(self.client.get("/api/v1/issues/" + response.json["id"], environ_overrides=denied).status_code, 404)
 
+    def test_instance_creation_defaults_the_owner_to_the_caller(self):
+        """Omitting owner_id stores the signed-in caller as the owner.
+
+        The form has no way to know a twelve-digit account id, so the server
+        fills it in. Every provisioned Instance Control gets the same owner, and
+        an explicit owner_id is still honoured.
+        """
+        with self.store.transaction() as s:
+            count = s.one("SELECT COUNT(*) AS n FROM grc_common_controls WHERE status='published'")["n"]
+
+        created = self.validate("Instance", self.post("/instances", {"name": "담당자 자동", "type": "service"}), 201)
+        self.assertEqual(created["owner_id"], ACTOR)
+        self.assertEqual(created["initial_provisioning"]["provisioned_instance_control_count"], count)
+        with self.store.transaction() as s:
+            owners = s.all("SELECT DISTINCT owner_id FROM grc_instance_controls WHERE instance_id=?", (created["id"],))
+        self.assertEqual([row["owner_id"] for row in owners], [ACTOR])
+
+        explicit = self.validate("Instance", self.post("/instances", {"name": "담당자 지정", "type": "system", "owner_id": ACTOR}), 201)
+        self.assertEqual(explicit["owner_id"], ACTOR)
+
+        self.assertEqual(self.post("/instances", {"name": "없는 담당자", "type": "service", "owner_id": "109999999999"}).status_code, 422)
+        self.assertEqual(self.post("/instances", {"type": "service"}).status_code, 422)
+
     def sign_in(self, principal):
         """Put the client in the state of a signed-in browser and return its environ."""
         from flask import request

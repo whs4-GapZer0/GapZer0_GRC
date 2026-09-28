@@ -19,7 +19,6 @@ export function InstanceListPage() {
   const [summaries, setSummaries] = useState<Record<string, InstanceControlSummary>>({});
   const [name, setName] = useState("");
   const [type, setType] = useState<InstanceType>("service");
-  const [ownerId, setOwnerId] = useState("");
   const [busy, setBusy] = useState(false);
   const [nonce, setNonce] = useState("");
   const [notice, setNotice] = useState("");
@@ -36,7 +35,8 @@ export function InstanceListPage() {
     event.preventDefault(); setBusy(true); setError(""); setNotice("");
     const key = nonce || crypto.randomUUID(); setNonce(key);
     try {
-      const created = await post<Instance>("/instances", { name, type, owner_id: ownerId }, key);
+      // The server records the signed-in caller as the owner.
+      const created = await post<Instance>("/instances", { name, type }, key);
       setName(""); setNonce(""); setNotice(created.name + " 생성 완료"); setRevision(value => value + 1);
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
@@ -49,8 +49,7 @@ export function InstanceListPage() {
       <form onSubmit={create} className="mt-4"><fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
         <label>Instance 이름<Input required maxLength={200} value={name} onChange={event => { setName(event.target.value); setNonce(""); }} /></label>
         <label>유형<select className="h-10 w-full rounded border bg-background px-3" value={type} onChange={event => { setType(event.target.value as InstanceType); setNonce(""); }}>{Object.entries(instanceTypeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-        <label>담당자 ID<Input required pattern="[0-9]{12}" placeholder="로컬 데모: 100000000001" value={ownerId} onChange={event => { setOwnerId(event.target.value); setNonce(""); }} /></label>
-        <p className="text-sm text-muted-foreground">published 상태의 Common Control마다 Instance Control을 함께 생성합니다.</p>
+        <p className="text-sm text-muted-foreground">담당자는 로그인한 사용자로 지정됩니다. published 상태의 Common Control마다 Instance Control을 함께 생성합니다.</p>
         <Button type="submit">{busy ? "생성 중…" : "Instance 생성"}</Button>
       </fieldset></form>
     </details>
