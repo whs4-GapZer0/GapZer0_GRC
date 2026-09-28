@@ -23,7 +23,7 @@ from flask_swagger_ui import get_swaggerui_blueprint
 from framework_api import HANDLERS as FRAMEWORK_HANDLERS
 from domain_api import IMPLEMENTED, handler as domain_handler
 from domain_store import Store
-from integration_auth import resolve_principal, catalog_access
+from integration_auth import resolve_principal, catalog_access, ApplicationAccountError
 from framework_repository import PostgresFrameworkReader
 
 from auth import (
@@ -317,10 +317,19 @@ def create_app(
                 request.environ["gapzero.principal"] = app.config["PRINCIPAL_RESOLVER"](actor)
             except Exception as error:
                 from framework_api import CatalogAccessError
+                if isinstance(error, ApplicationAccountError):
+                    return problem(error.status, "Access denied", error.detail)
                 if isinstance(error, CatalogAccessError):
                     return problem(error.status, "Access denied", "An active application account is required.")
                 app.logger.error("Principal lookup failed: %s", type(error).__name__)
                 return problem(503, "Authorization unavailable", "Application permissions could not be loaded.")
+            principal = request.environ["gapzero.principal"]
+            if request.method in UNSAFE_HTTP_METHODS and request.endpoint in HANDLERS:
+                write_roles = {"tenant_admin", "control_owner", "reviewer", "tester"}
+                granted = set(principal.get("roles", []))
+                granted.update(role for roles in principal.get("instance_roles", {}).values() for role in roles)
+                if not granted & write_roles:
+                    return problem(403, "Access denied", "A product write role is required. Read access does not grant write permission.")
         return None
 
     @app.get("/healthz")
