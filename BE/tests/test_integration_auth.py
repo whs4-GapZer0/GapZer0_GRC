@@ -1,4 +1,5 @@
 import unittest
+from uuid import uuid4
 from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 from integration_auth import resolve_principal, ApplicationAccountError
@@ -76,14 +77,40 @@ class SignedInAccessTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/instances").status_code,401)
         self.resolver.assert_not_called()
 
-    def test_read_only_member_can_list_but_cannot_create(self):
+    def test_member_can_list_but_other_writes_require_roles(self):
         self.sign_in()
         response = self.client.get("/api/v1/instances")
         self.assertEqual(response.status_code,200,response.json)
         self.assertEqual(len(response.json["data"]),2)
-        for path in ("instances","issues","exceptions","evidence-upload"):
+        for path in ("issues","exceptions","evidence-upload"):
             response = self.client.post("/api/v1/"+path,json={},headers={"Origin":"https://gapzero.test"})
             self.assertEqual(response.status_code,403,(path,response.json))
+
+    def test_member_can_create_and_replay_without_admin_role(self):
+        self.sign_in()
+        body = {"name": "Member instance", "type": "service", "owner_id": "100000000001"}
+        headers = {"Origin": "https://gapzero.test", "Idempotency-Key": str(uuid4())}
+        response = self.client.post("/api/v1/instances", json=body, headers=headers)
+        self.assertEqual(response.status_code, 201, response.json)
+        self.assertGreater(response.json["initial_provisioning"]["provisioned_instance_control_count"], 0)
+        replay = self.client.post("/api/v1/instances", json=body, headers=headers)
+        self.assertEqual(replay.status_code, 201, replay.json)
+        self.assertEqual(replay.json, response.json)
+
+    def test_create_rejects_anonymous_unapproved_and_inactive_users(self):
+        headers = {"Origin": "https://gapzero.test", "Idempotency-Key": str(uuid4())}
+        self.assertEqual(self.client.post("/api/v1/instances", json={}, headers=headers).status_code, 401)
+        self.sign_in("outsider@invalid.test")
+        self.assertEqual(self.client.post("/api/v1/instances", json={}, headers=headers).status_code, 401)
+        self.resolver.assert_not_called()
+        self.sign_in()
+        self.resolver.side_effect = ApplicationAccountError("This application account is inactive.")
+        self.assertEqual(self.client.post("/api/v1/instances", json={}, headers=headers).status_code, 403)
+
+    def test_member_create_still_requires_trusted_origin(self):
+        self.sign_in()
+        response = self.client.post("/api/v1/instances", json={}, headers={"Origin": "https://outside.test"})
+        self.assertEqual(response.status_code, 403)
 
     def test_account_error_is_clear(self):
         self.sign_in()

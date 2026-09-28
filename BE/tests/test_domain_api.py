@@ -184,11 +184,74 @@ class DomainApiTest(unittest.TestCase):
         visible = self.client.get("/api/v1/instances", environ_overrides=env).json["data"]
         self.assertEqual([i["id"] for i in visible], [SCOPE])
         self.assertEqual(self.client.get(f"/api/v1/instance-controls/{OTHER_CONTROL}/timeline", environ_overrides=env).status_code, 404)
-        self.assertEqual(self.post("/instances", {"name": "Denied", "type": "service", "owner_id": ACTOR}, environ_overrides=env).status_code, 403)
+        # Instance creation is no longer restricted to tenant_admin: an approved
+        # member with a workflow role may register a new scope.
+        self.assertEqual(self.post("/instances", {"name": "Allowed", "type": "service", "owner_id": ACTOR}, environ_overrides=env).status_code, 201)
         response = self.post("/issues", self.issue_body(), environ_overrides=env)
         self.assertEqual(response.status_code, 201)
         denied = {"gapzero.principal": {**principal, "instance_ids": []}}
         self.assertEqual(self.client.get("/api/v1/issues/" + response.json["id"], environ_overrides=denied).status_code, 404)
+
+    def sign_in(self, principal):
+        """Put the client in the state of a signed-in browser and return its environ."""
+        from flask import request
+        from test_app import FakeAuthenticator
+        self.app.secret_key = "test-only-domain-session"
+        self.app.config["LOCAL_DEMO"] = False
+        self.app.config["AUTH_ALLOWED_EMAIL_DOMAINS"] = frozenset({"gapzero.internal"})
+        self.app.config["AUTH_EXPECTED_ORIGIN"] = "https://gapzero.test"
+        self.app.config["PRINCIPAL_RESOLVER"] = lambda actor: request.environ["gapzero.principal"]
+        with self.client.session_transaction() as browser_session:
+            browser_session["actor"] = FakeAuthenticator().actor.as_session_value()
+        return {"gapzero.principal": principal, "HTTP_ORIGIN": "https://gapzero.test"}
+
+    def test_instance_creation_is_open_to_any_approved_member(self):
+        """A signed-in, approved member may create an Instance without a role grant.
+
+        Anonymous callers and accounts the principal resolver rejects stay blocked,
+        and every other write still requires a workflow role.
+        """
+        body = {"name": "신규 서비스", "type": "service", "owner_id": ACTOR}
+
+        # 1. Not signed in: blocked before any domain logic runs.
+        self.app.secret_key = "test-only-domain-session"
+        self.app.config["LOCAL_DEMO"] = False
+        self.assertEqual(self.post("/instances", body).status_code, 401)
+
+        # 2. Signed in with no role at all: creation succeeds.
+        member = {"actor_id": ACTOR, "roles": [], "instance_ids": [], "instance_roles": {}}
+        env = self.sign_in(member)
+        created = self.post("/instances", body, environ_overrides=env)
+        self.assertEqual(created.status_code, 201, created.json)
+        self.assertEqual(created.json["name"], body["name"])
+        self.assertEqual(created.headers["Location"], "/api/v1/instances/" + created.json["id"])
+
+        # 3. Repeating the same request with the same Idempotency-Key replays the
+        #    first result instead of creating a second Instance; reusing that key
+        #    for a different body is rejected; a malformed key is rejected.
+        key = str(uuid4())
+        first = self.post("/instances", body, key=key, environ_overrides=env)
+        replay = self.post("/instances", body, key=key, environ_overrides=env)
+        self.assertEqual((first.status_code, replay.status_code), (201, 201))
+        self.assertEqual(first.json["id"], replay.json["id"])
+        reused = self.post("/instances", {**body, "name": "다른 이름"}, key=key, environ_overrides=env)
+        self.assertEqual(reused.status_code, 409)
+        malformed = self.client.post("/api/v1/instances", json=body,
+                                     headers={"Idempotency-Key": "not-a-uuid"}, environ_overrides=env)
+        self.assertEqual(malformed.status_code, 422)
+
+        # 4. Only the intended check was relaxed: other writes still need a role.
+        self.assertEqual(self.post("/issues", self.issue_body(), environ_overrides=env).status_code, 403)
+
+        # 5. An account the principal resolver refuses (not an active application
+        #    user) is denied even though the SAML session is valid.
+        from framework_api import CatalogAccessError
+
+        def refuse(actor):
+            raise CatalogAccessError(403)
+
+        self.app.config["PRINCIPAL_RESOLVER"] = refuse
+        self.assertEqual(self.post("/instances", body, environ_overrides=env).status_code, 403)
 
     def test_concurrent_requests_cannot_consume_alert_twice(self):
         def create(_):
