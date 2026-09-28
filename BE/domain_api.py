@@ -73,10 +73,16 @@ def handler(operation, document, definition):
             is_write = request.method == "POST"
             data = request.get_json(silent=True) if is_write else None
             if is_write:
-                if operation == "createInstance" and "tenant_admin" not in p.get("roles", []):
-                    raise DomainError(403, "Global administrator role required")
-                required = {"tenant_admin"} if operation == "createInstance" else {"tenant_admin", "control_owner", "reviewer", "tester"}
-                if not set((p.get("roles", []) + [role for roles in p.get("instance_roles", {}).values() for role in roles])) & required:
+                # Creating an Instance is open to every approved member. Being an
+                # approved member is already proven twice before this point:
+                # principal() rejects an unauthenticated caller, and the principal
+                # resolver rejects a SAML identity that is not an active
+                # application user. No further role grant is required, so a team
+                # member can register the scope they are responsible for without
+                # waiting for a global administrator. Every other write still
+                # needs a workflow role.
+                required = set() if operation == "createInstance" else {"tenant_admin", "control_owner", "reviewer", "tester"}
+                if required and not set((p.get("roles", []) + [role for roles in p.get("instance_roles", {}).values() for role in roles])) & required:
                     raise DomainError(403, "Role not permitted")
                 schema = document["components"]["requestBodies"][definition["requestBody"]["$ref"].split("/")[-1]]["content"]["application/json"]["schema"]
                 schema_validate(data, schema, document)
