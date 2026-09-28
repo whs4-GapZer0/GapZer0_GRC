@@ -1,0 +1,96 @@
+import unittest
+from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from integration_auth import resolve_principal, ApplicationAccountError
+import test_domain_api
+from auth import AuthenticatedActor
+
+
+class AccountLinkTest(unittest.TestCase):
+    def resolve(self, users, roles=None, grants=None, email="Member@Example.test"):
+        cursor = MagicMock()
+        cursor.fetchall.side_effect = [users, roles or [], grants or [], [{"id": "030001000001"}, {"id": "030001000002"}]]
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.cursor.return_value.__enter__.return_value = cursor
+        with patch("framework_repository.application_connection", return_value=db):
+            value = resolve_principal(SimpleNamespace(email=email, display_name="Member"))
+        return value, cursor
+
+    def test_first_access_registers_without_any_write_role(self):
+        principal, cursor = self.resolve([])
+        self.assertRegex(principal["actor_id"], r"^01[0-9]{10}$")
+        self.assertEqual(principal["roles"], [])
+        self.assertEqual(principal["instance_roles"], {})
+        self.assertEqual(len(principal["instance_ids"]), 2)
+        inserts = [call for call in cursor.execute.call_args_list if "INSERT" in call.args[0]]
+        self.assertEqual(len(inserts), 1)
+        self.assertIn("INSERT INTO iam.users", inserts[0].args[0])
+        self.assertEqual(inserts[0].args[1][1], "member@example.test")
+
+    def test_existing_account_and_scoped_write_roles_are_preserved(self):
+        principal, cursor = self.resolve([{"id":"existing","status":"active"}], grants=[{"instance_id":"030001000001","role_key":"control_owner"}])
+        self.assertEqual(principal["actor_id"], "existing")
+        self.assertEqual(principal["instance_roles"], {"030001000001":["control_owner"]})
+        self.assertFalse(any("INSERT" in call.args[0] for call in cursor.execute.call_args_list))
+
+    def test_existing_admin_is_preserved(self):
+        principal, _ = self.resolve([{"id":"admin","status":"active"}],roles=[{"role_key":"tenant_admin"}])
+        self.assertEqual(principal["roles"], ["tenant_admin"])
+
+    def test_inactive_account_is_not_reactivated(self):
+        with self.assertRaisesRegex(ApplicationAccountError, ""):
+            self.resolve([{"id":"inactive","status":"inactive"}])
+
+    def test_normalized_duplicates_fail_closed(self):
+        with self.assertRaises(ApplicationAccountError):
+            self.resolve([{"id":"one","status":"active"},{"id":"two","status":"inactive"}])
+
+    def test_email_whitespace_is_normalized(self):
+        _, cursor = self.resolve([],email="  MEMBER@example.test  ")
+        lookup = next(call for call in cursor.execute.call_args_list if "btrim" in call.args[0])
+        self.assertEqual(lookup.args[1], ("member@example.test",))
+
+
+class SignedInAccessTest(unittest.TestCase):
+    def setUp(self):
+        self.fixture = test_domain_api.DomainApiTest()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.app = self.fixture.app
+        self.resolver = MagicMock(return_value={"actor_id":"100000000001","roles":[],"instance_ids":["030001000001","030001000002"],"instance_roles":{}})
+        self.app.config.update(LOCAL_DEMO=False, SESSION_SECRET="test", AUTH_ALLOWED_SUBJECTS=set(), AUTH_ALLOWED_EMAIL_DOMAINS={"example.test"}, PRINCIPAL_RESOLVER=self.resolver, AUTH_EXPECTED_ORIGIN="https://gapzero.test")
+        self.app.secret_key = "test"
+        self.client = self.app.test_client()
+
+    def sign_in(self, email="member@example.test"):
+        with self.client.session_transaction() as session:
+            session["actor"] = AuthenticatedActor("subject",email,"Member").as_session_value()
+
+    def test_anonymous_request_never_provisions(self):
+        self.assertEqual(self.client.get("/api/v1/instances").status_code,401)
+        self.resolver.assert_not_called()
+
+    def test_unapproved_session_never_provisions(self):
+        self.sign_in("outsider@invalid.test")
+        self.assertEqual(self.client.get("/api/v1/instances").status_code,401)
+        self.resolver.assert_not_called()
+
+    def test_read_only_member_can_list_but_cannot_create(self):
+        self.sign_in()
+        response = self.client.get("/api/v1/instances")
+        self.assertEqual(response.status_code,200,response.json)
+        self.assertEqual(len(response.json["data"]),2)
+        for path in ("instances","issues","exceptions","evidence-upload"):
+            response = self.client.post("/api/v1/"+path,json={},headers={"Origin":"https://gapzero.test"})
+            self.assertEqual(response.status_code,403,(path,response.json))
+
+    def test_account_error_is_clear(self):
+        self.sign_in()
+        self.resolver.side_effect = ApplicationAccountError("This application account is inactive.")
+        response = self.client.get("/api/v1/instances")
+        self.assertEqual(response.status_code,403)
+        self.assertIn("inactive",response.json["detail"])
+
+if __name__ == "__main__":
+    unittest.main()
