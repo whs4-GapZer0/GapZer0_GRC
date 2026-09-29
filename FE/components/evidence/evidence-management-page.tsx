@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Archive, CheckCircle2, Download, FilePlus2, FileUp, History, Link2, RefreshCw, Search, Send, ShieldCheck, XCircle } from "lucide-react";
 
@@ -127,7 +127,10 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
     return () => { cancelled = true; };
   }, [requestedEvidence]);
 
-  const refresh = useCallback(async (selectedId = detail?.id) => {
+  // Latest selection, so a refresh right after select() does not reopen the previous item.
+  const selectedIdRef = useRef(detail?.id);
+  useEffect(() => { selectedIdRef.current = detail?.id; }, [detail?.id]);
+  const refresh = useCallback(async (selectedId = selectedIdRef.current) => {
     const [page, nextSummary, overduePage, nextDetail] = await Promise.all([
       listEvidence({ q: query, instance_id: instanceId === "all" ? undefined : instanceId, source_type: source === "all" ? undefined : source, ...statusParams(status) }),
       getEvidenceSummary(),
@@ -139,7 +142,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
     setOverdue(overduePage.data);
     setDetail(nextDetail ?? null);
     setJob(selectedId ? (await listCollectionJobs(selectedId, { limit: 1 })).data[0] : undefined);
-  }, [detail?.id, instanceId, query, source, status]);
+  }, [instanceId, query, source, status]);
 
   // Filters are applied by the server (`GET /evidence`), not by filtering the page in the browser.
   useEffect(() => {
@@ -151,6 +154,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   }, [instanceId, query, source, status]);
 
   const select = async (id: string) => {
+    selectedIdRef.current = id;
     try {
       setDetail((await getEvidence(id)) ?? null);
       setJob((await listCollectionJobs(id, { limit: 1 })).data[0]);
@@ -290,7 +294,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
       </section>
     </>}
 
-    <RegisterEvidenceDialog
+    {registerOpen ? <RegisterEvidenceDialog
       instances={instances}
       open={registerOpen}
       onOpenChange={setRegisterOpen}
@@ -301,8 +305,8 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
         const count = 1 + (input.additional_instance_control_ids?.length ?? 0);
         return `등록 완료: ${created.title} v1을 ${count}개 통제에 연결했습니다. 지정한 확인자의 확인을 기다립니다.`;
       })}
-    />
-    <CreateRequestDialog
+    /> : null}
+    {requestOpen ? <CreateRequestDialog
       chooseControl
       open={requestOpen}
       onOpenChange={setRequestOpen}
@@ -312,7 +316,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
         setRequestOpen(false);
         return `요청 완료: '${created.title}' · 담당 ${created.assignee?.display_name} · ${created.instance_control?.control_key ?? ""} 증적 탭에서 제출합니다.`;
       })}
-    />
+    /> : null}
     {detail ? <LinkControlsDialog
       evidenceTitle={detail.title}
       linkedIds={detail.usages.map((usage) => usage.instance_control_id)}

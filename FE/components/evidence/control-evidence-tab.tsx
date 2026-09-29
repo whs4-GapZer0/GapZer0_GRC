@@ -183,17 +183,17 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
       </CardContent>
     </Card>
 
-    <CreateRequestDialog defaultAssignee={ownerName} open={requestOpen} onOpenChange={setRequestOpen} onSubmit={(input) => run(async () => {
+    {requestOpen ? <CreateRequestDialog defaultAssignee={ownerName} open={requestOpen} onOpenChange={setRequestOpen} onSubmit={(input) => run(async () => {
       const created = await createEvidenceRequest({ ...input, instance_control_id: instanceControlId });
       setRequestOpen(false);
       return `제출 요청 완료: '${created.title}' · 담당 ${created.assignee?.display_name}`;
-    })} />
-    <UploadToControlDialog instanceControlId={instanceControlId} open={uploadOpen} onOpenChange={setUploadOpen} onSubmit={(input) => run(async () => {
+    })} /> : null}
+    {uploadOpen ? <UploadToControlDialog instanceControlId={instanceControlId} open={uploadOpen} onOpenChange={setUploadOpen} onSubmit={(input) => run(async () => {
       const created = await uploadEvidence({ ...input, instance_control_id: instanceControlId, owner_instance_id: instanceId });
       setUploadOpen(false);
       const others = input.additional_instance_control_ids?.length ?? 0;
       return `업로드 완료: ${created.title} v1. 이 통제${others > 0 ? `와 다른 ${others}개 통제` : ""}에 연결했습니다.${input.reviewer ? ` 확인자: ${input.reviewer.display_name}` : ""}`;
-    })} />
+    })} /> : null}
     <LinkExistingDialog instanceControlId={instanceControlId} open={linkOpen} onOpenChange={setLinkOpen} onSubmit={(asset) => run(async () => {
       await linkEvidence(instanceControlId, asset.id);
       setLinkOpen(false);
