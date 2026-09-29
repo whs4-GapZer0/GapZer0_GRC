@@ -138,6 +138,22 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(changed["issues"]["high_critical"], overview["issues"]["high_critical"] + 1)
         self.assertEqual(self.client.get("/api/v1/instances/039999999999/overview").status_code, 404)
 
+    def test_overview_evidence_comes_from_evidence_summary(self):
+        import domain_service
+        summary = {"overdue_requests": 2, "due_requests": 3, "approved_evidence": 7,
+                   "pending_review": 1, "expiring_within_7_days": 4}
+        postgres = Session(connection=object(), postgres=True)
+        with patch("gapzero.evidence.service.summary", return_value=summary) as evidence_summary:
+            counts = domain_service.evidence_counts(postgres, SCOPE)
+        evidence_summary.assert_called_once_with(postgres.connection, instance_id=SCOPE)
+        self.assertEqual(counts, {"due": 3, "overdue": 2, "approved": 7})
+        self.assertEqual(domain_service.evidence_counts(Session(connection=None, postgres=False), SCOPE),
+                         {"due": 0, "overdue": 0, "approved": 0})
+        with patch("domain_service.evidence_counts", return_value=counts) as wired:
+            overview = self.validate("InstanceOverview", self.client.get(f"/api/v1/instances/{SCOPE}/overview"))
+        self.assertEqual(wired.call_args.args[1], SCOPE)
+        self.assertEqual(overview["evidence"], {"due": 3, "overdue": 2, "approved": 7})
+
     def test_alert_issue_detail_and_scope_timeline(self):
         self.validate("VerificationAlertPage", self.client.get(f"/api/v1/instance-controls/{CONTROL}/verification-alerts"))
         self.assertEqual(self.client.get("/api/v1/issues").json["data"], [])

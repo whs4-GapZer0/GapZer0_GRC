@@ -112,13 +112,18 @@ def instance_json(s, row, include=False):
     return value
 
 
-def evidence_overdue(s, instance_id):
-    """Same count as GET /evidence/summary?instance_id=...'s overdue_requests."""
+def evidence_counts(s, instance_id):
+    """Overview evidence block, taken from GET /evidence/summary?instance_id=... so the two never disagree.
+
+    due + overdue = every request still waiting for evidence (they never overlap);
+    approved = evidence assets with a usable (accepted, unexpired) version now.
+    """
     if not s.postgres:
         # The local SQLite store has no evidence tables.
-        return 0
+        return dict(due=0, overdue=0, approved=0)
     from gapzero.evidence import service as evidence_service
-    return evidence_service.summary(s.connection, instance_id=instance_id)["overdue_requests"]
+    summary = evidence_service.summary(s.connection, instance_id=instance_id)
+    return dict(due=summary["due_requests"], overdue=summary["overdue_requests"], approved=summary["approved_evidence"])
 
 
 def issue_json(s, row, p):
@@ -265,8 +270,7 @@ def execute(s, operation, params, data, p, args):
                 # 담을 지표가 아직 미정 — 스펙 작성자(은서님) 확인 후 채울 예정.
                 coverage=dict(as_of=at, calculation_version="pending", metrics=[]),
                 compliance=compliance,
-                # due/approved는 세어 주는 API가 아직 없음 — 증적팀(재윤님) 답변 후 채울 예정.
-                evidence=dict(due=0, overdue=evidence_overdue(s, row["id"]), approved=0),
+                evidence=evidence_counts(s, row["id"]),
                 # retest_due는 재시험 기한 데이터가 아직 채워지지 않아 0.
                 tests=dict(passed=compliance["passed"], failed=compliance["failed"],
                            pending=compliance["untested"], retest_due=0),
