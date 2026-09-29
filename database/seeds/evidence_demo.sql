@@ -128,3 +128,26 @@ INSERT INTO evidence.evidence_request_submissions (request_id, evidence_version_
     ('130001000005', '120001000004', 1, '010001000005', '2026-09-10T02:00:00Z'),
     ('130001000005', '120001000005', 2, '010001000005', '2026-09-21T06:00:00Z')
 ON CONFLICT (request_id, submission_no) DO NOTHING;
+
+-- Tests (검증 기준 15, 검증 결과 16) so evidence can be linked to a test run at upload.
+INSERT INTO testing.test_definitions (id, common_control_id, title) VALUES
+    ('150001000001', '080000000001', '관리체계 점검결과·경영진 승인 확인'),
+    ('150001000002', '080000000043', '분기 접근권한 검토 확인')
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO testing.test_definition_revisions (test_definition_id, revision_no, description, method, sample, pass_criteria)
+SELECT definition_id, 1, description, method, sample, pass_criteria
+FROM (VALUES
+    ('150001000001', '점검결과 보고서와 경영진 회의록을 대조한다.', '문서 검토', '최근 1회 점검', '점검결과 보고서 제출 AND 승인일자·후속조치 기재'),
+    ('150001000002', '분기 권한 목록과 검토 서명을 확인한다.', '표본 검토', '시스템별 권한 보유자 25건', '검토 서명 AND 불필요 권한 회수 기록')
+) AS seed (definition_id, description, method, sample, pass_criteria)
+WHERE NOT EXISTS (SELECT 1 FROM testing.test_definition_revisions WHERE test_definition_id = seed.definition_id AND revision_no = 1);
+
+INSERT INTO testing.test_runs (id, instance_control_id, test_definition_revision_id, executed_by, status, started_at, completed_at)
+SELECT run_id, control_id, revision.id, '010001000003', run_status, started::timestamptz, completed::timestamptz
+FROM (VALUES
+    ('160001000001', '090001000001', '150001000001', 'passed', '2026-09-20T01:00:00Z', '2026-09-20T02:00:00Z'),
+    ('160001000002', '090001000091', '150001000002', 'planned', NULL, NULL)
+) AS seed (run_id, control_id, definition_id, run_status, started, completed)
+JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id = seed.definition_id AND revision.revision_no = 1
+ON CONFLICT (id) DO NOTHING;

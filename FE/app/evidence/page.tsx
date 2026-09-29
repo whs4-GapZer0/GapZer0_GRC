@@ -8,7 +8,7 @@ import { apiInstances } from "@/lib/grc-mock-data";
 
 export default async function EvidencePage() {
   let items: EvidenceLibraryItem[] = [];
-  let summary: EvidenceSummary = { as_of: new Date().toISOString(), pending_review: 0, expiring_within_7_days: 0, overdue_requests: 0 };
+  let summary: EvidenceSummary = { as_of: new Date().toISOString(), pending_review: 0, expiring_within_7_days: 0, overdue_requests: 0, due_requests: 0, approved_evidence: 0 };
   let overdue: EvidenceRequest[] = [];
   let initialDetail: EvidenceDetail | null = null;
   let initialNotice: Notice = null;

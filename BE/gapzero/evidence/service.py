@@ -91,7 +91,9 @@ SELECT version.*,
        review.comment AS review_comment,
        review.reviewed_at,
        review.reviewer_id,
-       reviewer.display_name AS reviewer_name
+       reviewer.display_name AS reviewer_name,
+       assigned.id AS assigned_reviewer_id,
+       assigned.display_name AS assigned_reviewer_name
 FROM evidence.evidence_versions AS version
 LEFT JOIN iam.users AS submitter ON submitter.id = version.submitted_by
 LEFT JOIN LATERAL (
@@ -102,6 +104,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) AS review ON true
 LEFT JOIN iam.users AS reviewer ON reviewer.id = review.reviewer_id
+LEFT JOIN iam.users AS assigned ON assigned.id = version.metadata->>'reviewer_id'
 WHERE version.evidence_asset_id = ANY(%s)
 ORDER BY version.evidence_asset_id, version.version_no DESC
 """
@@ -147,7 +150,9 @@ def _version_detail(version: dict[str, Any], asset: dict[str, Any], coverage: di
         "source_generated_at": metadata.get("source_generated_at"),
         "collected_at": metadata.get("collected_at"),
         "coverage": coverage,
-        "reviewer": actor(version["reviewer_id"], version["reviewer_name"]) if version["reviewer_id"] else None,
+        # Assigned at upload (metadata.reviewer_id); falls back to whoever recorded the review.
+        "reviewer": actor(version["assigned_reviewer_id"], version["assigned_reviewer_name"])
+        or actor(version["reviewer_id"], version["reviewer_name"]),
         "reviewed_by": actor(version["reviewer_id"], version["reviewer_name"]),
         "reviewed_at": iso(version["reviewed_at"]),
         "review_comment": version["review_comment"],
@@ -337,6 +342,27 @@ def _usage(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _link_out(link: dict[str, Any], usable: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "id": link["id"],
+        "created_at": iso(link["linked_at"]),
+        "created_by": link["linked_by"],
+        "updated_at": iso(link["unlinked_at"] or link["linked_at"]),
+        "updated_by": link["unlinked_by"] or link["linked_by"],
+        "record_version": 1,
+        "instance_control_id": link["instance_control_id"],
+        "evidence_asset_id": link["evidence_asset_id"],
+        "link_mode": link["link_mode"],
+        "evidence_version_id": link["snapshot_version_id"],
+        "resolved_usable_version_id": usable["id"] if usable else None,
+        "purpose": link["purpose"] or "primary",
+        "status": "removed" if link["unlinked_at"] else "active",
+        "linked_by": actor(link["linked_by"], link.get("linked_by_name")),
+        "linked_at": iso(link["linked_at"]),
+        "unlinked_at": iso(link["unlinked_at"]),
+    }
+
+
 def list_control_links(connection: Connection, instance_control_id: str, *, review_status: str | None,
                        validity: str | None, cursor: str | None, limit: int) -> dict[str, Any]:
     _require_instance_control(connection, instance_control_id)
@@ -350,24 +376,7 @@ def list_control_links(connection: Connection, instance_control_id: str, *, revi
         public = _public(item)
         latest, usable = public.pop("latest_version"), public.pop("usable_version")
         rows.append({
-            "evidence_link": {
-                "id": link["id"],
-                "created_at": iso(link["linked_at"]),
-                "created_by": link["linked_by"],
-                "updated_at": iso(link["unlinked_at"] or link["linked_at"]),
-                "updated_by": link["unlinked_by"] or link["linked_by"],
-                "record_version": 1,
-                "instance_control_id": link["instance_control_id"],
-                "evidence_asset_id": link["evidence_asset_id"],
-                "link_mode": link["link_mode"],
-                "evidence_version_id": link["snapshot_version_id"],
-                "resolved_usable_version_id": usable["id"] if usable else None,
-                "purpose": link["purpose"] or "primary",
-                "status": "active",
-                "linked_by": actor(link["linked_by"], link["linked_by_name"]),
-                "linked_at": iso(link["linked_at"]),
-                "unlinked_at": None,
-            },
+            "evidence_link": _link_out(link, usable),
             "evidence_asset": public,
             "latest_version": latest,
             "usable_version": usable,
@@ -416,7 +425,7 @@ def find_idempotent_upload(connection: Connection, caller: Caller, idempotency_k
     return row["evidence_asset_id"] if row else None
 
 
-def prepare_upload(connection: Connection, form: dict[str, Any]) -> dict[str, Any]:
+def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller) -> dict[str, Any]:
     """Validate everything that does not need the file, before any bytes are stored."""
 
     classification = form.get("classification") or ""
@@ -424,14 +433,35 @@ def prepare_upload(connection: Connection, form: dict[str, Any]) -> dict[str, An
         raise ApiProblem(422, "INVALID_CLASSIFICATION", f"classification은 {', '.join(sorted(CLASSIFICATIONS))} 중 하나여야 합니다.")
     instance_control_id = form.get("instance_control_id")
     if not instance_control_id:
-        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "현재(Sprint 1)는 통제 항목에서만 업로드할 수 있습니다. 통제 없이 등록은 Sprint 2에 지원합니다.")
-    if form.get("verification_result_ids"):
-        raise ApiProblem(422, "NOT_SUPPORTED_YET", "verification_result_ids 연결은 아직 지원하지 않습니다.")
+        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "연결할 통제 항목을 1개 이상 선택하세요.")
 
     control = _require_instance_control(connection, instance_control_id)
-    extra_controls = [value for value in form.get("additional_instance_control_ids", []) if value and value != instance_control_id]
+    extra_controls = list(dict.fromkeys(value for value in form.get("additional_instance_control_ids", []) if value and value != instance_control_id))
     for extra in extra_controls:
         _require_instance_control(connection, extra)
+
+    # Tests (testing.test_runs) must belong to one of the controls this evidence is linked to.
+    test_runs = list(dict.fromkeys(value for value in form.get("verification_result_ids", []) if value))
+    if test_runs:
+        found = {row["id"]: row["instance_control_id"] for row in connection.execute(
+            "SELECT id, instance_control_id FROM testing.test_runs WHERE id = ANY(%s)", (test_runs,)).fetchall()}
+        missing = [run for run in test_runs if run not in found]
+        if missing:
+            raise ApiProblem(404, "TEST_RUN_NOT_FOUND", f"테스트를 찾을 수 없습니다: {', '.join(missing)}")
+        if any(found[run] not in {instance_control_id, *extra_controls} for run in test_runs):
+            raise ApiProblem(422, "TEST_RUN_NOT_IN_LINKED_CONTROLS", "선택한 테스트의 통제 항목도 연결 대상에 포함하세요.")
+
+    reviewer = None
+    if form.get("reviewer_id"):
+        reviewer = connection.execute("SELECT id, display_name FROM iam.users WHERE id = %s AND status = 'active'", (form["reviewer_id"],)).fetchone()
+        if reviewer is None:
+            raise ApiProblem(422, "UNKNOWN_REVIEWER", "확인자를 찾을 수 없습니다.")
+        if reviewer["id"] == caller.id:
+            raise ApiProblem(422, "SELF_REVIEWER", "본인을 확인자로 지정할 수 없습니다.")
+
+    owner_instance_id = form.get("owner_instance_id") or control["instance_id"]
+    if connection.execute("SELECT 1 FROM grc.instances WHERE id = %s", (owner_instance_id,)).fetchone() is None:
+        raise ApiProblem(404, "INSTANCE_NOT_FOUND", "관리 조직 범위를 찾을 수 없습니다.")
 
     request = None
     if form.get("evidence_request_id"):
@@ -457,8 +487,27 @@ def prepare_upload(connection: Connection, form: dict[str, Any]) -> dict[str, An
         kst_date(form["coverage_start"], "coverage_start") if form.get("coverage_start") else None,
         kst_date(form["coverage_end"], "coverage_end") if form.get("coverage_end") else None,
     )
+    if coverage[0] and coverage[1] and coverage[1] < coverage[0]:
+        raise ApiProblem(422, "INVALID_PERIOD", "대상 기간의 끝이 시작보다 빠릅니다.")
     return {"classification": classification, "control": control, "extra_controls": extra_controls, "request": request,
-            "valid_until": valid_until, "coverage": coverage}
+            "valid_until": valid_until, "coverage": coverage, "test_runs": test_runs, "reviewer": reviewer,
+            "owner_instance_id": owner_instance_id}
+
+
+def find_duplicate_file(connection: Connection, digest: str) -> dict[str, Any] | None:
+    """Same bytes already stored as evidence: link that asset instead of submitting a second copy."""
+
+    return connection.execute(
+        """
+        SELECT asset.id, asset.asset_key, asset.title, version.version_no
+        FROM evidence.evidence_versions AS version
+        JOIN evidence.evidence_assets AS asset ON asset.id = version.evidence_asset_id
+        WHERE version.sha256 = %s AND asset.status = 'active'
+        ORDER BY version.submitted_at DESC
+        LIMIT 1
+        """,
+        (digest,),
+    ).fetchone()
 
 
 def object_key() -> str:
@@ -477,13 +526,15 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
         INSERT INTO evidence.evidence_assets (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification)
         VALUES (%s, %s, %s, %s, %s, %s, 'manual_upload', %s)
         """,
-        (asset_id, f"EVD-{int(asset_id[-6:]):03d}", control["instance_id"], caller.id,
+        (asset_id, f"EVD-{int(asset_id[-6:]):03d}", plan["owner_instance_id"], caller.id,
          (title or "").strip() or checked.original_filename.rsplit(".", 1)[0], checked.media_type, plan["classification"]),
     )
     metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
                 "storage_version_id": storage_version_id, "media_type": checked.media_type}
     if idempotency_key:
         metadata["idempotency_key"] = idempotency_key
+    if plan["reviewer"]:
+        metadata["reviewer_id"] = plan["reviewer"]["id"]
     connection.execute(
         """
         INSERT INTO evidence.evidence_versions
@@ -506,6 +557,11 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
             """,
             (ids.next_id(connection, ids.EVIDENCE_LINK), instance_control_id, asset_id, caller.id),
         )
+    for test_run_id in plan["test_runs"]:
+        connection.execute(
+            "INSERT INTO testing.test_run_evidence (test_run_id, evidence_version_id, purpose) VALUES (%s, %s, 'submitted_evidence')",
+            (test_run_id, version_id),
+        )
     request = plan["request"]
     if request is not None:
         connection.execute(
@@ -517,8 +573,80 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
         )
         connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request["id"],))
     _audit(connection, control["instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
-           {"evidence_asset_id": asset_id, "sha256": checked.digest, "size_bytes": checked.size_bytes, "storage_reference": key})
+           {"evidence_asset_id": asset_id, "sha256": checked.digest, "size_bytes": checked.size_bytes, "storage_reference": key,
+            "instance_control_ids": [control["id"], *plan["extra_controls"]], "test_run_ids": plan["test_runs"]})
     return asset_id
+
+
+# --- links ------------------------------------------------------------------------
+
+def link_evidence(connection: Connection, caller: Caller, instance_control_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Reuse an existing asset for another control without uploading the file again."""
+
+    control = _require_instance_control(connection, instance_control_id)
+    asset_id = body.get("evidence_asset_id")
+    if not asset_id:
+        raise ApiProblem(422, "EVIDENCE_REQUIRED", "연결할 증적(evidence_asset_id)을 지정하세요.")
+    link_mode = body.get("link_mode") or "rolling"
+    purpose = body.get("purpose") or "primary"
+    if link_mode not in ("rolling", "snapshot"):
+        raise ApiProblem(422, "INVALID_LINK_MODE", "link_mode는 rolling 또는 snapshot이어야 합니다.")
+    if purpose not in ("primary", "supporting", "source", "remediation_proof"):
+        raise ApiProblem(422, "INVALID_PURPOSE", "purpose 값이 올바르지 않습니다.")
+    asset = connection.execute("SELECT id, status FROM evidence.evidence_assets WHERE id = %s", (asset_id,)).fetchone()
+    if asset is None or asset["status"] != "active":
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    snapshot = body.get("evidence_version_id")
+    if link_mode == "snapshot":
+        if not snapshot or connection.execute(
+                "SELECT 1 FROM evidence.evidence_versions WHERE id = %s AND evidence_asset_id = %s", (snapshot, asset_id)).fetchone() is None:
+            raise ApiProblem(422, "SNAPSHOT_VERSION_REQUIRED", "특정 버전 고정(snapshot)은 이 증적의 버전을 지정해야 합니다.")
+    elif snapshot:
+        raise ApiProblem(422, "VERSION_NOT_ALLOWED", "최신 사용 가능 버전 연결(rolling)에는 버전을 지정하지 않습니다.")
+    # Serialize per control so two clicks cannot both pass the duplicate check.
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"evidence-link:{instance_control_id}",))
+    if connection.execute(
+            "SELECT 1 FROM evidence.control_evidence_links WHERE instance_control_id = %s AND evidence_asset_id = %s AND unlinked_at IS NULL",
+            (instance_control_id, asset_id)).fetchone():
+        raise ApiProblem(409, "LINK_ALREADY_ACTIVE", "이미 이 통제 항목에 연결된 증적입니다.")
+    link = connection.execute(
+        """
+        INSERT INTO evidence.control_evidence_links (id, instance_control_id, evidence_asset_id, link_mode, snapshot_version_id, purpose, linked_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        RETURNING *
+        """,
+        (ids.next_id(connection, ids.EVIDENCE_LINK), instance_control_id, asset_id, link_mode,
+         snapshot if link_mode == "snapshot" else None, purpose, caller.id),
+    ).fetchone()
+    _audit(connection, control["instance_id"], caller, "evidence.linked", "evidence_link", link["id"],
+           {"evidence_asset_id": asset_id, "instance_control_id": instance_control_id, "link_mode": link_mode})
+    usable = _load_assets(connection, "asset.id = %s", (asset_id,))[0]["usable_version"]
+    return _link_out({**link, "linked_by_name": caller.display_name}, usable)
+
+
+def unlink_evidence(connection: Connection, caller: Caller, link_id: str) -> dict[str, Any]:
+    """Record the unlink instead of deleting, so earlier audits can still see the link."""
+
+    link = connection.execute(
+        """
+        SELECT link.*, control.instance_id FROM evidence.control_evidence_links AS link
+        JOIN grc.instance_controls AS control ON control.id = link.instance_control_id
+        WHERE link.id = %s FOR UPDATE OF link
+        """,
+        (link_id,),
+    ).fetchone()
+    if link is None:
+        raise ApiProblem(404, "NOT_FOUND", "연결을 찾을 수 없습니다.")
+    if link["unlinked_at"] is not None:
+        raise ApiProblem(409, "ALREADY_UNLINKED", "이미 해제된 연결입니다.")
+    ended = connection.execute(
+        "UPDATE evidence.control_evidence_links SET unlinked_at = now(), unlinked_by = %s WHERE id = %s RETURNING *",
+        (caller.id, link_id),
+    ).fetchone()
+    _audit(connection, link["instance_id"], caller, "evidence.unlinked", "evidence_link", link_id,
+           {"evidence_asset_id": link["evidence_asset_id"], "instance_control_id": link["instance_control_id"]})
+    usable = _load_assets(connection, "asset.id = %s", (link["evidence_asset_id"],))[0]["usable_version"]
+    return _link_out(ended, usable)
 
 
 def get_library_item(connection: Connection, evidence_id: str) -> dict[str, Any]:
@@ -683,12 +811,18 @@ def summary(connection: Connection, *, instance_id: str | None) -> dict[str, Any
     items = list_evidence(connection, q=None, instance_id=instance_id, review_status=None, validity=None,
                           source_type=None, cursor=None, limit=10**9)["data"]
     requests = [row for row in _load_requests(connection, None)
-                if row["due_state"] == "overdue" and (not instance_id or _control_instance(connection, row["instance_control_id"]) == instance_id)]
+                if not instance_id or _control_instance(connection, row["instance_control_id"]) == instance_id]
+    # Still waiting for a (re)submission: not submitted yet, or the last submission was rejected.
+    waiting = [row for row in requests if row["display_state"] in ("not_submitted", "rejected")]
     return {
         "as_of": iso(datetime.now(timezone.utc)),
         "pending_review": sum(1 for item in items if item["latest_version"] and item["latest_version"]["review_status"] == "pending_review"),
         "expiring_within_7_days": sum(1 for item in items if item["usable_version"] and item["usable_version"]["validity_status"] == "expiring"),
-        "overdue_requests": len(requests),
+        "overdue_requests": sum(1 for row in waiting if row["due_state"] == "overdue"),
+        # due + overdue = every request still waiting for evidence; the two never overlap.
+        "due_requests": sum(1 for row in waiting if row["due_state"] == "on_time"),
+        # Evidence a control can rely on now: an accepted version that has not expired (usable_version).
+        "approved_evidence": sum(1 for item in items if item["usable_version"]),
     }
 
 

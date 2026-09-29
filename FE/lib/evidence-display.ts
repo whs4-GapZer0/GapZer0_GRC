@@ -3,6 +3,7 @@
 
 import type {
   AuditPackageMissingReason,
+  Classification,
   CollectionJob,
   EvidenceConnector,
   EvidenceContentStatus,
@@ -16,6 +17,13 @@ import type {
 import { MOCK_NOW, ORGANIZATION_TIME_ZONE } from "@/lib/evidence-mock-data";
 
 export type StatusTone = "ok" | "wait" | "danger" | "neutral";
+
+export const classificationLabel: Record<Classification, string> = {
+  public: "공개",
+  internal: "내부용",
+  confidential: "기밀",
+  restricted: "극비",
+};
 
 export const reviewStatusLabel: Record<EvidenceReviewStatus, string> = {
   pending_review: "확인 대기",

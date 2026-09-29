@@ -6,6 +6,7 @@
 // the same way lib/grc-api.ts does for the other screens.
 
 import { ApiProblem } from "@/lib/api-problem";
+import { allInstances, listAllInstanceControls } from "@/lib/api-instance-service";
 import type {
   EvidenceAssetId,
   EvidenceDetail,
@@ -99,6 +100,10 @@ export async function listEvidenceRequests(params: { instance_control_id?: Insta
 
 export type LiveUploadInput = {
   title: string;
+  owner_instance_id?: string;
+  reviewer?: { id: string } | null;
+  additional_instance_control_ids?: string[];
+  classification?: string;
   file?: unknown;
   original_url?: string;
   instance_control_id?: InstanceControlId;
@@ -119,12 +124,45 @@ export function uploadEvidence(input: LiveUploadInput): Promise<EvidenceLibraryI
   form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
   form.set("title", input.title.trim());
   form.set("instance_control_id", input.instance_control_id);
-  form.set("classification", "internal");
-  for (const key of ["evidence_request_id", "expires_at", "coverage_start", "coverage_end"] as const) {
+  form.set("classification", input.classification ?? "internal");
+  for (const key of ["evidence_request_id", "owner_instance_id", "expires_at", "coverage_start", "coverage_end"] as const) {
     if (input[key]) form.set(key, input[key]!);
+  }
+  if (input.reviewer?.id) form.set("reviewer_id", input.reviewer.id);
+  for (const controlId of input.additional_instance_control_ids ?? []) {
+    if (controlId !== input.instance_control_id) form.append("additional_instance_control_ids", controlId);
   }
   // No Content-Type header: the browser adds the multipart boundary itself.
   return call("/evidence-upload", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: form, signal: AbortSignal.timeout(120_000) });
+}
+
+/** `POST /instance-controls/{instanceControlId}/evidence-links`: reuse an asset without uploading it again. */
+export async function linkEvidence(instanceControlId: InstanceControlId, evidenceId: EvidenceAssetId): Promise<void> {
+  await call(`/instance-controls/${encodeURIComponent(instanceControlId)}/evidence-links`, jsonPost({ evidence_asset_id: evidenceId }));
+}
+
+/** `POST /evidence-links/{linkId}/unlink`: the link row is kept with its end time for past audits. */
+export async function unlinkEvidence(linkId: string): Promise<void> {
+  await call(`/evidence-links/${encodeURIComponent(linkId)}/unlink`, { method: "POST" });
+}
+
+let controlsCache: Promise<{ id: string; instance_id: string; instance_name: string; control_key: string; title: string; owner_name: string }[]> | null = null;
+
+/** Controls for the pickers, from the Instance APIs (loaded once per page). */
+export function listLinkableControls() {
+  controlsCache ??= (async () => {
+    const scopes = await allInstances();
+    const registers = await Promise.all(scopes.map((scope) => listAllInstanceControls(scope.id).then((register) => ({ scope, rows: register.data }))));
+    return registers.flatMap(({ scope, rows }) => rows.map((row) => ({
+      id: row.instance_control_id,
+      instance_id: scope.id,
+      instance_name: scope.name,
+      control_key: row.common_control.control_key,
+      title: row.common_control.title,
+      owner_name: row.owner?.display_name ?? "",
+    })));
+  })().catch((error) => { controlsCache = null; throw error; });
+  return controlsCache;
 }
 
 export function createEvidenceRequest(input: {
