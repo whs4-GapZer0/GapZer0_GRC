@@ -388,6 +388,10 @@ export type EvidenceSummary = {
   pending_review: number;
   expiring_within_7_days: number;
   overdue_requests: number;
+  /** Waiting for evidence and not yet past due (due + overdue = all waiting requests). */
+  due_requests: number;
+  /** Assets with a usable version now (accepted, not expired). */
+  approved_evidence: number;
 };
 
 /** PROPOSED. `POST /evidence/{evidenceId}/collection-jobs` and `GET /collection-jobs/{jobId}`. */

@@ -92,12 +92,22 @@ def upload_evidence() -> tuple[Response, int, dict[str, str]]:
             existing = service.find_idempotent_upload(connection, caller, idempotency_key)
             if existing:
                 return jsonify(service.get_library_item(connection, existing)), 200, {"Location": f"/api/v1/evidence/{existing}"}
-        plan = service.prepare_upload(connection, form)
+        plan = service.prepare_upload(connection, form, caller)
 
     # 2) Stream to a temp file and check it, 3) store in S3, 4) record in one DB transaction.
     checked = file_check.receive(upload.stream, upload.filename or "")
     key = service.object_key()
     try:
+        # The same file is already evidence: link it to more controls instead of storing a second copy.
+        with db.transaction() as connection:
+            duplicate = service.find_duplicate_file(connection, checked.digest)
+        if duplicate:
+            raise ApiProblem(
+                409, "DUPLICATE_EVIDENCE_FILE",
+                f"이미 등록된 증적 {duplicate['asset_key']} '{duplicate['title']}' v{duplicate['version_no']}과 같은 파일입니다. "
+                "다시 올리지 말고 '기존 증적 연결'로 이 통제에 연결하세요.",
+                extra={"existing_evidence_id": duplicate["id"], "existing_asset_key": duplicate["asset_key"]},
+            )
         storage_version_id = storage.put_file(key, checked.path, checked.sha256_hex, checked.media_type)
         try:
             with db.transaction() as connection:
@@ -147,6 +157,22 @@ def get_evidence_summary() -> Response:
         return jsonify(service.summary(connection, instance_id=request.args.get("instance_id")))
 
 
+def link_evidence(instanceControlId: str) -> tuple[Response, int, dict[str, str]]:  # noqa: N803
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiProblem(400, "INVALID_JSON", "JSON 본문이 필요합니다.")
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        link = service.link_evidence(connection, caller, instanceControlId, body)
+    return jsonify(link), 201, {"Location": f"/api/v1/instance-controls/{instanceControlId}/evidence-links"}
+
+
+def unlink_evidence(linkId: str) -> Response:  # noqa: N803
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        return jsonify(service.unlink_evidence(connection, caller, linkId))
+
+
 HANDLERS = {
     "listEvidence": list_evidence,
     "getEvidence": get_evidence,
@@ -155,4 +181,6 @@ HANDLERS = {
     "createEvidenceRequest": create_evidence_request,
     "listEvidenceRequests": list_evidence_requests,
     "getEvidenceSummary": get_evidence_summary,
+    "linkEvidence": link_evidence,
+    "unlinkEvidence": unlink_evidence,
 }

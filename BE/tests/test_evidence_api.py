@@ -22,6 +22,10 @@ CONTROL = "090001000001"  # 고객 서비스 A · GOV-C-01 (seed)
 PDF = b"%PDF-1.4\n% integration test\n"
 
 
+def unique_pdf() -> bytes:
+    return PDF + f"% {uuid.uuid4()}\n".encode()
+
+
 def load_local_env() -> None:
     for line in (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -48,7 +52,7 @@ class EvidenceApiTest(unittest.TestCase):
             "AUTH_ALLOWED_EMAIL_DOMAINS": "gapzero.internal",
             "AUTH_EXPECTED_ORIGIN": ORIGIN,
             # Production resolves the SAML e-mail to iam.users; the test pins the seeded user.
-            "PRINCIPAL_RESOLVER": lambda actor: {"actor_id": USER_ID, "roles": [], "instance_ids": [], "instance_roles": {}},
+            "PRINCIPAL_RESOLVER": lambda actor: {"actor_id": USER_ID, "roles": ["control_owner"], "instance_ids": [], "instance_roles": {}},
         }, authenticator=object())
         cls.actor = AuthenticatedActor("member@gapzero.internal", "member@gapzero.internal", "재윤 이")
 
@@ -57,7 +61,8 @@ class EvidenceApiTest(unittest.TestCase):
         with self.client.session_transaction() as browser_session:
             browser_session["actor"] = self.actor.as_session_value()
 
-    def upload(self, *, data: bytes = PDF, name: str = "evidence.pdf", headers: dict | None = None, **fields):
+    def upload(self, *, data: bytes | None = None, name: str = "evidence.pdf", headers: dict | None = None, **fields):
+        data = unique_pdf() if data is None else data
         form = {"file": (io.BytesIO(data), name), "instance_control_id": CONTROL, "classification": "internal", **fields}
         return self.client.post("/api/v1/evidence-upload", headers=headers if headers is not None else USER, data=form, content_type="multipart/form-data")
 
@@ -102,22 +107,23 @@ class EvidenceApiTest(unittest.TestCase):
     # --- POST /evidence-upload ---
 
     def test_upload_stores_object_and_records_version(self) -> None:
-        response = self.upload(title="업로드 테스트")
+        pdf = unique_pdf()
+        response = self.upload(data=pdf, title="업로드 테스트")
         self.assertEqual(response.status_code, 201, response.get_json())
         asset = response.get_json()
         detail = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions,usages").get_json()
         version = detail["versions"][0]
         self.assertEqual((version["version_no"], version["review_status"], version["storage_state"]), (1, "pending_review", "stored"))
-        self.assertEqual(version["size_bytes"], len(PDF))
+        self.assertEqual(version["size_bytes"], len(pdf))
         self.assertEqual([usage["instance_control_id"] for usage in detail["usages"]], [CONTROL])
         with self.db.transaction() as connection:
             key = connection.execute("SELECT storage_reference FROM evidence.evidence_versions WHERE id = %s", (version["id"],)).fetchone()["storage_reference"]
-        self.assertEqual(self.storage._client().get_object(Bucket=self.storage.bucket(), Key=key)["Body"].read(), PDF)
+        self.assertEqual(self.storage._client().get_object(Bucket=self.storage.bucket(), Key=key)["Body"].read(), pdf)
 
     def test_same_idempotency_key_returns_first_result(self) -> None:
-        key = str(uuid.uuid4())
-        first = self.upload(headers={**USER, "Idempotency-Key": key})
-        second = self.upload(headers={**USER, "Idempotency-Key": key})
+        key, pdf = str(uuid.uuid4()), unique_pdf()
+        first = self.upload(data=pdf, headers={**USER, "Idempotency-Key": key})
+        second = self.upload(data=pdf, headers={**USER, "Idempotency-Key": key})
         self.assertEqual((first.status_code, second.status_code), (201, 200))
         self.assertEqual(first.get_json()["id"], second.get_json()["id"])
 
@@ -171,6 +177,74 @@ class EvidenceApiTest(unittest.TestCase):
         self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_request_submissions WHERE request_id = %s", created["id"]), 1)
         self.assertEqual(self.upload(evidence_request_id=created["id"]).get_json()["code"], "REQUEST_NOT_OPEN")
 
+    # --- one evidence, many controls/tests (no duplicate submission) ---
+
+    def test_upload_links_several_controls_tests_and_reviewer(self) -> None:
+        response = self.upload(title="여러 통제 공용 증적", additional_instance_control_ids="090001000091",
+                               verification_result_ids="160001000001", reviewer_id="010001000003",
+                               coverage_start="2026-07-01T00:00:00+09:00", coverage_end="2026-09-30T23:59:59+09:00")
+        self.assertEqual(response.status_code, 201, response.get_json())
+        detail = self.client.get(f"/api/v1/evidence/{response.get_json()['id']}?include=versions,usages").get_json()
+        self.assertEqual(sorted(usage["instance_control_id"] for usage in detail["usages"]), [CONTROL, "090001000091"])
+        version = detail["versions"][0]
+        self.assertEqual(version["reviewer"]["id"], "010001000003")
+        self.assertIsNotNone(version["coverage"])
+        self.assertEqual(self.count("SELECT count(*) FROM testing.test_run_evidence WHERE test_run_id = %s AND evidence_version_id = %s",
+                                    "160001000001", version["id"]), 1)
+
+    def test_upload_rejects_bad_links(self) -> None:
+        cases = [
+            (self.upload(verification_result_ids="169999999999"), 404, "TEST_RUN_NOT_FOUND"),
+            (self.upload(verification_result_ids="160001000002"), 422, "TEST_RUN_NOT_IN_LINKED_CONTROLS"),  # test of IAM-C-03, not linked
+            (self.upload(reviewer_id=USER_ID), 422, "SELF_REVIEWER"),
+            (self.upload(additional_instance_control_ids="099999999999"), 404, "INSTANCE_CONTROL_NOT_FOUND"),
+        ]
+        for response, status, code in cases:
+            with self.subTest(code=code):
+                self.assertEqual((response.status_code, response.get_json()["code"]), (status, code))
+
+    def test_same_file_is_rejected_with_the_existing_evidence(self) -> None:
+        pdf = unique_pdf()
+        first = self.upload(data=pdf).get_json()
+        before = self.count("SELECT count(*) FROM evidence.evidence_versions")
+        second = self.upload(data=pdf, name="renamed-copy.pdf")
+        self.assertEqual((second.status_code, second.get_json()["code"]), (409, "DUPLICATE_EVIDENCE_FILE"))
+        self.assertEqual(second.get_json()["existing_evidence_id"], first["id"])
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_versions"), before)
+
+    def test_link_existing_evidence_then_unlink(self) -> None:
+        asset = self.upload().get_json()["id"]
+        other = "090001000066"
+        linked = self.client.post(f"/api/v1/instance-controls/{other}/evidence-links", headers=USER, json={"evidence_asset_id": asset})
+        self.assertEqual(linked.status_code, 201, linked.get_json())
+        link = linked.get_json()
+        self.assertEqual((link["status"], link["link_mode"], link["linked_by"]["id"]), ("active", "rolling", USER_ID))
+        again = self.client.post(f"/api/v1/instance-controls/{other}/evidence-links", headers=USER, json={"evidence_asset_id": asset})
+        self.assertEqual((again.status_code, again.get_json()["code"]), (409, "LINK_ALREADY_ACTIVE"))
+        rows = self.client.get(f"/api/v1/instance-controls/{other}/evidence-links?limit=100").get_json()["data"]
+        self.assertIn(asset, [row["evidence_asset"]["id"] for row in rows])
+
+        ended = self.client.post(f"/api/v1/evidence-links/{link['id']}/unlink", headers=USER)
+        self.assertEqual((ended.status_code, ended.get_json()["status"]), (200, "removed"))
+        self.assertEqual(self.client.post(f"/api/v1/evidence-links/{link['id']}/unlink", headers=USER).status_code, 409)
+        rows = self.client.get(f"/api/v1/instance-controls/{other}/evidence-links?limit=100").get_json()["data"]
+        self.assertNotIn(asset, [row["evidence_asset"]["id"] for row in rows])
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.control_evidence_links WHERE id = %s AND unlinked_at IS NOT NULL", link["id"]), 1)
+        relinked = self.client.post(f"/api/v1/instance-controls/{other}/evidence-links", headers=USER, json={"evidence_asset_id": asset})
+        self.assertEqual(relinked.status_code, 201)
+
+    def test_link_validation(self) -> None:
+        asset = self.upload().get_json()["id"]
+        url = f"/api/v1/instance-controls/{CONTROL}/evidence-links"
+        cases = [
+            (self.client.post(url, headers=USER, json={"evidence_asset_id": "119999999999"}), 404),
+            (self.client.post("/api/v1/instance-controls/099999999999/evidence-links", headers=USER, json={"evidence_asset_id": asset}), 404),
+            (self.client.post(url, headers=USER, json={"evidence_asset_id": asset, "link_mode": "snapshot"}), 422),
+            (self.client.post(url, headers=USER, json={"evidence_asset_id": asset}), 409),  # upload already linked it here
+        ]
+        for response, status in cases:
+            self.assertEqual(response.status_code, status, response.get_json())
+
     # --- POST /evidence-requests ---
 
     def test_create_request_validates_and_persists(self) -> None:
@@ -209,6 +283,11 @@ class EvidenceApiTest(unittest.TestCase):
         self.assertTrue(all(row["display_state"] in ("not_submitted", "rejected") for row in overdue))
         summary = self.client.get("/api/v1/evidence/summary").get_json()
         self.assertEqual(summary["overdue_requests"], len(overdue))
+        waiting = [row for row in self.client.get("/api/v1/evidence-requests?limit=100").get_json()["data"]
+                   if row["display_state"] in ("not_submitted", "rejected")]
+        self.assertEqual(summary["due_requests"] + summary["overdue_requests"], len(waiting))
+        usable = [row for row in self.client.get("/api/v1/evidence?limit=100").get_json()["data"] if row["usable_version"]]
+        self.assertEqual(summary["approved_evidence"], len(usable))
         pending = self.client.get("/api/v1/evidence?review_status=pending_review&limit=100").get_json()["data"]
         self.assertEqual(summary["pending_review"], len(pending))
         self.assertEqual(self.client.get("/api/v1/evidence-requests?instance_control_id=099999999999").status_code, 404)
