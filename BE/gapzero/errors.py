@@ -15,12 +15,14 @@ logger = logging.getLogger(__name__)
 class ApiProblem(Exception):
     """An expected failure the client can act on. `code` is stable; `detail` is for people."""
 
-    def __init__(self, status: int, code: str, detail: str, *, title: str | None = None) -> None:
+    def __init__(self, status: int, code: str, detail: str, *, title: str | None = None,
+                 extra: dict[str, object] | None = None) -> None:
         super().__init__(detail)
         self.status = status
         self.code = code
         self.detail = detail
         self.title = title or detail
+        self.extra = extra or {}
 
 
 def problem_response(problem: ApiProblem) -> Response:
@@ -31,6 +33,7 @@ def problem_response(problem: ApiProblem) -> Response:
         "code": problem.code,
         "detail": problem.detail,
         "instance": f"urn:uuid:{uuid.uuid4()}",
+        **problem.extra,
     }
     response = jsonify(body)
     response.status_code = problem.status

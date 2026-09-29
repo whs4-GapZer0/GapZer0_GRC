@@ -1801,12 +1801,23 @@ components:
               items: { $ref: '#/components/schemas/EvidenceUsage' }
     EvidenceSummary:
       type: object
-      required: [as_of, pending_review, expiring_within_7_days, overdue_requests]
+      required: [as_of, pending_review, expiring_within_7_days, overdue_requests, due_requests, approved_evidence]
       properties:
         as_of: { $ref: '#/components/schemas/Timestamp' }
         pending_review: { type: integer, minimum: 0 }
         expiring_within_7_days: { type: integer, minimum: 0 }
-        overdue_requests: { type: integer, minimum: 0 }
+        overdue_requests:
+          type: integer
+          minimum: 0
+          description: Requests still waiting for evidence (not submitted, or last submission rejected) whose due_at has passed.
+        due_requests:
+          type: integer
+          minimum: 0
+          description: Requests still waiting for evidence whose due_at has not passed. due_requests + overdue_requests = all waiting requests.
+        approved_evidence:
+          type: integer
+          minimum: 0
+          description: Evidence assets with a usable version now (latest accepted version that has not expired).
     EvidenceRequestSubmission:
       type: object
       required: [id, submission_no, evidence_version_id, evidence_asset_id, version_no, submitted_by, submitted_at, review_status]

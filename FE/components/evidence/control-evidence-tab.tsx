@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, CheckCircle2, ClipboardList, FilePlus2, FileUp, Link2, Search, Send, Unlink, XCircle } from "lucide-react";
 
+import { ClassificationSelect, ControlPicker, CreateRequestDialog, PeriodFields, useLinkableControls } from "@/components/evidence/evidence-forms";
 import { EvidenceBadge, EvidenceSourceFields, NoticeBar, RejectDialog, problemNotice, sourcePayload, type Notice, type SourceValue } from "@/components/evidence/evidence-shared";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,8 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
-import type { EvidenceLibraryItem, EvidenceRequest, InstanceControlEvidenceLinkItem, InstanceControlId, InstanceId } from "@/lib/api-types";
+import type { ActorReference, Classification, EvidenceLibraryItem, EvidenceRequest, InstanceControlEvidenceLinkItem, InstanceControlId, InstanceId } from "@/lib/api-types";
 import {
   createEvidenceRequest,
   linkEvidence,
@@ -188,10 +188,11 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
       setRequestOpen(false);
       return `제출 요청 완료: '${created.title}' · 담당 ${created.assignee?.display_name}`;
     })} />
-    <UploadToControlDialog open={uploadOpen} onOpenChange={setUploadOpen} onSubmit={(input) => run(async () => {
+    <UploadToControlDialog instanceControlId={instanceControlId} open={uploadOpen} onOpenChange={setUploadOpen} onSubmit={(input) => run(async () => {
       const created = await uploadEvidence({ ...input, instance_control_id: instanceControlId, owner_instance_id: instanceId });
       setUploadOpen(false);
-      return `업로드 완료: ${created.title} v1. 이 통제에 연결했습니다. 확인자는 통제의 기본 확인자입니다.`;
+      const others = input.additional_instance_control_ids?.length ?? 0;
+      return `업로드 완료: ${created.title} v1. 이 통제${others > 0 ? `와 다른 ${others}개 통제` : ""}에 연결했습니다.${input.reviewer ? ` 확인자: ${input.reviewer.display_name}` : ""}`;
     })} />
     <LinkExistingDialog instanceControlId={instanceControlId} open={linkOpen} onOpenChange={setLinkOpen} onSubmit={(asset) => run(async () => {
       await linkEvidence(instanceControlId, asset.id);
@@ -213,49 +214,54 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
   </div>;
 }
 
-type RequestInput = { title: string; acceptance_criteria: string; assignee: (typeof assignableActors)[number]; due_at: string; target_period_start: string | null; target_period_end: string | null };
+type UploadInput = {
+  title: string;
+  expires_at: string | null;
+  coverage_start: string | null;
+  coverage_end: string | null;
+  classification: Classification;
+  reviewer: ActorReference | null;
+  additional_instance_control_ids: InstanceControlId[];
+  file?: { name: string; size: number; type: string };
+  original_url?: string;
+};
 
-function CreateRequestDialog({ defaultAssignee, open, onOpenChange, onSubmit }: { defaultAssignee: string; open: boolean; onOpenChange: (open: boolean) => void; onSubmit: (input: RequestInput) => void }) {
-  const fallback = assignableActors.find((actor) => actor.display_name === defaultAssignee) ?? assignableActors[0];
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [assigneeId, setAssigneeId] = useState(fallback.id);
-  const [due, setDue] = useState("2026-10-02");
-  const [periodStart, setPeriodStart] = useState("");
-  const [periodEnd, setPeriodEnd] = useState("");
-  const assignee = assignableActors.find((actor) => actor.id === assigneeId) ?? fallback;
-
-  return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="sm:max-w-lg">
-      <DialogHeader><DialogTitle>증적 요청</DialogTitle><DialogDescription>담당자 기본값은 통제 항목 담당자입니다. 제출 기한은 해당일 23:59 (KST)까지입니다.</DialogDescription></DialogHeader>
-      <div className="grid gap-4 py-1">
-        <div className="grid gap-1.5"><Label htmlFor="request-title">제목</Label><Input id="request-title" onChange={(event) => setTitle(event.target.value)} placeholder="예: 분기 권한 목록" value={title} /></div>
-        <div className="grid gap-1.5"><Label htmlFor="request-description">요청 내용</Label><Textarea id="request-description" onChange={(event) => setDescription(event.target.value)} placeholder="필수 항목, 서명 여부 등 확인 기준" rows={3} value={description} /></div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-1.5"><Label htmlFor="request-period-start">대상 기간 시작</Label><Input id="request-period-start" onChange={(event) => setPeriodStart(event.target.value)} type="date" value={periodStart} /></div>
-          <div className="grid gap-1.5"><Label htmlFor="request-period-end">대상 기간 끝</Label><Input id="request-period-end" onChange={(event) => setPeriodEnd(event.target.value)} type="date" value={periodEnd} /></div>
-          <div className="grid gap-1.5"><Label>담당자</Label><Select value={assigneeId} onValueChange={setAssigneeId}><SelectTrigger aria-label="담당자" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{assignableActors.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}{actor.display_name === defaultAssignee ? " · 통제 담당" : ""}</SelectItem>)}</SelectContent></Select></div>
-          <div className="grid gap-1.5"><Label htmlFor="request-due">제출 기한</Label><Input id="request-due" onChange={(event) => setDue(event.target.value)} type="date" value={due} /></div>
-        </div>
-      </div>
-      <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button disabled={!title.trim() || !due} onClick={() => onSubmit({ title, acceptance_criteria: description, assignee, due_at: endOfLocalDay(due), target_period_start: periodStart ? startOfLocalDay(periodStart) : null, target_period_end: periodEnd ? endOfLocalDay(periodEnd) : null })} type="button"><Send aria-hidden="true" /> 요청 보내기</Button></DialogFooter>
-    </DialogContent>
-  </Dialog>;
-}
-
-function UploadToControlDialog({ open, onOpenChange, onSubmit }: { open: boolean; onOpenChange: (open: boolean) => void; onSubmit: (input: { title: string; expires_at: string | null; file?: { name: string; size: number; type: string }; original_url?: string }) => void }) {
+function UploadToControlDialog({ instanceControlId, open, onOpenChange, onSubmit }: { instanceControlId: InstanceControlId; open: boolean; onOpenChange: (open: boolean) => void; onSubmit: (input: UploadInput) => void }) {
+  const { controls, error } = useLinkableControls(open);
   const [title, setTitle] = useState("");
   const [expires, setExpires] = useState("");
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  const [classification, setClassification] = useState<Classification>("internal");
+  const [reviewerId, setReviewerId] = useState("default");
+  const [otherControls, setOtherControls] = useState<InstanceControlId[]>([]);
   const [sourceValue, setSourceValue] = useState<SourceValue>({ mode: "file", file: null });
+  const reviewers = assignableActors.filter((actor) => actor.id !== CURRENT_USER.id);
+  const source = sourcePayload(sourceValue);
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="sm:max-w-lg">
-      <DialogHeader><DialogTitle>새 증적 업로드</DialogTitle><DialogDescription>새 증적과 v1을 만들고 이 통제 항목에 연결합니다. 이미 있는 자료라면 &apos;기존 증적 연결&apos;을 사용하세요.</DialogDescription></DialogHeader>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogHeader><DialogTitle>새 증적 업로드</DialogTitle><DialogDescription>새 증적과 v1을 만들고 이 통제 항목에 연결합니다. 같은 자료가 다른 통제에도 필요하면 아래에서 함께 선택하세요. 이미 있는 자료라면 &apos;기존 증적 연결&apos;을 사용하세요.</DialogDescription></DialogHeader>
       <div className="grid gap-4 py-1">
-        <div className="grid gap-1.5"><Label htmlFor="upload-title">증적명</Label><Input id="upload-title" onChange={(event) => setTitle(event.target.value)} value={title} /></div>
+        <div className="grid gap-1.5"><Label htmlFor="upload-title">증적명 (필수)</Label><Input id="upload-title" onChange={(event) => setTitle(event.target.value)} value={title} /></div>
         <EvidenceSourceFields value={sourceValue} onChange={setSourceValue} />
-        <div className="grid gap-1.5"><Label htmlFor="upload-expires">유효기한 (선택)</Label><Input id="upload-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <ClassificationSelect onChange={setClassification} value={classification} />
+          <div className="grid gap-1.5"><Label>확인자</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="default">통제 기본 확인자</SelectItem>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
+          <PeriodFields end={periodEnd} idPrefix="upload" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
+          <div className="grid gap-1.5"><Label htmlFor="upload-expires">유효기한 (선택)</Label><Input id="upload-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
+        </div>
+        <ControlPicker controls={controls} error={error} excludeIds={[instanceControlId]} label="함께 연결할 다른 통제 항목 (선택)" onChange={setOtherControls} value={otherControls} />
       </div>
-      <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button onClick={() => onSubmit({ title, expires_at: expires ? endOfLocalDay(expires) : null, ...sourcePayload(sourceValue) })} type="button"><FileUp aria-hidden="true" /> 업로드</Button></DialogFooter>
+      <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button disabled={!title.trim() || !(source.file || source.original_url)} onClick={() => onSubmit({
+        title,
+        expires_at: expires ? endOfLocalDay(expires) : null,
+        coverage_start: periodStart ? startOfLocalDay(periodStart) : null,
+        coverage_end: periodEnd ? endOfLocalDay(periodEnd) : null,
+        classification,
+        reviewer: reviewers.find((actor) => actor.id === reviewerId) ?? null,
+        additional_instance_control_ids: otherControls,
+        ...source,
+      })} type="button"><FileUp aria-hidden="true" /> 업로드</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

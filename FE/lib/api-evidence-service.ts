@@ -8,6 +8,7 @@
 
 import type {
   ActorReference,
+  Classification,
   AuditPackageMissingReason,
   AuditPackagePreview,
   AuditPackageRow,
@@ -42,6 +43,7 @@ import {
   applicableControls,
   evidenceActors,
   findMockControl,
+  instanceControlIdFor,
   seedAssets,
   seedCollectionJobs,
   seedLinks,
@@ -55,7 +57,7 @@ import {
   type SubmissionRow,
   type VersionRow,
 } from "@/lib/evidence-mock-data";
-import { findInstance } from "@/lib/grc-mock-data";
+import { commonControls, findInstance, instances as mockInstances } from "@/lib/grc-mock-data";
 import * as live from "@/lib/api-evidence-live";
 import { ApiProblem } from "@/lib/api-problem";
 
@@ -325,6 +327,8 @@ export async function getEvidenceSummary(): Promise<EvidenceSummary> {
     pending_review: items.filter((item) => item.latest_version?.review_status === "pending_review").length,
     expiring_within_7_days: items.filter((item) => item.usable_version?.validity_status === "expiring").length,
     overdue_requests: db.requests.filter(isOverdue).length,
+    due_requests: db.requests.filter((request) => ["not_submitted", "rejected"].includes(requestDisplayState(request)) && !isOverdue(request)).length,
+    approved_evidence: items.filter((item) => item.usable_version).length,
   };
 }
 
@@ -470,13 +474,34 @@ export type UploadEvidenceInput = VersionInput & {
   /** Required when `instance_control_id` is absent (PROPOSED). */
   reviewer?: ActorReference | null;
   evidence_request_id?: EvidenceRequestId;
+  /** Link the same evidence to more controls in one upload (no second copy of the file). */
+  additional_instance_control_ids?: InstanceControlId[];
+  classification?: Classification;
 };
+
+/** Real SHA-256 of the chosen file, so the mock can refuse a second copy like the server does. */
+async function fileDigest(file: unknown): Promise<string | undefined> {
+  if (typeof Blob === "undefined" || !(file instanceof Blob) || !globalThis.crypto?.subtle) return undefined;
+  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return `sha256:${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function rejectDuplicate(digest: string | undefined) {
+  const existing = digest ? db.versions.find((row) => row.sha256 === digest) : undefined;
+  if (!existing) return;
+  const asset = db.assets.find((row) => row.id === existing.evidence_asset_id);
+  throw new ApiProblem(409, "DUPLICATE_EVIDENCE_FILE", `이미 등록된 증적 ${asset?.id ? `EVD-${asset.id.slice(-3)}` : ""} '${asset?.title ?? ""}' v${existing.version_no}과 같은 파일입니다. 다시 올리지 말고 '기존 증적 연결'로 연결하세요.`);
+}
 
 /** `POST /evidence-upload` (multipart). Creates asset + v1, then link and submission in one transaction. */
 export async function uploadEvidence(input: UploadEvidenceInput): Promise<EvidenceLibraryItem> {
   if (LIVE) return live.uploadEvidence(input);
   if (!input.title.trim()) throw new ApiProblem(422, "TITLE_REQUIRED", "증적명을 입력하세요.");
   if (!input.instance_control_id && !input.reviewer) throw new ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자를 지정해야 합니다.");
+  if (input.reviewer?.id === CURRENT_USER.id) throw new ApiProblem(422, "SELF_REVIEWER", "본인을 확인자로 지정할 수 없습니다.");
+  if (input.file) checkFile(input.file);
+  const digest = await fileDigest(input.file);
+  rejectDuplicate(digest);
   const asset: AssetRow = {
     id: nextId("11"),
     title: input.title.trim(),
@@ -484,16 +509,45 @@ export async function uploadEvidence(input: UploadEvidenceInput): Promise<Eviden
     source_type: input.original_url ? "link" : "manual_upload",
     connector: null,
     media_type: input.file?.type || "application/octet-stream",
-    classification: "internal",
+    classification: input.classification ?? "internal",
     default_reviewer: input.reviewer ?? evidenceActors.yuk,
     created_by: CURRENT_USER,
     created_at: nowIso(),
   };
   db.assets.push(asset);
   const version = insertVersion(asset, input);
-  if (input.instance_control_id) insertLink(input.instance_control_id, asset.id);
+  if (digest) version.sha256 = digest;
+  for (const controlId of new Set([input.instance_control_id, ...(input.additional_instance_control_ids ?? [])])) {
+    if (controlId) insertLink(controlId, asset.id);
+  }
   if (input.evidence_request_id) insertSubmission(input.evidence_request_id, version.id);
   return clone(toLibraryItem(asset));
+}
+
+/** One Instance Control that evidence can be linked to (pickers in the upload, link and request forms). */
+export type LinkableControl = {
+  id: InstanceControlId;
+  instance_id: InstanceId;
+  instance_name: string;
+  control_key: string;
+  title: string;
+  owner_name: string;
+};
+
+/**
+ * Client helper for the pickers: every Instance Control the caller can link evidence to.
+ * Live: `GET /instances` + `GET /instances/{instanceId}/instance-controls`.
+ */
+export async function listLinkableControls(): Promise<LinkableControl[]> {
+  if (LIVE) return live.listLinkableControls();
+  return mockInstances.flatMap((instance) => commonControls.map((control) => ({
+    id: instanceControlIdFor(instance.id, control.id),
+    instance_id: instance.id,
+    instance_name: instance.name,
+    control_key: control.id,
+    title: control.title,
+    owner_name: instance.owner,
+  })));
 }
 
 /** PROPOSED `POST /evidence/{evidenceId}/versions` — never overwrites; always a new version. */
@@ -570,14 +624,14 @@ export async function getCollectionJob(jobId: Id): Promise<CollectionJob | undef
 
 /** `POST /instance-controls/{instanceControlId}/evidence-links` (operationId linkEvidence) — reuse without re-uploading. */
 export async function linkEvidence(instanceControlId: InstanceControlId, evidenceId: EvidenceAssetId): Promise<void> {
-  if (LIVE) live.notYetAvailable("기존 증적 연결");
+  if (LIVE) return live.linkEvidence(instanceControlId, evidenceId);
   if (!db.assets.some((row) => row.id === evidenceId)) throw new ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.");
   insertLink(instanceControlId, evidenceId);
 }
 
 /** PROPOSED `POST /evidence-links/{linkId}/unlink` — records `unlinked_at`; the row is kept for past audits. */
 export async function unlinkEvidence(linkId: EvidenceLinkId): Promise<void> {
-  if (LIVE) live.notYetAvailable("연결 해제");
+  if (LIVE) return live.unlinkEvidence(linkId);
   const link = db.links.find((row) => row.id === linkId && row.unlinked_at === null);
   if (!link) throw new ApiProblem(404, "NOT_FOUND", "활성 연결을 찾을 수 없습니다.");
   link.unlinked_at = nowIso();

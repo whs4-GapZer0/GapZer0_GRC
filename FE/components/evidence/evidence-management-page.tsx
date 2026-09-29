@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Archive, CheckCircle2, Download, FilePlus2, FileUp, History, Link2, RefreshCw, Search, ShieldCheck, XCircle } from "lucide-react";
+import { ArrowRight, Archive, CheckCircle2, Download, FilePlus2, FileUp, History, Link2, RefreshCw, Search, Send, ShieldCheck, XCircle } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { currentUserName, useCurrentUser } from "@/components/current-user";
+import { ClassificationSelect, ControlPicker, CreateRequestDialog, LinkControlsDialog, PeriodFields, useLinkableControls } from "@/components/evidence/evidence-forms";
 import { EvidenceBadge, EvidenceSourceFields, NoticeBar, RejectDialog, SampleDataBadge, problemNotice, sourcePayload, type Notice, type SourceValue } from "@/components/evidence/evidence-shared";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -15,10 +16,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { ActorReference, CollectionJob, EvidenceDetail, EvidenceLibraryItem, EvidenceRequest, EvidenceSourceType, EvidenceSummary, EvidenceVersionDetail } from "@/lib/api-types";
+import type { ActorReference, Classification, CollectionJob, EvidenceDetail, EvidenceLibraryItem, EvidenceRequest, EvidenceSourceType, EvidenceSummary, EvidenceVersionDetail } from "@/lib/api-types";
 import {
   ApiProblem,
   EVIDENCE_API_MODE,
+  createEvidenceRequest,
   createEvidenceVersion,
   getCollectionJob,
   getEvidence,
@@ -27,6 +29,7 @@ import {
   listCollectionJobs,
   listEvidence,
   listEvidenceRequests,
+  linkEvidence,
   reviewEvidenceVersion,
   startCollectionJob,
   uploadEvidence,
@@ -37,6 +40,7 @@ import {
   contentStatusLabel,
   dueLabel,
   endOfLocalDay,
+  startOfLocalDay,
   formatBytes,
   formatDate,
   formatDateTime,
@@ -107,6 +111,8 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const [job, setJob] = useState<CollectionJob | undefined>();
   const [notice, setNotice] = useState<Notice>(initialNotice);
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
   const [versionOpen, setVersionOpen] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<EvidenceVersionDetail | null>(null);
   const requestedEvidence = searchParams.get("evidence");
@@ -184,6 +190,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
       description="조직 범위별로 제출된 증적의 버전·확인 상태를 관리합니다. 하나의 증적을 여러 통제에 연결해 중복 제출 없이 재사용합니다."
       actions={<div className="flex flex-wrap gap-2">
         <a className={buttonVariants({ variant: "outline" })} href="/evidence/audit-package"><Archive aria-hidden="true" /> 감사 증적 묶음</a>
+        <Button type="button" onClick={() => setRequestOpen(true)} variant="outline"><Send aria-hidden="true" /> 증적 요청</Button>
         <Button type="button" onClick={() => setRegisterOpen(true)}><FileUp aria-hidden="true" /> 증적 등록</Button>
       </div>}
     />
@@ -273,6 +280,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
             return `${link.file_name} 다운로드 링크를 발급했습니다 (5분 유효, 권한 확인 후 발급).`;
           })}
           onNewVersion={() => setVersionOpen(true)}
+          onLinkControls={() => setLinkOpen(true)}
           onAccept={(version) => run(async () => {
             await reviewEvidenceVersion(version.id, { decision: "accepted" });
             return `확인 완료: v${version.version_no}. 연결된 모든 통제의 사용 가능 버전에 반영했습니다.`;
@@ -290,9 +298,32 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
         const created = await uploadEvidence(input);
         setRegisterOpen(false);
         await select(created.id);
-        return `등록 완료: ${created.title} v1. 지정한 확인자의 확인을 기다립니다.`;
+        const count = 1 + (input.additional_instance_control_ids?.length ?? 0);
+        return `등록 완료: ${created.title} v1을 ${count}개 통제에 연결했습니다. 지정한 확인자의 확인을 기다립니다.`;
       })}
     />
+    <CreateRequestDialog
+      chooseControl
+      open={requestOpen}
+      onOpenChange={setRequestOpen}
+      onSubmit={(input) => run(async () => {
+        if (!input.instance_control_id) throw new ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "요청할 통제 항목을 선택하세요.");
+        const created = await createEvidenceRequest({ ...input, instance_control_id: input.instance_control_id });
+        setRequestOpen(false);
+        return `요청 완료: '${created.title}' · 담당 ${created.assignee?.display_name} · ${created.instance_control?.control_key ?? ""} 증적 탭에서 제출합니다.`;
+      })}
+    />
+    {detail ? <LinkControlsDialog
+      evidenceTitle={detail.title}
+      linkedIds={detail.usages.map((usage) => usage.instance_control_id)}
+      open={linkOpen}
+      onOpenChange={setLinkOpen}
+      onSubmit={(ids) => run(async () => {
+        for (const controlId of ids) await linkEvidence(controlId, detail.id);
+        setLinkOpen(false);
+        return `연결 완료: ${detail.title}을(를) ${ids.length}개 통제에 추가로 연결했습니다. 파일은 다시 올리지 않았습니다.`;
+      })}
+    /> : null}
     {detail ? <NewVersionDialog
       detail={detail}
       open={versionOpen}
@@ -361,11 +392,12 @@ type PanelProps = {
   onAccept: (version: EvidenceVersionDetail) => void;
   onReject: (version: EvidenceVersionDetail) => void;
   onNewVersion: () => void;
+  onLinkControls: () => void;
   onDownload: (version: EvidenceVersionDetail) => void;
   onCollect: () => void;
 };
 
-function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, onDownload, onCollect }: PanelProps) {
+function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, onLinkControls, onDownload, onCollect }: PanelProps) {
   const latest = detail.versions[0];
   const usable = detail.versions.find((version) => version.id === detail.usable_version_id);
   const pending = detail.versions.find((version) => version.review_status === "pending_review");
@@ -387,6 +419,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
       <CardContent className="space-y-5 pt-5">
         <div className="flex flex-wrap gap-2">
           <Button onClick={onNewVersion} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 새 버전 등록</Button>
+          <Button onClick={onLinkControls} size="sm" type="button" variant="outline"><Link2 aria-hidden="true" /> 다른 통제에 연결</Button>
           {downloadable ? <Button onClick={() => onDownload(downloadable)} size="sm" type="button" variant="outline"><Download aria-hidden="true" /> 다운로드 v{downloadable.version_no}</Button> : null}
           {detail.source_type === "connector" ? <Button disabled={job?.status === "running" || job?.status === "queued"} onClick={onCollect} size="sm" type="button" variant="outline"><RefreshCw aria-hidden="true" /> 지금 수집</Button> : null}
         </div>
@@ -447,27 +480,53 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
 type RegisterInput = Parameters<typeof uploadEvidence>[0];
 
 function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { instances: Array<{ id: string; name: string }>; open: boolean; onOpenChange: (open: boolean) => void; onSubmit: (input: RegisterInput) => void }) {
+  const { controls, error } = useLinkableControls(open);
   const [title, setTitle] = useState("");
-  const [instanceId, setInstanceId] = useState(instances[0]?.id ?? "");
+  const [controlIds, setControlIds] = useState<string[]>([]);
+  const [ownerId, setOwnerId] = useState("");
   const [reviewerId, setReviewerId] = useState("");
+  const [classification, setClassification] = useState<Classification>("internal");
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
   const [expires, setExpires] = useState("");
   const [sourceValue, setSourceValue] = useState<SourceValue>({ mode: "file", file: null });
   const reviewers = assignableActors.filter((actor) => actor.id !== CURRENT_USER.id);
   const reviewer: ActorReference | undefined = reviewers.find((actor) => actor.id === reviewerId);
+  // The managing scope defaults to the first linked control's Instance.
+  const firstControl = controls.find((control) => control.id === controlIds[0]);
+  const ownerOptions = [...new Map([...instances.map((instance) => [instance.id, instance.name] as const), ...controls.map((control) => [control.instance_id, control.instance_name] as const)]).entries()];
+  const owner = ownerId || firstControl?.instance_id || "";
+  const source = sourcePayload(sourceValue);
+  const ready = Boolean(title.trim() && controlIds.length > 0 && reviewer && (source.file || source.original_url));
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="sm:max-w-lg">
-      <DialogHeader><DialogTitle>증적 등록</DialogTitle><DialogDescription>통제와 연결하지 않고 등록합니다. 확인자를 직접 지정해야 하며, 등록 후 통제의 증적 탭에서 연결할 수 있습니다.</DialogDescription></DialogHeader>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogHeader><DialogTitle>증적 등록</DialogTitle><DialogDescription>하나의 증적을 여러 통제 항목에 연결할 수 있습니다. 같은 파일을 통제마다 다시 올리지 마세요. 이미 등록된 파일이면 등록이 거부되고 기존 증적을 안내합니다.</DialogDescription></DialogHeader>
       <div className="grid gap-4 py-1">
-        <div className="grid gap-1.5"><Label htmlFor="evidence-title">증적명</Label><Input id="evidence-title" onChange={(event) => setTitle(event.target.value)} placeholder="예: 분기 권한 검토 결과" value={title} /></div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={instanceId} onValueChange={setInstanceId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{instances.map((instance) => <SelectItem key={instance.id} value={instance.id}>{instance.name}</SelectItem>)}</SelectContent></Select></div>
-          <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
-        </div>
+        <div className="grid gap-1.5"><Label htmlFor="evidence-title">증적명 (필수)</Label><Input id="evidence-title" onChange={(event) => setTitle(event.target.value)} placeholder="예: 분기 권한 검토 결과" value={title} /></div>
+        <ControlPicker controls={controls} error={error} label="연결할 통제 항목 (필수, 여러 개 선택 가능)" onChange={setControlIds} value={controlIds} />
         <EvidenceSourceFields value={sourceValue} onChange={setSourceValue} />
-        <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /><p className="text-xs text-muted-foreground">날짜만 입력하면 해당일 23:59:59 (KST)까지 유효합니다.</p></div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={owner} onValueChange={setOwnerId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue placeholder="첫 통제 항목의 조직 범위" /></SelectTrigger><SelectContent>{ownerOptions.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
+          <ClassificationSelect onChange={setClassification} value={classification} />
+          <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
+          <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
+        </div>
+        <p className="text-xs text-muted-foreground">유효기한은 해당일 23:59:59 (KST)까지입니다. 대상 기간은 이 자료가 설명하는 기간(예: 3분기)입니다.</p>
       </div>
-      <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button onClick={() => onSubmit({ title, owner_instance_id: instanceId, reviewer: reviewer ?? null, expires_at: expires ? endOfLocalDay(expires) : null, ...sourcePayload(sourceValue) })} type="button"><FileUp aria-hidden="true" /> 등록</Button></DialogFooter>
+      <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button disabled={!ready} onClick={() => onSubmit({
+        title,
+        instance_control_id: controlIds[0],
+        additional_instance_control_ids: controlIds.slice(1),
+        owner_instance_id: owner || controlIds[0],
+        reviewer: reviewer ?? null,
+        classification,
+        expires_at: expires ? endOfLocalDay(expires) : null,
+        coverage_start: periodStart ? startOfLocalDay(periodStart) : null,
+        coverage_end: periodEnd ? endOfLocalDay(periodEnd) : null,
+        ...source,
+      })} type="button"><FileUp aria-hidden="true" /> 등록</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }
