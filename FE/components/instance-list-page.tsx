@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { compliancePercent, instanceTypeLabels } from "@/lib/instance-display";
 import { useApiList } from "@/hooks/use-api-list";
 
 export function InstanceListPage() {
+  const router = useRouter();
   const [revision, setRevision] = useState(0);
   const { data: instances, error: loadError, loading } = useApiList<Instance>("/instances?include=instance_summary", revision);
   const [error, setError] = useState("");
@@ -57,7 +59,13 @@ export function InstanceListPage() {
     <section className="overflow-x-auto rounded-lg border bg-card"><table className="w-full text-left text-sm">
       <thead><tr className="border-b"><th className="p-4">Instance</th><th className="p-4"><label className="sr-only" htmlFor="instance-type">유형 필터</label><select id="instance-type" className="rounded border bg-background p-2" value={kind} onChange={event => setKind(event.target.value)}><option value="">유형 전체</option>{Object.entries(instanceTypeLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></th><th className="p-4">통제 수</th><th className="p-4">준수율</th></tr></thead>
       {filtered.map(instance => <tbody key={instance.id}>
-        <tr className="border-b"><td className="p-4"><button type="button" aria-label={instance.name + " 요약"} aria-expanded={expanded === instance.id} onClick={() => expand(instance.id)} className="mr-3">{expanded === instance.id ? "▾" : "▸"}</button><Link className="font-semibold underline" href={"/instances/" + instance.id}>{instance.name}</Link></td><td className="p-4">{instanceTypeLabels[instance.type]}</td><td className="p-4">{instance.instance_summary?.provisioned_instance_controls ?? 0}</td><td className="p-4">{instance.instance_summary ? compliancePercent(instance.instance_summary.compliance) : 0}%</td></tr>
+        <tr className="cursor-pointer border-b hover:bg-muted/30" onClick={event => {
+          // Preserve native link behavior and keep the summary button independent.
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          if ((event.target as HTMLElement).closest("a, button, input, select, textarea")) return;
+          if (window.getSelection()?.toString()) return;
+          router.push("/instances/" + encodeURIComponent(instance.id));
+        }}><td className="p-4"><button type="button" aria-label={instance.name + " 요약"} aria-expanded={expanded === instance.id} onClick={() => expand(instance.id)} className="mr-3">{expanded === instance.id ? "▾" : "▸"}</button><Link className="font-semibold underline" href={"/instances/" + instance.id}>{instance.name}</Link></td><td className="p-4">{instanceTypeLabels[instance.type]}</td><td className="p-4">{instance.instance_summary?.provisioned_instance_controls ?? 0}</td><td className="p-4">{instance.instance_summary ? compliancePercent(instance.instance_summary.compliance) : 0}%</td></tr>
         {expanded === instance.id && <tr><td colSpan={4} className="bg-muted/30 p-4">{summaries[instance.id] ? <div className="grid gap-6 xl:grid-cols-2">
           <div><h2 className="mb-3 font-semibold">도메인별 준수율</h2><div className="grid gap-3 sm:grid-cols-2">{summaries[instance.id].domains.map(domain => <div key={domain.domain} className="rounded border bg-card p-3"><p>{domain.domain}</p><strong>{compliancePercent(domain.compliance)}%</strong><p className="text-xs">{domain.compliance.numerator}/{domain.compliance.denominator}</p></div>)}</div></div>
           <div><div className="flex justify-between"><h2 className="font-semibold">최신 Fail 상위 5개</h2><Link className="underline" href={"/instances/" + instance.id}>전체 보기</Link></div><ul className="mt-3 space-y-2">{summaries[instance.id].top_failures.map(failure => <li key={failure.instance_control_id}><Link className="block rounded border bg-card p-3 underline" href={"/control-items/" + failure.instance_control_id}>{failure.common_control.control_key} · {failure.common_control.title}</Link></li>)}</ul>{!summaries[instance.id].top_failures.length && <p className="mt-3">Fail 항목이 없습니다.</p>}</div>
