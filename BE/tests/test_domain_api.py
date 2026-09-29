@@ -119,6 +119,25 @@ class DomainApiTest(unittest.TestCase):
         self.validate("InstanceControlRegister", self.client.get(f"/api/v1/instances/{SCOPE}/instance-controls?latest_judgment=failed"))
         self.validate("InstanceControl", self.client.get(f"/api/v1/instance-controls/{CONTROL}"))
 
+    def test_overview_counts_and_pending_stubs(self):
+        overview = self.validate("InstanceOverview", self.client.get(f"/api/v1/instances/{SCOPE}/overview"))
+        register = self.client.get(f"/api/v1/instances/{SCOPE}/instance-controls?limit=100").json
+        compliance = overview["compliance"]
+        self.assertEqual(overview["instance"]["id"], SCOPE)
+        self.assertEqual(overview["linked_instance_controls"],
+                         {"total": register["page"]["total_estimate"], "healthy": 0, "needs_attention": 0, "testing": 0})
+        self.assertEqual(overview["coverage"]["metrics"], [])
+        self.assertEqual(overview["evidence"], {"due": 0, "overdue": 0, "approved": 0})
+        self.assertEqual(overview["tests"], {"passed": compliance["passed"], "failed": compliance["failed"],
+                                             "pending": compliance["untested"], "retest_due": 0})
+        self.assertEqual(overview["issues"]["open"], overview["instance"]["instance_summary"]["open_issues"])
+        self.assertEqual(overview["issues"]["active_exceptions"], compliance["approved_exceptions"])
+        self.post("/issues", {**self.issue_body(), "severity": "high"})
+        changed = self.client.get(f"/api/v1/instances/{SCOPE}/overview").json
+        self.assertEqual(changed["issues"]["open"], overview["issues"]["open"] + 1)
+        self.assertEqual(changed["issues"]["high_critical"], overview["issues"]["high_critical"] + 1)
+        self.assertEqual(self.client.get("/api/v1/instances/039999999999/overview").status_code, 404)
+
     def test_alert_issue_detail_and_scope_timeline(self):
         self.validate("VerificationAlertPage", self.client.get(f"/api/v1/instance-controls/{CONTROL}/verification-alerts"))
         self.assertEqual(self.client.get("/api/v1/issues").json["data"], [])

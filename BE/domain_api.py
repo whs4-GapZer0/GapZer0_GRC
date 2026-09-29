@@ -9,7 +9,7 @@ from uuid import UUID
 from flask import current_app, jsonify, request
 from domain_service import DomainError, actor, control, execute, stamp
 
-IMPLEMENTED = {"listInstances", "createInstance", "getInstance", "getInstanceControlSummary",
+IMPLEMENTED = {"listInstances", "createInstance", "getInstance", "getInstanceOverview", "getInstanceControlSummary",
                "listInstanceControlRegister", "getInstanceControl",
                "listInstanceControlVerificationAlerts", "getInstanceControlTimeline",
                "listIssues", "createIssueRecord", "getIssue", "listExceptions", "createExceptionRecord"}

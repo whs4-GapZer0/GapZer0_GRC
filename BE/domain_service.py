@@ -112,6 +112,15 @@ def instance_json(s, row, include=False):
     return value
 
 
+def evidence_overdue(s, instance_id):
+    """Same count as GET /evidence/summary?instance_id=...'s overdue_requests."""
+    if not s.postgres:
+        # The local SQLite store has no evidence tables.
+        return 0
+    from gapzero.evidence import service as evidence_service
+    return evidence_service.summary(s.connection, instance_id=instance_id)["overdue_requests"]
+
+
 def issue_json(s, row, p):
     ic = control(s, row["instance_control_id"], p)
     blockers = ["no_passing_retest"]
@@ -239,12 +248,32 @@ def execute(s, operation, params, data, p, args):
             if permitted(p, row["id"]) and (not q or q in row["name"].casefold())
             and (not args.get("type") or row["type"] == args["type"])
             and (not args.get("owner_id") or row["owner_id"] == args["owner_id"])], args)
-    if operation in {"getInstance", "getInstanceControlSummary", "listInstanceControlRegister"}:
+    if operation in {"getInstance", "getInstanceOverview", "getInstanceControlSummary", "listInstanceControlRegister"}:
         row = instance(s, params["instanceId"], p)
         if operation == "getInstance":
             return instance_json(s, row, True)
         rows = rows_for_instance(s, row["id"])
         compliance = metric(s, rows)
+        if operation == "getInstanceOverview":
+            at = now()
+            opened = s.all("""SELECT i.severity FROM grc_issues i JOIN grc_instance_controls ic
+                ON ic.id=i.instance_control_id WHERE ic.instance_id=? AND i.status!='closed'""", (row["id"],))
+            return dict(instance=instance_json(s, row, True), as_of=at,
+                # operational_state 계산 방식이 아직 미정 — 은서님 확인 후 A안(운영 뷰 표준화) 또는
+                # B안(domain_service 자체 계산) 중 하나로 채울 예정. 그때까지 total만 실제 값.
+                linked_instance_controls=dict(total=len(rows), healthy=0, needs_attention=0, testing=0),
+                # 담을 지표가 아직 미정 — 스펙 작성자(은서님) 확인 후 채울 예정.
+                coverage=dict(as_of=at, calculation_version="pending", metrics=[]),
+                compliance=compliance,
+                # due/approved는 세어 주는 API가 아직 없음 — 증적팀(재윤님) 답변 후 채울 예정.
+                evidence=dict(due=0, overdue=evidence_overdue(s, row["id"]), approved=0),
+                # retest_due는 재시험 기한 데이터가 아직 채워지지 않아 0.
+                tests=dict(passed=compliance["passed"], failed=compliance["failed"],
+                           pending=compliance["untested"], retest_due=0),
+                issues=dict(open=len(opened), high_critical=sum(i["severity"] in ("critical", "high") for i in opened),
+                            active_exceptions=compliance["approved_exceptions"]),
+                # 검토 기간 규칙이 아직 미정 — 정해질 때까지 기준 시각과 빈 목록.
+                next_review_window=dict(due_before=at, instance_control_ids=[]))
         if operation == "getInstanceControlSummary":
             domains = s.all("SELECT domain, MIN(display_order) AS n FROM grc_common_controls WHERE status='published' GROUP BY domain ORDER BY n")
             failures = sorted((r for r in rows if r["judgment"] == "failed"), key=lambda r: (r["priority"], r["id"]))[:5]
