@@ -1,4 +1,4 @@
-/* eslint-disable @next/next/no-html-link-for-pages -- Use document navigation for the return link so it works independently of the client router. */
+import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { InstanceControlRegister } from "@/components/instance-control-register";
@@ -13,11 +13,11 @@ export default async function InstancePage({ params }: { params: Promise<{ insta
   try {
     result = await Promise.all([getInstance(instanceId), allPages<InstanceControlRegisterRow>("/instances/" + encodeURIComponent(instanceId) + "/instance-controls")]);
   } catch (cause) {
-    return <AppShell current="instances" title="Instance 조회"><p role="alert">{(cause as Error).message}</p><a href="/instances">목록으로</a></AppShell>;
+    return <AppShell current="instances" title="Instance 조회"><p role="alert">{(cause as Error).message}</p><Link href="/instances">목록으로</Link></AppShell>;
   }
   const [instance, rows] = result;
   return <AppShell current="instances" title={instance.name}>
-    <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<a className="underline" href="/instances">목록으로</a>} />
+    <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<Link className="underline" href="/instances">목록으로</Link>} />
     {instance.instance_summary && <p className="rounded border bg-card p-4">준수율 {compliancePercent(instance.instance_summary.compliance)}% · 통제 {instance.instance_summary.provisioned_instance_controls}개 · Fail {instance.instance_summary.compliance.failed}개</p>}
     <InstanceControlRegister rows={rows} />
   </AppShell>;
