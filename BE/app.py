@@ -37,10 +37,11 @@ from gapzero.errors import register_error_handlers
 from gapzero.evidence.file_check import max_upload_bytes
 from gapzero.evidence.handlers import HANDLERS as EVIDENCE_HANDLERS
 from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
+from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
 
 # operationId -> view function for PostgreSQL-backed operations. Add each area's
 # handlers here; unlisted operations stay 501 (the SAML guard still applies).
-HANDLERS = {**FRAMEWORK_HANDLERS, **EVIDENCE_HANDLERS, **RETEST_HANDLERS}
+HANDLERS = {**FRAMEWORK_HANDLERS, **EVIDENCE_HANDLERS, **RETEST_HANDLERS, **VERIFICATION_HANDLERS}
 
 API_PREFIX = "/api/v1"
 OPENAPI_ROUTE = "/api/openapi.yaml"
