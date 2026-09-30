@@ -1,13 +1,13 @@
 "use client";
 
-import { getInstanceControlVerification, type ControlIdentity } from "@/lib/grc-api";
+import { getInstanceControlVerification, materializeLiveVerificationSnapshot, recordManualVerificationResult, type ControlIdentity } from "@/lib/grc-api";
 import type { InstanceControlVerification } from "@/lib/api-types";
 import { ControlIssuesPanel, ControlHistoryPanel } from "@/components/control-workflow-panels";
 import { ExistingDomainTestReview } from "@/components/existing-domain-test-review";
 import { LiveTestReview } from "@/components/live-test-review";
 import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Bot } from "lucide-react";
 
@@ -298,6 +298,8 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [verificationLoading, setVerificationLoading] = useState(true);
   const [verificationRefresh, setVerificationRefresh] = useState(0);
+  const materializeRetry = useRef<{ controlId: string; key: string } | null>(null);
+  const manualResultRetry = useRef<{ controlId: string; evidenceVersionId: string; checkedQuestionIds: string[]; key: string } | null>(null);
 
   useEffect(() => {
     if (!usesLiveTestReview) return;
@@ -320,6 +322,50 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     setVerificationLoading(true);
     setVerificationError(null);
     setVerificationRefresh((value) => value + 1);
+  };
+
+  const materializeVerificationFailure = async () => {
+    const prior = materializeRetry.current;
+    const retry = prior?.controlId === instanceControlId ? prior : { controlId: instanceControlId, key: crypto.randomUUID() };
+    materializeRetry.current = retry;
+    setVerificationLoading(true);
+    setVerificationError(null);
+    try {
+      const receipt = await materializeLiveVerificationSnapshot(instanceControlId, retry.key);
+      materializeRetry.current = null;
+      setVerificationRefresh((value) => value + 1);
+      window.dispatchEvent(new Event("grc-workflow-changed"));
+      if (receipt.judgment === "failed") setActiveTab("issue");
+    } catch (error: unknown) {
+      setVerificationLoading(false);
+      setVerificationError(error instanceof Error ? error.message : "실패 결과를 저장하지 못했습니다.");
+    }
+  };
+
+  const saveManualVerificationResult = async ({ evidenceVersionId, checkedQuestionIds }: { evidenceVersionId: string; checkedQuestionIds: string[] }) => {
+    const prior = manualResultRetry.current;
+    const retry = prior
+      && prior.controlId === instanceControlId
+      && prior.evidenceVersionId === evidenceVersionId
+      && prior.checkedQuestionIds.join("\u0000") === checkedQuestionIds.join("\u0000")
+      ? prior
+      : { controlId: instanceControlId, evidenceVersionId, checkedQuestionIds, key: crypto.randomUUID() };
+    manualResultRetry.current = retry;
+    setVerificationLoading(true);
+    setVerificationError(null);
+    try {
+      const receipt = await recordManualVerificationResult(instanceControlId, {
+        evidence_version_id: evidenceVersionId,
+        checked_question_ids: checkedQuestionIds,
+      }, retry.key);
+      manualResultRetry.current = null;
+      setVerificationRefresh((value) => value + 1);
+      window.dispatchEvent(new Event("grc-workflow-changed"));
+      if (receipt.judgment === "failed") setActiveTab("issue");
+    } catch (error: unknown) {
+      setVerificationLoading(false);
+      setVerificationError(error instanceof Error ? error.message : "수동 증적 시험 결과를 저장하지 못했습니다.");
+    }
   };
 
   useEffect(() => {
@@ -369,7 +415,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
-        ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onRefresh={refreshVerification} verification={verification} />
+        ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
         : <ExistingDomainTestReview control={control} />}
       </TabsContent>
 

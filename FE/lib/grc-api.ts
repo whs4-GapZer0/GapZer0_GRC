@@ -4,6 +4,9 @@ import type {
   InstanceControlEvidenceLinkItem,
   InstanceControlId,
   InstanceControlVerification,
+  LiveVerificationSnapshotReceipt,
+  ManualVerificationResultReceipt,
+  ManualVerificationResultRequest,
   ProwlerEvidenceImportRequest,
   ProwlerEvidenceVersionOption,
   ProwlerImportReceipt,
@@ -99,6 +102,25 @@ export function post<T>(path: string, body: unknown, key: string) {
 
 export function getInstanceControlVerification(instanceControlId: InstanceControlId, signal?: AbortSignal) {
   return api<InstanceControlVerification>(`/instance-controls/${encodeURIComponent(instanceControlId)}/verification`, { signal });
+}
+
+export function materializeLiveVerificationSnapshot(instanceControlId: InstanceControlId, idempotencyKey: string) {
+  return api<LiveVerificationSnapshotReceipt>(
+    `/instance-controls/${encodeURIComponent(instanceControlId)}/verification-snapshots`,
+    { method: "POST", headers: { "Idempotency-Key": idempotencyKey } },
+  );
+}
+
+export function recordManualVerificationResult(
+  instanceControlId: InstanceControlId,
+  body: ManualVerificationResultRequest,
+  idempotencyKey: string,
+) {
+  return post<ManualVerificationResultReceipt>(
+    `/instance-controls/${encodeURIComponent(instanceControlId)}/manual-verification-results`,
+    body,
+    idempotencyKey,
+  );
 }
 
 /** Multipart uploads retain the same authenticated API boundary as JSON writes. */
