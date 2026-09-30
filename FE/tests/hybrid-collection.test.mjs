@@ -15,6 +15,11 @@ const vite = await createServer({
   root: frontendRoot,
 });
 const { DomainVerificationDashboard, getControlVerificationProfile } = await vite.ssrLoadModule("/components/control-verification-dashboard.tsx");
+const { ExistingDomainTestReview } = await vite.ssrLoadModule("/components/existing-domain-test-review.tsx");
+
+function reviewMarkup(id, title, domain) {
+  return renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control: { id, title, domain } }));
+}
 
 after(async () => {
   await vite.close();
@@ -45,4 +50,16 @@ test("재시험 입력은 hybrid_collection에 수동 결과와 자동 요청을
   assert.match(panel, /allowsManualResult/);
   assert.match(panel, /allowsAutomatedRequest/);
   assert.match(panel, /자동 검증 요청/);
+});
+
+test("hybrid 통제의 증적별 시험 결과는 자기 도메인 자동 대조와 수동 증적만 표시한다", () => {
+  const eol = reviewMarkup("AST-C-06", "소프트웨어 수명주기 관리", "Asset management");
+  assert.doesNotMatch(eol, /SCAN-TVM/);
+  assert.match(eol, /SCAN-AST-0601/);
+  assert.match(eol, /MAN-AST-C-06/);
+
+  const network = reviewMarkup("AST-E-01", "승인된 네트워크 통신·데이터 흐름 표현 유지", "Asset management");
+  assert.doesNotMatch(network, /SCAN-TVM/);
+  assert.match(network, /SYNC-AST-E0101/);
+  assert.match(network, /MAN-AST-E-01/);
 });
