@@ -13,6 +13,7 @@ import io
 import json
 import os
 import ssl
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -30,6 +31,173 @@ AWS_CONFIG = Config(
     read_timeout=15,
     user_agent_appid="gapzero-grc-connectors",
 )
+
+
+# The data payload of the read-only NetBox Config Context used as the network
+# source of truth.  A context, rather than an application-side allowlist,
+# keeps approved public exposure and log requirements with the network asset
+# inventory and its owners.
+NETBOX_NETWORK_BASELINE_SCHEMA = "gapzero.netbox-network-baseline/v1"
+NETBOX_NETWORK_BASELINE_FIELDS = {
+    "allow_internet_gateway",
+    "allowed_public_tcp_ports",
+    "allowed_public_udp_ports",
+    "require_vpc_flow_logs",
+}
+
+
+@dataclass(frozen=True)
+class RequiredSource:
+    """A source declared for a live control in the published verification plan.
+
+    This is configuration, not an observation or fixture.  It lets the UI show
+    the complete test contract even while an optional provider adapter has not
+    been deployed for a particular source yet.
+    """
+
+    source: str
+    reference: str
+
+
+@dataclass(frozen=True)
+class ControlProfile:
+    """Published, item-level Test & Review settings from the verification plan."""
+
+    method: str
+    sample: str
+    pass_criteria: str
+    required_sources: tuple[RequiredSource, ...]
+
+
+# The published Notion plan is the source for these item-level contracts.  Do
+# not infer a control's source from its domain: each control can have a
+# different collection path and cadence.
+CONTROL_PROFILES: dict[str, ControlProfile] = {
+    "IAM-C-01": ControlProfile(
+        method="Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조",
+        sample="재직·이동·퇴직 원장과 연결된 계정 전체",
+        pass_criteria="모든 사람 계정이 직원 ID로 연결되고, 퇴직 계정은 SLA 안에 비활성화되며 서비스 계정에는 소유자와 최근 검토일이 있어야 합니다.",
+        required_sources=(
+            RequiredSource("Frappe HR", "/api/resource/Employee"),
+            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+            RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
+            RequiredSource("GitHub Organization Members", "/orgs/{owner}/members"),
+        ),
+    ),
+    "IAM-C-02": ControlProfile(
+        method="AWS IAM·Microsoft Graph MFA 및 Conditional Access 자동 대조",
+        sample="특권·원격접속 계정 전체",
+        pass_criteria="모든 특권·원격접속 계정에 MFA가 등록되고, 전역 MFA Conditional Access 정책이 활성화되어야 합니다.",
+        required_sources=(
+            RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
+            RequiredSource("Microsoft Graph", "/reports/authenticationMethods/userRegistrationDetails"),
+            RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies"),
+        ),
+    ),
+    "IAM-E-01": ControlProfile(
+        method="Frappe HR·Entra ID 직원 식별자 일일 대조",
+        sample="재직자 원장과 Entra 사용자 전체",
+        pass_criteria="재직자 직원 ID와 Entra Object ID·UPN이 일대일로 연결되고, 중복·미결합·미승인 예외가 없어야 합니다.",
+        required_sources=(
+            RequiredSource("Frappe HR", "/api/resource/Employee"),
+            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+        ),
+    ),
+    "IAM-E-02": ControlProfile(
+        method="Microsoft Graph 애플리케이션 자격증명 점검",
+        sample="Entra 애플리케이션 전체",
+        pass_criteria="모든 Redirect URI가 HTTPS이고 Secret·Certificate가 유효기간 안이어야 합니다.",
+        required_sources=(RequiredSource("Microsoft Graph Applications", "/applications"),),
+    ),
+    "IAM-L-01": ControlProfile(
+        method="Wazuh Agent·FIM·패키지 수집 상태 대조",
+        sample="관리 범위 단말 전체",
+        pass_criteria="모든 대상 단말의 Wazuh Agent가 활성이고 최근 FIM 검사와 패키지 수집이 성공해야 합니다.",
+        required_sources=(
+            RequiredSource("Wazuh Agents", "/agents"),
+            RequiredSource("Wazuh Syscheck", "/syscheck/{agent_id}/last_scan"),
+            RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages"),
+        ),
+    ),
+    "SCF-C-01": ControlProfile(
+        method="Prowler 기준선과 AWS S3 구성 대조",
+        sample="클라우드 구성 전체",
+        pass_criteria="Prowler 기준선에 High·Critical 구성 위반이 없고, S3 공개 접근 차단 및 기본 암호화가 적용되어야 합니다.",
+        required_sources=(
+            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+            RequiredSource("AWS S3 API", "s3:ListBuckets"),
+        ),
+    ),
+    "SCF-C-02": ControlProfile(
+        method="Wazuh 패키지·파일 무결성 대조",
+        sample="관리 단말 전체",
+        pass_criteria="설치 패키지와 FIM 변경이 승인된 허용 목록과 일치해야 합니다.",
+        required_sources=(
+            RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages"),
+            RequiredSource("Wazuh Syscheck", "/syscheck/{agent_id}/last_scan"),
+        ),
+    ),
+    "SNS-C-01": ControlProfile(
+        method="AWS·Azure 네트워크 규칙과 승인 기준선 대조",
+        sample="네트워크 보안그룹·NACL·경로·NSG 전체",
+        pass_criteria="외부 공개 SSH/RDP·DB 관리 포트와 기준선 밖 인바운드 규칙이 없어야 합니다.",
+        required_sources=(
+            RequiredSource("AWS EC2 Security Groups", "ec2:DescribeSecurityGroups"),
+            RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),
+            RequiredSource("Azure Network Security Groups", "azure:network-nsg"),
+        ),
+    ),
+    "APP-E-01": ControlProfile(
+        method="GitHub 보안 게이트·CI 보안 산출물 대조",
+        sample="기본 브랜치와 최근 릴리스 전체",
+        pass_criteria="브랜치 보호와 필수 검사가 설정되고, 보안 검사·SBOM 결과가 있으며 미해결 Critical 경보가 없어야 합니다.",
+        required_sources=(
+            RequiredSource("GitHub REST API", "/repos/{owner}/{repo}"),
+            RequiredSource("GitHub Actions", "/repos/{owner}/{repo}/actions/runs"),
+            RequiredSource("CI security artifacts", "github-actions:trivy-semgrep-syft"),
+        ),
+    ),
+    "AST-C-06": ControlProfile(
+        method="Trivy 보고서 EOL 대조 + 수명주기·패치 기록 수동 검토",
+        sample="Trivy 검사 대상 아티팩트 전체",
+        pass_criteria="지원 종료(EOSL) 운영체제가 없거나, 모든 EOL 항목에 보완조치 기록이 있어야 합니다.",
+        required_sources=(
+            RequiredSource("Trivy", "s3:GetObject"),
+        ),
+    ),
+    "AST-E-01": ControlProfile(
+        method="AWS 네트워크 구성·NetBox 자산대장 대조 + 승인된 구성도 수동 검토",
+        sample="NACL·VPC·EC2 인스턴스 전체",
+        pass_criteria="자산대장 등록 구성과 실제 구성이 일치하고, NACL이 인터넷 전체의 SSH/RDP를 허용하지 않으며 VPC Flow Logs가 활성이어야 합니다.",
+        required_sources=(
+            RequiredSource("AWS EC2 Network ACL", "ec2:DescribeNetworkAcls"),
+            RequiredSource("AWS VPC Flow Logs", "ec2:DescribeFlowLogs"),
+            RequiredSource("AWS EC2 · NetBox", "/api/virtualization/virtual-machines/"),
+        ),
+    ),
+    "HRS-C-01": ControlProfile(
+        method="Frappe HR 퇴직자·Entra ID 계정 상태 대조",
+        sample="Frappe HR에서 퇴직 처리된 직원 전체",
+        pass_criteria="퇴직 처리된 모든 직원의 Entra ID 계정이 비활성화되었거나 삭제되어야 합니다.",
+        required_sources=(
+            RequiredSource("Frappe HR · Microsoft Graph", "/api/resource/Employee"),
+        ),
+    ),
+    "HRS-C-02": ControlProfile(
+        method="Moodle LMS 필수 보안교육 이수현황 조회",
+        sample="필수 교육 과정에 수강 등록된 사용자 전체",
+        pass_criteria="수강 등록된 모든 사용자가 필수 보안교육을 이수해야 합니다.",
+        required_sources=(
+            RequiredSource("Moodle LMS", "/webservice/rest/server.php"),
+        ),
+    ),
+}
+
+
+def control_profile(control_key: str) -> ControlProfile | None:
+    """Return the published profile when this control belongs to the live scope."""
+
+    return CONTROL_PROFILES.get(control_key)
 
 
 class ConnectorError(Exception):
@@ -81,6 +249,34 @@ def _configured(*names: str) -> tuple[str, ...]:
     if not all(values):
         raise ConnectorError("연동 자격증명이 아직 구성되지 않았습니다.")
     return values
+
+
+def _optional_configured(name: str) -> str:
+    """Read one optional connector value without exposing its value.
+
+    Most NetBox installations use a publicly trusted certificate and need no
+    additional setting.  A private, VPC-only installation may explicitly put
+    its CA PEM in the connector secret instead.  Leaving the setting unset
+    retains Python's normal public trust store; it never disables validation.
+    """
+
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    secret_id = os.environ.get("SECURITY_CONNECTOR_SECRET_ID", "").strip()
+    if not secret_id:
+        return ""
+    try:
+        payload = _aws_client("secretsmanager").get_secret_value(SecretId=secret_id)
+        secret_values = json.loads(payload.get("SecretString", "{}"))
+        if not isinstance(secret_values, dict):
+            raise ValueError("connector secret must be a JSON object")
+        configured = secret_values.get(name, "")
+        return configured.strip() if isinstance(configured, str) else ""
+    except (BotoCoreError, ClientError) as error:
+        raise _aws_error(error) from error
+    except (TypeError, ValueError, json.JSONDecodeError) as error:
+        raise ConnectorError("연동 자격증명 시크릿 형식이 올바르지 않습니다.") from error
 
 
 def _aws_client(service: str):
@@ -135,33 +331,380 @@ def aws_s3_baseline() -> list[dict[str, str]]:
 def aws_network_baseline() -> list[dict[str, str]]:
     try:
         client = _aws_client("ec2")
+        try:
+            baseline, context_id = _netbox_network_baseline()
+        except ConnectorError as error:
+            # AWS observations still have value without NetBox, but only the
+            # narrow, high-confidence SSH/RDP check may be passed.  The rest
+            # must not claim that an unknown VPC is approved.
+            results = _security_group_observations(client)
+            results.append(observation(
+                "NetBox network baseline",
+                "AWS network inventory",
+                "netbox:config-context",
+                "inconclusive",
+                f"NetBox 승인 기준선을 읽지 못했습니다: {error}",
+            ))
+            results.extend(_network_acl_observations(client))
+            results.extend(_route_table_observations(client))
+            results.append(_flow_log_observation(client))
+            return results
+
+        results = [observation(
+            "NetBox network baseline",
+            "AWS network inventory",
+            f"netbox:config-context/{context_id}",
+            "passed",
+            f"NetBox 승인 기준선이 AWS VPC {len(baseline)}개를 대상으로 활성화되어 있습니다.",
+        )]
+        results.extend(_vpc_coverage_observations(client, baseline))
+        results.extend(_security_group_observations(client, baseline))
+        results.extend(_network_acl_observations(client, baseline))
+        results.extend(_route_table_observations(client, baseline))
+        results.extend(_flow_log_observations(client, baseline))
+        return results
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS EC2 Security Groups", "AWS account", "ec2:DescribeSecurityGroups", "inconclusive", str(safe))]
+
+
+def _is_public_cidr(values: list[str | None]) -> bool:
+    return any(cidr in {"0.0.0.0/0", "::/0"} for cidr in values)
+
+
+def _exposes_admin_port(protocol: str | None, from_port: int | None, to_port: int | None) -> bool:
+    """Return whether one ACL/SG rule covers SSH or RDP.
+
+    A VPC network ACL with protocol ``-1`` applies to every port even though it
+    has no PortRange.  Security groups typically have a numeric port range.
+    Public web rules alone must not be classified as an admin exposure.
+    """
+
+    if str(protocol) == "-1":
+        return True
+    return (
+        from_port is not None
+        and to_port is not None
+        and (from_port <= 22 <= to_port or from_port <= 3389 <= to_port)
+    )
+
+
+def _port_list(value: Any, field: str) -> frozenset[int]:
+    if not isinstance(value, list) or any(isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535 for port in value):
+        raise ConnectorError(f"NetBox 기준선의 {field} 값은 1~65535 정수 목록이어야 합니다.")
+    return frozenset(value)
+
+
+def _netbox_network_baseline() -> tuple[dict[str, dict[str, Any]], str]:
+    """Read and validate the approved AWS network baseline from NetBox.
+
+    The connector deliberately reads one Config Context by id.  It does not
+    crawl or mutate the IPAM/DCIM inventory, and it never returns the API token
+    or the full configuration context to the browser.
+    """
+
+    base_url, token, context_id = _configured(
+        "NETBOX_API_URL", "NETBOX_API_TOKEN", "NETBOX_NETWORK_BASELINE_CONTEXT_ID"
+    )
+    if not base_url.startswith("https://"):
+        raise ConnectorError("NetBox API URL은 HTTPS여야 합니다.")
+    if not context_id.isdecimal() or int(context_id) <= 0:
+        raise ConnectorError("NetBox network baseline context ID가 올바르지 않습니다.")
+
+    authorization_scheme = "Bearer" if token.startswith("nbt_") else "Token"
+    context = _netbox_context()
+    response = _json_request(
+        f"{base_url.rstrip('/')}/api/extras/config-contexts/{quote(context_id, safe='')}/",
+        headers={"Accept": "application/json", "Authorization": f"{authorization_scheme} {token}"},
+        context=context,
+    )
+    if not isinstance(response, dict) or response.get("is_active") is not True:
+        raise ConnectorError("활성 NetBox network baseline context를 찾지 못했습니다.")
+    data = response.get("data")
+    if not isinstance(data, dict) or data.get("schema_version") != NETBOX_NETWORK_BASELINE_SCHEMA:
+        raise ConnectorError("NetBox network baseline schema version이 맞지 않습니다.")
+    vpcs = data.get("aws_vpcs")
+    if not isinstance(vpcs, dict) or not vpcs:
+        raise ConnectorError("NetBox network baseline에 AWS VPC 기준이 없습니다.")
+
+    baseline: dict[str, dict[str, Any]] = {}
+    for vpc_id, policy in vpcs.items():
+        if not isinstance(vpc_id, str) or not vpc_id.startswith("vpc-") or not isinstance(policy, dict):
+            raise ConnectorError("NetBox network baseline의 VPC 항목 형식이 올바르지 않습니다.")
+        missing = NETBOX_NETWORK_BASELINE_FIELDS.difference(policy)
+        if missing:
+            raise ConnectorError("NetBox network baseline의 VPC 기준 필드가 누락되었습니다.")
+        if not isinstance(policy["allow_internet_gateway"], bool) or not isinstance(policy["require_vpc_flow_logs"], bool):
+            raise ConnectorError("NetBox network baseline의 boolean 필드 형식이 올바르지 않습니다.")
+        baseline[vpc_id] = {
+            "allow_internet_gateway": policy["allow_internet_gateway"],
+            "allowed_public_tcp_ports": _port_list(policy["allowed_public_tcp_ports"], "allowed_public_tcp_ports"),
+            "allowed_public_udp_ports": _port_list(policy["allowed_public_udp_ports"], "allowed_public_udp_ports"),
+            "require_vpc_flow_logs": policy["require_vpc_flow_logs"],
+        }
+    return baseline, context_id
+
+
+def _netbox_context() -> ssl.SSLContext:
+    """Keep HTTPS verification on while optionally extending trust for NetBox.
+
+    ``NETBOX_CA_BUNDLE`` may be a mounted CA-file path or a PEM string held in
+    the connector secret.  The latter is useful for a VPC-only NetBox endpoint
+    that uses an internal CA.  An absent value uses only the system trust
+    store; a malformed value is a visible inconclusive connector error.
+    """
+
+    bundle = _optional_configured("NETBOX_CA_BUNDLE")
+    try:
+        if not bundle:
+            return ssl.create_default_context()
+        if "-----BEGIN CERTIFICATE-----" in bundle:
+            return ssl.create_default_context(cadata=bundle)
+        return ssl.create_default_context(cafile=bundle)
+    except (OSError, ssl.SSLError) as error:
+        raise ConnectorError("NetBox CA 번들을 검증할 수 없습니다.") from error
+
+
+def _vpc_coverage_observations(client: Any, baseline: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+    try:
+        observed_vpcs: set[str] = set()
+        for page in client.get_paginator("describe_vpcs").paginate():
+            observed_vpcs.update(vpc["VpcId"] for vpc in page.get("Vpcs", []) if isinstance(vpc.get("VpcId"), str))
+        unknown = observed_vpcs.difference(baseline)
+        stale = set(baseline).difference(observed_vpcs)
+        if unknown or stale:
+            details = []
+            if unknown:
+                details.append(f"AWS VPC {len(unknown)}개가 NetBox 기준선에 없습니다")
+            if stale:
+                details.append(f"NetBox VPC 기준 {len(stale)}개가 현재 리전에 없습니다")
+            return [observation(
+                "AWS VPC inventory",
+                "AWS account",
+                "ec2:DescribeVpcs",
+                "inconclusive",
+                "; ".join(details) + ". 정본을 동기화한 뒤 다시 판정해야 합니다.",
+            )]
+        return [observation(
+            "AWS VPC inventory",
+            "AWS account",
+            "ec2:DescribeVpcs",
+            "passed",
+            f"현재 리전의 AWS VPC {len(observed_vpcs)}개가 NetBox 기준선에 모두 등록되어 있습니다.",
+        )]
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS VPC inventory", "AWS account", "ec2:DescribeVpcs", "inconclusive", str(safe))]
+
+
+def _permission_within_ports(permission: dict[str, Any], policy: dict[str, Any]) -> bool:
+    protocol = str(permission.get("IpProtocol"))
+    # Security groups use ``tcp``/``udp`` while EC2 Network ACL entries expose
+    # the equivalent IANA protocol numbers 6/17.
+    if protocol in {"tcp", "6"}:
+        allowed = policy["allowed_public_tcp_ports"]
+    elif protocol in {"udp", "17"}:
+        allowed = policy["allowed_public_udp_ports"]
+    else:
+        return False
+    from_port, to_port = permission.get("FromPort"), permission.get("ToPort")
+    if isinstance(from_port, bool) or isinstance(to_port, bool) or not isinstance(from_port, int) or not isinstance(to_port, int):
+        return False
+    return 1 <= from_port <= to_port <= 65535 and set(range(from_port, to_port + 1)).issubset(allowed)
+
+
+def _security_group_observations(client: Any, baseline: dict[str, dict[str, Any]] | None = None) -> list[dict[str, str]]:
+    try:
         findings: list[dict[str, str]] = []
         paginator = client.get_paginator("describe_security_groups")
         for page in paginator.paginate():
             for group in page.get("SecurityGroups", []):
+                public_permissions = []
                 for permission in group.get("IpPermissions", []):
-                    from_port, to_port = permission.get("FromPort"), permission.get("ToPort")
-                    # A range is an administrative exposure only when it contains
-                    # SSH (22) or RDP (3389).  The former broad comparison
-                    # accidentally classified ordinary web ports such as 80/443.
-                    exposes_admin_port = (
-                        from_port is not None
-                        and to_port is not None
-                        and (from_port <= 22 <= to_port or from_port <= 3389 <= to_port)
-                    )
                     internet = [item.get("CidrIp") for item in permission.get("IpRanges", [])] + [item.get("CidrIpv6") for item in permission.get("Ipv6Ranges", [])]
-                    if exposes_admin_port and any(cidr in {"0.0.0.0/0", "::/0"} for cidr in internet):
-                        findings.append(observation(
-                            "AWS EC2 Security Groups",
-                            group.get("GroupName", group["GroupId"]),
-                            f"ec2:security-group/{group['GroupId']}",
-                            "failed",
-                            f"인터넷 전체에 관리 포트 {from_port}-{to_port} 인바운드가 열려 있습니다.",
-                        ))
-        return findings or [observation("AWS EC2 Security Groups", "AWS account", "ec2:DescribeSecurityGroups", "passed", "인터넷 전체에 열린 SSH/RDP 인바운드 규칙을 찾지 못했습니다.")]
+                    if _is_public_cidr(internet):
+                        public_permissions.append(permission)
+                if not public_permissions:
+                    continue
+                if baseline is None:
+                    for permission in public_permissions:
+                        if _exposes_admin_port(permission.get("IpProtocol"), permission.get("FromPort"), permission.get("ToPort")):
+                            from_port, to_port = permission.get("FromPort"), permission.get("ToPort")
+                            port_range = "전체 포트" if str(permission.get("IpProtocol")) == "-1" else f"{from_port}-{to_port}"
+                            findings.append(observation(
+                                "AWS EC2 Security Groups",
+                                group.get("GroupName", group["GroupId"]),
+                                f"ec2:security-group/{group['GroupId']}",
+                                "failed",
+                                f"인터넷 전체에 관리 포트 {port_range} 인바운드가 열려 있습니다.",
+                            ))
+                    continue
+                policy = baseline.get(group.get("VpcId"))
+                if policy is None:
+                    findings.append(observation(
+                        "AWS EC2 Security Groups",
+                        group.get("GroupName", group["GroupId"]),
+                        f"ec2:security-group/{group['GroupId']}",
+                        "inconclusive",
+                        "이 보안 그룹의 VPC가 NetBox 승인 기준선에 없습니다.",
+                    ))
+                elif not all(_permission_within_ports(permission, policy) for permission in public_permissions):
+                    findings.append(observation(
+                        "AWS EC2 Security Groups",
+                        group.get("GroupName", group["GroupId"]),
+                        f"ec2:security-group/{group['GroupId']}",
+                        "failed",
+                        "인터넷 전체 인바운드가 NetBox 승인 포트 기준을 벗어납니다.",
+                    ))
+                else:
+                    findings.append(observation(
+                        "AWS EC2 Security Groups",
+                        group.get("GroupName", group["GroupId"]),
+                        f"ec2:security-group/{group['GroupId']}",
+                        "passed",
+                        "인터넷 전체 인바운드가 NetBox 승인 포트 기준과 일치합니다.",
+                    ))
+        if findings:
+            return findings
+        safe_summary = "인터넷 전체에 열린 SSH/RDP 인바운드 규칙을 찾지 못했습니다." if baseline is None else "인터넷 전체 인바운드 규칙이 없거나 모두 NetBox 승인 기준과 일치합니다."
+        return [observation("AWS EC2 Security Groups", "AWS account", "ec2:DescribeSecurityGroups", "passed", safe_summary)]
     except Exception as error:
         safe = error if isinstance(error, ConnectorError) else _aws_error(error)
         return [observation("AWS EC2 Security Groups", "AWS account", "ec2:DescribeSecurityGroups", "inconclusive", str(safe))]
+
+
+def _network_acl_observations(client: Any, baseline: dict[str, dict[str, Any]] | None = None) -> list[dict[str, str]]:
+    """Compare public inbound NACL rules against the per-VPC NetBox policy.
+
+    This is a rule-level boundary check, not a claim that a specific packet can
+    reach a workload: NACLs are stateless and routes/security groups remain
+    separate observations.
+    """
+
+    try:
+        findings: list[dict[str, str]] = []
+        public_admin_rules = 0
+        paginator = client.get_paginator("describe_network_acls")
+        for page in paginator.paginate():
+            for network_acl in page.get("NetworkAcls", []):
+                public_entries = []
+                for entry in network_acl.get("Entries", []):
+                    port_range = entry.get("PortRange", {})
+                    cidrs = [entry.get("CidrBlock"), entry.get("Ipv6CidrBlock")]
+                    if (
+                        not entry.get("Egress", False)
+                        and entry.get("RuleAction") == "allow"
+                        and _is_public_cidr(cidrs)
+                    ):
+                        public_entries.append({
+                            "IpProtocol": entry.get("Protocol"),
+                            "FromPort": port_range.get("From"),
+                            "ToPort": port_range.get("To"),
+                        })
+                        if _exposes_admin_port(entry.get("Protocol"), port_range.get("From"), port_range.get("To")):
+                            public_admin_rules += 1
+                if not public_entries or baseline is None:
+                    continue
+                policy = baseline.get(network_acl.get("VpcId"))
+                reference = f"ec2:network-acl/{network_acl.get('NetworkAclId', 'unknown')}"
+                if policy is None:
+                    findings.append(observation("AWS VPC Network ACLs", "VPC network ACL", reference, "inconclusive", "이 NACL의 VPC가 NetBox 승인 기준선에 없습니다."))
+                elif not all(_permission_within_ports(entry, policy) for entry in public_entries):
+                    findings.append(observation("AWS VPC Network ACLs", "VPC network ACL", reference, "failed", "인터넷 전체 허용 NACL 규칙이 NetBox 승인 포트 기준을 벗어납니다."))
+                else:
+                    findings.append(observation("AWS VPC Network ACLs", "VPC network ACL", reference, "passed", "인터넷 전체 허용 NACL 규칙이 NetBox 승인 포트 기준과 일치합니다."))
+        if baseline is not None:
+            return findings or [observation("AWS VPC Network ACLs", "AWS account", "ec2:DescribeNetworkAcls", "passed", "인터넷 전체 허용 NACL 인바운드 규칙이 없거나 모두 NetBox 승인 기준과 일치합니다.")]
+        return [observation(
+            "AWS VPC Network ACLs",
+            "AWS account",
+            "ec2:DescribeNetworkAcls",
+            "inconclusive",
+            f"인터넷 전체에 열려 있는 관리 포트 허용 NACL 규칙 {public_admin_rules}건을 읽었습니다. 효과적 접근 판정에는 NetBox 승인 기준선 대조가 필요합니다.",
+        )]
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS VPC Network ACLs", "AWS account", "ec2:DescribeNetworkAcls", "inconclusive", str(safe))]
+
+
+def _route_table_observations(client: Any, baseline: dict[str, dict[str, Any]] | None = None) -> list[dict[str, str]]:
+    try:
+        internet_routes = 0
+        findings: list[dict[str, str]] = []
+        paginator = client.get_paginator("describe_route_tables")
+        for page in paginator.paginate():
+            for table in page.get("RouteTables", []):
+                routes = [
+                    route for route in table.get("Routes", [])
+                    if route.get("GatewayId", "").startswith("igw-")
+                    and route.get("DestinationCidrBlock") in {"0.0.0.0/0", "::/0"}
+                ]
+                internet_routes += len(routes)
+                if not routes or baseline is None:
+                    continue
+                policy = baseline.get(table.get("VpcId"))
+                reference = f"ec2:route-table/{table.get('RouteTableId', 'unknown')}"
+                if policy is None:
+                    findings.append(observation("AWS VPC Route Tables", "VPC route table", reference, "inconclusive", "이 라우팅 테이블의 VPC가 NetBox 승인 기준선에 없습니다."))
+                elif policy["allow_internet_gateway"]:
+                    findings.append(observation("AWS VPC Route Tables", "VPC route table", reference, "passed", "인터넷 게이트웨이 기본 경로가 NetBox 기준선에서 승인되었습니다."))
+                else:
+                    findings.append(observation("AWS VPC Route Tables", "VPC route table", reference, "failed", "인터넷 게이트웨이 기본 경로가 NetBox 기준선에서 허용되지 않았습니다."))
+        if baseline is not None:
+            return findings or [observation("AWS VPC Route Tables", "AWS account", "ec2:DescribeRouteTables", "passed", "인터넷 게이트웨이 기본 경로가 없거나 모두 NetBox 기준선과 일치합니다.")]
+        return [observation(
+            "AWS VPC Route Tables",
+            "AWS account",
+            "ec2:DescribeRouteTables",
+            "inconclusive",
+            f"인터넷 게이트웨이 기본 경로 {internet_routes}건을 읽었습니다. 경로의 승인 여부는 NetBox 승인 기준선 대조가 필요합니다.",
+        )]
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS VPC Route Tables", "AWS account", "ec2:DescribeRouteTables", "inconclusive", str(safe))]
+
+
+def _flow_log_observations(client: Any, baseline: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+    try:
+        active_vpc_logs: dict[str, set[str]] = {}
+        paginator = client.get_paginator("describe_flow_logs")
+        for page in paginator.paginate():
+            for flow_log in page.get("FlowLogs", []):
+                resource_id = flow_log.get("ResourceId")
+                if flow_log.get("FlowLogStatus") == "ACTIVE" and isinstance(resource_id, str) and resource_id.startswith("vpc-"):
+                    active_vpc_logs.setdefault(resource_id, set()).add(str(flow_log.get("TrafficType", "")))
+        results = []
+        for vpc_id, policy in baseline.items():
+            if not policy["require_vpc_flow_logs"]:
+                results.append(observation("AWS VPC Flow Logs", "VPC Flow Log", "ec2:DescribeFlowLogs", "passed", "이 VPC의 Flow Log 요구사항은 NetBox 기준선에서 명시적으로 면제되었습니다."))
+            elif "ALL" in active_vpc_logs.get(vpc_id, set()):
+                results.append(observation("AWS VPC Flow Logs", "VPC Flow Log", "ec2:DescribeFlowLogs", "passed", "NetBox 기준선이 요구하는 VPC 범위의 ALL Traffic Flow Log가 ACTIVE 상태입니다."))
+            else:
+                results.append(observation("AWS VPC Flow Logs", "VPC Flow Log", "ec2:DescribeFlowLogs", "failed", "NetBox 기준선이 요구하는 VPC 범위의 ACTIVE ALL Traffic Flow Log를 찾지 못했습니다."))
+        return results
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS VPC Flow Logs", "AWS account", "ec2:DescribeFlowLogs", "inconclusive", str(safe))]
+
+
+def _flow_log_observation(client: Any) -> dict[str, str]:
+    """Report a count without treating account-wide presence as compliance."""
+
+    try:
+        active = 0
+        paginator = client.get_paginator("describe_flow_logs")
+        for page in paginator.paginate():
+            active += sum(1 for flow_log in page.get("FlowLogs", []) if flow_log.get("FlowLogStatus") == "ACTIVE")
+        return observation(
+            "AWS VPC Flow Logs",
+            "AWS account",
+            "ec2:DescribeFlowLogs",
+            "inconclusive",
+            f"활성 VPC Flow Logs {active}건을 읽었습니다. Flow Log 요구 VPC는 NetBox 승인 기준선으로 확정해야 합니다.",
+        )
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return observation("AWS VPC Flow Logs", "AWS account", "ec2:DescribeFlowLogs", "inconclusive", str(safe))
 
 
 def aws_iam_mfa() -> list[dict[str, str]]:
@@ -190,6 +733,41 @@ def aws_iam_mfa() -> list[dict[str, str]]:
         return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
 
 
+def aws_iam_identity_inventory() -> list[dict[str, str]]:
+    """Read the IAM identity inventory without pretending it proves HR linkage.
+
+    IAM-C-01 needs to join HR, Entra, AWS and GitHub identities.  The
+    Credential Report provides one of those actual source sets, but an IAM
+    username alone is not evidence that a person is linked to an employee
+    record.  Therefore a successful source read is deliberately
+    ``inconclusive`` until a cross-source evaluator is configured.
+    """
+
+    try:
+        client = _aws_client("iam")
+        state = client.generate_credential_report().get("State")
+        if state != "COMPLETE":
+            return [observation(
+                "AWS IAM Credential Report",
+                "AWS account",
+                "iam:GenerateCredentialReport",
+                "inconclusive",
+                "IAM 자격증명 보고서 생성이 아직 완료되지 않았습니다. 잠시 후 다시 조회하세요.",
+            )]
+        content = client.get_credential_report()["Content"].decode("utf-8")
+        identities = list(csv.DictReader(io.StringIO(content)))
+        return [observation(
+            "AWS IAM Credential Report",
+            "AWS account",
+            "iam:GetCredentialReport",
+            "inconclusive",
+            f"IAM 자격증명 보고서에서 ID {len(identities)}건을 읽었습니다. 직원 ID·서비스 계정 소유자 대조 규칙이 구성되어야 IAM-C-01을 판정할 수 있습니다.",
+        )]
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
+
+
 def _json_request(url: str, *, headers: dict[str, str] | None = None, data: bytes | None = None, context: ssl.SSLContext | None = None) -> Any:
     request = Request(url, headers=headers or {}, data=data, method="POST" if data is not None else "GET")
     try:
@@ -206,34 +784,82 @@ def _wazuh_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=bundle or None)
 
 
+def _wazuh_session() -> tuple[str, dict[str, str], ssl.SSLContext]:
+    """Authenticate once and return a read-only Wazuh request context."""
+
+    base_url, username, password = _configured("WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
+    if not base_url.startswith("https://"):
+        raise ConnectorError("Wazuh API URL은 HTTPS여야 합니다.")
+    context = _wazuh_context()
+    basic = base64.b64encode(f"{username}:{password}".encode()).decode()
+    token_response = _json_request(
+        base_url.rstrip("/") + "/security/user/authenticate",
+        headers={"Authorization": f"Basic {basic}"},
+        data=b"",
+        context=context,
+    )
+    token = token_response.get("data", {}).get("token") if isinstance(token_response, dict) else None
+    if not isinstance(token, str) or not token:
+        raise ConnectorError("Wazuh API가 인증 토큰을 반환하지 않았습니다.")
+    return base_url.rstrip("/"), {"Authorization": f"Bearer {token}"}, context
+
+
+def _wazuh_agents() -> tuple[str, dict[str, str], ssl.SSLContext, list[dict[str, Any]]]:
+    base_url, headers, context = _wazuh_session()
+    data = _json_request(
+        base_url + "/agents?select=id,name,status&limit=500",
+        headers=headers,
+        context=context,
+    )
+    agents = data.get("data", {}).get("affected_items") if isinstance(data, dict) else None
+    if not isinstance(agents, list) or any(not isinstance(agent, dict) for agent in agents):
+        raise ConnectorError("Wazuh API가 agent 목록 응답을 반환하지 않았습니다.")
+    return base_url, headers, context, agents
+
+
 def wazuh_agents() -> list[dict[str, str]]:
     try:
-        base_url, username, password = _configured("WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
-        if not base_url.startswith("https://"):
-            raise ConnectorError("Wazuh API URL은 HTTPS여야 합니다.")
-        basic = base64.b64encode(f"{username}:{password}".encode()).decode()
-        token_response = _json_request(
-            base_url.rstrip("/") + "/security/user/authenticate",
-            headers={"Authorization": f"Basic {basic}"},
-            data=b"",
-            context=_wazuh_context(),
-        )
-        token = token_response.get("data", {}).get("token")
-        if not token:
-            raise ConnectorError("Wazuh API가 인증 토큰을 반환하지 않았습니다.")
-        data = _json_request(
-            base_url.rstrip("/") + "/agents?select=id,name,status&limit=500",
-            headers={"Authorization": f"Bearer {token}"},
-            context=_wazuh_context(),
-        )
-        agents = data.get("data", {}).get("affected_items", [])
+        _, _, _, agents = _wazuh_agents()
         return [observation(
             "Wazuh API",
-            agent.get("name", agent.get("id", "unknown")),
+            str(agent.get("name") or agent.get("id") or "unknown"),
             f"wazuh:agent/{agent.get('id', 'unknown')}",
             "passed" if agent.get("status") == "active" else "failed",
             "Wazuh agent가 활성 상태입니다." if agent.get("status") == "active" else "Wazuh agent가 활성 상태가 아닙니다.",
         ) for agent in agents] or [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", "조회된 Wazuh agent가 없습니다.")]
+    except ConnectorError as error:
+        return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
+
+
+def wazuh_endpoint_collection() -> list[dict[str, str]]:
+    """Read the package and FIM endpoints named by the published plan.
+
+    A successful endpoint response does not establish that every package and
+    file change is approved; that needs the workspace allowlist.  We retain
+    the collection signal as inconclusive rather than declaring a pass.
+    """
+
+    try:
+        base_url, headers, context, agents = _wazuh_agents()
+        active_agents = [agent for agent in agents if agent.get("status") == "active" and isinstance(agent.get("id"), str)]
+        if not active_agents:
+            return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", "패키지·FIM 수집을 확인할 활성 Wazuh agent가 없습니다.")]
+        results: list[dict[str, str]] = []
+        for agent in active_agents:
+            agent_id = agent["id"]
+            target = str(agent.get("name") or agent_id)
+            for source, path, description in (
+                ("Wazuh Syscollector", f"/syscollector/{quote(agent_id)}/packages?limit=1", "패키지 수집 endpoint 응답을 읽었습니다. 승인된 패키지 허용 목록을 구성해야 최종 판정할 수 있습니다."),
+                ("Wazuh Syscheck", f"/syscheck/{quote(agent_id)}/last_scan", "최근 파일 무결성 검사 endpoint 응답을 읽었습니다. 승인된 변경 기준을 구성해야 최종 판정할 수 있습니다."),
+            ):
+                try:
+                    payload = _json_request(base_url + path, headers=headers, context=context)
+                    if not isinstance(payload, dict):
+                        raise ConnectorError("Wazuh API가 수집 endpoint 응답을 반환하지 않았습니다.")
+                    results.append(observation(source, target, path, "inconclusive", description))
+                except ConnectorError as error:
+                    results.append(observation(source, target, path, "inconclusive", str(error)))
+        return results
     except ConnectorError as error:
         return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
 
@@ -248,15 +874,59 @@ def _graph_token() -> tuple[str, str]:
     return token, "https://graph.microsoft.com/v1.0"
 
 
+def _graph_items(url: str, token: str, *, max_pages: int = 20) -> list[dict[str, Any]]:
+    """Read a bounded Graph collection without silently dropping later pages."""
+
+    items: list[dict[str, Any]] = []
+    next_url: str | None = url
+    pages = 0
+    while next_url:
+        if pages >= max_pages:
+            raise ConnectorError("Microsoft Graph 결과가 페이지 제한을 초과했습니다.")
+        data = _json_request(next_url, headers={"Authorization": f"Bearer {token}"})
+        values = data.get("value") if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            raise ConnectorError("Microsoft Graph가 목록 응답을 반환하지 않았습니다.")
+        items.extend(item for item in values if isinstance(item, dict))
+        candidate = data.get("@odata.nextLink")
+        next_url = candidate if isinstance(candidate, str) and candidate else None
+        pages += 1
+    return items
+
+
+def graph_directory_users() -> list[dict[str, str]]:
+    """Read the Entra fields needed for employee identity linkage.
+
+    The Graph directory cannot by itself prove HR-to-account linkage.  Keep
+    the source read visible, but require the Frappe HR join before a control
+    verdict is recorded as passed or failed.
+    """
+
+    reference = "/users?$select=id,userPrincipalName,employeeId,accountEnabled"
+    try:
+        token, endpoint = _graph_token()
+        users = _graph_items(endpoint + reference + "&$top=100", token)
+        with_employee_id = sum(bool(user.get("employeeId")) for user in users)
+        return [observation(
+            "Microsoft Graph Users",
+            "Entra tenant",
+            reference,
+            "inconclusive",
+            f"Entra 사용자 {len(users)}건 중 직원 ID가 있는 계정은 {with_employee_id}건입니다. Frappe HR 원장과의 일대일 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
+        )]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
+
+
 def graph_mfa() -> list[dict[str, str]]:
     try:
         token, endpoint = _graph_token()
-        data = _json_request(
+        users = _graph_items(
             endpoint + "/reports/authenticationMethods/userRegistrationDetails?$select=userPrincipalName,isMfaRegistered,isAdmin&$top=100",
-            headers={"Authorization": f"Bearer {token}"},
+            token,
         )
         results = []
-        for user in data.get("value", []):
+        for user in users:
             if not user.get("isAdmin"):
                 continue
             passed = user.get("isMfaRegistered") is True
@@ -269,10 +939,10 @@ def graph_mfa() -> list[dict[str, str]]:
 def graph_applications() -> list[dict[str, str]]:
     try:
         token, endpoint = _graph_token()
-        data = _json_request(endpoint + "/applications?$select=id,displayName,web,passwordCredentials,keyCredentials&$top=100", headers={"Authorization": f"Bearer {token}"})
+        applications = _graph_items(endpoint + "/applications?$select=id,displayName,web,passwordCredentials,keyCredentials&$top=100", token)
         current = datetime.now(timezone.utc)
         results = []
-        for app in data.get("value", []):
+        for app in applications:
             redirect_uris = app.get("web", {}).get("redirectUris", [])
             credentials = [*app.get("passwordCredentials", []), *app.get("keyCredentials", [])]
             expired = any(datetime.fromisoformat(item["endDateTime"].replace("Z", "+00:00")) <= current for item in credentials if item.get("endDateTime"))
@@ -283,6 +953,116 @@ def graph_applications() -> list[dict[str, str]]:
         return results or [observation("Microsoft Graph", "Entra tenant", "/applications", "passed", "검사할 Entra 애플리케이션이 없습니다.")]
     except (ConnectorError, ValueError) as error:
         return [observation("Microsoft Graph", "Entra tenant", "/applications", "inconclusive", str(error))]
+
+
+def _conditional_access_covers_all_users(policy: dict[str, Any]) -> bool:
+    """Accept only a single enabled MFA policy whose scope is demonstrably global."""
+
+    if policy.get("state") != "enabled":
+        return False
+    controls = policy.get("grantControls")
+    built_in = controls.get("builtInControls", []) if isinstance(controls, dict) else []
+    if "mfa" not in built_in:
+        return False
+    conditions = policy.get("conditions")
+    users = conditions.get("users") if isinstance(conditions, dict) else None
+    applications = conditions.get("applications") if isinstance(conditions, dict) else None
+    included_users = users.get("includeUsers", []) if isinstance(users, dict) else []
+    excluded_users = users.get("excludeUsers", []) if isinstance(users, dict) else []
+    included_apps = applications.get("includeApplications", []) if isinstance(applications, dict) else []
+    return included_users == ["All"] and not excluded_users and included_apps == ["All"]
+
+
+def graph_conditional_access() -> list[dict[str, str]]:
+    """Check whether an enabled all-user/all-app Conditional Access MFA policy exists."""
+
+    reference = "/identity/conditionalAccess/policies"
+    try:
+        token, endpoint = _graph_token()
+        policies = _graph_items(
+            endpoint + "/identity/conditionalAccess/policies?$select=id,displayName,state,conditions,grantControls&$top=100",
+            token,
+        )
+        if any(_conditional_access_covers_all_users(policy) for policy in policies):
+            return [observation("Microsoft Graph", "Entra tenant", reference, "passed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 있습니다.")]
+        return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", "전역 MFA Conditional Access 적용 범위를 확인하지 못했습니다.")]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
+
+
+def frappe_hr_employees() -> list[dict[str, str]]:
+    """Read the Frappe HR employee registry used by IAM identity controls."""
+
+    fields = ["name", "employee_name", "status", "user_id"]
+    reference = "/api/resource/Employee?fields=name,employee_name,status,user_id"
+    try:
+        base_url, token = _configured("FRAPPE_HR_API_URL", "FRAPPE_HR_API_TOKEN")
+        if not base_url.startswith("https://"):
+            raise ConnectorError("Frappe HR API URL은 HTTPS여야 합니다.")
+        url = f"{base_url.rstrip('/')}/api/resource/Employee?fields={quote(json.dumps(fields))}&limit_page_length=500"
+        response = _json_request(url, headers={"Accept": "application/json", "Authorization": f"token {token}"})
+        employees = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(employees, list) or any(not isinstance(employee, dict) for employee in employees):
+            raise ConnectorError("Frappe HR가 직원 원장 목록 응답을 반환하지 않았습니다.")
+        active = sum(employee.get("status") == "Active" for employee in employees)
+        return [observation(
+            "Frappe HR",
+            "HR employee registry",
+            reference,
+            "inconclusive",
+            f"Frappe HR 직원 원장 {len(employees)}건(Active {active}건)을 읽었습니다. Entra·AWS·GitHub 계정과의 직원 ID 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
+        )]
+    except ConnectorError as error:
+        return [observation("Frappe HR", "HR employee registry", reference, "inconclusive", str(error))]
+
+
+def _github_security_alert_observation(
+    *,
+    base: str,
+    headers: dict[str, str],
+    path: str,
+    source: str,
+    target: str,
+    has_failing_alert: Callable[[dict[str, Any]], bool],
+    success_summary: str,
+    failure_summary: str,
+    disabled_summary: str,
+) -> dict[str, str]:
+    """Return a privacy-safe GitHub security gate observation.
+
+    Alert titles, paths, secret values, and dependency names deliberately stay
+    at GitHub. GapZer0 records only the endpoint, count-level judgment, and a
+    generalized summary.
+    """
+
+    reference = f"{base}{path}"
+    try:
+        alerts = _json_request(reference, headers=headers)
+        if not isinstance(alerts, list):
+            raise ConnectorError("GitHub 보안 경고 목록 응답이 올바르지 않습니다.")
+        if any(has_failing_alert(alert) for alert in alerts if isinstance(alert, dict)):
+            return observation(source, target, reference, "failed", failure_summary)
+        if len(alerts) >= 100:
+            return observation(source, target, reference, "inconclusive", "GitHub 보안 경고 결과가 100건 이상이어서 전체 범위를 확인하지 못했습니다.")
+        return observation(source, target, reference, "passed", success_summary)
+    except ConnectorHTTPError as error:
+        if error.status_code == 404:
+            return observation(source, target, reference, "failed", disabled_summary)
+        return observation(source, target, reference, "inconclusive", "GitHub 보안 경고 상태를 조회하지 못했습니다.")
+    except ConnectorError:
+        return observation(source, target, reference, "inconclusive", "GitHub 보안 경고 상태를 조회하지 못했습니다.")
+
+
+def _github_alert_severity(alert: dict[str, Any]) -> str:
+    rule = alert.get("rule")
+    if isinstance(rule, dict):
+        value = rule.get("security_severity_level") or rule.get("severity")
+        if isinstance(value, str):
+            return value.lower()
+    advisory = alert.get("security_advisory")
+    if isinstance(advisory, dict) and isinstance(advisory.get("severity"), str):
+        return advisory["severity"].lower()
+    return ""
 
 
 def github_release_gate() -> list[dict[str, str]]:
@@ -343,6 +1123,42 @@ def github_release_gate() -> list[dict[str, str]]:
             results.append(observation("GitHub Actions", latest.get("name", "latest workflow"), latest.get("html_url", f"{base}/actions/runs/{latest.get('id', '')}"), judgment, summary))
         else:
             results.append(observation("GitHub Actions", f"{owner}/{repository}", f"{base}/actions/runs", "inconclusive", "최근 GitHub Actions 실행을 찾지 못했습니다."))
+        target = f"{owner}/{repository}"
+        results.extend((
+            _github_security_alert_observation(
+                base=base,
+                headers=headers,
+                path="/code-scanning/alerts?state=open&per_page=100",
+                source="GitHub Code Scanning",
+                target=target,
+                has_failing_alert=lambda alert: _github_alert_severity(alert) in {"high", "critical"},
+                success_summary="미해결 High/Critical 코드 스캔 경고가 없습니다.",
+                failure_summary="미해결 High/Critical 코드 스캔 경고가 있습니다.",
+                disabled_summary="GitHub Code Scanning이 설정되지 않았거나 이 저장소에서 사용할 수 없습니다.",
+            ),
+            _github_security_alert_observation(
+                base=base,
+                headers=headers,
+                path="/secret-scanning/alerts?state=open&per_page=100",
+                source="GitHub Secret Scanning",
+                target=target,
+                has_failing_alert=lambda _alert: True,
+                success_summary="미해결 시크릿 스캔 경고가 없습니다.",
+                failure_summary="미해결 시크릿 스캔 경고가 있습니다.",
+                disabled_summary="GitHub Secret Scanning이 설정되지 않았거나 이 저장소에서 사용할 수 없습니다.",
+            ),
+            _github_security_alert_observation(
+                base=base,
+                headers=headers,
+                path="/dependabot/alerts?state=open&per_page=100",
+                source="GitHub Dependabot",
+                target=target,
+                has_failing_alert=lambda alert: _github_alert_severity(alert) in {"high", "critical"},
+                success_summary="미해결 High/Critical Dependabot 경고가 없습니다.",
+                failure_summary="미해결 High/Critical Dependabot 경고가 있습니다.",
+                disabled_summary="GitHub Dependabot 경고가 설정되지 않았거나 이 저장소에서 사용할 수 없습니다.",
+            ),
+        ))
         return results
     except ConnectorError as error:
         return [observation("GitHub REST API", "GitHub repository", "/repos/{owner}/{repo}", "inconclusive", str(error))]
@@ -636,12 +1452,39 @@ def moodle_completion_rate() -> list[dict[str, str]]:
         return [observation("Moodle LMS", "Moodle", "/webservice/rest/server.php", "inconclusive", str(error))]
 
 
+def github_organization_members() -> list[dict[str, str]]:
+    """Read organization membership for the IAM-C-01 identity join.
+
+    GitHub usernames do not carry an employee ID in the REST member response,
+    so the source is intentionally not treated as a lifecycle-control pass.
+    """
+
+    reference = "/orgs/{owner}/members"
+    try:
+        owner, _repository, token = _configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN")
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2026-03-10"}
+        url = f"https://api.github.com/orgs/{owner}/members?per_page=100"
+        members = _json_request(url, headers=headers)
+        if not isinstance(members, list) or any(not isinstance(member, dict) for member in members):
+            raise ConnectorError("GitHub 조직 구성원 목록 응답이 올바르지 않습니다.")
+        if len(members) >= 100:
+            summary = "GitHub 조직 구성원 결과가 100건 이상이어서 전체 계정 대조 범위를 확인하지 못했습니다."
+        else:
+            summary = f"GitHub 조직 구성원 {len(members)}건을 읽었습니다. 직원 ID 연결과 서비스 계정 소유자 대조 규칙이 구성되어야 최종 판정할 수 있습니다."
+        return [observation("GitHub Organization Members", owner, reference, "inconclusive", summary)]
+    except ConnectorError as error:
+        return [observation("GitHub Organization Members", "GitHub organization", reference, "inconclusive", str(error))]
+
+
 COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, str]]], ...]] = {
     "SCF-C-01": (aws_s3_baseline,),
-    "SCF-C-02": (wazuh_agents,),
+    "SCF-C-02": (wazuh_agents, wazuh_endpoint_collection),
     "SNS-C-01": (aws_network_baseline,),
-    "IAM-C-02": (aws_iam_mfa, graph_mfa),
+    "IAM-C-01": (frappe_hr_employees, graph_directory_users, aws_iam_identity_inventory, github_organization_members),
+    "IAM-C-02": (aws_iam_mfa, graph_mfa, graph_conditional_access),
+    "IAM-E-01": (frappe_hr_employees, graph_directory_users),
     "IAM-E-02": (graph_applications,),
+    "IAM-L-01": (wazuh_agents, wazuh_endpoint_collection),
     "APP-E-01": (github_release_gate,),
     "AST-C-06": (trivy_eol_scan,),
     "AST-E-01": (aws_network_config_check,),

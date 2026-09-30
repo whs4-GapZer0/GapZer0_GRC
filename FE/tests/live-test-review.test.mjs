@@ -38,6 +38,10 @@ const verification = {
     method: "자동 API 조회",
     sample: "연결된 대상 전체",
     pass_criteria: "통제 기준을 충족해야 합니다.",
+    required_sources: [
+      { source: "Frappe HR", reference: "/api/resource/Employee" },
+      { source: "Microsoft Graph Users", reference: "/users?$select=id,userPrincipalName,employeeId,accountEnabled" },
+    ],
   },
   cycle: {
     evidence_total: 0,
@@ -63,6 +67,7 @@ function renderReview() {
   return renderToStaticMarkup(React.createElement(LiveTestReview, {
     error: null,
     loading: false,
+    onMaterializeFailure: () => {},
     onRefresh: () => {},
     verification,
   }));
@@ -95,11 +100,104 @@ test("통과·실패·평가 불가 판정은 서로 다른 badge variant로 표
   assert.match(markup, /저장된 증적별 시험 결과/);
 });
 
+test("자동 통제는 관측 결과와 분리해 발행된 검증 원천을 표시한다", () => {
+  const markup = renderReview();
+
+  assert.match(markup, /검증 원천/);
+  assert.match(markup, /수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다/);
+  for (const source of verification.definition.required_sources) {
+    assert.ok(markup.includes(source.source), `required source is missing: ${source.source}`);
+    assert.ok(markup.includes(source.reference.replace("&", "&amp;")), `required reference is missing: ${source.reference}`);
+  }
+});
+
+test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    error: null,
+    loading: false,
+    onRefresh: () => {},
+    verification: { ...verification, live_observations: [] },
+  }));
+
+  assert.match(markup, /검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다/);
+  assert.doesNotMatch(markup, /연결된 실시간 제공자가 없거나/);
+});
+
+test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스트만 왼쪽 칸에 표시한다", () => {
+  const manualChecklist = [
+    { question_id: "IAM-C-03-AQ-D-01", perspective: "Design", question: "직무별 최소권한과 상충 직무 분리 절차를 정하고 있는가?" },
+    { question_id: "IAM-C-03-AQ-I-01", perspective: "Implementation", question: "필요성·기간을 승인하여 일반·특수권한을 부여하고 있는가?" },
+    { question_id: "IAM-C-03-AQ-I-02", perspective: "Implementation", question: "인사변경·임시기간 종료 시 권한을 회수하고 있는가?" },
+    { question_id: "IAM-C-03-AQ-O-01", perspective: "Operating Effectiveness", question: "불필요 권한의 회수가 완료되었음을 확인할 수 있는가?" },
+  ];
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    afterOverview: React.createElement("div", null, "Prowler import slot"),
+    error: null,
+    loading: false,
+    onRefresh: () => {},
+    verification: {
+      ...verification,
+      definition: {
+        ...verification.definition,
+        collection_mode: "manual_upload",
+        manual_checklist: manualChecklist,
+      },
+      manual_evidence_versions: [{ id: "120001000001", title: "권한 검토 기록", version_no: 1, submitted_at: observedAt, evidence_reference: "iam-c-03-review.pdf" }],
+      live_observations: [],
+    },
+  }));
+
+  assert.match(markup, /수동 증적 시험/);
+  assert.match(markup, /시험할 저장 증적/);
+  assert.match(markup, /권한 검토 기록 · v1 · iam-c-03-review.pdf/);
+  assert.match(markup, /0\/4개 확인 결과 저장/);
+  assert.doesNotMatch(markup, /실시간 제공자 조회/);
+  assert.doesNotMatch(markup, /Prowler import slot/);
+  for (const item of manualChecklist) {
+    assert.ok(markup.includes(item.question_id), `question id is missing: ${item.question_id}`);
+    assert.ok(markup.includes(item.perspective), `perspective is missing: ${item.perspective}`);
+    assert.ok(markup.includes(item.question), `question is missing: ${item.question}`);
+  }
+});
+
+test("수동 체크리스트 결과는 저장된 증적별 시험 결과에서 확인 수를 함께 표시한다", () => {
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    error: null,
+    loading: false,
+    onRefresh: () => {},
+    verification: {
+      ...verification,
+      evidence_results: [{
+        evidence_version_id: "120001000001",
+        evidence_reference: "iam-c-03-review.pdf",
+        evidence_title: "권한 검토 기록",
+        submitted_by: { id: "010001000001", display_name: "육은서" },
+        tested_at: observedAt,
+        judgment: "failed",
+        finding_summary: "수동 증적 체크리스트: 2/4개 확인",
+        manual_checklist_checked_count: 2,
+        manual_checklist_total: 4,
+      }],
+    },
+  }));
+
+  assert.match(markup, /체크리스트 2\/4개 확인/);
+  assert.match(markup, /실패/);
+});
+
+test("실패 관측은 불변 시험 기록과 개선·예외 경고로 저장하는 명시적 동작을 제공한다", () => {
+  const markup = renderReview();
+
+  assert.match(markup, /실패 결과 저장·경고 반영/);
+  assert.match(markup, /현재 실패 관측을 불변 시험 결과로 남기고, 개선·예외의 검증 경고로 연결/);
+});
+
 test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음에 표시된다", () => {
   const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
     afterOverview: React.createElement("div", null, "Prowler import slot"),
     error: null,
     loading: false,
+    onMaterializeFailure: () => {},
     onRefresh: () => {},
     verification,
   }));
@@ -108,9 +206,25 @@ test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음
   assert.ok(markup.indexOf("Prowler import slot") < markup.indexOf("저장된 증적별 시험 결과"));
 });
 
+test("저장된 실패 시험은 개선·예외의 검증 경고 처리 화면으로 이동할 수 있다", () => {
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    error: null,
+    loading: false,
+    onOpenIssues: () => {},
+    onRefresh: () => {},
+    verification: { ...verification, cycle: { ...verification.cycle, evidence_total: 1, failed_count: 1, status: "improvement_required" } },
+  }));
+
+  assert.match(markup, /개선·예외에서 검증 경고 처리/);
+});
+
 test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면을 연결한다", async () => {
   const detailPage = await readFile(path.join(frontendRoot, "components/control-item-detail-page.tsx"), "utf8");
 
   assert.match(detailPage, /getInstanceControlVerification\(instanceControlId, controller\.signal\)/);
-  assert.match(detailPage, /<LiveTestReview afterOverview=\{<ProwlerEvidenceImport instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>\}/);
+  assert.match(detailPage, /materializeLiveVerificationSnapshot\(instanceControlId, retry\.key\)/);
+  assert.match(detailPage, /recordManualVerificationResult\(instanceControlId/);
+  assert.match(detailPage, /onSaveManualResult=\{saveManualVerificationResult\}/);
+  assert.match(detailPage, /if \(receipt\.judgment === "failed"\) setActiveTab\("issue"\)/);
+  assert.match(detailPage, /<LiveTestReview afterOverview=\{<ProwlerEvidenceImport instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>\}.*onMaterializeFailure=\{materializeVerificationFailure\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
 });

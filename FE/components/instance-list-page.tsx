@@ -13,7 +13,11 @@ import { useApiList } from "@/hooks/use-api-list";
 export function InstanceListPage() {
   const router = useRouter();
   const [revision, setRevision] = useState(0);
-  const { data: instances, error: loadError, loading } = useApiList<Instance>("/instances?include=instance_summary", revision);
+  // The API marks this directory response private and short-lived.  A local
+  // mutation explicitly bypasses that cache so newly created scopes appear.
+  const { data: instances, error: loadError, loading } = useApiList<Instance>(
+    "/instances?include=instance_summary", revision, revision ? "reload" : "default",
+  );
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");

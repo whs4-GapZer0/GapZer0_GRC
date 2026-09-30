@@ -119,6 +119,37 @@ class DomainApiTest(unittest.TestCase):
         self.validate("InstanceControlRegister", self.client.get(f"/api/v1/instances/{SCOPE}/instance-controls?latest_judgment=failed"))
         self.validate("InstanceControl", self.client.get(f"/api/v1/instance-controls/{CONTROL}"))
 
+    def test_instance_directory_reads_are_batched_and_summary_reads_exceptions_once(self):
+        """A 121-control Instance must not issue one SQL read per register row."""
+
+        original = Session.execute
+        calls = []
+
+        def counted(session, sql, values=()):
+            calls.append(sql)
+            return original(session, sql, values)
+
+        with patch.object(Session, "execute", counted):
+            directory = self.client.get("/api/v1/instances?include=instance_summary&limit=100")
+        self.validate("InstancePage", directory)
+        self.assertLessEqual(len(calls), 2)
+        self.assertEqual(directory.headers["Cache-Control"], "private, max-age=10, must-revalidate")
+        self.assertEqual(directory.headers["Vary"], "Cookie")
+
+        calls.clear()
+        with patch.object(Session, "execute", counted):
+            register = self.client.get(f"/api/v1/instances/{SCOPE}/instance-controls?limit=100")
+        self.validate("InstanceControlRegister", register)
+        self.assertEqual(len(register.json["data"]), 100)
+        self.assertLessEqual(len(calls), 5)
+
+        calls.clear()
+        with patch.object(Session, "execute", counted):
+            summary = self.client.get(f"/api/v1/instances/{SCOPE}/control-summary")
+        self.validate("InstanceControlSummary", summary)
+        self.assertEqual(sum("grc_exceptions" in sql for sql in calls), 1)
+        self.assertLessEqual(len(calls), 5)
+
     def test_alert_issue_detail_and_scope_timeline(self):
         self.validate("VerificationAlertPage", self.client.get(f"/api/v1/instance-controls/{CONTROL}/verification-alerts"))
         self.assertEqual(self.client.get("/api/v1/issues").json["data"], [])

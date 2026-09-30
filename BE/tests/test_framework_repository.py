@@ -120,13 +120,21 @@ class PostgresCatalogTest(unittest.TestCase):
         summary=self.client.get('/api/v1/instances/'+instance['id']+'/control-summary')
         self.assertEqual(summary.status_code,200,summary.json)
         self.assertEqual(summary.json['compliance']['untested'],121)
+        first=self.client.get('/api/v1/instances/'+instance['id']+'/instance-controls?limit=100')
+        self.assertEqual(first.status_code,200,first.json)
+        self.assertEqual(len(first.json['data']),100)
+        self.assertEqual(first.json['page']['total_estimate'],121)
+        second=self.client.get('/api/v1/instances/'+instance['id']+'/instance-controls?limit=100&cursor='+first.json['page']['next_cursor'])
+        self.assertEqual(second.status_code,200,second.json)
+        self.assertEqual(len(second.json['data']),21)
+        self.assertIsNone(second.json['page']['next_cursor'])
 
     def test_verification_plan_keeps_catalog_names_and_uses_notion_collection_modes(self):
         plan = ROOT / "database" / "seeds" / "retest_template_plan.sql"
         with self.factory() as db:
             db.execute(plan.read_text(encoding="utf-8"))
             configured = db.execute("""
-                SELECT control.control_key, control.title, definition.title, revision.collection_mode
+                SELECT control.control_key, control.title, definition.title, revision.collection_mode, revision.manual_checklist
                 FROM testing.test_definitions AS definition
                 JOIN catalog.common_controls AS control ON control.id = definition.common_control_id
                 JOIN testing.test_definition_revisions AS revision
@@ -139,6 +147,12 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(by_key['GOV-C-01'][2], 'GOV-C-01 · 전략 결과 검토·방향 조정')
         self.assertEqual(by_key['GOV-C-01'][3], 'manual_upload')
         self.assertEqual(by_key['IAM-C-01'][3], 'automated_collection')
+        self.assertEqual(by_key['IAM-C-03'][3], 'manual_upload')
+        self.assertEqual(
+            [item['question_id'] for item in by_key['IAM-C-03'][4]],
+            ['IAM-C-03-AQ-D-01', 'IAM-C-03-AQ-I-01', 'IAM-C-03-AQ-I-02', 'IAM-C-03-AQ-O-01'],
+        )
+        self.assertEqual(by_key['SCF-C-01'][4], [])
         self.assertEqual(by_key['AST-C-06'][3], 'hybrid_collection')
         self.assertEqual(by_key['AST-E-01'][3], 'hybrid_collection')
         self.assertEqual(by_key['CON-C-01'][3], 'manual_upload')

@@ -28,9 +28,9 @@ INSERT INTO grc.instance_controls (id, instance_id, common_control_id, owner_id,
     ('090001000089', '030001000001', '080000000041', '010001000001', 'quarterly'),  -- IAM-C-01
     ('090001000091', '030001000001', '080000000043', '010001000001', 'quarterly'),  -- IAM-C-03
     ('090001000160', '030001000001', '080000000112', '010001000001', 'quarterly'),  -- TVM-C-01
-    ('090001000404', '030001000004', '080000000041', '010001000004', 'quarterly'),  -- IAM-C-01
-    ('090001000458', '030001000004', '080000000095', '010001000004', 'monthly'),    -- SCF-C-01
-    ('090001000457', '030001000004', '080000000094', '010001000004', 'annual')      -- APP-E-01
+    ('090001000404', '030001000004', '080000000041', '010001000004', 'daily'),      -- IAM-C-01
+    ('090001000458', '030001000004', '080000000095', '010001000004', 'daily'),      -- SCF-C-01
+    ('090001000457', '030001000004', '080000000094', '010001000004', 'daily')       -- APP-E-01
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO evidence.evidence_assets (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification, created_at) VALUES

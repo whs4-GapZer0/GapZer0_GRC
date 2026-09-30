@@ -14,13 +14,16 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, sentinel
 
 from botocore.exceptions import ClientError, EndpointConnectionError
 
 from app import create_app
 from domain_store import Store
+from gapzero.auth import Caller
 from gapzero.verification import live
+from gapzero.verification import manual
+from gapzero.verification import service
 from gapzero.verification import snapshots
 
 
@@ -55,37 +58,58 @@ class _UnencryptedS3Client(_S3Client):
         raise ClientError({"Error": {"Code": "ServerSideEncryptionConfigurationNotFoundError"}}, "GetBucketEncryption")
 
 
-class _SecurityGroupPaginator:
+class _Paginator:
+    def __init__(self, page):
+        self.page = page
+
     def paginate(self):
-        return [{"SecurityGroups": [{
-            "GroupId": "sg-123",
-            "GroupName": "public-admin",
-            "IpPermissions": [{"FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}],
-        }]}]
+        return [self.page]
 
 
 class _Ec2Client:
+    def __init__(self, security_groups, network_acls=None, route_tables=None, flow_logs=None, vpcs=None):
+        self.pages = {
+            "describe_security_groups": {"SecurityGroups": security_groups},
+            "describe_network_acls": {"NetworkAcls": [] if network_acls is None else network_acls},
+            "describe_route_tables": {"RouteTables": [] if route_tables is None else route_tables},
+            "describe_flow_logs": {"FlowLogs": [{"FlowLogStatus": "ACTIVE"}] if flow_logs is None else flow_logs},
+            "describe_vpcs": {"Vpcs": [] if vpcs is None else vpcs},
+        }
+
     def get_paginator(self, name):
-        assert name == "describe_security_groups"
-        return _SecurityGroupPaginator()
+        return _Paginator(self.pages[name])
 
 
-class _WebOnlySecurityGroupPaginator:
-    def paginate(self):
-        return [{"SecurityGroups": [{
-            "GroupId": "sg-web",
-            "GroupName": "public-web",
-            "IpPermissions": [
-                {"FromPort": 80, "ToPort": 80, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
-                {"FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
-            ],
-        }]}]
+def _public_admin_group():
+    return {
+        "GroupId": "sg-123",
+        "GroupName": "public-admin",
+        "VpcId": "vpc-123",
+        "IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}],
+    }
 
 
-class _WebOnlyEc2Client:
-    def get_paginator(self, name):
-        assert name == "describe_security_groups"
-        return _WebOnlySecurityGroupPaginator()
+def _web_only_group():
+    return {
+        "GroupId": "sg-web",
+        "GroupName": "public-web",
+        "VpcId": "vpc-123",
+        "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+            {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+        ],
+    }
+
+
+def _netbox_baseline() -> dict[str, dict[str, object]]:
+    return {
+        "vpc-123": {
+            "allow_internet_gateway": True,
+            "allowed_public_tcp_ports": frozenset({80, 443}),
+            "allowed_public_udp_ports": frozenset(),
+            "require_vpc_flow_logs": True,
+        }
+    }
 
 
 class _ConnectorSecretClient:
@@ -148,7 +172,7 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "failed")
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
-    @patch("gapzero.verification.live.boto3.client", return_value=_Ec2Client())
+    @patch("gapzero.verification.live.boto3.client", return_value=_Ec2Client([_public_admin_group()]))
     def test_network_baseline_reports_public_ssh_as_failed(self, _client):
         observations = live.aws_network_baseline()
 
@@ -156,12 +180,105 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "failed")
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
-    @patch("gapzero.verification.live.boto3.client", return_value=_WebOnlyEc2Client())
+    @patch("gapzero.verification.live.boto3.client", return_value=_Ec2Client([_web_only_group()]))
     def test_network_baseline_does_not_treat_public_web_ports_as_admin(self, _client):
         observations = live.aws_network_baseline()
 
         self.assertEqual(observations[0]["judgment"], "passed")
         self.assertIn("SSH/RDP", observations[0]["summary"])
+
+    @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
+    @patch("gapzero.verification.live.boto3.client", return_value=_Ec2Client(
+        [_web_only_group()],
+        network_acls=[{"Entries": [{"Egress": False, "RuleAction": "allow", "Protocol": "-1", "CidrBlock": "0.0.0.0/0"}]}],
+        route_tables=[{"Routes": [{"GatewayId": "igw-123", "DestinationCidrBlock": "0.0.0.0/0"}]}],
+        flow_logs=[],
+    ))
+    def test_network_baseline_reads_nacl_route_and_flow_log_without_claiming_baseline_approval(self, _client):
+        observations = live.aws_network_baseline()
+
+        self.assertEqual([item["source"] for item in observations], [
+            "AWS EC2 Security Groups", "NetBox network baseline", "AWS VPC Network ACLs", "AWS VPC Route Tables", "AWS VPC Flow Logs",
+        ])
+        self.assertEqual([item["judgment"] for item in observations], ["passed", "inconclusive", "inconclusive", "inconclusive", "inconclusive"])
+        self.assertNotIn("igw-123", " ".join(item["summary"] for item in observations))
+
+    def test_netbox_context_uses_read_only_token_and_validates_schema(self):
+        response = {
+            "is_active": True,
+            "data": {
+                "schema_version": live.NETBOX_NETWORK_BASELINE_SCHEMA,
+                "aws_vpcs": {
+                    "vpc-123": {
+                        "allow_internet_gateway": True,
+                        "allowed_public_tcp_ports": [80, 443],
+                        "allowed_public_udp_ports": [],
+                        "require_vpc_flow_logs": True,
+                    }
+                },
+            },
+        }
+        with patch.object(live, "_configured", return_value=("https://netbox.fixture.invalid", "nbt_fixture", "42")), patch.object(
+            live, "_netbox_context", return_value=sentinel.netbox_context
+        ) as netbox_context, patch.object(
+            live, "_json_request", return_value=response
+        ) as request:
+            baseline, context_id = live._netbox_network_baseline()
+
+        self.assertEqual(context_id, "42")
+        self.assertEqual(baseline["vpc-123"]["allowed_public_tcp_ports"], frozenset({80, 443}))
+        self.assertEqual(request.call_args.args[0], "https://netbox.fixture.invalid/api/extras/config-contexts/42/")
+        self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer nbt_fixture")
+        self.assertIs(request.call_args.kwargs["context"], sentinel.netbox_context)
+        netbox_context.assert_called_once_with()
+
+    def test_netbox_private_ca_pem_extends_system_trust_without_disabling_tls(self):
+        pem = "-----BEGIN CERTIFICATE-----\\nfixture\\n-----END CERTIFICATE-----"
+        with patch.object(live, "_optional_configured", return_value=pem), patch(
+            "gapzero.verification.live.ssl.create_default_context", return_value=sentinel.context
+        ) as create_context:
+            context = live._netbox_context()
+
+        self.assertIs(context, sentinel.context)
+        create_context.assert_called_once_with(cadata=pem)
+
+    @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
+    @patch("gapzero.verification.live.boto3.client")
+    def test_netbox_baseline_evaluates_public_port_route_and_vpc_flow_log(self, client):
+        client.return_value = _Ec2Client(
+            [_web_only_group()],
+            network_acls=[{
+                "VpcId": "vpc-123",
+                "NetworkAclId": "acl-123",
+                "Entries": [
+                    {"Egress": False, "RuleAction": "allow", "Protocol": "6", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 80, "To": 80}},
+                    {"Egress": False, "RuleAction": "allow", "Protocol": "6", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 443, "To": 443}},
+                ],
+            }],
+            route_tables=[{
+                "VpcId": "vpc-123",
+                "RouteTableId": "rtb-123",
+                "Routes": [{"GatewayId": "igw-123", "DestinationCidrBlock": "0.0.0.0/0"}],
+            }],
+            flow_logs=[{"FlowLogStatus": "ACTIVE", "ResourceId": "vpc-123", "TrafficType": "ALL"}],
+            vpcs=[{"VpcId": "vpc-123"}],
+        )
+        with patch.object(live, "_netbox_network_baseline", return_value=(_netbox_baseline(), "42")):
+            observations = live.aws_network_baseline()
+
+        self.assertTrue(all(item["judgment"] == "passed" for item in observations))
+        self.assertIn("NetBox network baseline", [item["source"] for item in observations])
+
+    @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
+    @patch("gapzero.verification.live.boto3.client")
+    def test_netbox_baseline_fails_missing_required_vpc_flow_log(self, client):
+        client.return_value = _Ec2Client([_web_only_group()], flow_logs=[], vpcs=[{"VpcId": "vpc-123"}])
+        with patch.object(live, "_netbox_network_baseline", return_value=(_netbox_baseline(), "42")):
+            observations = live.aws_network_baseline()
+
+        flow_logs = [item for item in observations if item["source"] == "AWS VPC Flow Logs"]
+        self.assertEqual([item["judgment"] for item in flow_logs], ["failed"])
+        self.assertIn("ALL Traffic", flow_logs[0]["summary"])
 
     @patch.dict(os.environ, {}, clear=True)
     def test_unconfigured_github_never_looks_like_a_pass(self):
@@ -178,6 +295,7 @@ class LiveVerificationCollectorTest(unittest.TestCase):
                 {"default_branch": "main"},
                 live.ConnectorHTTPError(404),
                 {"workflow_runs": [{"name": "fixture workflow", "status": "in_progress", "html_url": "https://fixture.invalid/actions/1"}]},
+                [], [], [],
             ),
         ):
             observations = live.github_release_gate()
@@ -195,6 +313,7 @@ class LiveVerificationCollectorTest(unittest.TestCase):
                 {"default_branch": "main"},
                 live.ConnectorHTTPError(403),
                 {"workflow_runs": [{"name": "fixture workflow", "status": "completed", "conclusion": "success", "html_url": "https://fixture.invalid/actions/1"}]},
+                [], [], [],
             ),
         ):
             observations = live.github_release_gate()
@@ -202,6 +321,37 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "inconclusive")
         self.assertEqual(observations[0]["summary"], "기본 브랜치 보호 상태를 조회하지 못했습니다.")
         self.assertEqual(observations[1]["judgment"], "passed")
+
+    def test_github_security_gates_do_not_expose_alert_details(self):
+        with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(
+            live,
+            "_json_request",
+            side_effect=(
+                {"default_branch": "main"},
+                {"required_status_checks": {"contexts": ["test"]}},
+                {"workflow_runs": [{"name": "fixture workflow", "status": "completed", "conclusion": "success", "html_url": "https://fixture.invalid/actions/1"}]},
+                [{"rule": {"security_severity_level": "critical", "description": "do not expose"}}],
+                [],
+                [{"security_advisory": {"severity": "high", "summary": "do not expose"}}],
+            ),
+        ):
+            observations = live.github_release_gate()
+
+        self.assertEqual([item["judgment"] for item in observations[2:]], ["failed", "passed", "failed"])
+        self.assertNotIn("do not expose", " ".join(item["summary"] for item in observations))
+
+    def test_graph_conditional_access_requires_an_enabled_global_mfa_policy(self):
+        policy = {
+            "state": "enabled",
+            "grantControls": {"builtInControls": ["mfa"]},
+            "conditions": {"users": {"includeUsers": ["All"], "excludeUsers": []}, "applications": {"includeApplications": ["All"]}},
+        }
+        with patch.object(live, "_graph_token", return_value=("fixture-token", "https://graph.microsoft.com/v1.0")), patch.object(
+            live, "_json_request", return_value={"value": [policy]},
+        ):
+            observations = live.graph_conditional_access()
+
+        self.assertEqual(observations[0]["judgment"], "passed")
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True)
     @patch("gapzero.verification.live._aws_client", return_value=_ConnectorSecretClient())
@@ -225,6 +375,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         collectors = {
             "SCF-C-01": (live.aws_s3_baseline, "list_buckets"),
             "SNS-C-01": (live.aws_network_baseline, "get_paginator"),
+            "IAM-C-01": (live.aws_iam_identity_inventory, "generate_credential_report"),
             "IAM-C-02": (live.aws_iam_mfa, "generate_credential_report"),
         }
 
@@ -239,37 +390,192 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
                 with patch.object(live, "_aws_client", return_value=client):
                     self.assert_inconclusive(collector())
 
-    def test_graph_github_and_wazuh_failures_are_never_passed(self) -> None:
+    def test_graph_github_wazuh_and_hr_failures_are_never_passed(self) -> None:
         cases = (
             ("IAM-C-02", live.graph_mfa, "_graph_token"),
             ("IAM-E-02", live.graph_applications, "_graph_token"),
+            ("IAM-C-01", live.graph_directory_users, "_graph_token"),
             ("APP-E-01", live.github_release_gate, "_json_request"),
+            ("IAM-C-01", live.github_organization_members, "_json_request"),
             ("SCF-C-02", live.wazuh_agents, "_json_request"),
+            ("IAM-L-01", live.wazuh_endpoint_collection, "_json_request"),
         )
 
         for control_key, collector, failing_boundary in cases:
             for condition in ("connection failure", "permission denied"):
                 with self.subTest(control_key=control_key, condition=condition):
                     failure = live.ConnectorError(f"fixture-only {condition}")
-                    if collector in (live.graph_mfa, live.graph_applications):
+                    if collector in (live.graph_mfa, live.graph_applications, live.graph_directory_users):
                         with patch.object(live, "_graph_token", side_effect=failure):
                             self.assert_inconclusive(collector())
-                    elif collector is live.github_release_gate:
+                    elif collector in (live.github_release_gate, live.github_organization_members):
                         with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(live, failing_boundary, side_effect=failure):
                             self.assert_inconclusive(collector())
                     else:
                         with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-user", "fixture-password")), patch.object(live, failing_boundary, side_effect=failure):
                             self.assert_inconclusive(collector())
 
+        for condition in ("connection failure", "permission denied"):
+            with self.subTest(control_key="IAM-C-01", condition=condition, source="Frappe HR"):
+                failure = live.ConnectorError(f"fixture-only {condition}")
+                with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-token")), patch.object(live, "_json_request", side_effect=failure):
+                    self.assert_inconclusive(live.frappe_hr_employees())
+
     def test_real_provider_collectors_are_registered_for_target_controls(self) -> None:
         expected = {
             "SCF-C-01": (live.aws_s3_baseline,),
+            "SCF-C-02": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "SNS-C-01": (live.aws_network_baseline,),
-            "IAM-C-02": (live.aws_iam_mfa, live.graph_mfa),
+            "IAM-C-01": (live.frappe_hr_employees, live.graph_directory_users, live.aws_iam_identity_inventory, live.github_organization_members),
+            "IAM-C-02": (live.aws_iam_mfa, live.graph_mfa, live.graph_conditional_access),
+            "IAM-E-01": (live.frappe_hr_employees, live.graph_directory_users),
             "IAM-E-02": (live.graph_applications,),
+            "IAM-L-01": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "APP-E-01": (live.github_release_gate,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
+
+    def test_published_live_profiles_are_item_level_and_keep_manual_iam_c_03_out_of_collectors(self) -> None:
+        self.assertSetEqual(set(live.CONTROL_PROFILES), set(live.COLLECTORS))
+        self.assertNotIn("IAM-C-03", live.CONTROL_PROFILES)
+        self.assertNotIn("IAM-C-03", live.COLLECTORS)
+
+        identity_profile = live.control_profile("IAM-C-01")
+        self.assertIsNotNone(identity_profile)
+        self.assertEqual(
+            [(source.source, source.reference) for source in identity_profile.required_sources],
+            [
+                ("Frappe HR", "/api/resource/Employee"),
+                ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+                ("AWS IAM Credential Report", "iam:GetCredentialReport"),
+                ("GitHub Organization Members", "/orgs/{owner}/members"),
+            ],
+        )
+
+    def test_wazuh_endpoint_collection_reads_published_package_and_last_scan_paths_without_a_false_pass(self) -> None:
+        with patch.object(
+            live,
+            "_wazuh_agents",
+            return_value=("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}]),
+        ), patch.object(live, "_json_request", return_value={"data": {"affected_items": []}}) as request:
+            observations = live.wazuh_endpoint_collection()
+
+        self.assertEqual([item["reference"] for item in observations], ["/syscollector/001/packages?limit=1", "/syscheck/001/last_scan"])
+        self.assertTrue(all(item["judgment"] == "inconclusive" for item in observations))
+        self.assertEqual([call.args[0] for call in request.call_args_list], [
+            "https://wazuh.fixture.invalid/syscollector/001/packages?limit=1",
+            "https://wazuh.fixture.invalid/syscheck/001/last_scan",
+        ])
+
+
+class ManualVerificationChecklistTest(unittest.TestCase):
+    def test_manual_upload_uses_published_checklist_without_provider_collection(self) -> None:
+        checklist = [
+            {
+                "question_id": "IAM-C-03-AQ-D-01",
+                "perspective": "Design",
+                "question": "직무별 최소권한과 상충 직무 분리 절차를 정하고 있는가?",
+            },
+            {
+                "question_id": "IAM-C-03-AQ-O-01",
+                "perspective": "Operating Effectiveness",
+                "question": "불필요 권한의 회수가 완료되었음을 확인할 수 있는가?",
+            },
+        ]
+        selected = {
+            "control_key": "IAM-C-03",
+            "title": "정책 기반 권한 Lifecycle 관리",
+            "frequency": "quarterly",
+            "assessment_question": "카탈로그 평가 질문",
+            "evidence_requirements": "권한 목록과 승인 기록",
+            "collection_mode": "manual_upload",
+            "manual_checklist": checklist,
+            "test_method": "증적 문서 수동 검토",
+            "test_sample": "평가기간 권한·사용 표본",
+            "test_pass_criteria": "체크리스트를 모두 충족해야 합니다.",
+        }
+        with patch.object(service, "control", return_value=selected), patch.object(service, "evidence_results", return_value=[]), patch.object(service, "manual_evidence_versions", return_value=[]), patch.object(live, "collect") as collect:
+            payload = service.response(sentinel.connection, INSTANCE_CONTROL_ID)
+
+        collect.assert_not_called()
+        self.assertEqual(payload["definition"]["collection_mode"], "manual_upload")
+        self.assertEqual(payload["definition"]["manual_checklist"], checklist)
+        self.assertEqual(payload["definition"]["method"], "증적 문서 수동 검토")
+        self.assertEqual(payload["manual_evidence_versions"], [])
+        self.assertEqual(payload["live_observations"], [])
+
+
+class ManualVerificationResultTest(unittest.TestCase):
+    selected = {
+        "id": INSTANCE_CONTROL_ID,
+        "instance_id": "030001000001",
+        "frequency": "monthly",
+        "collection_mode": "manual_upload",
+        "test_definition_revision_id": 9,
+    }
+    checklist = [
+        {"question_id": "IAM-C-03-AQ-D-01", "perspective": "Design", "question": "design"},
+        {"question_id": "IAM-C-03-AQ-O-01", "perspective": "Operating Effectiveness", "question": "operate"},
+    ]
+
+    class Connection:
+        def __init__(self):
+            self.executed = []
+
+        def execute(self, statement, params=None):
+            text = str(statement)
+            self.executed.append((text, params))
+            if "FROM evidence.control_evidence_links" in text:
+                return _SnapshotQuery({"id": "120001000001", "evidence_asset_id": "110001000001"})
+            if "FROM testing.manual_verification_results" in text:
+                return _SnapshotQuery()
+            return _SnapshotQuery()
+
+    def test_all_checked_questions_create_a_passed_immutable_evidence_result(self) -> None:
+        connection = self.Connection()
+        at = datetime(2026, 9, 30, 1, 2, 3, tzinfo=timezone.utc)
+        with patch.object(manual.ids, "next_id", return_value="160001000001"):
+            receipt = manual.record_result(
+                connection,
+                self.selected,
+                Caller(id="010001000001", display_name="fixture"),
+                evidence_version_id="120001000001",
+                checked_question_ids=[item["question_id"] for item in self.checklist],
+                checklist=self.checklist,
+                completed_at=at,
+            )
+
+        self.assertEqual(receipt["judgment"], "passed")
+        self.assertEqual(receipt["checked_question_count"], 2)
+        self.assertEqual(receipt["checklist_total"], 2)
+        statements = "\n".join(statement for statement, _ in connection.executed)
+        self.assertIn("INSERT INTO testing.test_runs", statements)
+        self.assertIn("INSERT INTO testing.test_run_evidence", statements)
+        self.assertIn("INSERT INTO testing.manual_verification_results", statements)
+        run_params = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
+        self.assertIn("수동 증적 체크리스트: 2/2개 확인", run_params)
+
+    def test_partial_or_unknown_checked_questions_do_not_be_passed(self) -> None:
+        connection = self.Connection()
+        with patch.object(manual.ids, "next_id", return_value="160001000002"):
+            receipt = manual.record_result(
+                connection,
+                self.selected,
+                Caller(id="010001000001", display_name="fixture"),
+                evidence_version_id="120001000001",
+                checked_question_ids=[self.checklist[0]["question_id"]],
+                checklist=self.checklist,
+            )
+        self.assertEqual(receipt["judgment"], "failed")
+        with self.assertRaisesRegex(Exception, "발행된 체크리스트"):
+            manual.record_result(
+                self.Connection(),
+                self.selected,
+                Caller(id="010001000001", display_name="fixture"),
+                evidence_version_id="120001000001",
+                checked_question_ids=["UNKNOWN"],
+                checklist=self.checklist,
+            )
 
 
 class LiveVerificationSnapshotTest(unittest.TestCase):
@@ -289,6 +595,13 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         self.assertEqual(
             snapshots.next_scheduled_at("monthly", latest),
             datetime(2026, 10, 29, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_daily_cycle_preserves_the_scheduled_clock_time(self) -> None:
+        latest = datetime(2026, 9, 30, 3, 45, tzinfo=timezone.utc)
+        self.assertEqual(
+            snapshots.next_scheduled_at("daily", latest),
+            datetime(2026, 10, 1, 3, 45, tzinfo=timezone.utc),
         )
 
     def test_due_cycle_persists_json_evidence_version_test_run_and_library_link(self) -> None:
@@ -365,6 +678,32 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         collect.assert_not_called()
         put_bytes.assert_not_called()
 
+    def test_explicit_failure_save_materializes_even_before_the_scheduled_cycle(self) -> None:
+        connection = _SnapshotConnection(datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc))
+        at = datetime(2026, 9, 30, 1, 2, 3, tzinfo=timezone.utc)
+        allocated = {
+            snapshots.ids.TEST_DEFINITION: "150001000903",
+            snapshots.ids.EVIDENCE_ASSET: "110001000903",
+            snapshots.ids.EVIDENCE_VERSION: "120001000903",
+            snapshots.ids.EVIDENCE_LINK: "140001000903",
+            snapshots.ids.TEST_RUN: "160001000903",
+        }
+        failed = [{
+            "source": "AWS EC2 Security Groups", "target": "fixture-admin", "reference": "ec2:security-group/sg-fixture",
+            "observed_at": "2026-09-30T01:02:03Z", "judgment": "failed", "summary": "fixture-only public SSH",
+        }]
+
+        with patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
+             patch.object(snapshots.storage, "put_bytes", return_value="fixture-s3-version") as put_bytes:
+            created = snapshots.materialize_control_now(connection, self.control, collected_at=at, collect=lambda _key: failed)
+
+        self.assertEqual(created["judgment"], "failed")
+        self.assertEqual(created["scheduled_for"], "2026-09-30T01:02:03Z")
+        payload = json.loads(put_bytes.call_args.args[1])
+        self.assertEqual(payload["collection_trigger"], "manual")
+        run_params = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
+        self.assertIn("failed", run_params)
+
     def test_missing_observation_is_stored_as_inconclusive_not_passed(self) -> None:
         connection = _SnapshotConnection(datetime(2026, 8, 29, 0, 0, tzinfo=timezone.utc))
         allocated = {
@@ -429,6 +768,141 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         self.assertEqual(result.json["live_observations"], [observation])
         self.assertSetEqual(set(result.json["live_observations"][0]), OBSERVATION_FIELDS)
         response.assert_called_once()
+
+    def test_automatic_control_response_exposes_the_published_source_contract_without_creating_observations(self) -> None:
+        selected = {
+            "id": INSTANCE_CONTROL_ID,
+            "control_key": "IAM-C-01",
+            "title": "Identity lifecycle",
+            "assessment_question": "계정 수명주기를 관리하는가?",
+            "evidence_requirements": "fixture",
+            "collection_mode": "automated_collection",
+            "manual_checklist": None,
+            "test_method": None,
+            "test_sample": None,
+            "test_pass_criteria": None,
+            "frequency": "daily",
+        }
+        with patch.object(service, "control", return_value=selected), patch.object(service, "evidence_results", return_value=[]), patch.object(live, "collect", return_value=[]) as collect:
+            result = service.response(object(), INSTANCE_CONTROL_ID)
+
+        self.assertEqual(result["live_observations"], [])
+        collect.assert_called_once_with("IAM-C-01")
+        self.assertEqual(result["definition"]["method"], "Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조")
+        self.assertEqual(result["definition"]["required_sources"], [
+            {"source": "Frappe HR", "reference": "/api/resource/Employee"},
+            {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,employeeId,accountEnabled"},
+            {"source": "AWS IAM Credential Report", "reference": "iam:GetCredentialReport"},
+            {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},
+        ])
+
+    def test_explicit_snapshot_write_calls_all_registered_provider_controls_through_one_alertable_test_run_path(self) -> None:
+        class Connection:
+            def __init__(self):
+                self.executed = []
+
+            def execute(self, statement, params=None):
+                self.executed.append((str(statement), params))
+                return _SnapshotQuery()
+
+        connection = Connection()
+        controls = list(live.COLLECTORS)
+        selected = [
+            {
+                "id": f"0900010000{index:02d}",
+                "instance_id": "030001000001",
+                "common_control_id": "080001000001",
+                "control_key": control_key,
+                "title": f"fixture {control_key}",
+                "frequency": "daily",
+                "created_at": datetime(2026, 9, 1, tzinfo=timezone.utc),
+            }
+            for index, control_key in enumerate(controls, start=1)
+        ]
+
+        def receipt_for(control: dict[str, object]) -> dict[str, str]:
+            return {
+                "instance_control_id": str(control["id"]),
+                "test_run_id": "160001000001",
+                "evidence_asset_id": "110001000001",
+                "evidence_version_id": "120001000001",
+                "judgment": "failed",
+                "scheduled_for": "2026-09-30T00:00:00Z",
+                "collected_at": "2026-09-30T00:00:00Z",
+                "next_test_at": "2026-10-01T00:00:00Z",
+            }
+
+        def materialize_receipt(_connection, control, **_):
+            return receipt_for({"id": control.id})
+
+        @contextmanager
+        def transaction():
+            yield connection
+
+        with patch("gapzero.verification.handlers.db.transaction", transaction), \
+             patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
+             patch("gapzero.verification.handlers.service.control", side_effect=selected), \
+             patch("gapzero.verification.handlers.snapshots.materialize_control_now", side_effect=materialize_receipt) as materialize:
+            for index, control in enumerate(selected, start=1):
+                result = self.client.post(
+                    f"/api/v1/instance-controls/{control['id']}/verification-snapshots",
+                    headers={"Idempotency-Key": f"11111111-1111-4111-8111-{index:012d}"},
+                )
+                self.assertEqual(result.status_code, 201)
+                self.assertEqual(result.json, receipt_for(control))
+
+        self.assertEqual([call.args[1].control_key for call in materialize.call_args_list], controls)
+        self.assertTrue(any("workflow.idempotency" in statement for statement, _ in connection.executed))
+
+    def test_manual_checklist_write_records_the_selected_evidence_version_and_checked_count(self) -> None:
+        class Connection:
+            def __init__(self):
+                self.executed = []
+
+            def execute(self, statement, params=None):
+                self.executed.append((str(statement), params))
+                return _SnapshotQuery()
+
+        connection = Connection()
+        selected = {
+            "id": INSTANCE_CONTROL_ID,
+            "instance_id": "030001000001",
+            "frequency": "monthly",
+            "collection_mode": "manual_upload",
+            "test_definition_revision_id": 9,
+            "manual_checklist": [{"question_id": "IAM-C-03-AQ-D-01", "perspective": "Design", "question": "fixture"}],
+        }
+        receipt = {
+            "instance_control_id": INSTANCE_CONTROL_ID,
+            "test_run_id": "160001000001",
+            "evidence_asset_id": "110001000001",
+            "evidence_version_id": "120001000001",
+            "judgment": "passed",
+            "checked_question_count": 1,
+            "checklist_total": 1,
+            "completed_at": "2026-09-30T00:00:00Z",
+            "next_test_at": "2026-10-30T00:00:00Z",
+        }
+
+        @contextmanager
+        def transaction():
+            yield connection
+
+        with patch("gapzero.verification.handlers.db.transaction", transaction), \
+             patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
+             patch("gapzero.verification.handlers.service.control", return_value=selected), \
+             patch("gapzero.verification.handlers.manual.record_result", return_value=receipt) as record:
+            result = self.client.post(
+                f"/api/v1/instance-controls/{INSTANCE_CONTROL_ID}/manual-verification-results",
+                json={"evidence_version_id": "120001000001", "checked_question_ids": ["IAM-C-03-AQ-D-01"]},
+                headers={"Idempotency-Key": "11111111-1111-4111-8111-000000000001"},
+            )
+
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json, receipt)
+        self.assertEqual(record.call_args.kwargs["evidence_version_id"], "120001000001")
+        self.assertEqual(record.call_args.kwargs["checked_question_ids"], ["IAM-C-03-AQ-D-01"])
+        self.assertTrue(any("workflow.idempotency" in statement for statement, _ in connection.executed))
 
 
 if __name__ == "__main__":  # pragma: no cover
