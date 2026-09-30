@@ -39,7 +39,7 @@ export type RetestRecord = {
 export type RetestContext = {
   issue_id: string;
   control: { id: string; control_key: string; title: string; instance: { id: string; name: string } };
-  test_template: { id: string; title: string; revision_no: number; method: string; pass_criteria: string; collection_mode: "manual_upload" | "automated_collection" } | null;
+  test_template: { id: string; title: string; revision_no: number; method: string; pass_criteria: string; collection_mode: "manual_upload" | "automated_collection" | "hybrid_collection" } | null;
   evidence_versions: Array<{
     id: string; evidence_asset_id: string; title: string; version_no: number;
     submitted_at: string; validity_status: "no_expiry" | "valid" | "expiring";

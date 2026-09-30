@@ -2272,7 +2272,7 @@ components:
                 revision_no: { type: integer, minimum: 1 }
                 method: { type: string }
                 pass_criteria: { type: string }
-                collection_mode: { type: string, enum: [manual_upload, automated_collection] }
+                collection_mode: { type: string, enum: [manual_upload, automated_collection, hybrid_collection] }
             - type: 'null'
           description: The single active template configured for the Issue's Common Control.
         evidence_versions:

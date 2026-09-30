@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 type DomainKey = "governance" | "legal" | "hr" | "asset" | "continuity" | "protection" | "supplier" | "physical" | "iam" | "configuration" | "application" | "network" | "assurance" | "event" | "vulnerability";
-type VerificationMode = "automatic" | "manual";
+type VerificationMode = "automatic" | "manual" | "hybrid";
 type CycleCadence = "daily" | "monthly" | "quarterly" | "semiannual" | "annual" | "event" | "realtime" | "manual";
 
 type ControlVerificationProfile = {
@@ -44,6 +44,8 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "AST-E-01": { schedule: "월 1회", sources: "AWS SG·NACL·Flow Logs · NetBox", trigger: "네트워크 구성 변경 시 즉시 재검증", cadence: "monthly" },
 };
 
+const hybridControlIds = new Set(["AST-C-06", "AST-E-01"]);
+
 export type ControlVerificationInput = {
   id: string;
   title: string;
@@ -74,7 +76,7 @@ function resolveDomain(domain: string): DomainKey | null {
 
 export function getControlVerificationProfile(controlId: string): ControlVerificationProfile {
   const automatic = automaticControlProfiles[controlId];
-  if (automatic) return { mode: "automatic", ...automatic };
+  if (automatic) return { mode: hybridControlIds.has(controlId) ? "hybrid" : "automatic", ...automatic };
   return { mode: "manual", schedule: "수동 · 담당자 필요 시", sources: "담당자 업로드", cadence: "manual" };
 }
 
@@ -350,12 +352,14 @@ export function getManualEvidenceContract(control: ControlVerificationInput): Ma
     "LCM-L-08": { kind: "register", file: "개인정보_제3자제공_대장.xlsx", sheetOrScope: "provision_log, consent_log, transfer_security_log", fields: ["제공 근거(동의/법령)", "수령자", "제공 항목", "전송·접근통제 조치"], passFormula: "제공 건별 법적근거 또는 동의 확인 AND 전송·접근통제 조치 기록 존재", failFormula: "근거 없는 제공 건 존재 OR 보호조치 기록 누락", checklist: ["제3자 제공 건별로 제공 근거(동의/법령)와 수령자·제공 항목이 기재되어 있는가?", "전송·접근통제 보호조치 기록이 존재하는가?", "법적근거가 없거나 보호조치 기록이 누락된 제공 건이 없는가?"] },
     "LCM-L-09": { kind: "register", file: "개인정보_국외이전_현황.xlsx", sheetOrScope: "transfer_country_list, consent_log, contract_review", fields: ["이전국가", "수령자", "고지·동의 또는 적법요건", "보호조치 계약사항"], passFormula: "국외이전 건별 고지·동의 또는 적법요건 충족 확인 AND 보호조치 계약 존재", failFormula: "고지·동의 누락 OR 보호조치 계약 미비", checklist: ["국외이전 건별로 이전국가·수령자·고지·동의(또는 적법요건)가 기재되어 있는가?", "보호조치 계약사항이 확인되는가?", "고지·동의가 누락되거나 보호조치 계약이 미비한 이전 건이 없는가?"] },
 
-    // ── Asset management (6, C-01은 이미 fallback으로 충분, C-06/E-01은 automatic으로 이동) ──
+    // ── Asset management (C-06/E-01은 수동 증적과 자동 대조를 모두 요구) ──
     "AST-C-02": { kind: "register", file: "소프트웨어_서비스_목록.xlsx", sheetOrScope: "approved_software, exception_log", fields: ["리소스 ID", "서비스명", "미승인 여부", "조치기록"], passFormula: "자동대조 결과 미승인 항목 0건 OR 발견 즉시 조치 기록 존재", failFormula: "미승인 SaaS·서비스 발견 후 미조치", checklist: ["소프트웨어·서비스 목록에 리소스 ID·서비스명·미승인 여부가 기재되어 있는가?", "미승인 SaaS·서비스가 발견된 경우 즉시 조치기록이 남아있는가?", "미조치 상태로 방치된 미승인 항목이 없는가?"] },
     "AST-C-03": { kind: "register", file: "공급자_목록_현황.xlsx", sheetOrScope: "supplier_list, contract_index", fields: ["공급자", "제공 서비스", "계약·SLA 첨부"], passFormula: "공급자 목록 건수·내용이 계약 현황과 일치 AND 계약·SLA 첨부 확인", failFormula: "미등록 공급자 OR 첨부 누락 발견", checklist: ["공급자 목록의 건수·내용이 계약 현황과 일치하는가?", "공급자별로 계약서·SLA가 첨부되어 있는가?", "목록에 없는 미등록 공급자나 첨부 누락 건이 없는가?"] },
     "AST-C-04": { kind: "register", file: "자산_중요도_평가표.xlsx", sheetOrScope: "criticality_rating, owner_approval", fields: ["자산", "중요도 등급", "접근권", "소유자"], passFormula: "자산별 중요도 등급·접근권·소유자 확인", failFormula: "미평가 자산 존재", checklist: ["자산별로 중요도 등급·접근권·소유자가 평가표에 기재되어 있는가?", "평가 기준이 최신 자산 목록과 일치하는가?", "중요도 평가가 누락된 자산이 없는가?"] },
     "AST-C-05": { kind: "register", file: "데이터_목록_개인정보현황표.xlsx", sheetOrScope: "data_inventory, pii_flow_map", fields: ["처리목적", "보유기간", "흐름"], passFormula: "데이터목록과 개인정보 현황표 항목이 문서 대조 결과 일치", failFormula: "불일치 발견 후 미조치", checklist: ["데이터 목록과 개인정보 현황표의 처리목적·보유기간·흐름이 서로 일치하는가?", "대조 결과 불일치 항목이 있다면 조치기록이 남아있는가?", "불일치가 발견됐는데 미조치 상태인 항목이 없는가?"] },
+    "AST-C-06": { kind: "register", file: "소프트웨어_수명주기_패치기록.xlsx", sheetOrScope: "lifecycle_status, remediation_log", fields: ["패키지명", "EOL 상태", "CVE 조치 상태", "보완조치 기록"], passFormula: "EOL 소프트웨어 0건 OR 모든 EOL 항목에 보완조치 기록 존재", failFormula: "조치기록 없는 EOL 소프트웨어 존재", checklist: ["lifecycle_status에 패키지명·EOL 상태·CVE 조치 상태가 기록되어 있는가?", "EOL로 판정된 모든 소프트웨어에 remediation_log의 보완조치 기록이 연결되는가?", "Trivy 등 자동 수집 결과와 수동 기록의 미조치 EOL 항목이 없는가?"] },
     "AST-C-07": { kind: "register", file: "하드웨어_폐기대장.xlsx", sheetOrScope: "disposal_log", fields: ["담당자 서명", "확인자 서명", "처리방법(초기화/물리파쇄 등)"], passFormula: "담당자·확인자 서명 AND 처리방법 기재 확인", failFormula: "확인증 없는 폐기 건 존재", checklist: ["폐기 건별로 담당자 서명과 확인자 서명이 모두 있는가?", "처리방법(초기화/물리파쇄 등)이 기재되어 있는가?", "확인증(서명·처리방법 기록) 없이 폐기된 건이 없는가?"] },
+    "AST-E-01": { kind: "register", file: "네트워크_구성도.pdf, 데이터흐름도.pdf", sheetOrScope: "승인된 네트워크 구성도와 데이터 흐름도", fields: ["승인된 연결", "데이터 흐름", "승인 버전", "검토 일자"], passFormula: "자동 대조 결과 미등록 연결 0건", failFormula: "승인되지 않은 연결 발견", checklist: ["승인된 네트워크 구성도와 데이터 흐름도가 최신 승인 버전으로 제출되었는가?", "AWS SG/NACL/VPC Flow Logs·NetBox의 실제 연결이 승인된 흐름과 모두 일치하는가?", "자동 대조에서 미등록 연결이 발견되지 않았는가?"] },
     "AST-E-02": { kind: "register", file: "통합자산_종료점검기록.xlsx", sheetOrScope: "decommission_checklist, residual_access_check", fields: ["종료 자산", "접근권한 잔존 확인", "데이터 잔존 확인"], passFormula: "종료 자산 목록에 대해 잔존점검 기록 업로드 AND 잔존 0건 확인", failFormula: "종료 후 접근권한·데이터 잔존 발견", checklist: ["종료된 자산 목록 전체에 대해 잔존점검 기록이 업로드되어 있는가?", "접근권한 잔존 확인 결과가 0건인가?", "데이터 잔존이 발견된 종료 자산이 없는가?"] },
   };
   if (manualEvidenceOverrides[control.id]) return manualEvidenceOverrides[control.id];
@@ -455,7 +459,8 @@ export function DomainVerificationDashboard({ control, onRecordTest }: { control
   if (profile.mode === "manual") {
     return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 수동 증적 검증</CardTitle><CardDescription className="mt-1">{control.title} · 담당자가 필요할 때 증적을 업로드해 검토합니다.</CardDescription></div><Button className="self-start" onClick={onRecordTest}>증적 검토 기록</Button></div></CardHeader><CardContent className="px-6 py-4"><ManualEvidenceBoard control={control} /></CardContent></Card>;
   }
-  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 자동 검증 현황</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div><Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent className="px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} /></CardContent></Card>;
+  const isHybrid = profile.mode === "hybrid";
+  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div><Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} />{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
 }
 
 const cycleSnapshotDate = new Date(2026, 8, 27);
