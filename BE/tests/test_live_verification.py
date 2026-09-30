@@ -70,6 +70,24 @@ class _Ec2Client:
         return _SecurityGroupPaginator()
 
 
+class _WebOnlySecurityGroupPaginator:
+    def paginate(self):
+        return [{"SecurityGroups": [{
+            "GroupId": "sg-web",
+            "GroupName": "public-web",
+            "IpPermissions": [
+                {"FromPort": 80, "ToPort": 80, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+                {"FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+            ],
+        }]}]
+
+
+class _WebOnlyEc2Client:
+    def get_paginator(self, name):
+        assert name == "describe_security_groups"
+        return _WebOnlySecurityGroupPaginator()
+
+
 class _ConnectorSecretClient:
     def get_secret_value(self, **_):
         return {"SecretString": '{"GITHUB_OWNER":"whs4-GapZer0","GITHUB_REPOSITORY":"GapZer0_GRC","GITHUB_TOKEN":"fixture-token"}'}
@@ -136,6 +154,14 @@ class LiveVerificationCollectorTest(unittest.TestCase):
 
         self.assertEqual(observations[0]["target"], "public-admin")
         self.assertEqual(observations[0]["judgment"], "failed")
+
+    @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
+    @patch("gapzero.verification.live.boto3.client", return_value=_WebOnlyEc2Client())
+    def test_network_baseline_does_not_treat_public_web_ports_as_admin(self, _client):
+        observations = live.aws_network_baseline()
+
+        self.assertEqual(observations[0]["judgment"], "passed")
+        self.assertIn("SSH/RDP", observations[0]["summary"])
 
     @patch.dict(os.environ, {}, clear=True)
     def test_unconfigured_github_never_looks_like_a_pass(self):
