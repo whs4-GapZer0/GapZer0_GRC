@@ -14,8 +14,32 @@ export type IssueRecord = {
   id: string; instance_control_id: string; alert_id: string | null; title: string; description: string;
   owner_id: string; owner: { id: string; display_name: string }; due_at: string | null;
   status: string; workstream: string; created_at: string;
-  instance_control: { id: string; name: string; instance_name: string };
+  instance_control: {
+    id: string; name: string; instance_name: string;
+    common_control: { id: string; control_key: string; title: string; domain: string };
+  };
   closure_eligibility: { can_close: boolean; blockers: string[] };
+};
+export type RetestRecord = {
+  id: string; issue_id: string; test_definition_id: string;
+  outcome: "passed" | "failed" | "inconclusive";
+  executed_at: string; executed_by: string; conclusion: string;
+  evidence_version_ids: string[];
+  created_at: string; created_by: string; updated_at: string; updated_by: string; record_version: number;
+};
+export type RetestContext = {
+  issue_id: string;
+  control: { id: string; control_key: string; title: string; instance: { id: string; name: string } };
+  test_template: { id: string; title: string; revision_no: number; method: string; pass_criteria: string; collection_mode: "manual_upload" | "automated_collection" } | null;
+  evidence_versions: Array<{
+    id: string; evidence_asset_id: string; title: string; version_no: number;
+    submitted_at: string; validity_status: "no_expiry" | "valid" | "expiring";
+  }>;
+};
+export type AutomatedRetestRequest = {
+  id: string; issue_id: string; test_definition_id: string; test_definition_title: string;
+  status: "pending_automation" | "dispatched" | "failed";
+  requested_at: string; requested_by: string;
 };
 export type ExceptionRecord = {
   id: string; issue_id: string | null; instance_control_id: string; exception_type: string;
@@ -66,4 +90,9 @@ export function post<T>(path: string, body: unknown, key: string) {
 
 export function getInstanceControlVerification(instanceControlId: InstanceControlId, signal?: AbortSignal) {
   return api<InstanceControlVerification>(`/instance-controls/${encodeURIComponent(instanceControlId)}/verification`, { signal });
+}
+
+/** Multipart uploads retain the same authenticated API boundary as JSON writes. */
+export function postForm<T>(path: string, body: FormData, key: string) {
+  return api<T>(path, { method: "POST", headers: { "Idempotency-Key": key }, body, signal: AbortSignal.timeout(120_000) });
 }

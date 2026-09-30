@@ -1,11 +1,17 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useApiList } from "@/hooks/use-api-list";
-import { api, post, type ExceptionRecord, type IssueRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
+import { api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
 
 const statusLabels: Record<string, string> = { open: "등록", in_progress: "진행 중", pending_retest: "재시험 대기", closed: "종결", active: "승인된 예외", expired: "만료" };
 type ActionTarget = { alert: VerificationAlert; kind: "issue" | "exception"; existingIssue?: IssueRecord };
@@ -68,6 +74,166 @@ function Registration({ target, onSaved, onCancel }: { target: ActionTarget; onS
   </form>;
 }
 
+const retestOutcomeLabels: Record<RetestRecord["outcome"], string> = {
+  passed: "Pass",
+  failed: "Fail",
+  inconclusive: "판정 불가",
+};
+
+const retestOutcomeVariant: Record<RetestRecord["outcome"], "default" | "destructive" | "secondary"> = {
+  passed: "default",
+  failed: "destructive",
+  inconclusive: "secondary",
+};
+
+function dateTimeLocalValue(date = new Date()) {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function RetestEvidenceUploadDialog({ context, open, onOpenChange, onUploaded }: {
+  context: RetestContext;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onUploaded: () => Promise<void>;
+}) {
+  const [title, setTitle] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!file) return;
+    setBusy(true);
+    setError("");
+    const form = new FormData();
+    form.set("file", file);
+    form.set("title", title.trim() || `재시험 증적 · ${context.control.title}`);
+    form.set("classification", "internal");
+    form.set("instance_control_id", context.control.id);
+    try {
+      await postForm<{ id: string }>("/evidence-upload", form, crypto.randomUUID());
+      await onUploaded();
+      setTitle("");
+      setFile(null);
+      onOpenChange(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "증적을 업로드하지 못했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Dialog open={open} onOpenChange={onOpenChange}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>재시험 증적 업로드</DialogTitle>
+        <DialogDescription>{context.control.control_key} · {context.control.title}에 자동 연결합니다. 업로드한 파일은 확인 완료 후에 재시험 근거로 선택할 수 있습니다.</DialogDescription>
+      </DialogHeader>
+      <form onSubmit={submit} className="grid gap-4">
+        <div className="grid gap-1.5">
+          <Label htmlFor="retest-evidence-title">증적명</Label>
+          <Input id="retest-evidence-title" placeholder={`재시험 증적 · ${context.control.title}`} value={title} onChange={event => setTitle(event.target.value)} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="retest-evidence-file">파일</Label>
+          <Input id="retest-evidence-file" required type="file" onChange={event => setFile(event.target.files?.[0] ?? null)} />
+        </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>취소</Button>
+          <Button disabled={busy || !file} type="submit">{busy ? "업로드 중…" : "업로드"}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
+function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revision: number; onSaved: (notice: string) => Promise<void> }) {
+  const history = useApiList<RetestRecord>("/issues/" + encodeURIComponent(issue.id) + "/retests", revision);
+  const automatedRequests = useApiList<AutomatedRetestRequest>("/issues/" + encodeURIComponent(issue.id) + "/automated-retests", revision);
+  const [contextState, setContextState] = useState<{ key: string; data: RetestContext | null; error: string }>({ key: "", data: null, error: "" });
+  const [contextRevision, setContextRevision] = useState(0);
+  const [outcome, setOutcome] = useState<RetestRecord["outcome"]>("passed");
+  const [executedAt, setExecutedAt] = useState(() => dateTimeLocalValue());
+  const [conclusion, setConclusion] = useState("");
+  const [evidenceVersionIds, setEvidenceVersionIds] = useState<string[]>([]);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const retry = useRef({ body: "", key: "" });
+  const contextKey = issue.id + ":" + revision + ":" + contextRevision;
+  const context = contextState.key === contextKey ? contextState.data : null;
+  const contextError = contextState.key === contextKey ? contextState.error : "";
+  const contextLoading = contextState.key !== contextKey;
+  const testTemplate = context?.test_template ?? null;
+  const testDefinitionId = testTemplate?.id ?? "";
+  const selectedEvidenceVersionIds = evidenceVersionIds.filter(id => context?.evidence_versions.some(item => item.id === id));
+  const isAutomated = testTemplate?.collection_mode === "automated_collection";
+
+  useEffect(() => {
+    let cancelled = false;
+    api<RetestContext>("/issues/" + encodeURIComponent(issue.id) + "/retest-context")
+      .then(data => { if (!cancelled) setContextState({ key: contextKey, data, error: "" }); })
+      .catch(cause => { if (!cancelled) setContextState({ key: contextKey, data: null, error: cause instanceof Error ? cause.message : "재시험 입력 정보를 불러오지 못했습니다." }); });
+    return () => { cancelled = true; };
+  }, [contextKey, issue.id]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    if (!testDefinitionId) { setError("이 통제에 활성 시험 템플릿이 없습니다."); return; }
+    const executed = new Date(executedAt);
+    if (!isAutomated && Number.isNaN(executed.valueOf())) { setError("실행 시각을 확인하세요."); return; }
+    const body = isAutomated
+      ? { test_definition_id: testDefinitionId }
+      : { test_definition_id: testDefinitionId, outcome, executed_at: executed.toISOString(), conclusion: conclusion.trim(), evidence_version_ids: selectedEvidenceVersionIds };
+    const fingerprint = JSON.stringify(body);
+    if (retry.current.body !== fingerprint) retry.current = { body: fingerprint, key: crypto.randomUUID() };
+    setBusy(true);
+    try {
+      if (isAutomated) {
+        await post<AutomatedRetestRequest>("/issues/" + encodeURIComponent(issue.id) + "/automated-retests", body, retry.current.key);
+      } else {
+        await post<RetestRecord>("/issues/" + encodeURIComponent(issue.id) + "/retests", body, retry.current.key);
+      }
+      setConclusion(""); setEvidenceVersionIds([]); setExecutedAt(dateTimeLocalValue());
+      await onSaved(isAutomated ? "자동 검증을 요청했습니다. 수집기 결과가 도착하면 재시험 결과로 기록됩니다." : "재시험 결과를 기록했습니다.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "재시험 결과를 기록하지 못했습니다.");
+    } finally { setBusy(false); }
+  }
+
+  return <Card aria-label="재시험 결과">
+    <CardHeader className="border-b">
+      <CardTitle>재시험</CardTitle>
+      <CardDescription>실행 이력을 확인하고, 재시험 대기 과제에서만 새 결과를 기록합니다.</CardDescription>
+    </CardHeader>
+    <CardContent className="space-y-3">
+      {history.error && <p role="alert" className="text-sm text-destructive">{history.error}</p>}
+      {contextError && <p role="alert" className="text-sm text-destructive">{contextError}</p>}
+      {(history.loading || contextLoading) && <p className="text-sm text-muted-foreground">재시험 정보를 불러오는 중입니다.</p>}
+      {!history.loading && !history.error && !history.data.length && <p className="text-sm text-muted-foreground">기록된 재시험 결과가 없습니다.</p>}
+      {!!history.data.length && <ol className="space-y-2">{history.data.map(item => <li key={item.id}>
+        <Card className="gap-3 py-4"><CardContent className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><Badge variant={retestOutcomeVariant[item.outcome]}>{retestOutcomeLabels[item.outcome]}</Badge><time className="text-sm text-muted-foreground">{new Date(item.executed_at).toLocaleString("ko-KR")}</time></div><p className="whitespace-pre-wrap text-sm">{item.conclusion}</p><p className="text-xs text-muted-foreground">시험 정의 {item.test_definition_id} · 실행자 {item.executed_by} · 증적 {item.evidence_version_ids.length}건</p></CardContent></Card>
+      </li>)}</ol>}
+      {automatedRequests.error && <p role="alert" className="text-sm text-destructive">{automatedRequests.error}</p>}
+      {!!automatedRequests.data.length && <section aria-label="자동 검증 대기" className="space-y-2"><p className="text-sm font-medium">자동 검증 대기</p><ol className="space-y-2">{automatedRequests.data.map(item => <li key={item.id}><Card className="gap-3 py-4"><CardContent className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><Badge variant={item.status === "failed" ? "destructive" : "secondary"}>{item.status === "failed" ? "자동 검증 요청 실패" : item.status === "dispatched" ? "자동 검증 진행 중" : "자동 검증 대기"}</Badge><time className="text-sm text-muted-foreground">{new Date(item.requested_at).toLocaleString("ko-KR")}</time></div><p className="text-sm">{item.test_definition_title}</p><p className="text-xs text-muted-foreground">외부 수집 연동 대기 · 요청자 {item.requested_by}</p></CardContent></Card></li>)}</ol></section>}
+      {issue.status === "pending_retest" && context ? <form onSubmit={submit} className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2">
+        <div className="grid gap-1.5 sm:col-span-2"><Label>시험 템플릿</Label>{testTemplate ? <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{testTemplate.title} · rev.{testTemplate.revision_no}</p><Badge variant="outline">{isAutomated ? "자동 수집" : "수동 업로드"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{testTemplate.method} · {testTemplate.pass_criteria}</p></div> : <p className="text-sm text-destructive">이 통제에 활성 시험 템플릿이 없습니다. 템플릿 설정을 먼저 완료하세요.</p>}</div>
+        {testDefinitionId && !isAutomated ? <><div className="grid gap-1.5"><Label htmlFor="retest-outcome">결과</Label><Select value={outcome} onValueChange={value => setOutcome(value as RetestRecord["outcome"])}><SelectTrigger id="retest-outcome" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="passed">Pass</SelectItem><SelectItem value="failed">Fail</SelectItem><SelectItem value="inconclusive">판정 불가</SelectItem></SelectContent></Select></div><div className="grid gap-1.5"><Label htmlFor="retest-executed-at">실행 시각</Label><Input id="retest-executed-at" required type="datetime-local" max={dateTimeLocalValue()} value={executedAt} onChange={event => setExecutedAt(event.target.value)} /></div></> : null}
+        {isAutomated ? <div className="rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2"><div className="flex flex-wrap items-center gap-2"><Badge variant="secondary">자동 검증 대기</Badge><p className="font-medium">이 템플릿은 외부 연동에서 증적을 수집합니다.</p></div><p className="mt-1 text-muted-foreground">증적 업로드나 결과 선택 없이 수집 재검증을 요청합니다. 수집기·판정기가 완료한 결과만 재시험 이력에 기록됩니다.</p></div> : null}
+        {!isAutomated ? <div className="grid gap-2 sm:col-span-2"><div className="flex flex-wrap items-center justify-between gap-2"><Label>재시험 근거 증적</Label><Button type="button" variant="outline" size="sm" onClick={() => setUploadOpen(true)}>증적 업로드</Button></div>{context.evidence_versions.length ? <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border p-3">{context.evidence_versions.map(version => { const id = "retest-evidence-" + version.id; return <div className="flex items-start gap-2" key={version.id}><Checkbox id={id} checked={evidenceVersionIds.includes(version.id)} onCheckedChange={checked => setEvidenceVersionIds(previous => checked ? [...new Set([...previous, version.id])] : previous.filter(item => item !== version.id))} /><div className="grid gap-1"><Label htmlFor={id}>{version.title} · v{version.version_no}</Label><p className="text-xs text-muted-foreground">{version.validity_status === "expiring" ? "7일 이내 만료" : version.validity_status === "no_expiry" ? "유효기한 없음" : "유효"} · {new Date(version.submitted_at).toLocaleDateString("ko-KR")}</p></div></div>; })}</div> : <p className="text-sm text-muted-foreground">확인 완료된 유효 증적이 없습니다. 파일을 업로드한 뒤 확인이 끝나면 여기에서 선택할 수 있습니다.</p>}</div> : null}
+        {testDefinitionId && !isAutomated ? <div className="sm:col-span-2 grid gap-1.5"><Label htmlFor="retest-conclusion">결론</Label><Textarea id="retest-conclusion" required maxLength={10000} value={conclusion} onChange={event => setConclusion(event.target.value)} /></div> : null}
+        {error && <p role="alert" className="sm:col-span-2 text-sm text-destructive">{error}</p>}
+        <div className="sm:col-span-2"><Button disabled={busy || !testDefinitionId || (!isAutomated && !selectedEvidenceVersionIds.length)} type="submit">{busy ? "요청 중…" : isAutomated ? "자동 검증 요청" : "재시험 결과 기록"}</Button></div>
+      </form> : !contextLoading && <p className="border-t pt-3 text-sm text-muted-foreground">재시험 결과는 재시험 대기 상태에서만 기록할 수 있습니다.</p>}
+      {context ? <RetestEvidenceUploadDialog context={context} open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={async () => { setContextRevision(value => value + 1); }} /> : null}
+    </CardContent>
+  </Card>;
+}
+
 export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
   const [revision, setRevision] = useState(0);
   const [tab, setTab] = useState("issues");
@@ -113,12 +279,13 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
     {target && <Registration key={target.alert.id + target.kind + (target.existingIssue?.id ?? "")} target={target} onCancel={() => setTarget(null)} onSaved={() => { setTarget(null); setSelected(null); setNotice("DB에 저장했습니다."); setRevision(value => value + 1); }} />}
     <div className="flex gap-2"><Button variant={tab === "issues" ? "default" : "outline"} onClick={() => setTab("issues")}>개선과제 목록</Button><Button variant={tab === "exceptions" ? "default" : "outline"} onClick={() => setTab("exceptions")}>예외 목록</Button></div>
     <div className="overflow-x-auto rounded-lg border bg-card"><table className="w-full text-left text-sm"><thead><tr className="border-b"><th className="p-3">과제 / 통제</th><th className="p-3">{tab === "issues" ? "담당자 · 기한" : "만료 · 재검토"}</th><th className="p-3">상태</th></tr></thead><tbody>
-      {tab === "issues" ? issues.data.map(issue => <tr className="border-b" key={issue.id}><td className="p-3"><button className="text-left underline" onClick={() => selectIssue(issue.id)}>{issue.title}</button><p className="text-xs">{issue.instance_control.instance_name}</p></td><td className="p-3">{issue.owner.display_name}<p>{(issue.due_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{statusLabels[issue.status] ?? issue.status} · {issue.workstream === "exception_review" ? "예외 검토" : "개선"}</td></tr>) : exceptions.data.map(item => <tr className="border-b" key={item.id}><td className="p-3"><button className="text-left underline" onClick={() => item.issue_id && selectIssue(item.issue_id)}>{item.instance_control.name}</button><p className="text-xs">{item.instance_control.instance_name}</p><p>{item.exception_type === "risk_acceptance" ? "위험수용" : "보상통제"}</p></td><td className="p-3">{(item.expiry_at?.slice(0, 10) ?? "미지정")}<p>재검토 {(item.review_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{item.status === "open" ? "승인 대기" : statusLabels[item.status] ?? item.status}</td></tr>)}
+      {tab === "issues" ? issues.data.map(issue => <tr className="border-b" key={issue.id}><td className="p-3"><button className="text-left underline" onClick={() => selectIssue(issue.id)}>{issue.title}</button><p className="mt-1 text-xs">{issue.instance_control.common_control.control_key} · {issue.instance_control.common_control.title}</p><p className="text-xs text-muted-foreground">{issue.instance_control.instance_name}</p></td><td className="p-3">{issue.owner.display_name}<p>{(issue.due_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{statusLabels[issue.status] ?? issue.status} · {issue.workstream === "exception_review" ? "예외 검토" : "개선"}</td></tr>) : exceptions.data.map(item => <tr className="border-b" key={item.id}><td className="p-3"><button className="text-left underline" onClick={() => item.issue_id && selectIssue(item.issue_id)}>{item.instance_control.name}</button><p className="text-xs">{item.instance_control.instance_name}</p><p>{item.exception_type === "risk_acceptance" ? "위험수용" : "보상통제"}</p></td><td className="p-3">{(item.expiry_at?.slice(0, 10) ?? "미지정")}<p>재검토 {(item.review_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{item.status === "open" ? "승인 대기" : statusLabels[item.status] ?? item.status}</td></tr>)}
       {(tab === "issues" ? !issues.data.length : !exceptions.data.length) && <tr><td className="p-8 text-center" colSpan={3}>{issues.loading || exceptions.loading ? "조회 중입니다." : "등록된 항목이 없습니다."}</td></tr>}
     </tbody></table></div>
-    {selected && <section aria-label="개선과제 상세" className="space-y-3 rounded-lg border bg-card p-4"><h3 className="font-semibold">{selected.title}</h3><p>{selected.description}</p><p className="text-sm">{selected.owner.display_name} · {(selected.due_at?.slice(0, 10) ?? "미지정")}</p><p className="text-sm">종결 가능 여부: {selected.closure_eligibility.can_close ? "가능" : "검증 필요"}</p><Link className="block underline" href={"/control-items/" + selected.instance_control_id}>통제 인스턴스 상세</Link>
+    {selected && <section aria-label="개선과제 상세" className="space-y-3 rounded-lg border bg-card p-4"><h3 className="font-semibold">{selected.title}</h3><p>{selected.description}</p><div className="rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">개선 대상 통제: {selected.instance_control.common_control.control_key} · {selected.instance_control.common_control.title}</p><p className="mt-1 text-muted-foreground">조직 범위: {selected.instance_control.instance_name}</p></div><p className="text-sm">{selected.owner.display_name} · {(selected.due_at?.slice(0, 10) ?? "미지정")}</p><p className="text-sm">종결 가능 여부: {selected.closure_eligibility.can_close ? "가능" : "검증 필요"}</p><Link className="block underline" href={"/control-items/" + selected.instance_control_id}>통제 인스턴스 상세</Link>
       {selected.status === "open" && selected.alert_id && <Button variant="outline" onClick={() => convert(selected, selected.workstream === "remediation" ? "exception" : "issue")}>{selected.workstream === "remediation" ? "예외로 전환" : "개선과제로 전환"}</Button>}
-      <p className="text-xs text-muted-foreground">재시험·종결 및 예외 승인 기능은 담당 API 연결 후 제공됩니다.</p>
+      <RetestHistory issue={selected} revision={revision} onSaved={async notice => { setNotice(notice); window.dispatchEvent(new Event("grc-workflow-changed")); setRevision(value => value + 1); await selectIssue(selected.id); }} />
+      <p className="text-xs text-muted-foreground">최종 종결과 예외 승인 전환은 별도 API 계약 후 제공합니다.</p>
     </section>}
   </div>;
 }

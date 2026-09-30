@@ -122,7 +122,7 @@ class ApiBootstrapTest(unittest.TestCase):
             if method in documented_methods
         }
 
-        self.assertEqual(len(expected), 39)
+        self.assertEqual(len(expected), 43)
         self.assertSetEqual(actual, expected)
 
     def test_scaffold_route_returns_501_with_operation_id(self) -> None:
@@ -138,6 +138,26 @@ class ApiBootstrapTest(unittest.TestCase):
 
         self.assertEqual(api_response.status_code, 401)
         self.assertEqual(docs_response.status_code, 401)
+
+    def test_local_postgres_demo_is_loopback_only_and_uses_its_fixed_identity(self) -> None:
+        app = create_app(
+            SPEC_PATH,
+            config={
+                "TESTING": True,
+                "LOCAL_POSTGRES_DEMO": True,
+                "LOCAL_POSTGRES_DEMO_EMAIL": "eunseo@example.test",
+                "LOCAL_POSTGRES_DEMO_NAME": "은서",
+            },
+        )
+        client = app.test_client()
+
+        local = client.get("/api/auth/session")
+        self.assertEqual(local.status_code, 200)
+        self.assertEqual(local.json["email"], "eunseo@example.test")
+        blocked = client.get(
+            "/api/auth/session", environ_overrides={"REMOTE_ADDR": "10.0.0.1"}
+        )
+        self.assertEqual(blocked.status_code, 403)
 
     def test_login_round_trip_creates_a_private_session(self) -> None:
         start = self.client.get("/api/auth/login?return_to=/instances")

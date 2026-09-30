@@ -20,6 +20,7 @@ EVIDENCE_REQUEST = "13"
 EVIDENCE_LINK = "14"
 TEST_DEFINITION = "15"
 TEST_RUN = "16"
+RETEST = "21"
 
 _TABLES = {
     EVIDENCE_ASSET: ("evidence", "evidence_assets"),
@@ -28,6 +29,7 @@ _TABLES = {
     EVIDENCE_LINK: ("evidence", "control_evidence_links"),
     TEST_DEFINITION: ("testing", "test_definitions"),
     TEST_RUN: ("testing", "test_runs"),
+    RETEST: ("workflow", "retests"),
 }
 
 

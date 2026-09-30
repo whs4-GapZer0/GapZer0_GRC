@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import date, datetime
+import os
 from typing import Callable
 
 import psycopg
@@ -17,6 +18,9 @@ VISIBLE_STATES = ["published", "superseded", "archived"]
 
 def application_connection():
     """Use the existing runtime role and application secret, never the admin secret."""
+    local_url = os.environ.get("DATABASE_URL")
+    if local_url:
+        return psycopg.connect(local_url)
     settings = database_settings()
     credentials = load_secret(settings["DB_SECRET_ARN"], settings["AWS_REGION"])
     return connect(settings, credentials, settings["DB_NAME"])

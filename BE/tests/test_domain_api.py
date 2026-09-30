@@ -295,10 +295,10 @@ class DomainApiTest(unittest.TestCase):
         app = create_app(config={"TESTING": True, "LOCAL_DEMO": True, "DOMAIN_STORE": Store(self.store.path)})
         self.assertEqual(app.test_client().get("/api/v1/issues/" + ids[0]).status_code, 200)
 
-    def test_other_owners_retest_api_unchanged(self):
+    def test_retest_api_requires_postgres_outside_the_local_demo(self):
         response = self.client.post("/api/v1/issues/400000000001/retests", json={})
         self.assertEqual(response.status_code, 501)
-        self.assertEqual(response.json["operation_id"], "createRetest")
+        self.assertEqual(response.json["code"], "RETEST_POSTGRES_REQUIRED")
 
 
 if __name__ == "__main__":

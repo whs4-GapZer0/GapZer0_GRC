@@ -36,11 +36,12 @@ from auth import (
 from gapzero.errors import register_error_handlers
 from gapzero.evidence.file_check import max_upload_bytes
 from gapzero.evidence.handlers import HANDLERS as EVIDENCE_HANDLERS
+from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
 from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
 
 # operationId -> view function for PostgreSQL-backed operations. Add each area's
 # handlers here; unlisted operations stay 501 (the SAML guard still applies).
-HANDLERS = {**FRAMEWORK_HANDLERS, **EVIDENCE_HANDLERS, **VERIFICATION_HANDLERS}
+HANDLERS = {**FRAMEWORK_HANDLERS, **EVIDENCE_HANDLERS, **RETEST_HANDLERS, **VERIFICATION_HANDLERS}
 
 API_PREFIX = "/api/v1"
 OPENAPI_ROUTE = "/api/openapi.yaml"
@@ -299,20 +300,38 @@ def create_app(
                     return problem(403, "Invalid origin", "Use the local development server.")
             g.actor = AuthenticatedActor("local-demo", "local@example.invalid", "로컬 개발자")
             return None
-        if request.endpoint in AUTH_PUBLIC_ENDPOINTS:
-            return None
-        actor = get_authenticated_actor(app)
-        if actor is None:
-            session.clear()
-            return problem(401, "Authentication required", "Sign in through IAM Identity Center.")
-        # The pending SAML-session cookie must be cross-site for the IdP's
-        # POST callback.  Therefore every authenticated state-changing route
-        # verifies the browser Origin; the ACS endpoint is exempt because its
-        # cryptographically random RelayState is already correlated to the
-        # request initiated by this browser.
-        if request.method in UNSAFE_HTTP_METHODS and not is_same_origin_request(app):
-            return problem(403, "Invalid request origin", "Use the GapZer0 web application.")
-        g.actor = actor
+        if app.config.get("LOCAL_POSTGRES_DEMO"):
+            # Configured only by workflow_dev_run.py. It keeps the actual
+            # PostgreSQL workflow path browser-testable without weakening SAML
+            # protection on a deployed application.
+            if request.remote_addr not in {"127.0.0.1", "::1"}:
+                return problem(403, "Local only", "Local PostgreSQL demo is loopback-only.")
+            if request.method in UNSAFE_HTTP_METHODS and request.headers.get("Origin"):
+                from urllib.parse import urlsplit as split_origin
+                local_origin = split_origin(request.headers["Origin"])
+                if local_origin.scheme != "http" or local_origin.hostname not in {"localhost", "127.0.0.1", "::1"}:
+                    return problem(403, "Invalid origin", "Use the local development server.")
+            actor = AuthenticatedActor(
+                "local-postgres-demo",
+                str(app.config["LOCAL_POSTGRES_DEMO_EMAIL"]),
+                str(app.config["LOCAL_POSTGRES_DEMO_NAME"]),
+            )
+            g.actor = actor
+        else:
+            if request.endpoint in AUTH_PUBLIC_ENDPOINTS:
+                return None
+            actor = get_authenticated_actor(app)
+            if actor is None:
+                session.clear()
+                return problem(401, "Authentication required", "Sign in through IAM Identity Center.")
+            # The pending SAML-session cookie must be cross-site for the IdP's
+            # POST callback.  Therefore every authenticated state-changing route
+            # verifies the browser Origin; the ACS endpoint is exempt because its
+            # cryptographically random RelayState is already correlated to the
+            # request initiated by this browser.
+            if request.method in UNSAFE_HTTP_METHODS and not is_same_origin_request(app):
+                return problem(403, "Invalid request origin", "Use the GapZer0 web application.")
+            g.actor = actor
         if (request.endpoint in IMPLEMENTED and app.config.get("DOMAIN_STORE")) or request.endpoint in HANDLERS:
             try:
                 request.environ["gapzero.principal"] = app.config["PRINCIPAL_RESOLVER"](actor)
@@ -407,7 +426,7 @@ def create_app(
 
     @app.get("/api/auth/session")
     def check_session():
-        actor = g.actor if app.config.get("LOCAL_DEMO") else get_authenticated_actor(app)
+        actor = g.actor if (app.config.get("LOCAL_DEMO") or app.config.get("LOCAL_POSTGRES_DEMO")) else get_authenticated_actor(app)
         if actor is None:
             session.clear()
             return problem(401, "Authentication required", "Sign in through IAM Identity Center.")
