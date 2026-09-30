@@ -22,20 +22,46 @@ type TestResultRecord = {
   rationale: string;
 };
 
+// Hybrid controls: the automated comparison rows shown next to the uploaded
+// evidence row. Values mirror the control's board in control-verification-dashboard.
+const hybridAutomatedRecords: Record<string, TestResultRecord[]> = {
+  "AST-C-06": [{
+    id: "SCAN-AST-0601",
+    title: "EOL 소프트웨어 스캔 대조",
+    uploader: "자동 수집",
+    submittedAt: "2026-09-27",
+    result: "개선 필요",
+    retest: "EOL 조치 확인 시 재검증",
+    rationale: "openssl 1.1.1이 EOL 상태이며 패치 예정만 등록되어 있습니다.",
+  }],
+  "AST-E-01": [{
+    id: "SYNC-AST-E0101",
+    title: "자산대장·AWS 네트워크 구성 대조",
+    uploader: "자동 수집",
+    submittedAt: "2026-09-27",
+    result: "개선 필요",
+    retest: "네트워크 구성 변경 시 즉시 재검증",
+    rationale: "ec2-batch-worker, s3-backup-bucket 2건이 자산대장 등록 구성과 일치하지 않습니다.",
+  }],
+};
+
+function manualEvidenceRecord(control: ControlVerificationInput, retest: string): TestResultRecord {
+  const contract = getManualEvidenceContract(control);
+  return {
+    id: `MAN-${control.id}`,
+    title: `${control.title} 검토 증적`,
+    uploader: "—",
+    submittedAt: "—",
+    result: "미시험",
+    retest,
+    rationale: `${contract.sheetOrScope}의 필수 필드와 검토 기준을 업로드 후 실행합니다.`,
+  };
+}
+
 function existingEvidenceRecordsForControl(control: ControlVerificationInput): TestResultRecord[] {
   const profile = getControlVerificationProfile(control.id);
-  if (profile.mode === "manual") {
-    const contract = getManualEvidenceContract(control);
-    return [{
-      id: `MAN-${control.id}`,
-      title: `${control.title} 검토 증적`,
-      uploader: "—",
-      submittedAt: "—",
-      result: "미시험",
-      retest: "자동 일정 없음",
-      rationale: `${contract.sheetOrScope}의 필수 필드와 검토 기준을 업로드 후 실행합니다.`,
-    }];
-  }
+  if (profile.mode === "manual") return [manualEvidenceRecord(control, "자동 일정 없음")];
+  if (profile.mode === "hybrid") return [...(hybridAutomatedRecords[control.id] ?? []), manualEvidenceRecord(control, "자동 대조와 함께 검토")];
   if (control.id === "HRS-C-01") return [{
     id: "SYNC-HRS-0101",
     title: "인사 이벤트·계정 회수 대조",
