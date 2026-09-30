@@ -3,6 +3,7 @@
 import { getInstanceControlVerification, type ControlIdentity } from "@/lib/grc-api";
 import type { InstanceControlVerification } from "@/lib/api-types";
 import { ControlIssuesPanel, ControlHistoryPanel } from "@/components/control-workflow-panels";
+import { ExistingDomainTestReview } from "@/components/existing-domain-test-review";
 import { LiveTestReview } from "@/components/live-test-review";
 import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
 
@@ -15,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { findCommonControl, findControlItem } from "@/lib/grc-mock-data";
+import { getTestReviewDomainMode } from "@/lib/test-review-domain-mode";
 
 type TaskKey = "evidence" | "test" | "issue" | "history";
 type TaskTone = "evidence" | "test" | "issue" | "history";
@@ -236,8 +238,14 @@ function TaskOperationRow({ active, card, onActiveChange, onTabChange }: {
   </button>;
 }
 
-function TaskOverview({ controlCode, onTabChange, verification }: { controlCode: string; onTabChange: (tab: TaskKey) => void; verification: InstanceControlVerification | null }) {
-  const operationCards = taskCards.map((card) => {
+function TaskOverview({ controlCode, onTabChange, usesLiveTestReview, verification }: { controlCode: string; onTabChange: (tab: TaskKey) => void; usesLiveTestReview: boolean; verification: InstanceControlVerification | null }) {
+  const baseCards = usesLiveTestReview ? taskCards : taskCards.map((card) => card.key === "test" ? {
+    ...card,
+    count: 3,
+    detail: "EVD-2403 보완 필요 · 다음 2026-09-26",
+    compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다.",
+  } : card);
+  const operationCards = baseCards.map((card) => {
     if (card.key !== "test") return card;
     if (!verification) return card;
     const attention = verification.cycle.failed_count + verification.cycle.inconclusive_count;
@@ -283,6 +291,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const instance = { ...original.instance, id: identity.instance.id, name: identity.instance.name };
   const catalogControl = findCommonControl(identity.common_control.control_key);
   const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain };
+  const usesLiveTestReview = getTestReviewDomainMode(control.domain) === "live";
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
   const [verification, setVerification] = useState<InstanceControlVerification | null>(null);
@@ -291,6 +300,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const [verificationRefresh, setVerificationRefresh] = useState(0);
 
   useEffect(() => {
+    if (!usesLiveTestReview) return;
     const controller = new AbortController();
     getInstanceControlVerification(instanceControlId, controller.signal)
       .then((value) => {
@@ -304,7 +314,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
         if (!controller.signal.aborted) setVerificationLoading(false);
       });
     return () => controller.abort();
-  }, [instanceControlId, verificationRefresh]);
+  }, [instanceControlId, usesLiveTestReview, verificationRefresh]);
 
   const refreshVerification = () => {
     setVerificationLoading(true);
@@ -354,11 +364,14 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
       </TabsList>
 
-      <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} verification={verification} /></TabsContent>
+      <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} usesLiveTestReview={usesLiveTestReview} verification={verification} /></TabsContent>
 
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
-      <TabsContent className="mt-0" value="test"><LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onRefresh={refreshVerification} verification={verification} /></TabsContent>
+      <TabsContent className="mt-0" value="test">{usesLiveTestReview
+        ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onRefresh={refreshVerification} verification={verification} />
+        : <ExistingDomainTestReview control={control} />}
+      </TabsContent>
 
       <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>
 
