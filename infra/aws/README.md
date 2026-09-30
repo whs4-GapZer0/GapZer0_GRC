@@ -18,13 +18,12 @@ workflow:
 - `/opt/gapzero/auth/session-secret`: a 64-character Flask session-signing
   secret generated on the EC2 host at first application deployment. It is not
   stored in GitHub, the image, or an AWS secret store.
-- three narrowly scoped roles for the EC2 runtime, GitHub OIDC deployment, and
-  EventBridge Scheduler stopping the two resources.
+- two narrowly scoped roles for the EC2 runtime and GitHub OIDC deployment.
 
 Create the stack in `ap-northeast-2` with the default repository and `main`
-branch parameters. The workflow creates or refreshes two one-time schedules
-after it starts each resource; a later deployment moves their stop time forward
-by one hour.
+branch parameters. The workflow starts the EC2 instance and RDS instance when
+needed, then leaves both running after deployment. Stop either resource only
+through a planned, explicit operational action.
 
 The EC2 public address changes after every stop/start. Do not attach an Elastic
 IP. The runtime uses IMDSv2 with a hop limit of two so Docker containers can

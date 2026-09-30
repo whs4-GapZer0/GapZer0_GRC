@@ -346,29 +346,6 @@ Resources:
         - Key: Project
           Value: GapZer0
 
-  SchedulerStopRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: gapzero-scheduler-stop
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: scheduler.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: StopOnlyGapZer0Resources
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action: ec2:StopInstances
-                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}'
-              - Effect: Allow
-                Action: rds:StopDBInstance
-                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:${Database}'
-
   GitHubDeployRole:
     Type: AWS::IAM::Role
     Properties:
@@ -437,23 +414,6 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
-              - Sid: ManageOnlyGapZer0StopSchedules
-                Effect: Allow
-                Action:
-                  - scheduler:CreateSchedule
-                  - scheduler:UpdateSchedule
-                  - scheduler:GetSchedule
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/gapzero-auto-stop-ec2'
-                  - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/gapzero-auto-stop-rds'
-              - Sid: PassOnlyTheSchedulerStopRole
-                Effect: Allow
-                Action: iam:PassRole
-                Resource: !GetAtt SchedulerStopRole.Arn
-                Condition:
-                  StringEquals:
-                    iam:PassedToService: scheduler.amazonaws.com
-
 Outputs:
   GitHubDeployRoleArn:
     Description: Role assumed by the GitHub Actions workflow through OIDC.

@@ -19,13 +19,11 @@ package "AWS 계정 · ap-northeast-2 (Seoul)" #F7FBFF {
   rectangle "Elastic IP\n고정 공인 IPv4" as EIP #E1F5FE
 
   package "배포·운영 제어" #F3F0FF {
-    rectangle "GitHub Actions\n빌드·배포·1시간 중지 예약" as Actions #EDE7F6
+    rectangle "GitHub Actions\n빌드·배포" as Actions #EDE7F6
     rectangle "GitHub OIDC Provider" as OIDC #E8EAF6
     rectangle "IAM Role\ngapzero-github-deploy" as DeployRole #FCE4EC
     rectangle "Amazon ECR\ngapzero-grc\nimmutable images · scan on push" as ECR #FFF3E0
     rectangle "AWS Systems Manager\nRunShellScript" as SSM #E0F2F1
-    rectangle "EventBridge Scheduler\nEC2/RDS 1회성 중지" as Scheduler #FFFDE7
-    rectangle "IAM Role\ngapzero-scheduler-stop" as StopRole #FCE4EC
   }
 
   package "웹 워크로드" #E3F2FD {
@@ -58,10 +56,6 @@ SSM --> EC2 : 이미지 pull · 컨테이너 배포
 ECR --> EC2 : runtime role로 이미지 pull
 ZeroSSL --> Secrets : 발급 파일 전달
 Secrets --> Actions : 배포 시에만 주입
-Actions --> Scheduler : 정확히 1시간 뒤 중지 일정
-Scheduler --> StopRole : 역할 위임
-StopRole --> EC2 : stopInstances
-StopRole --> RDS : stopDBInstance
 
 note right of RDS
   PubliclyAccessible: false
@@ -74,8 +68,4 @@ note bottom of EC2
   EC2 보안 그룹: HTTP 80, HTTPS 443만 공개
 end note
 
-note bottom of Scheduler
-  중지 후에도 EBS·RDS 스토리지·EIP 등은
-  별도 과금될 수 있음
-end note
 @enduml
