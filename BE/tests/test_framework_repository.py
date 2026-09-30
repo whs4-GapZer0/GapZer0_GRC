@@ -10,17 +10,28 @@ from unittest.mock import patch
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo,conninfo_to_dict
+from psycopg.rows import dict_row
 from app import create_app
 from auth import AuthenticatedActor
 from domain_store import Store
 from framework_api import CatalogAccess,CatalogUnavailable
 from framework_repository import PostgresFrameworkReader
+from gapzero.auth import Caller
+from gapzero.errors import ApiProblem
+from gapzero.retests.service import (
+    list_automated_for_issue,
+    list_for_issue,
+    record as record_retest,
+    request_automated,
+    retest_context,
+)
 from test_app import FakeAuthenticator
 from test_framework_api import validate_schema, catalog_test_app, signed_in_client
 
 ADMIN_DSN=os.environ.get("FRAMEWORK_TEST_ADMIN_DSN")
 ROOT=Path(__file__).resolve().parents[2]
 ACTOR="010001000001"
+REVIEWER="010000000002"
 MIGRATIONS = ROOT / "database/migrations"
 
 @unittest.skipUnless(ADMIN_DSN,"Set FRAMEWORK_TEST_ADMIN_DSN for disposable local PostgreSQL")
@@ -38,6 +49,7 @@ class PostgresCatalogTest(unittest.TestCase):
             for file in sorted((ROOT/"database/migrations").glob("*.sql")):
                 db.execute(file.read_text(encoding="utf-8"))
             db.execute("INSERT INTO iam.users(id,email,display_name) VALUES (%s,'admin@example.test','Admin')",(ACTOR,))
+            db.execute("INSERT INTO iam.users(id,email,display_name) VALUES (%s,'reviewer@example.test','Reviewer')",(REVIEWER,))
             db.execute("INSERT INTO iam.roles(id,role_key,display_name) VALUES ('admin','tenant_admin','Admin'),('owner','control_owner','Owner'),('reader','reader','Reader')")
             db.execute("INSERT INTO iam.global_role_assignments(user_id,role_id) VALUES (%s,'admin')",(ACTOR,))
         patcher=patch("framework_repository.application_connection",self.factory)
@@ -68,6 +80,25 @@ class PostgresCatalogTest(unittest.TestCase):
             db.execute("INSERT INTO testing.test_definitions(id,common_control_id,title) SELECT '100000000001',common_control_id,'Test' FROM grc.instance_controls WHERE id=%s ON CONFLICT DO NOTHING",(ic,))
             revision=db.execute("INSERT INTO testing.test_definition_revisions(test_definition_id,revision_no,description,method,pass_criteria) VALUES ('100000000001',1,'Test','manual','pass') RETURNING id").fetchone()[0]
             db.execute("INSERT INTO testing.test_runs(id,instance_control_id,test_definition_revision_id,executed_by,status,completed_at) VALUES ('200000000001',%s,%s,%s,'failed',now())",(ic,revision,ACTOR))
+            db.execute("""
+                INSERT INTO evidence.evidence_assets
+                    (id,asset_key,owner_instance_id,owner_id,title,source_type,classification)
+                VALUES ('110000000000','RETEST-FIXTURE',%s,%s,'재시험 증적','manual_upload','internal')
+            """,(instance['id'],ACTOR))
+            db.execute("""
+                INSERT INTO evidence.evidence_versions
+                    (id,evidence_asset_id,version_no,storage_reference,content_status,submitted_by)
+                VALUES ('120000000000','110000000000',1,'test/retest-fixture','available',%s)
+            """,(ACTOR,))
+            db.execute("""
+                INSERT INTO evidence.evidence_version_reviews(evidence_version_id,reviewer_id,decision)
+                VALUES ('120000000000',%s,'accepted')
+            """,(REVIEWER,))
+            db.execute("""
+                INSERT INTO evidence.control_evidence_links
+                    (id,instance_control_id,evidence_asset_id,link_mode,purpose,linked_by)
+                VALUES ('140000000000',%s,'110000000000','rolling','supporting',%s)
+            """,(ic,ACTOR))
         alerts=self.client.get('/api/v1/instance-controls/'+ic+'/verification-alerts')
         self.assertEqual(alerts.status_code,200,alerts.json)
         validate_schema(alerts.json,"PageVerificationAlert")
@@ -88,6 +119,29 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(summary.status_code,200,summary.json)
         self.assertEqual(summary.json['compliance']['untested'],121)
 
+    def test_verification_plan_keeps_catalog_names_and_uses_notion_collection_modes(self):
+        plan = ROOT / "database" / "seeds" / "retest_template_plan.sql"
+        with self.factory() as db:
+            db.execute(plan.read_text(encoding="utf-8"))
+            configured = db.execute("""
+                SELECT control.control_key, control.title, definition.title, revision.collection_mode
+                FROM testing.test_definitions AS definition
+                JOIN catalog.common_controls AS control ON control.id = definition.common_control_id
+                JOIN testing.test_definition_revisions AS revision
+                  ON revision.test_definition_id = definition.id AND revision.revision_no = 1
+                WHERE definition.status = 'active'
+                ORDER BY control.control_key
+            """).fetchall()
+        self.assertEqual(len(configured), 121)
+        by_key = {row[0]: row for row in configured}
+        self.assertEqual(by_key['GOV-C-01'][2], 'GOV-C-01 · 전략 결과 검토·방향 조정')
+        self.assertEqual(by_key['GOV-C-01'][3], 'manual_upload')
+        self.assertEqual(by_key['IAM-C-01'][3], 'automated_collection')
+        self.assertEqual(by_key['CON-C-01'][3], 'manual_upload')
+        self.assertEqual(by_key['CON-C-03'][3], 'automated_collection')
+        self.assertEqual(by_key['INF-C-01'][3], 'automated_collection')
+        self.assertEqual(by_key['LCM-L-08'][3], 'manual_upload')
+
     def test_failure_issue_exception_conversion_and_idempotency(self):
         instance=self.instance();ic,alert=self.failure(instance)
         body=dict(instance_control_id=ic,alert_id=alert)
@@ -105,6 +159,163 @@ class PostgresCatalogTest(unittest.TestCase):
         timeline=self.client.get('/api/v1/instance-controls/'+ic+'/timeline')
         validate_schema(timeline.json,'TimelineEventPage')
         self.assertGreaterEqual(len(timeline.json['data']),4)
+
+    def test_retest_record_is_immutable_and_reopens_after_failure(self):
+        instance=self.instance();ic,alert=self.failure(instance)
+        issue=self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).json
+        with self.factory() as db:
+            db.row_factory = dict_row
+            db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+            result,replayed=record_retest(
+                db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],
+                {'test_definition_id':'100000000001','outcome':'failed',
+                 'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'재시험에서도 실패',
+                 'evidence_version_ids':['120000000000']},
+                str(uuid.uuid4()),
+            )
+            self.assertFalse(replayed)
+            validate_schema(result,'Retest')
+            self.assertEqual(result['outcome'],'failed')
+            self.assertEqual(db.execute("SELECT status FROM workflow.issues WHERE id=%s",(issue['id'],)).fetchone()['status'],'in_progress')
+            self.assertEqual(db.execute("SELECT status FROM testing.test_runs WHERE id=%s",(
+                db.execute("SELECT test_run_id FROM workflow.retests WHERE id=%s",(result['id'],)).fetchone()['test_run_id'],
+            )).fetchone()['status'],'failed')
+            history = list_for_issue(db, {'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], None, 50)
+            validate_schema(history, 'PageRetest')
+            self.assertEqual([item['id'] for item in history['data']], [result['id']])
+            with self.assertRaises(ApiProblem) as forbidden:
+                list_for_issue(db, {'roles':[],'instance_roles':{}}, issue['id'], None, 50)
+            self.assertEqual(forbidden.exception.code, 'RETEST_HISTORY_FORBIDDEN')
+
+        with self.factory() as db:
+            db.row_factory = dict_row
+            db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+            key=str(uuid.uuid4())
+            body={'test_definition_id':'100000000001','outcome':'passed',
+                  'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'재시험 통과',
+                  'evidence_version_ids':['120000000000']}
+            passed,replayed=record_retest(db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],body,key)
+            replay,replayed_again=record_retest(db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],body,key)
+            self.assertFalse(replayed)
+            self.assertTrue(replayed_again)
+            self.assertEqual(replay,passed)
+            newest = list_for_issue(db, {'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], None, 1)
+            self.assertEqual([item['id'] for item in newest['data']], [passed['id']])
+            self.assertIsNotNone(newest['page']['next_cursor'])
+            previous = list_for_issue(db, {'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], newest['page']['next_cursor'], 1)
+            self.assertEqual([item['id'] for item in previous['data']], [result['id']])
+            with self.assertRaises(ApiProblem) as raised:
+                record_retest(db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],body,str(uuid.uuid4()))
+            self.assertEqual(raised.exception.code, 'PASSING_RETEST_ALREADY_RECORDED')
+
+    def test_retest_context_resolves_control_definition_and_usable_evidence(self):
+        instance=self.instance();ic,alert=self.failure(instance)
+        issue=self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).json
+        with self.factory() as db:
+            db.execute("""
+                INSERT INTO evidence.evidence_assets
+                    (id,asset_key,owner_instance_id,owner_id,title,source_type,classification)
+                VALUES ('110000000001','RETEST-EVD',%s,%s,'재시험 승인 증적','manual_upload','internal')
+            """,(instance['id'],ACTOR))
+            db.execute("""
+                INSERT INTO evidence.evidence_versions
+                    (id,evidence_asset_id,version_no,storage_reference,content_status,submitted_by)
+                VALUES ('120000000001','110000000001',1,'test/retest-evidence','available',%s)
+            """,(ACTOR,))
+            db.execute("""
+                INSERT INTO evidence.evidence_version_reviews(evidence_version_id,reviewer_id,decision)
+                VALUES ('120000000001',%s,'accepted')
+            """,(REVIEWER,))
+            db.execute("""
+                INSERT INTO evidence.control_evidence_links
+                    (id,instance_control_id,evidence_asset_id,link_mode,purpose,linked_by)
+                VALUES ('140000000001',%s,'110000000001','rolling','supporting',%s)
+            """,(ic,ACTOR))
+
+        with self.factory() as db:
+            db.row_factory=dict_row
+            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            validate_schema(context,'RetestContext')
+            self.assertEqual(context['control']['id'],ic)
+            self.assertEqual(context['test_template']['id'],'100000000001')
+            self.assertEqual(context['test_template']['collection_mode'],'manual_upload')
+            self.assertIn('120000000001',[item['id'] for item in context['evidence_versions']])
+            db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+            with self.assertRaises(ApiProblem) as missing_evidence:
+                record_retest(
+                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    {'test_definition_id':'100000000001','outcome':'passed',
+                     'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'증적 없이 기록'},str(uuid.uuid4()),
+                )
+            self.assertEqual(missing_evidence.exception.code,'RETEST_EVIDENCE_REQUIRED')
+            result,_=record_retest(
+                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                {'test_definition_id':'100000000001','outcome':'passed',
+                 'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'승인된 증적으로 재시험 통과',
+                 'evidence_version_ids':['120000000001']},str(uuid.uuid4()),
+            )
+            self.assertEqual(result['evidence_version_ids'],['120000000001'])
+            db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+            with self.assertRaises(ApiProblem) as rejected:
+                record_retest(
+                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    {'test_definition_id':'100000000001','outcome':'failed',
+                     'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'범위 밖 증적',
+                     'evidence_version_ids':['129999999999']},str(uuid.uuid4()),
+                )
+            self.assertEqual(rejected.exception.code,'EVIDENCE_VERSION_NOT_RETEST_ELIGIBLE')
+
+    def test_automated_collection_retest_waits_without_fabricating_a_result(self):
+        instance=self.instance();ic,alert=self.failure(instance)
+        issue=self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).json
+        with self.factory() as db:
+            db.row_factory=dict_row
+            db.execute("""
+                UPDATE testing.test_definition_revisions
+                SET collection_mode='automated_collection'
+                WHERE test_definition_id='100000000001'
+            """)
+            db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+
+            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            self.assertEqual(context['test_template']['id'],'100000000001')
+            self.assertEqual(context['test_template']['collection_mode'],'automated_collection')
+            key=str(uuid.uuid4())
+            result,replayed=request_automated(
+                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                {'test_definition_id':'100000000001'},key,
+            )
+            self.assertFalse(replayed)
+            validate_schema(result,'AutomatedRetestRequest')
+            self.assertEqual(result['status'],'pending_automation')
+            self.assertNotIn('evidence_version_ids', result)
+            run=db.execute("SELECT status,completed_at FROM testing.test_runs WHERE id=%s",(result['id'],)).fetchone()
+            self.assertEqual(run['status'],'planned')
+            self.assertIsNone(run['completed_at'])
+            self.assertEqual(db.execute("SELECT count(*) AS count FROM workflow.retests WHERE issue_id=%s",(issue['id'],)).fetchone()['count'],0)
+            queued=list_automated_for_issue(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            validate_schema(queued,'PageAutomatedRetestRequest')
+            self.assertEqual([item['id'] for item in queued['data']],[result['id']])
+            replay,replayed_again=request_automated(
+                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                {'test_definition_id':'100000000001'},key,
+            )
+            self.assertTrue(replayed_again)
+            self.assertEqual(replay,result)
+            with self.assertRaises(ApiProblem) as duplicate:
+                request_automated(
+                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    {'test_definition_id':'100000000001'},str(uuid.uuid4()),
+                )
+            self.assertEqual(duplicate.exception.code,'AUTOMATED_RETEST_ALREADY_PENDING')
+            with self.assertRaises(ApiProblem) as direct_auto_result:
+                record_retest(
+                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    {'test_definition_id':'100000000001','outcome':'passed',
+                     'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'임의 판정',
+                     'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
+                )
+            self.assertEqual(direct_auto_result.exception.code,'AUTOMATED_RETEST_REQUEST_REQUIRED')
 
     def test_permissions_are_live_and_scoped(self):
         a=self.instance();b=self.instance();ic,alert=self.failure(b)

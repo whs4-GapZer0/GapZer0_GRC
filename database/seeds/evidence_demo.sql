@@ -135,12 +135,12 @@ INSERT INTO testing.test_definitions (id, common_control_id, title) VALUES
     ('150001000002', '080000000043', '분기 접근권한 검토 확인')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO testing.test_definition_revisions (test_definition_id, revision_no, description, method, sample, pass_criteria)
-SELECT definition_id, 1, description, method, sample, pass_criteria
+INSERT INTO testing.test_definition_revisions (test_definition_id, revision_no, description, method, sample, pass_criteria, collection_mode)
+SELECT definition_id, 1, description, method, sample, pass_criteria, collection_mode
 FROM (VALUES
-    ('150001000001', '점검결과 보고서와 경영진 회의록을 대조한다.', '문서 검토', '최근 1회 점검', '점검결과 보고서 제출 AND 승인일자·후속조치 기재'),
-    ('150001000002', '분기 권한 목록과 검토 서명을 확인한다.', '표본 검토', '시스템별 권한 보유자 25건', '검토 서명 AND 불필요 권한 회수 기록')
-) AS seed (definition_id, description, method, sample, pass_criteria)
+    ('150001000001', '점검결과 보고서와 경영진 회의록을 대조한다.', '문서 검토', '최근 1회 점검', '점검결과 보고서 제출 AND 승인일자·후속조치 기재', 'manual_upload'),
+    ('150001000002', '분기 권한 목록과 검토 서명을 확인한다.', '표본 검토', '시스템별 권한 보유자 25건', '검토 서명 AND 불필요 권한 회수 기록', 'manual_upload')
+) AS seed (definition_id, description, method, sample, pass_criteria, collection_mode)
 WHERE NOT EXISTS (SELECT 1 FROM testing.test_definition_revisions WHERE test_definition_id = seed.definition_id AND revision_no = 1);
 
 INSERT INTO testing.test_runs (id, instance_control_id, test_definition_revision_id, executed_by, status, started_at, completed_at)
