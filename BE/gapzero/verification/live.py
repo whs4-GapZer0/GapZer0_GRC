@@ -13,6 +13,7 @@ import io
 import json
 import os
 import ssl
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -43,6 +44,126 @@ NETBOX_NETWORK_BASELINE_FIELDS = {
     "allowed_public_udp_ports",
     "require_vpc_flow_logs",
 }
+
+
+@dataclass(frozen=True)
+class RequiredSource:
+    """A source declared for a live control in the published verification plan.
+
+    This is configuration, not an observation or fixture.  It lets the UI show
+    the complete test contract even while an optional provider adapter has not
+    been deployed for a particular source yet.
+    """
+
+    source: str
+    reference: str
+
+
+@dataclass(frozen=True)
+class ControlProfile:
+    """Published, item-level Test & Review settings from the verification plan."""
+
+    method: str
+    sample: str
+    pass_criteria: str
+    required_sources: tuple[RequiredSource, ...]
+
+
+# The published Notion plan is the source for these item-level contracts.  Do
+# not infer a control's source from its domain: each control can have a
+# different collection path and cadence.
+CONTROL_PROFILES: dict[str, ControlProfile] = {
+    "IAM-C-01": ControlProfile(
+        method="Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조",
+        sample="재직·이동·퇴직 원장과 연결된 계정 전체",
+        pass_criteria="모든 사람 계정이 직원 ID로 연결되고, 퇴직 계정은 SLA 안에 비활성화되며 서비스 계정에는 소유자와 최근 검토일이 있어야 합니다.",
+        required_sources=(
+            RequiredSource("Frappe HR", "/api/resource/Employee"),
+            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+            RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
+            RequiredSource("GitHub Organization Members", "/orgs/{owner}/members"),
+        ),
+    ),
+    "IAM-C-02": ControlProfile(
+        method="AWS IAM·Microsoft Graph MFA 및 Conditional Access 자동 대조",
+        sample="특권·원격접속 계정 전체",
+        pass_criteria="모든 특권·원격접속 계정에 MFA가 등록되고, 전역 MFA Conditional Access 정책이 활성화되어야 합니다.",
+        required_sources=(
+            RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
+            RequiredSource("Microsoft Graph", "/reports/authenticationMethods/userRegistrationDetails"),
+            RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies"),
+        ),
+    ),
+    "IAM-E-01": ControlProfile(
+        method="Frappe HR·Entra ID 직원 식별자 일일 대조",
+        sample="재직자 원장과 Entra 사용자 전체",
+        pass_criteria="재직자 직원 ID와 Entra Object ID·UPN이 일대일로 연결되고, 중복·미결합·미승인 예외가 없어야 합니다.",
+        required_sources=(
+            RequiredSource("Frappe HR", "/api/resource/Employee"),
+            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+        ),
+    ),
+    "IAM-E-02": ControlProfile(
+        method="Microsoft Graph 애플리케이션 자격증명 점검",
+        sample="Entra 애플리케이션 전체",
+        pass_criteria="모든 Redirect URI가 HTTPS이고 Secret·Certificate가 유효기간 안이어야 합니다.",
+        required_sources=(RequiredSource("Microsoft Graph Applications", "/applications"),),
+    ),
+    "IAM-L-01": ControlProfile(
+        method="Wazuh Agent·FIM·패키지 수집 상태 대조",
+        sample="관리 범위 단말 전체",
+        pass_criteria="모든 대상 단말의 Wazuh Agent가 활성이고 최근 FIM 검사와 패키지 수집이 성공해야 합니다.",
+        required_sources=(
+            RequiredSource("Wazuh Agents", "/agents"),
+            RequiredSource("Wazuh Syscheck", "/syscheck/{agent_id}/last_scan"),
+            RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages"),
+        ),
+    ),
+    "SCF-C-01": ControlProfile(
+        method="Prowler 기준선과 AWS S3 구성 대조",
+        sample="클라우드 구성 전체",
+        pass_criteria="Prowler 기준선에 High·Critical 구성 위반이 없고, S3 공개 접근 차단 및 기본 암호화가 적용되어야 합니다.",
+        required_sources=(
+            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+            RequiredSource("AWS S3 API", "s3:ListBuckets"),
+        ),
+    ),
+    "SCF-C-02": ControlProfile(
+        method="Wazuh 패키지·파일 무결성 대조",
+        sample="관리 단말 전체",
+        pass_criteria="설치 패키지와 FIM 변경이 승인된 허용 목록과 일치해야 합니다.",
+        required_sources=(
+            RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages"),
+            RequiredSource("Wazuh Syscheck", "/syscheck/{agent_id}/last_scan"),
+        ),
+    ),
+    "SNS-C-01": ControlProfile(
+        method="AWS·Azure 네트워크 규칙과 승인 기준선 대조",
+        sample="네트워크 보안그룹·NACL·경로·NSG 전체",
+        pass_criteria="외부 공개 SSH/RDP·DB 관리 포트와 기준선 밖 인바운드 규칙이 없어야 합니다.",
+        required_sources=(
+            RequiredSource("AWS EC2 Security Groups", "ec2:DescribeSecurityGroups"),
+            RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),
+            RequiredSource("Azure Network Security Groups", "azure:network-nsg"),
+        ),
+    ),
+    "APP-E-01": ControlProfile(
+        method="GitHub 보안 게이트·CI 보안 산출물 대조",
+        sample="기본 브랜치와 최근 릴리스 전체",
+        pass_criteria="브랜치 보호와 필수 검사가 설정되고, 보안 검사·SBOM 결과가 있으며 미해결 Critical 경보가 없어야 합니다.",
+        required_sources=(
+            RequiredSource("GitHub REST API", "/repos/{owner}/{repo}"),
+            RequiredSource("GitHub Actions", "/repos/{owner}/{repo}/actions/runs"),
+            RequiredSource("CI security artifacts", "github-actions:trivy-semgrep-syft"),
+        ),
+    ),
+}
+
+
+def control_profile(control_key: str) -> ControlProfile | None:
+    """Return the published profile when this control belongs to the live scope."""
+
+    return CONTROL_PROFILES.get(control_key)
 
 
 class ConnectorError(Exception):
@@ -578,6 +699,41 @@ def aws_iam_mfa() -> list[dict[str, str]]:
         return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
 
 
+def aws_iam_identity_inventory() -> list[dict[str, str]]:
+    """Read the IAM identity inventory without pretending it proves HR linkage.
+
+    IAM-C-01 needs to join HR, Entra, AWS and GitHub identities.  The
+    Credential Report provides one of those actual source sets, but an IAM
+    username alone is not evidence that a person is linked to an employee
+    record.  Therefore a successful source read is deliberately
+    ``inconclusive`` until a cross-source evaluator is configured.
+    """
+
+    try:
+        client = _aws_client("iam")
+        state = client.generate_credential_report().get("State")
+        if state != "COMPLETE":
+            return [observation(
+                "AWS IAM Credential Report",
+                "AWS account",
+                "iam:GenerateCredentialReport",
+                "inconclusive",
+                "IAM 자격증명 보고서 생성이 아직 완료되지 않았습니다. 잠시 후 다시 조회하세요.",
+            )]
+        content = client.get_credential_report()["Content"].decode("utf-8")
+        identities = list(csv.DictReader(io.StringIO(content)))
+        return [observation(
+            "AWS IAM Credential Report",
+            "AWS account",
+            "iam:GetCredentialReport",
+            "inconclusive",
+            f"IAM 자격증명 보고서에서 ID {len(identities)}건을 읽었습니다. 직원 ID·서비스 계정 소유자 대조 규칙이 구성되어야 IAM-C-01을 판정할 수 있습니다.",
+        )]
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
+
+
 def _json_request(url: str, *, headers: dict[str, str] | None = None, data: bytes | None = None, context: ssl.SSLContext | None = None) -> Any:
     request = Request(url, headers=headers or {}, data=data, method="POST" if data is not None else "GET")
     try:
@@ -594,34 +750,82 @@ def _wazuh_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=bundle or None)
 
 
+def _wazuh_session() -> tuple[str, dict[str, str], ssl.SSLContext]:
+    """Authenticate once and return a read-only Wazuh request context."""
+
+    base_url, username, password = _configured("WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
+    if not base_url.startswith("https://"):
+        raise ConnectorError("Wazuh API URL은 HTTPS여야 합니다.")
+    context = _wazuh_context()
+    basic = base64.b64encode(f"{username}:{password}".encode()).decode()
+    token_response = _json_request(
+        base_url.rstrip("/") + "/security/user/authenticate",
+        headers={"Authorization": f"Basic {basic}"},
+        data=b"",
+        context=context,
+    )
+    token = token_response.get("data", {}).get("token") if isinstance(token_response, dict) else None
+    if not isinstance(token, str) or not token:
+        raise ConnectorError("Wazuh API가 인증 토큰을 반환하지 않았습니다.")
+    return base_url.rstrip("/"), {"Authorization": f"Bearer {token}"}, context
+
+
+def _wazuh_agents() -> tuple[str, dict[str, str], ssl.SSLContext, list[dict[str, Any]]]:
+    base_url, headers, context = _wazuh_session()
+    data = _json_request(
+        base_url + "/agents?select=id,name,status&limit=500",
+        headers=headers,
+        context=context,
+    )
+    agents = data.get("data", {}).get("affected_items") if isinstance(data, dict) else None
+    if not isinstance(agents, list) or any(not isinstance(agent, dict) for agent in agents):
+        raise ConnectorError("Wazuh API가 agent 목록 응답을 반환하지 않았습니다.")
+    return base_url, headers, context, agents
+
+
 def wazuh_agents() -> list[dict[str, str]]:
     try:
-        base_url, username, password = _configured("WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
-        if not base_url.startswith("https://"):
-            raise ConnectorError("Wazuh API URL은 HTTPS여야 합니다.")
-        basic = base64.b64encode(f"{username}:{password}".encode()).decode()
-        token_response = _json_request(
-            base_url.rstrip("/") + "/security/user/authenticate",
-            headers={"Authorization": f"Basic {basic}"},
-            data=b"",
-            context=_wazuh_context(),
-        )
-        token = token_response.get("data", {}).get("token")
-        if not token:
-            raise ConnectorError("Wazuh API가 인증 토큰을 반환하지 않았습니다.")
-        data = _json_request(
-            base_url.rstrip("/") + "/agents?select=id,name,status&limit=500",
-            headers={"Authorization": f"Bearer {token}"},
-            context=_wazuh_context(),
-        )
-        agents = data.get("data", {}).get("affected_items", [])
+        _, _, _, agents = _wazuh_agents()
         return [observation(
             "Wazuh API",
-            agent.get("name", agent.get("id", "unknown")),
+            str(agent.get("name") or agent.get("id") or "unknown"),
             f"wazuh:agent/{agent.get('id', 'unknown')}",
             "passed" if agent.get("status") == "active" else "failed",
             "Wazuh agent가 활성 상태입니다." if agent.get("status") == "active" else "Wazuh agent가 활성 상태가 아닙니다.",
         ) for agent in agents] or [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", "조회된 Wazuh agent가 없습니다.")]
+    except ConnectorError as error:
+        return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
+
+
+def wazuh_endpoint_collection() -> list[dict[str, str]]:
+    """Read the package and FIM endpoints named by the published plan.
+
+    A successful endpoint response does not establish that every package and
+    file change is approved; that needs the workspace allowlist.  We retain
+    the collection signal as inconclusive rather than declaring a pass.
+    """
+
+    try:
+        base_url, headers, context, agents = _wazuh_agents()
+        active_agents = [agent for agent in agents if agent.get("status") == "active" and isinstance(agent.get("id"), str)]
+        if not active_agents:
+            return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", "패키지·FIM 수집을 확인할 활성 Wazuh agent가 없습니다.")]
+        results: list[dict[str, str]] = []
+        for agent in active_agents:
+            agent_id = agent["id"]
+            target = str(agent.get("name") or agent_id)
+            for source, path, description in (
+                ("Wazuh Syscollector", f"/syscollector/{quote(agent_id)}/packages?limit=1", "패키지 수집 endpoint 응답을 읽었습니다. 승인된 패키지 허용 목록을 구성해야 최종 판정할 수 있습니다."),
+                ("Wazuh Syscheck", f"/syscheck/{quote(agent_id)}/last_scan", "최근 파일 무결성 검사 endpoint 응답을 읽었습니다. 승인된 변경 기준을 구성해야 최종 판정할 수 있습니다."),
+            ):
+                try:
+                    payload = _json_request(base_url + path, headers=headers, context=context)
+                    if not isinstance(payload, dict):
+                        raise ConnectorError("Wazuh API가 수집 endpoint 응답을 반환하지 않았습니다.")
+                    results.append(observation(source, target, path, "inconclusive", description))
+                except ConnectorError as error:
+                    results.append(observation(source, target, path, "inconclusive", str(error)))
+        return results
     except ConnectorError as error:
         return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
 
@@ -654,6 +858,30 @@ def _graph_items(url: str, token: str, *, max_pages: int = 20) -> list[dict[str,
         next_url = candidate if isinstance(candidate, str) and candidate else None
         pages += 1
     return items
+
+
+def graph_directory_users() -> list[dict[str, str]]:
+    """Read the Entra fields needed for employee identity linkage.
+
+    The Graph directory cannot by itself prove HR-to-account linkage.  Keep
+    the source read visible, but require the Frappe HR join before a control
+    verdict is recorded as passed or failed.
+    """
+
+    reference = "/users?$select=id,userPrincipalName,employeeId,accountEnabled"
+    try:
+        token, endpoint = _graph_token()
+        users = _graph_items(endpoint + reference + "&$top=100", token)
+        with_employee_id = sum(bool(user.get("employeeId")) for user in users)
+        return [observation(
+            "Microsoft Graph Users",
+            "Entra tenant",
+            reference,
+            "inconclusive",
+            f"Entra 사용자 {len(users)}건 중 직원 ID가 있는 계정은 {with_employee_id}건입니다. Frappe HR 원장과의 일대일 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
+        )]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
 
 
 def graph_mfa() -> list[dict[str, str]]:
@@ -726,6 +954,32 @@ def graph_conditional_access() -> list[dict[str, str]]:
         return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", "전역 MFA Conditional Access 적용 범위를 확인하지 못했습니다.")]
     except ConnectorError as error:
         return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
+
+
+def frappe_hr_employees() -> list[dict[str, str]]:
+    """Read the Frappe HR employee registry used by IAM identity controls."""
+
+    fields = ["name", "employee_name", "status", "user_id"]
+    reference = "/api/resource/Employee?fields=name,employee_name,status,user_id"
+    try:
+        base_url, token = _configured("FRAPPE_HR_API_URL", "FRAPPE_HR_API_TOKEN")
+        if not base_url.startswith("https://"):
+            raise ConnectorError("Frappe HR API URL은 HTTPS여야 합니다.")
+        url = f"{base_url.rstrip('/')}/api/resource/Employee?fields={quote(json.dumps(fields))}&limit_page_length=500"
+        response = _json_request(url, headers={"Accept": "application/json", "Authorization": f"token {token}"})
+        employees = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(employees, list) or any(not isinstance(employee, dict) for employee in employees):
+            raise ConnectorError("Frappe HR가 직원 원장 목록 응답을 반환하지 않았습니다.")
+        active = sum(employee.get("status") == "Active" for employee in employees)
+        return [observation(
+            "Frappe HR",
+            "HR employee registry",
+            reference,
+            "inconclusive",
+            f"Frappe HR 직원 원장 {len(employees)}건(Active {active}건)을 읽었습니다. Entra·AWS·GitHub 계정과의 직원 ID 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
+        )]
+    except ConnectorError as error:
+        return [observation("Frappe HR", "HR employee registry", reference, "inconclusive", str(error))]
 
 
 def _github_security_alert_observation(
@@ -876,12 +1130,39 @@ def github_release_gate() -> list[dict[str, str]]:
         return [observation("GitHub REST API", "GitHub repository", "/repos/{owner}/{repo}", "inconclusive", str(error))]
 
 
+def github_organization_members() -> list[dict[str, str]]:
+    """Read organization membership for the IAM-C-01 identity join.
+
+    GitHub usernames do not carry an employee ID in the REST member response,
+    so the source is intentionally not treated as a lifecycle-control pass.
+    """
+
+    reference = "/orgs/{owner}/members"
+    try:
+        owner, _repository, token = _configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN")
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2026-03-10"}
+        url = f"https://api.github.com/orgs/{owner}/members?per_page=100"
+        members = _json_request(url, headers=headers)
+        if not isinstance(members, list) or any(not isinstance(member, dict) for member in members):
+            raise ConnectorError("GitHub 조직 구성원 목록 응답이 올바르지 않습니다.")
+        if len(members) >= 100:
+            summary = "GitHub 조직 구성원 결과가 100건 이상이어서 전체 계정 대조 범위를 확인하지 못했습니다."
+        else:
+            summary = f"GitHub 조직 구성원 {len(members)}건을 읽었습니다. 직원 ID 연결과 서비스 계정 소유자 대조 규칙이 구성되어야 최종 판정할 수 있습니다."
+        return [observation("GitHub Organization Members", owner, reference, "inconclusive", summary)]
+    except ConnectorError as error:
+        return [observation("GitHub Organization Members", "GitHub organization", reference, "inconclusive", str(error))]
+
+
 COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, str]]], ...]] = {
     "SCF-C-01": (aws_s3_baseline,),
-    "SCF-C-02": (wazuh_agents,),
+    "SCF-C-02": (wazuh_agents, wazuh_endpoint_collection),
     "SNS-C-01": (aws_network_baseline,),
+    "IAM-C-01": (frappe_hr_employees, graph_directory_users, aws_iam_identity_inventory, github_organization_members),
     "IAM-C-02": (aws_iam_mfa, graph_mfa, graph_conditional_access),
+    "IAM-E-01": (frappe_hr_employees, graph_directory_users),
     "IAM-E-02": (graph_applications,),
+    "IAM-L-01": (wazuh_agents, wazuh_endpoint_collection),
     "APP-E-01": (github_release_gate,),
 }
 

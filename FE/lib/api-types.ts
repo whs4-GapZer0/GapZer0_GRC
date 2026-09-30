@@ -95,6 +95,14 @@ export type InstanceControlVerification = {
     collection_mode?: "manual_upload" | "automated_collection" | "hybrid_collection" | null;
     /** Published manual questions; never synthesized by the client. */
     manual_checklist?: ManualVerificationChecklistItem[];
+    /**
+     * Published source contract for an automated control.  This describes
+     * what must be collected; it is not a synthetic provider observation.
+     */
+    required_sources?: Array<{
+      source: string;
+      reference: string;
+    }>;
   };
   cycle: {
     evidence_total: number;

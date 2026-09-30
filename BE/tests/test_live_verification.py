@@ -375,6 +375,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         collectors = {
             "SCF-C-01": (live.aws_s3_baseline, "list_buckets"),
             "SNS-C-01": (live.aws_network_baseline, "get_paginator"),
+            "IAM-C-01": (live.aws_iam_identity_inventory, "generate_credential_report"),
             "IAM-C-02": (live.aws_iam_mfa, "generate_credential_report"),
         }
 
@@ -389,37 +390,82 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
                 with patch.object(live, "_aws_client", return_value=client):
                     self.assert_inconclusive(collector())
 
-    def test_graph_github_and_wazuh_failures_are_never_passed(self) -> None:
+    def test_graph_github_wazuh_and_hr_failures_are_never_passed(self) -> None:
         cases = (
             ("IAM-C-02", live.graph_mfa, "_graph_token"),
             ("IAM-E-02", live.graph_applications, "_graph_token"),
+            ("IAM-C-01", live.graph_directory_users, "_graph_token"),
             ("APP-E-01", live.github_release_gate, "_json_request"),
+            ("IAM-C-01", live.github_organization_members, "_json_request"),
             ("SCF-C-02", live.wazuh_agents, "_json_request"),
+            ("IAM-L-01", live.wazuh_endpoint_collection, "_json_request"),
         )
 
         for control_key, collector, failing_boundary in cases:
             for condition in ("connection failure", "permission denied"):
                 with self.subTest(control_key=control_key, condition=condition):
                     failure = live.ConnectorError(f"fixture-only {condition}")
-                    if collector in (live.graph_mfa, live.graph_applications):
+                    if collector in (live.graph_mfa, live.graph_applications, live.graph_directory_users):
                         with patch.object(live, "_graph_token", side_effect=failure):
                             self.assert_inconclusive(collector())
-                    elif collector is live.github_release_gate:
+                    elif collector in (live.github_release_gate, live.github_organization_members):
                         with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(live, failing_boundary, side_effect=failure):
                             self.assert_inconclusive(collector())
                     else:
                         with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-user", "fixture-password")), patch.object(live, failing_boundary, side_effect=failure):
                             self.assert_inconclusive(collector())
 
+        for condition in ("connection failure", "permission denied"):
+            with self.subTest(control_key="IAM-C-01", condition=condition, source="Frappe HR"):
+                failure = live.ConnectorError(f"fixture-only {condition}")
+                with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-token")), patch.object(live, "_json_request", side_effect=failure):
+                    self.assert_inconclusive(live.frappe_hr_employees())
+
     def test_real_provider_collectors_are_registered_for_target_controls(self) -> None:
         expected = {
             "SCF-C-01": (live.aws_s3_baseline,),
+            "SCF-C-02": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "SNS-C-01": (live.aws_network_baseline,),
+            "IAM-C-01": (live.frappe_hr_employees, live.graph_directory_users, live.aws_iam_identity_inventory, live.github_organization_members),
             "IAM-C-02": (live.aws_iam_mfa, live.graph_mfa, live.graph_conditional_access),
+            "IAM-E-01": (live.frappe_hr_employees, live.graph_directory_users),
             "IAM-E-02": (live.graph_applications,),
+            "IAM-L-01": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "APP-E-01": (live.github_release_gate,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
+
+    def test_published_live_profiles_are_item_level_and_keep_manual_iam_c_03_out_of_collectors(self) -> None:
+        self.assertSetEqual(set(live.CONTROL_PROFILES), set(live.COLLECTORS))
+        self.assertNotIn("IAM-C-03", live.CONTROL_PROFILES)
+        self.assertNotIn("IAM-C-03", live.COLLECTORS)
+
+        identity_profile = live.control_profile("IAM-C-01")
+        self.assertIsNotNone(identity_profile)
+        self.assertEqual(
+            [(source.source, source.reference) for source in identity_profile.required_sources],
+            [
+                ("Frappe HR", "/api/resource/Employee"),
+                ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+                ("AWS IAM Credential Report", "iam:GetCredentialReport"),
+                ("GitHub Organization Members", "/orgs/{owner}/members"),
+            ],
+        )
+
+    def test_wazuh_endpoint_collection_reads_published_package_and_last_scan_paths_without_a_false_pass(self) -> None:
+        with patch.object(
+            live,
+            "_wazuh_agents",
+            return_value=("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}]),
+        ), patch.object(live, "_json_request", return_value={"data": {"affected_items": []}}) as request:
+            observations = live.wazuh_endpoint_collection()
+
+        self.assertEqual([item["reference"] for item in observations], ["/syscollector/001/packages?limit=1", "/syscheck/001/last_scan"])
+        self.assertTrue(all(item["judgment"] == "inconclusive" for item in observations))
+        self.assertEqual([call.args[0] for call in request.call_args_list], [
+            "https://wazuh.fixture.invalid/syscollector/001/packages?limit=1",
+            "https://wazuh.fixture.invalid/syscheck/001/last_scan",
+        ])
 
 
 class ManualVerificationChecklistTest(unittest.TestCase):
@@ -722,6 +768,33 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         self.assertEqual(result.json["live_observations"], [observation])
         self.assertSetEqual(set(result.json["live_observations"][0]), OBSERVATION_FIELDS)
         response.assert_called_once()
+
+    def test_automatic_control_response_exposes_the_published_source_contract_without_creating_observations(self) -> None:
+        selected = {
+            "id": INSTANCE_CONTROL_ID,
+            "control_key": "IAM-C-01",
+            "title": "Identity lifecycle",
+            "assessment_question": "계정 수명주기를 관리하는가?",
+            "evidence_requirements": "fixture",
+            "collection_mode": "automated_collection",
+            "manual_checklist": None,
+            "test_method": None,
+            "test_sample": None,
+            "test_pass_criteria": None,
+            "frequency": "daily",
+        }
+        with patch.object(service, "control", return_value=selected), patch.object(service, "evidence_results", return_value=[]), patch.object(live, "collect", return_value=[]) as collect:
+            result = service.response(object(), INSTANCE_CONTROL_ID)
+
+        self.assertEqual(result["live_observations"], [])
+        collect.assert_called_once_with("IAM-C-01")
+        self.assertEqual(result["definition"]["method"], "Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조")
+        self.assertEqual(result["definition"]["required_sources"], [
+            {"source": "Frappe HR", "reference": "/api/resource/Employee"},
+            {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,employeeId,accountEnabled"},
+            {"source": "AWS IAM Credential Report", "reference": "iam:GetCredentialReport"},
+            {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},
+        ])
 
     def test_explicit_snapshot_write_calls_all_registered_provider_controls_through_one_alertable_test_run_path(self) -> None:
         class Connection:

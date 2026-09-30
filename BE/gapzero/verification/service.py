@@ -166,6 +166,7 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
     collection_mode = selected.get("collection_mode")
     checklist = _manual_checklist(selected.get("manual_checklist"))
     is_manual = collection_mode == "manual_upload"
+    profile = live.control_profile(selected["control_key"])
     results = evidence_results(connection, control_id)
     latest = next((item["tested_at"] for item in results if item["tested_at"]), None)
     latest_at = datetime.fromisoformat(latest.replace("Z", "+00:00")) if latest else None
@@ -176,11 +177,27 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
     status = "retest_due" if due else "improvement_required" if failed else "operating"
     definition = {
         "description": selected["assessment_question"] or selected["title"],
-        "method": selected["test_method"] if is_manual and selected.get("test_method") else "자동 API 조회 + 저장된 증적별 시험 결과",
-        "sample": selected["test_sample"] if is_manual and selected.get("test_sample") else "현재 접근 가능한 대상 전체",
-        "pass_criteria": selected["test_pass_criteria"] if is_manual and selected.get("test_pass_criteria") else selected["evidence_requirements"] or "통제 기준을 충족하고 실패 결과가 없어야 합니다.",
+        "method": (
+            selected["test_method"] if is_manual and selected.get("test_method")
+            else profile.method if profile is not None
+            else "자동 API 조회 + 저장된 증적별 시험 결과"
+        ),
+        "sample": (
+            selected["test_sample"] if is_manual and selected.get("test_sample")
+            else profile.sample if profile is not None
+            else "현재 접근 가능한 대상 전체"
+        ),
+        "pass_criteria": (
+            selected["test_pass_criteria"] if is_manual and selected.get("test_pass_criteria")
+            else profile.pass_criteria if profile is not None
+            else selected["evidence_requirements"] or "통제 기준을 충족하고 실패 결과가 없어야 합니다."
+        ),
         "collection_mode": collection_mode,
         "manual_checklist": checklist,
+        "required_sources": [
+            {"source": source.source, "reference": source.reference}
+            for source in profile.required_sources
+        ] if profile is not None else [],
     }
     return {
         "instance_control_id": control_id,
