@@ -40,7 +40,7 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
   return <div className="space-y-5">
     <section className="page-heading" aria-labelledby="common-controls-title">
       <div><p className="eyebrow">FRAMEWORK RELEASE · v{release.version}</p><h1 id="common-controls-title">Common Control 목록</h1><p>선택한 release의 Control ID와 운영 문장을 기준으로 통제를 탐색합니다.</p></div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2"><ReleaseHistory currentId={release.id} /><Button type="button" className="primary-button">변경 제안</Button></div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2"><ReleaseHistory currentId={release.id} /></div>
     </section>
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><Badge variant="secondary">{{ published: "발행", superseded: "대체됨", archived: "보관" }[release.status]}</Badge><span>발행일 {release.source_published_at ?? "미등록"} · 시행일 {release.effective_at ?? "미등록"}</span><span className="break-all font-mono text-xs">{release.id}</span></div>
     {release.change_summary && <p className="whitespace-pre-line text-sm">{release.change_summary}</p>}
