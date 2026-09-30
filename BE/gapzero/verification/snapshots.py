@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from typing import Any, Callable
@@ -24,7 +24,7 @@ Connection = psycopg.Connection[dict[str, Any]]
 SYSTEM_ACTOR_ID = "010000000000"
 SNAPSHOT_DEFINITION_TITLE = "자동 Test & Review 스냅샷"
 SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v1"
-VALID_FREQUENCIES = {"monthly", "quarterly", "semiannual", "annual"}
+VALID_FREQUENCIES = {"daily", "monthly", "quarterly", "semiannual", "annual"}
 OBSERVATION_FIELDS = ("source", "target", "reference", "observed_at", "judgment", "summary")
 
 
@@ -54,6 +54,8 @@ def add_months(value: datetime, months: int) -> datetime:
 def next_scheduled_at(frequency: str, latest: datetime | None) -> datetime | None:
     if latest is None:
         return None
+    if frequency == "daily":
+        return latest + timedelta(days=1)
     months = {"monthly": 1, "quarterly": 3, "semiannual": 6, "annual": 12}.get(frequency)
     return add_months(latest, months) if months else None
 
@@ -214,6 +216,58 @@ def materialize_control_if_due(
     if scheduled_for is None or collected_at < scheduled_for:
         return None
 
+    return _materialize(
+        connection,
+        control,
+        collected_at=collected_at,
+        scheduled_for=scheduled_for,
+        trigger="scheduled",
+        requested_by=SYSTEM_ACTOR_ID,
+        collect=collect,
+    )
+
+
+def materialize_control_now(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime | None = None,
+    requested_by: str | None = None,
+    collect: Callable[[str], list[dict[str, str]]] = live.collect,
+) -> dict[str, Any]:
+    """Persist one explicit, user-requested live verification result.
+
+    This is intentionally separate from the read-only verification GET.  A
+    user can turn a current provider observation into immutable evidence and a
+    Test Run without waiting for the scheduled worker.  The resulting failed
+    Test Run is what drives the existing verification-alert workflow.
+    """
+
+    at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-snapshot:{control.id}",))
+    return _materialize(
+        connection,
+        control,
+        collected_at=at,
+        scheduled_for=at,
+        trigger="manual",
+        requested_by=requested_by or SYSTEM_ACTOR_ID,
+        collect=collect,
+    )
+
+
+def _materialize(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime,
+    scheduled_for: datetime,
+    trigger: str,
+    requested_by: str,
+    collect: Callable[[str], list[dict[str, str]]],
+) -> dict[str, Any]:
+    """Write one immutable provider snapshot after the caller chose its cycle."""
+
     observations = _safe_observations(collect(control.control_key), control, collected_at)
     judgment = judgment_for(observations)
     payload = {
@@ -222,6 +276,7 @@ def materialize_control_if_due(
         "control_key": control.control_key,
         "scheduled_for": iso(scheduled_for),
         "collected_at": iso(collected_at),
+        "collection_trigger": trigger,
         "judgment": judgment,
         "live_observations": observations,
     }
@@ -246,6 +301,8 @@ def materialize_control_if_due(
             "snapshot_kind": "live_verification",
             "snapshot_schema": SNAPSHOT_SCHEMA,
             "scheduled_for": iso(scheduled_for),
+            "collection_trigger": trigger,
+            "requested_by": requested_by,
             "control_key": control.control_key,
             "judgment": judgment,
             "observation_count": len(observations),
@@ -262,7 +319,8 @@ def materialize_control_if_due(
         )
         _ensure_rolling_link(connection, control, asset_id)
         test_run_id = ids.next_id(connection, ids.TEST_RUN)
-        summary = f"자동 Test & Review 스냅샷: {len(observations)}건 ({judgment})"
+        trigger_label = "수동 저장" if trigger == "manual" else "자동 수집"
+        summary = f"{trigger_label} Test & Review 스냅샷: {len(observations)}건 ({judgment})"
         connection.execute(
             """
             INSERT INTO testing.test_runs
@@ -292,7 +350,17 @@ def materialize_control_if_due(
             SELECT id, %s, 'verification.snapshot_collected', 'test_run', %s, %s
             FROM audit.audit_streams WHERE instance_id = %s
             """,
-            (SYSTEM_ACTOR_ID, test_run_id, json.dumps({"evidence_version_id": version_id, "judgment": judgment, "scheduled_for": iso(scheduled_for)}), control.instance_id),
+            (
+                requested_by,
+                test_run_id,
+                json.dumps({
+                    "evidence_version_id": version_id,
+                    "judgment": judgment,
+                    "scheduled_for": iso(scheduled_for),
+                    "collection_trigger": trigger,
+                }),
+                control.instance_id,
+            ),
         )
     except BaseException:
         if stored:

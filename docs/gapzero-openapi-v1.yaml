@@ -301,6 +301,62 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/InstanceControlVerification'
+  /instance-controls/{instanceControlId}/manual-verification-results:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Tests, Evidence, Controls, Issues]
+      operationId: recordManualVerificationResult
+      summary: Record an immutable manual checklist result for an uploaded Evidence Version
+      description: |
+        수동 증적 시험은 이미 이 통제에 연결된 사용 가능 Evidence Version만 평가한다.
+        서버가 발행된 질문 ID와 선택 수를 검증하고, 한 Evidence Version에 대해 한 개의
+        불변 Test Run을 기록한다. 모든 질문이 확인되지 않으면 failed Test Run으로 기록되어
+        기존 검증 경고 흐름에서 후속 조치한다.
+      x-required-roles: [tenant_admin, control_owner, tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/RecordManualVerificationResult'
+      responses:
+        '201':
+          $ref: '#/components/responses/ManualVerificationResult'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /instance-controls/{instanceControlId}/verification-snapshots:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Tests, Evidence, Controls, Issues]
+      operationId: materializeLiveVerificationSnapshot
+      summary: Save the current configured-provider result as immutable evidence and a Test Run
+      description: |
+        조회(GET)는 항상 read-only입니다. 이 명시적 쓰기 작업만 현재 제공자 관측값을
+        Evidence Version과 Test Run으로 고정합니다. 결과가 failed이면 Test Run 실패
+        트리거가 검증 경고를 생성하여 개선·예외 흐름에서 처리할 수 있게 합니다.
+        설정된 제공자가 있는 통제만 허용하며, 재시도는 Idempotency-Key를 사용합니다.
+      x-required-roles: [tenant_admin, control_owner, tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          $ref: '#/components/responses/LiveVerificationSnapshot'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/EvidenceContentUnavailable'
   /instance-controls/{instanceControlId}/prowler-imports:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
@@ -1032,6 +1088,23 @@ components:
               evidence_request_id: { $ref: '#/components/schemas/NullableId' }
               title: { type: string, minLength: 1, maxLength: 300 }
               classification: { $ref: '#/components/schemas/Classification' }
+    RecordManualVerificationResult:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [evidence_version_id, checked_question_ids]
+            properties:
+              evidence_version_id:
+                $ref: '#/components/schemas/Id'
+                description: Immutable uploaded Evidence Version selected for this manual test.
+              checked_question_ids:
+                type: array
+                uniqueItems: true
+                description: IDs from the currently published checklist that the reviewer confirmed.
+                items: { type: string, minLength: 1, maxLength: 200 }
     CreateEvidenceRequest:
       required: true
       content:
@@ -1263,6 +1336,14 @@ components:
       description: Verification definition, current cycle, and evidence-level results for one Instance Control
       content:
         application/json: { schema: { $ref: '#/components/schemas/InstanceControlVerification' } }
+    LiveVerificationSnapshot:
+      description: Immutable receipt for an explicitly saved current provider result
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/LiveVerificationSnapshotReceipt' } }
+    ManualVerificationResult:
+      description: Immutable receipt for one manual checklist decision against an uploaded Evidence Version
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ManualVerificationResultReceipt' } }
     ProwlerImport:
       description: Completed import of an existing Evidence Version into immutable Prowler findings and mapped Test Runs
       content:
@@ -1399,7 +1480,7 @@ components:
       enum: [public, internal, confidential, restricted]
     Frequency:
       type: string
-      enum: [ad_hoc, monthly, quarterly, semiannual, annual, event_driven]
+      enum: [ad_hoc, daily, monthly, quarterly, semiannual, annual, event_driven]
     ResourceMeta:
       type: object
       required: [id, created_at, created_by, updated_at, updated_by, record_version]
@@ -1707,7 +1788,7 @@ components:
     InstanceControlVerification:
       type: object
       additionalProperties: false
-      required: [instance_control_id, definition, cycle, evidence_results]
+      required: [instance_control_id, definition, cycle, evidence_results, manual_evidence_versions, live_observations]
       properties:
         instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
         definition:
@@ -1719,6 +1800,12 @@ components:
             method: { type: string }
             sample: { type: string }
             pass_criteria: { type: string }
+            collection_mode:
+              type: [string, 'null']
+              enum: [manual_upload, automated_collection, hybrid_collection, null]
+            manual_checklist:
+              type: array
+              items: { $ref: '#/components/schemas/ManualVerificationChecklistItem' }
         cycle:
           type: object
           additionalProperties: false
@@ -1734,10 +1821,59 @@ components:
         evidence_results:
           type: array
           items: { $ref: '#/components/schemas/EvidenceVerificationResult' }
+        manual_evidence_versions:
+          description: Active linked Evidence Versions that have not already received a manual checklist result.
+          type: array
+          items: { $ref: '#/components/schemas/ManualVerificationEvidenceVersion' }
         live_observations:
           description: Additive live provider observations. These are current operational reads, not immutable audit evidence or a replacement for a recorded Test Run.
           type: array
           items: { $ref: '#/components/schemas/LiveVerificationObservation' }
+    LiveVerificationSnapshotReceipt:
+      type: object
+      additionalProperties: false
+      required: [instance_control_id, test_run_id, evidence_asset_id, evidence_version_id, judgment, scheduled_for, collected_at, next_test_at]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        test_run_id: { $ref: '#/components/schemas/Id' }
+        evidence_asset_id: { $ref: '#/components/schemas/Id' }
+        evidence_version_id: { $ref: '#/components/schemas/Id' }
+        judgment: { type: string, enum: [passed, failed, inconclusive] }
+        scheduled_for: { $ref: '#/components/schemas/Timestamp' }
+        collected_at: { $ref: '#/components/schemas/Timestamp' }
+        next_test_at: { $ref: '#/components/schemas/NullableTimestamp' }
+    ManualVerificationChecklistItem:
+      type: object
+      additionalProperties: false
+      required: [question_id, perspective, question]
+      properties:
+        question_id: { type: string, minLength: 1, maxLength: 200 }
+        perspective: { type: string, enum: [Design, Implementation, Operating Effectiveness] }
+        question: { type: string, minLength: 1, maxLength: 10000 }
+    ManualVerificationEvidenceVersion:
+      type: object
+      additionalProperties: false
+      required: [id, title, version_no, submitted_at, evidence_reference]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        title: { type: string }
+        version_no: { type: integer, minimum: 1 }
+        submitted_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        evidence_reference: { type: string }
+    ManualVerificationResultReceipt:
+      type: object
+      additionalProperties: false
+      required: [instance_control_id, test_run_id, evidence_asset_id, evidence_version_id, judgment, checked_question_count, checklist_total, completed_at, next_test_at]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        test_run_id: { $ref: '#/components/schemas/Id' }
+        evidence_asset_id: { $ref: '#/components/schemas/Id' }
+        evidence_version_id: { $ref: '#/components/schemas/Id' }
+        judgment: { type: string, enum: [passed, failed] }
+        checked_question_count: { type: integer, minimum: 0 }
+        checklist_total: { type: integer, minimum: 1 }
+        completed_at: { $ref: '#/components/schemas/Timestamp' }
+        next_test_at: { $ref: '#/components/schemas/NullableTimestamp' }
     ProwlerEvidenceImportRequest:
       type: object
       additionalProperties: false
@@ -1816,6 +1952,8 @@ components:
         judgment: { type: string, enum: [passed, failed, inconclusive, untested] }
         finding_summary: { type: string }
         retest_due_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        manual_checklist_checked_count: { type: [integer, 'null'], minimum: 0 }
+        manual_checklist_total: { type: [integer, 'null'], minimum: 1 }
     CommonInstanceControlRow:
       type: object
       required: [instance_control_id, instance, owner, operational_state, latest_judgment, evidence_link_count]

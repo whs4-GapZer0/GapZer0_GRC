@@ -143,3 +143,42 @@ SELECT definition.id,
 FROM created_templates AS definition
 JOIN catalog.common_controls AS control ON control.id = definition.common_control_id
 JOIN verification_plan AS plan ON plan.control_key = control.control_key;
+
+-- Assessment Questions sheet: IAM-C-03 is the only manual-upload control in
+-- the four Test & Review domains owned by Eunsuh.  Store its checklist on the
+-- latest active test-definition revision; automatic controls retain their
+-- provider-query flow and receive no manual checklist.
+WITH latest_iam_c_03 AS (
+    SELECT DISTINCT ON (definition.id) revision.id
+    FROM testing.test_definitions AS definition
+    JOIN catalog.common_controls AS control ON control.id = definition.common_control_id
+    JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id = definition.id
+    WHERE definition.status = 'active'
+      AND control.control_key = 'IAM-C-03'
+    ORDER BY definition.id, revision.revision_no DESC, revision.id DESC
+)
+UPDATE testing.test_definition_revisions AS revision
+SET manual_checklist = jsonb_build_array(
+    jsonb_build_object(
+        'question_id', 'IAM-C-03-AQ-D-01',
+        'perspective', 'Design',
+        'question', '직무별 최소권한과 상충 직무 분리, 분리 불가 시 보완통제 및 권한 신청·승인·부여·회수 절차를 정하고 있는가?'
+    ),
+    jsonb_build_object(
+        'question_id', 'IAM-C-03-AQ-I-01',
+        'perspective', 'Implementation',
+        'question', '필요성·기간을 승인하여 일반·특수권한을 부여하고, 응용 기능·조회·다운로드·출력과 DB 세부 권한을 제한하며 사용자에게 보안책임을 알리고 있는가?'
+    ),
+    jsonb_build_object(
+        'question_id', 'IAM-C-03-AQ-I-02',
+        'perspective', 'Implementation',
+        'question', '인사변경·임시기간 종료 시 권한을 회수하고 변경 이력 및 정기 권한 검토에서 과다·잔존·직무분리 위반을 조치하고 있는가?'
+    ),
+    jsonb_build_object(
+        'question_id', 'IAM-C-03-AQ-O-01',
+        'perspective', 'Operating Effectiveness',
+        'question', '평가기간의 권한·사용 표본에서 업무 외 정보·기능 접근과 자기 승인에 의한 권한 확대가 제한되고 불필요 권한의 회수가 완료되었음을 확인할 수 있는가?'
+    )
+)
+FROM latest_iam_c_03
+WHERE revision.id = latest_iam_c_03.id;
