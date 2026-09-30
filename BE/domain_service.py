@@ -74,7 +74,7 @@ def reference(s, ic):
 
 
 def rows_for_instance(s, instance_id):
-    return s.all("""SELECT ic.*, cc.domain, cc.display_order,
+    return s.all("""SELECT ic.*, cc.control_key, cc.title, cc.domain, cc.display_order,
         (SELECT judgment FROM grc_test_results t WHERE t.instance_control_id=ic.id
           ORDER BY tested_at DESC, id DESC LIMIT 1) AS judgment,
         (SELECT tested_at FROM grc_test_results t WHERE t.instance_control_id=ic.id
@@ -85,16 +85,36 @@ def rows_for_instance(s, instance_id):
         WHERE ic.instance_id=? ORDER BY ic.id""", (instance_id,))
 
 
-def metric(s, rows):
-    at, ids = now(), {row["id"] for row in rows}
-    approved = s.all("SELECT instance_control_id, expiry_at FROM grc_exceptions WHERE status='active'")
+def approved_exception_control_ids(s, instance_id, at):
+    """Return the currently approved controls once for one Instance.
+
+    The caller may calculate an overall and several per-domain metrics from the
+    same set.  Querying all active exceptions for every domain made the
+    expanded Instance summary perform the same database read repeatedly.
+    """
+
+    rows = s.all("""SELECT DISTINCT e.instance_control_id, e.expiry_at
+        FROM grc_exceptions e
+        JOIN grc_instance_controls ic ON ic.id=e.instance_control_id
+        WHERE e.status='active' AND ic.instance_id=?""", (instance_id,))
+    return {row["instance_control_id"] for row in rows if row["expiry_at"] and row["expiry_at"] > at}
+
+
+def metric(rows, approved_ids=(), at=None):
+    at, ids = at or now(), {row["id"] for row in rows}
     passed = sum(row["judgment"] == "passed" for row in rows)
     return dict(as_of=at, calculation_version="latest-effective-v1", numerator=passed,
                 denominator=len(rows), passed=passed,
                 failed=sum(row["judgment"] == "failed" for row in rows),
                 untested=sum(row["judgment"] is None for row in rows),
-                approved_exceptions=len({e["instance_control_id"] for e in approved
-                                         if e["instance_control_id"] in ids and e["expiry_at"] and e["expiry_at"] > at}))
+                approved_exceptions=len(ids & set(approved_ids)))
+
+
+def metric_from_counts(denominator, passed, failed, untested, approved_exceptions, at):
+    return dict(as_of=at, calculation_version="latest-effective-v1", numerator=passed,
+                denominator=denominator, passed=passed, failed=failed,
+                untested=untested,
+                approved_exceptions=approved_exceptions)
 
 
 def instance_json(s, row, include=False):
@@ -107,8 +127,10 @@ def instance_json(s, row, include=False):
         rows = rows_for_instance(s, row["id"])
         opened = s.one("""SELECT COUNT(*) AS n FROM grc_issues i JOIN grc_instance_controls ic
                       ON ic.id=i.instance_control_id WHERE ic.instance_id=? AND i.status!='closed'""", (row["id"],))["n"]
-        value["instance_summary"] = dict(as_of=now(), total_common_controls=len(rows),
-            provisioned_instance_controls=len(rows), compliance=metric(s, rows), open_issues=opened)
+        at = now()
+        approved_ids = approved_exception_control_ids(s, row["id"], at)
+        value["instance_summary"] = dict(as_of=at, total_common_controls=len(rows),
+            provisioned_instance_controls=len(rows), compliance=metric(rows, approved_ids, at), open_issues=opened)
     return value
 
 
@@ -131,21 +153,219 @@ def exception_json(s, row, p):
             "instance_control": reference(s, control(s, row["instance_control_id"], p))}
 
 
-def page(items, args):
+def page_request(args):
     try:
         limit = int(args.get("limit", 50))
         if not 1 <= limit <= 100:
             raise ValueError()
-        cursor, start = args.get("cursor"), 0
-        if cursor:
-            last = base64.b64decode(cursor.encode(), altchars=b"-_", validate=True).decode()
-            start = next(i + 1 for i, item in enumerate(items) if item.get("id", item.get("instance_control_id")) == last)
-    except (ValueError, StopIteration, UnicodeError):
+        cursor = args.get("cursor")
+        return limit, base64.b64decode(cursor.encode(), altchars=b"-_", validate=True).decode() if cursor else ""
+    except (ValueError, UnicodeError):
+        raise DomainError(422, "Invalid limit or cursor")
+
+
+def next_cursor(identifier):
+    return base64.urlsafe_b64encode(identifier.encode()).decode()
+
+
+def page(items, args):
+    limit, last = page_request(args)
+    try:
+        start = next(i + 1 for i, item in enumerate(items) if item.get("id", item.get("instance_control_id")) == last) if last else 0
+    except StopIteration:
         raise DomainError(422, "Invalid limit or cursor")
     data = items[start:start + limit]
     last_id = data[-1].get("id", data[-1].get("instance_control_id")) if data else None
-    cursor = base64.urlsafe_b64encode(last_id.encode()).decode() if data and start + limit < len(items) else None
+    cursor = next_cursor(last_id) if data and start + limit < len(items) else None
     return {"data": data, "page": {"limit": limit, "next_cursor": cursor, "total_estimate": len(items)}}
+
+
+def sql_contains(value):
+    """Produce a portable, literal substring pattern for SQL LIKE."""
+
+    return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def permitted_instance_clause(p):
+    if "tenant_admin" in p.get("roles", []):
+        return "", []
+    instance_ids = list(p.get("instance_ids", []))
+    if not instance_ids:
+        return " AND 1=0", []
+    return " AND i.id IN (" + ",".join("?" for _ in instance_ids) + ")", instance_ids
+
+
+def list_instances_page(s, p, args):
+    """Fetch exactly one visible page and its summaries with set-based SQL.
+
+    The prior implementation loaded every Instance, then performed four more
+    reads for each visible row before slicing in Python.  This query applies
+    scope/filter/cursor first, and only aggregates controls for the page.
+    """
+
+    limit, cursor = page_request(args)
+    q = args.get("q", "").strip().casefold()
+    kind, owner_id = args.get("type", ""), args.get("owner_id", "")
+    scope_clause, scope_values = permitted_instance_clause(p)
+    at = now()
+    where = """i.name IS NOT NULL
+        AND (?='' OR LOWER(i.name) LIKE ? ESCAPE '\\')
+        AND (?='' OR i.type=?)
+        AND (?='' OR i.owner_id=?)""" + scope_clause
+    values = [q, sql_contains(q), kind, kind, owner_id, owner_id, *scope_values]
+    query = f"""WITH visible AS (
+        SELECT i.*, COUNT(*) OVER() AS total_estimate
+        FROM grc_instances i
+        WHERE {where}
+    ), paged AS (
+        SELECT * FROM visible
+        WHERE (?='' OR id>?)
+        ORDER BY id
+        LIMIT ?
+    ), ranked_tests AS (
+        SELECT t.instance_control_id, t.judgment, t.tested_at,
+               ROW_NUMBER() OVER (PARTITION BY t.instance_control_id ORDER BY t.tested_at DESC, t.id DESC) AS rank
+        FROM grc_test_results t
+        JOIN grc_instance_controls ic ON ic.id=t.instance_control_id
+        JOIN paged p ON p.id=ic.instance_id
+    ), latest_tests AS (
+        SELECT instance_control_id, judgment FROM ranked_tests WHERE rank=1
+    ), control_metrics AS (
+        SELECT ic.instance_id, COUNT(*) AS denominator,
+               COALESCE(SUM(CASE WHEN t.judgment='passed' THEN 1 ELSE 0 END), 0) AS passed,
+               COALESCE(SUM(CASE WHEN t.judgment='failed' THEN 1 ELSE 0 END), 0) AS failed,
+               COALESCE(SUM(CASE WHEN t.judgment IS NULL THEN 1 ELSE 0 END), 0) AS untested
+        FROM grc_instance_controls ic
+        JOIN paged p ON p.id=ic.instance_id
+        LEFT JOIN latest_tests t ON t.instance_control_id=ic.id
+        GROUP BY ic.instance_id
+    ), open_issues AS (
+        SELECT ic.instance_id, COUNT(*) AS count
+        FROM grc_issues issue
+        JOIN grc_instance_controls ic ON ic.id=issue.instance_control_id
+        JOIN paged p ON p.id=ic.instance_id
+        WHERE issue.status!='closed'
+        GROUP BY ic.instance_id
+    ), approved_exceptions AS (
+        SELECT ic.instance_id, COUNT(DISTINCT exception.instance_control_id) AS count
+        FROM grc_exceptions exception
+        JOIN grc_instance_controls ic ON ic.id=exception.instance_control_id
+        JOIN paged p ON p.id=ic.instance_id
+        WHERE exception.status='active' AND exception.expiry_at IS NOT NULL AND exception.expiry_at>?
+        GROUP BY ic.instance_id
+    )
+    SELECT p.*, owner.display_name AS owner_display_name,
+           COALESCE(metrics.denominator, 0) AS summary_denominator,
+           COALESCE(metrics.passed, 0) AS summary_passed,
+           COALESCE(metrics.failed, 0) AS summary_failed,
+           COALESCE(metrics.untested, 0) AS summary_untested,
+           COALESCE(issues.count, 0) AS summary_open_issues,
+           COALESCE(exceptions.count, 0) AS summary_approved_exceptions
+    FROM paged p
+    JOIN grc_actors owner ON owner.id=p.owner_id
+    LEFT JOIN control_metrics metrics ON metrics.instance_id=p.id
+    LEFT JOIN open_issues issues ON issues.instance_id=p.id
+    LEFT JOIN approved_exceptions exceptions ON exceptions.instance_id=p.id
+    ORDER BY p.id"""
+    # One extra row proves that another SQL page exists without computing it.
+    rows = s.all(query, (*values, cursor, cursor, limit + 1, at))
+    has_next = len(rows) > limit
+    rows = rows[:limit]
+    if rows:
+        total_estimate = int(rows[0]["total_estimate"])
+    else:
+        total_estimate = s.one(f"SELECT COUNT(*) AS n FROM grc_instances i WHERE {where}", tuple(values))["n"]
+
+    include = args.get("include") == "instance_summary"
+    data = []
+    for row in rows:
+        value = {**meta(row), **{key: row[key] for key in ("name", "type", "parent_id", "owner_id", "status")},
+                 "owner": {"id": row["owner_id"], "display_name": row["owner_display_name"]},
+                 "initial_provisioning": dict(status="completed",
+                     published_common_control_count=row["provisioned_count"],
+                     provisioned_instance_control_count=row["provisioned_count"], completed_at=row["created_at"])}
+        if include:
+            denominator, passed, failed, untested = (int(row[key]) for key in ("summary_denominator", "summary_passed", "summary_failed", "summary_untested"))
+            value["instance_summary"] = dict(as_of=at, total_common_controls=denominator,
+                provisioned_instance_controls=denominator,
+                compliance=metric_from_counts(denominator, passed, failed, untested,
+                    int(row["summary_approved_exceptions"]), at),
+                open_issues=int(row["summary_open_issues"]))
+        data.append(value)
+    return {"data": data, "page": {"limit": limit,
+            "next_cursor": next_cursor(data[-1]["id"]) if data and has_next else None,
+            "total_estimate": total_estimate}}
+
+
+def control_compliance(s, instance_id, approved_ids, at):
+    row = s.one("""WITH ranked_tests AS (
+        SELECT t.instance_control_id, t.judgment,
+               ROW_NUMBER() OVER (PARTITION BY t.instance_control_id ORDER BY t.tested_at DESC, t.id DESC) AS rank
+        FROM grc_test_results t
+        JOIN grc_instance_controls ic ON ic.id=t.instance_control_id
+        WHERE ic.instance_id=?
+    ), latest_tests AS (
+        SELECT instance_control_id, judgment FROM ranked_tests WHERE rank=1
+    )
+    SELECT COUNT(*) AS denominator,
+           COALESCE(SUM(CASE WHEN t.judgment='passed' THEN 1 ELSE 0 END), 0) AS passed,
+           COALESCE(SUM(CASE WHEN t.judgment='failed' THEN 1 ELSE 0 END), 0) AS failed,
+           COALESCE(SUM(CASE WHEN t.judgment IS NULL THEN 1 ELSE 0 END), 0) AS untested
+    FROM grc_instance_controls ic
+    LEFT JOIN latest_tests t ON t.instance_control_id=ic.id
+    WHERE ic.instance_id=?""", (instance_id, instance_id))
+    return metric_from_counts(int(row["denominator"]), int(row["passed"]), int(row["failed"]),
+                              int(row["untested"]), len(approved_ids), at)
+
+
+def instance_control_register_page(s, instance_id, args, approved_ids, at):
+    """Return one control-register page without per-row control/actor lookups."""
+
+    limit, cursor = page_request(args)
+    q = args.get("q", "").strip().casefold()
+    domain, judgment = args.get("domain", ""), args.get("latest_judgment", "")
+    query = """WITH ranked_tests AS (
+        SELECT t.instance_control_id, t.judgment, t.tested_at,
+               ROW_NUMBER() OVER (PARTITION BY t.instance_control_id ORDER BY t.tested_at DESC, t.id DESC) AS rank
+        FROM grc_test_results t
+        JOIN grc_instance_controls scoped ON scoped.id=t.instance_control_id
+        WHERE scoped.instance_id=?
+    ), latest_tests AS (
+        SELECT instance_control_id, judgment, tested_at FROM ranked_tests WHERE rank=1
+    ), filtered AS (
+        SELECT ic.id AS instance_control_id, cc.id AS common_control_id, cc.control_key, cc.title, cc.domain,
+               owner.id AS owner_id, owner.display_name AS owner_display_name,
+               latest.judgment AS latest_judgment, latest.tested_at AS latest_tested_at
+        FROM grc_instance_controls ic
+        JOIN grc_common_controls cc ON cc.id=ic.common_control_id
+        JOIN grc_actors owner ON owner.id=ic.owner_id
+        LEFT JOIN latest_tests latest ON latest.instance_control_id=ic.id
+        WHERE ic.instance_id=?
+          AND (?='' OR cc.domain=?)
+          AND (?='' OR COALESCE(latest.judgment, 'untested')=?)
+          AND (?='' OR LOWER(cc.control_key || ' ' || cc.title) LIKE ? ESCAPE '\\')
+    ), numbered AS (
+        SELECT filtered.*, COUNT(*) OVER() AS total_estimate FROM filtered
+    )
+    SELECT * FROM numbered
+    WHERE (?='' OR instance_control_id>?)
+    ORDER BY instance_control_id
+    LIMIT ?"""
+    rows = s.all(query, (instance_id, instance_id, domain, domain, judgment, judgment,
+                         q, sql_contains(q), cursor, cursor, limit + 1))
+    has_next = len(rows) > limit
+    rows = rows[:limit]
+    compliance = control_compliance(s, instance_id, approved_ids, at)
+    data = [dict(instance_control_id=row["instance_control_id"],
+                 common_control={"id": row["common_control_id"], "control_key": row["control_key"],
+                                 "title": row["title"], "domain": row["domain"]},
+                 owner={"id": row["owner_id"], "display_name": row["owner_display_name"]},
+                 latest_judgment=row["latest_judgment"] or "untested",
+                 latest_tested_at=row["latest_tested_at"], evidence_count=0) for row in rows]
+    total_estimate = int(rows[0]["total_estimate"]) if rows else 0
+    return dict(instance_id=instance_id, as_of=at, compliance=compliance, data=data,
+                page={"limit": limit, "next_cursor": next_cursor(data[-1]["instance_control_id"]) if data and has_next else None,
+                      "total_estimate": total_estimate})
 
 
 def event(s, ic_id, kind, subject_type, subject_id, summary, p):
@@ -233,34 +453,26 @@ def execute(s, operation, params, data, p, args):
                       common_control_id=cc["id"], owner_id=owner_id, created_at=row["created_at"]))
         return instance_json(s, row, True)
     if operation == "listInstances":
-        rows = s.all("SELECT * FROM grc_instances ORDER BY id")
-        q = args.get("q", "").strip().casefold()
-        return page([instance_json(s, row, args.get("include") == "instance_summary") for row in rows
-            if permitted(p, row["id"]) and (not q or q in row["name"].casefold())
-            and (not args.get("type") or row["type"] == args["type"])
-            and (not args.get("owner_id") or row["owner_id"] == args["owner_id"])], args)
+        return list_instances_page(s, p, args)
     if operation in {"getInstance", "getInstanceControlSummary", "listInstanceControlRegister"}:
         row = instance(s, params["instanceId"], p)
         if operation == "getInstance":
             return instance_json(s, row, True)
+        at = now()
+        approved_ids = approved_exception_control_ids(s, row["id"], at)
+        if operation == "listInstanceControlRegister":
+            return instance_control_register_page(s, row["id"], args, approved_ids, at)
         rows = rows_for_instance(s, row["id"])
-        compliance = metric(s, rows)
+        compliance = metric(rows, approved_ids, at)
         if operation == "getInstanceControlSummary":
             domains = s.all("SELECT domain, MIN(display_order) AS n FROM grc_common_controls WHERE status='published' GROUP BY domain ORDER BY n")
             failures = sorted((r for r in rows if r["judgment"] == "failed"), key=lambda r: (r["priority"], r["id"]))[:5]
             return dict(instance_id=row["id"], as_of=now(), compliance=compliance,
-                domains=[dict(domain=d["domain"], display_order=i, compliance=metric(s, [r for r in rows if r["domain"] == d["domain"]]))
+                domains=[dict(domain=d["domain"], display_order=i, compliance=metric([r for r in rows if r["domain"] == d["domain"]], approved_ids, at))
                          for i, d in enumerate(domains)],
-                top_failures=[dict(instance_control_id=r["id"], common_control=common(s, r["common_control_id"]),
+                top_failures=[dict(instance_control_id=r["id"], common_control={"id": r["common_control_id"],
+                                  "control_key": r["control_key"], "title": r["title"], "domain": r["domain"]},
                                    latest_judgment="failed", priority=i + 1) for i, r in enumerate(failures)])
-        register = [dict(instance_control_id=r["id"], common_control=common(s, r["common_control_id"]),
-                         owner=actor(s, r["owner_id"]), latest_judgment=r["judgment"] or "untested",
-                         latest_tested_at=r["tested_at"], evidence_count=0) for r in rows]
-        q = args.get("q", "").strip().casefold()
-        register = [r for r in register if (not args.get("domain") or r["common_control"]["domain"] == args["domain"])
-                    and (not args.get("latest_judgment") or r["latest_judgment"] == args["latest_judgment"])
-                    and (not q or q in (r["common_control"]["control_key"] + " " + r["common_control"]["title"]).casefold())]
-        return dict(instance_id=row["id"], as_of=now(), compliance=compliance, **page(register, args))
     if operation in {"getInstanceControl", "listInstanceControlVerificationAlerts", "getInstanceControlTimeline"}:
         ic = control(s, params["instanceControlId"], p)
         if operation == "getInstanceControl":
