@@ -875,6 +875,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Retest'
+        '202':
+          description: >-
+            hybrid_collection only. The manual half passed and is recorded, but
+            the retest is not terminal until the automated half also passes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetestComponent'
         '422':
           $ref: '#/components/responses/ValidationError'
   /issues/{issueId}/automated-retests:
@@ -2373,7 +2381,10 @@ components:
         issue_id: { $ref: '#/components/schemas/Id' }
         test_definition_id: { $ref: '#/components/schemas/Id' }
         test_definition_title: { type: string }
-        status: { type: string, enum: [pending_automation, dispatched, failed] }
+        status:
+          type: string
+          enum: [pending_automation, dispatched, failed, completed, cancelled]
+          description: listAutomatedRetests returns only pending_automation, dispatched and failed requests.
         requested_at: { $ref: '#/components/schemas/Timestamp' }
         requested_by: { $ref: '#/components/schemas/Id' }
     PageAutomatedRetestRequest:
@@ -2425,6 +2436,34 @@ components:
               version_no: { type: integer, minimum: 1 }
               submitted_at: { $ref: '#/components/schemas/Timestamp' }
               validity_status: { type: string, enum: [no_expiry, valid, expiring] }
+        hybrid_progress:
+          oneOf:
+            - type: object
+              required: [manual_passed, automated_passed]
+              properties:
+                manual_passed: { type: boolean }
+                automated_passed: { type: boolean }
+            - type: 'null'
+          description: For a hybrid_collection template, which half of the open retest already passed; null otherwise.
+    RetestComponent:
+      type: object
+      additionalProperties: false
+      required: [id, issue_id, test_definition_id, component, outcome, executed_at, executed_by, conclusion, evidence_version_ids, awaiting]
+      description: >-
+        One passed half of a hybrid_collection retest. A hybrid retest becomes a
+        terminal Retest only when the manual and automated halves both pass; a
+        failed or inconclusive half decides it immediately.
+      properties:
+        id: { $ref: '#/components/schemas/Id', description: Test-run ID of this half. }
+        issue_id: { $ref: '#/components/schemas/Id' }
+        test_definition_id: { $ref: '#/components/schemas/Id' }
+        component: { type: string, enum: [manual, automated] }
+        outcome: { type: string, enum: [passed, failed, inconclusive] }
+        executed_at: { $ref: '#/components/schemas/Timestamp' }
+        executed_by: { $ref: '#/components/schemas/Id' }
+        conclusion: { type: string }
+        evidence_version_ids: { type: array, items: { $ref: '#/components/schemas/Id' } }
+        awaiting: { type: string, enum: [manual, automated] }
     CoverageMetricSet:
       type: object
       required: [as_of, calculation_version, metrics]

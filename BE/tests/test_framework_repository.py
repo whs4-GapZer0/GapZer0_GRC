@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 import uuid
 from datetime import datetime,timedelta,timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo,conninfo_to_dict
@@ -19,11 +19,13 @@ from framework_repository import PostgresFrameworkReader
 from gapzero.auth import Caller
 from gapzero.errors import ApiProblem
 from gapzero.retests.service import (
+    complete_automated,
     list_automated_for_issue,
     list_for_issue,
     record as record_retest,
     request_automated,
     retest_context,
+    run_pending_automated_retests,
 )
 from test_app import FakeAuthenticator
 from test_framework_api import validate_schema, catalog_test_app, signed_in_client
@@ -333,38 +335,167 @@ class PostgresCatalogTest(unittest.TestCase):
                 )
             self.assertEqual(direct_auto_result.exception.code,'AUTOMATED_RETEST_REQUEST_REQUIRED')
 
-    def test_hybrid_collection_keeps_manual_evidence_and_automation_separate(self):
+    PASSED_OBSERVATION=[{'source':'fixture','target':'asset','reference':'fixture:1','observed_at':'2026-09-30T00:00:00Z','judgment':'passed','summary':'ok'}]
+    FAILED_OBSERVATION=[{'source':'fixture','target':'asset','reference':'fixture:1','observed_at':'2026-09-30T00:00:00Z','judgment':'failed','summary':'EOL'}]
+
+    def pending_retest_issue(self,collection_mode):
         instance=self.instance();ic,alert=self.failure(instance)
         issue=self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).json
         with self.factory() as db:
-            db.row_factory=dict_row
-            db.execute("""
-                UPDATE testing.test_definition_revisions
-                SET collection_mode='hybrid_collection'
-                WHERE test_definition_id='100000000001'
-            """)
+            db.execute("UPDATE testing.test_definition_revisions SET collection_mode=%s WHERE test_definition_id='100000000001'",(collection_mode,))
             db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+        return issue['id']
 
-            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
-            self.assertEqual(context['test_template']['collection_mode'],'hybrid_collection')
+    def manual(self,db,issue_id,outcome='passed'):
+        return record_retest(
+            db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue_id,
+            {'test_definition_id':'100000000001','outcome':outcome,
+             'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'수동 증적 검토 '+outcome,
+             'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
+        )[0]
 
-            requested,_=request_automated(
-                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
-                {'test_definition_id':'100000000001'},str(uuid.uuid4()),
-            )
-            self.assertEqual(requested['status'],'pending_automation')
+    def automated(self,db,issue_id):
+        return request_automated(
+            db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue_id,
+            {'test_definition_id':'100000000001'},str(uuid.uuid4()),
+        )[0]
 
-            recorded,_=record_retest(
-                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
-                {'test_definition_id':'100000000001','outcome':'passed',
-                 'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'승인된 수동 증적 검토 통과',
-                 'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
-            )
-            self.assertEqual(recorded['outcome'],'passed')
-            self.assertEqual(db.execute(
-                "SELECT count(*) AS count FROM workflow.automated_retest_requests WHERE issue_id=%s AND status='pending_automation'",
-                (issue['id'],),
-            ).fetchone()['count'],1)
+    def retests(self,db,issue_id):
+        return db.execute("SELECT outcome FROM workflow.retests WHERE issue_id=%s ORDER BY created_at",(issue_id,)).fetchall()
+
+    def issue_status(self,db,issue_id):
+        return db.execute("SELECT status FROM workflow.issues WHERE id=%s",(issue_id,)).fetchone()['status']
+
+    def test_hybrid_manual_pass_alone_keeps_the_retest_open(self):
+        issue_id=self.pending_retest_issue('hybrid_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            recorded=self.manual(db,issue_id)
+            validate_schema(recorded,'RetestComponent')
+            self.assertEqual((recorded['component'],recorded['outcome'],recorded['awaiting']),('manual','passed','automated'))
+            self.assertEqual(self.retests(db,issue_id),[])
+            self.assertEqual(self.issue_status(db,issue_id),'resolved')
+            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue_id)
+            validate_schema(context,'RetestContext')
+            self.assertEqual(context['hybrid_progress'],{'manual_passed':True,'automated_passed':False})
+            with self.assertRaises(ApiProblem) as again:
+                self.manual(db,issue_id)
+            self.assertEqual(again.exception.code,'MANUAL_COMPONENT_ALREADY_PASSED')
+            # The remaining automated half may still be requested.
+            self.assertEqual(self.automated(db,issue_id)['status'],'pending_automation')
+
+    def test_hybrid_automated_pass_alone_keeps_the_retest_open(self):
+        issue_id=self.pending_retest_issue('hybrid_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            requested=self.automated(db,issue_id)
+            completed=complete_automated(db,requested['id'],self.PASSED_OBSERVATION)
+            validate_schema(completed,'RetestComponent')
+            self.assertEqual((completed['component'],completed['outcome'],completed['awaiting']),('automated','passed','manual'))
+            self.assertEqual(self.retests(db,issue_id),[])
+            self.assertEqual(self.issue_status(db,issue_id),'resolved')
+            self.assertEqual(list_automated_for_issue(db,{'roles':['tenant_admin'],'instance_roles':{}},issue_id)['data'],[])
+            with self.assertRaises(ApiProblem) as again:
+                self.automated(db,issue_id)
+            self.assertEqual(again.exception.code,'AUTOMATED_COMPONENT_ALREADY_PASSED')
+
+    def test_hybrid_both_halves_passed_completes_the_retest(self):
+        issue_id=self.pending_retest_issue('hybrid_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            requested=self.automated(db,issue_id)
+            self.manual(db,issue_id)
+            final=complete_automated(db,requested['id'],self.PASSED_OBSERVATION)
+            validate_schema(final,'Retest')
+            self.assertEqual(final['outcome'],'passed')
+            self.assertEqual(final['evidence_version_ids'],['120000000000'])
+            self.assertEqual(self.retests(db,issue_id),[{'outcome':'passed'}])
+            self.assertEqual(self.issue_status(db,issue_id),'resolved')
+            self.assertEqual(db.execute("SELECT count(*) AS count FROM workflow.retest_components WHERE issue_id=%s AND retest_id IS NULL",(issue_id,)).fetchone()['count'],0)
+            with self.assertRaises(ApiProblem) as rerun:
+                self.automated(db,issue_id)
+            self.assertEqual(rerun.exception.code,'PASSING_RETEST_ALREADY_RECORDED')
+            with self.assertRaises(ApiProblem) as rerecord:
+                self.manual(db,issue_id)
+            self.assertEqual(rerecord.exception.code,'PASSING_RETEST_ALREADY_RECORDED')
+
+    def test_hybrid_failed_half_decides_the_retest_and_cancels_the_other(self):
+        issue_id=self.pending_retest_issue('hybrid_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            requested=self.automated(db,issue_id)
+            final=self.manual(db,issue_id,'failed')
+            self.assertEqual(final['outcome'],'failed')
+            self.assertEqual(self.retests(db,issue_id),[{'outcome':'failed'}])
+            self.assertEqual(self.issue_status(db,issue_id),'in_progress')
+            self.assertEqual(db.execute("SELECT status FROM workflow.automated_retest_requests WHERE test_run_id=%s",(requested['id'],)).fetchone()['status'],'cancelled')
+            self.assertIsNone(complete_automated(db,requested['id'],self.PASSED_OBSERVATION))
+
+    def test_hybrid_failed_automated_half_after_manual_pass_fails_the_retest(self):
+        issue_id=self.pending_retest_issue('hybrid_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            self.manual(db,issue_id)
+            final=complete_automated(db,self.automated(db,issue_id)['id'],self.FAILED_OBSERVATION)
+            self.assertEqual(final['outcome'],'failed')
+            self.assertEqual(self.issue_status(db,issue_id),'in_progress')
+
+    def test_pure_automated_collection_completes_from_the_collector_result(self):
+        issue_id=self.pending_retest_issue('automated_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            requested=self.automated(db,issue_id)
+            final=complete_automated(db,requested['id'],self.PASSED_OBSERVATION)
+            validate_schema(final,'Retest')
+            self.assertEqual(final['outcome'],'passed')
+            self.assertEqual(self.retests(db,issue_id),[{'outcome':'passed'}])
+            self.assertEqual(db.execute("SELECT status FROM testing.test_runs WHERE id=%s",(requested['id'],)).fetchone()['status'],'passed')
+            self.assertEqual(db.execute("SELECT count(*) AS count FROM workflow.retest_components").fetchone()['count'],0)
+            with self.assertRaises(ApiProblem) as rerun:
+                self.automated(db,issue_id)
+            self.assertEqual(rerun.exception.code,'PASSING_RETEST_ALREADY_RECORDED')
+
+    def test_pure_automated_collection_without_observations_is_inconclusive(self):
+        issue_id=self.pending_retest_issue('automated_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            final=complete_automated(db,self.automated(db,issue_id)['id'],[])
+            self.assertEqual(final['outcome'],'inconclusive')
+            self.assertEqual(self.issue_status(db,issue_id),'in_progress')
+
+    def test_pure_manual_upload_still_records_a_terminal_retest(self):
+        issue_id=self.pending_retest_issue('manual_upload')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            final=self.manual(db,issue_id)
+            validate_schema(final,'Retest')
+            self.assertEqual(final['outcome'],'passed')
+            self.assertEqual(self.retests(db,issue_id),[{'outcome':'passed'}])
+            self.assertIsNone(retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue_id)['hybrid_progress'])
+            with self.assertRaises(ApiProblem) as automated:
+                self.automated(db,issue_id)
+            self.assertEqual(automated.exception.code,'MANUAL_RETEST_RESULT_REQUIRED')
+
+    def test_worker_leaves_requests_without_a_collector_pending(self):
+        issue_id=self.pending_retest_issue('automated_collection')
+        with self.factory() as db:
+            db.row_factory=dict_row
+            requested=self.automated(db,issue_id)
+            control_key=db.execute("""
+                SELECT common.control_key FROM workflow.issues AS issue
+                JOIN grc.instance_controls AS control ON control.id=issue.instance_control_id
+                JOIN catalog.common_controls AS common ON common.id=control.common_control_id
+                WHERE issue.id=%s
+            """,(issue_id,)).fetchone()['control_key']
+            collect=Mock(return_value=self.PASSED_OBSERVATION)
+            with patch.dict('gapzero.verification.live.COLLECTORS',{},clear=True):
+                self.assertEqual(run_pending_automated_retests(db,collect=collect),[])
+            collect.assert_not_called()
+            self.assertEqual(db.execute("SELECT status FROM workflow.automated_retest_requests WHERE test_run_id=%s",(requested['id'],)).fetchone()['status'],'pending_automation')
+            with patch.dict('gapzero.verification.live.COLLECTORS',{control_key:(collect,)},clear=True):
+                results=run_pending_automated_retests(db,collect=collect)
+            collect.assert_called_once_with(control_key)
+            self.assertEqual([item['outcome'] for item in results],['passed'])
 
     def test_snapshot_guards_reject_only_snapshot_rows_and_keep_other_updates(self):
         instance=self.instance();ic,_=self.failure(instance)

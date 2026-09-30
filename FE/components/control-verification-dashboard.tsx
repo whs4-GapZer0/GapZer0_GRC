@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import type { LiveVerificationJudgment, LiveVerificationObservation } from "@/lib/api-types";
 
 type DomainKey = "governance" | "legal" | "hr" | "asset" | "continuity" | "protection" | "supplier" | "physical" | "iam" | "configuration" | "application" | "network" | "assurance" | "event" | "vulnerability";
 type VerificationMode = "automatic" | "manual" | "hybrid";
@@ -85,7 +86,8 @@ function VerificationBadge({ status }: { status: VerificationStatus }) {
   return <Badge variant={variant}>{status}</Badge>;
 }
 
-type MatrixCell = { value: string; source: string; status: VerificationStatus };
+// status is omitted for descriptive cells (e.g. which provider answered), which carry no judgment.
+type MatrixCell = { value: string; source: string; status?: VerificationStatus };
 type MatrixRow = { label: string; cells: MatrixCell[] };
 type MatrixProblem = { rule: string; expected: string; source: string; target?: string; observed?: string };
 type DetectedProblem = { target: string; values: Array<{ column: string; cell: MatrixCell }> };
@@ -96,7 +98,7 @@ function EvidenceMatrix({ columns, issuesFirst = true, problem, rows, title }: {
     return values.length > 0 ? [{ target: row.label, values }] : [];
   });
 
-  const evidenceTable = <div className="overflow-x-auto rounded-lg border"><Table className="min-w-[46rem]"><TableHeader className="bg-muted/50"><TableRow><TableHead className="w-40">대상</TableHead>{columns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row) => <TableRow key={row.label}><TableCell className="font-medium">{row.label}</TableCell>{row.cells.map((cell, index) => <TableCell key={`${row.label}-${columns[index]}`} title={`원본: ${cell.source}`}><p className="font-medium">{cell.value}</p><p className="mt-1 text-xs text-muted-foreground">원본: {cell.source}</p><div className="mt-2"><VerificationBadge status={cell.status} /></div></TableCell>)}</TableRow>)}</TableBody></Table></div>;
+  const evidenceTable = <div className="overflow-x-auto rounded-lg border"><Table className="min-w-[46rem]"><TableHeader className="bg-muted/50"><TableRow><TableHead className="w-40">대상</TableHead>{columns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row) => <TableRow key={row.label}><TableCell className="font-medium">{row.label}</TableCell>{row.cells.map((cell, index) => <TableCell key={`${row.label}-${columns[index]}`} title={`원본: ${cell.source}`}><p className="font-medium">{cell.value}</p><p className="mt-1 text-xs text-muted-foreground">원본: {cell.source}</p>{cell.status ? <div className="mt-2"><VerificationBadge status={cell.status} /></div> : null}</TableCell>)}</TableRow>)}</TableBody></Table></div>;
   const detectedProblemTable = <div className="overflow-x-auto rounded-lg border"><div className="flex items-center justify-between border-b bg-muted/50 px-3 py-2"><p className="text-sm font-semibold">검출된 문제</p><Badge variant={detectedProblems.length > 0 ? "destructive" : "secondary"}>{detectedProblems.length}건</Badge></div>{detectedProblems.length > 0 ? <Table className="min-w-[46rem]"><TableHeader><TableRow><TableHead className="w-40">대상</TableHead><TableHead>검출값</TableHead><TableHead>판정 기준</TableHead><TableHead>원본</TableHead></TableRow></TableHeader><TableBody>{detectedProblems.map((detected) => <TableRow key={detected.target}><TableCell className="font-medium">{detected.target}</TableCell><TableCell>{detected.values.map(({ column, cell }) => <p key={column}>{column}: {cell.value}</p>)}</TableCell><TableCell>{problem.rule}<br /><span className="text-muted-foreground">{problem.expected}</span></TableCell><TableCell>{detected.values.map(({ cell }) => cell.source).join(" · ")}</TableCell></TableRow>)}</TableBody></Table> : <p className="px-3 py-4 text-sm text-muted-foreground">현재 기준을 벗어난 대상이 없습니다.</p>}</div>;
 
   return <section className="space-y-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-base font-semibold">{title}</p><p className="mt-1 text-sm text-muted-foreground">수집 원본과 판정값을 같은 행에서 대조합니다.</p></div><Badge variant="secondary">자동 수집</Badge></div>{issuesFirst ? <>{detectedProblemTable}{evidenceTable}</> : <>{evidenceTable}{detectedProblemTable}</>}</section>;
@@ -209,18 +211,54 @@ function RiskPrioritizationBoard() {
   ]} problem={{ rule: "중요 자산의 매우 심각 취약점", target: "payment-service · CVE-2026-1842", observed: "severity=critical · exposure=internet", expected: "배포 전 조치 또는 승인된 위험 수용", source: "Trivy JSON · 자산 중요도 등록부" }} title="취약점 우선순위 매트릭스" />;
 }
 
-function HrLifecycleBoard() {
-  return <EvidenceMatrix columns={["HRIS 재직 상태", "Entra 계정 상태", "비활성화 시각", "처리기한"]} issuesFirst rows={[
-    { label: "EMP-0142", cells: [{ value: "재직", source: "HRIS.employment_status", status: "통과" }, { value: "사용 중", source: "Graph.accountEnabled", status: "통과" }, { value: "해당 없음", source: "Graph.last_deactivated_at", status: "통과" }, { value: "해당 없음", source: "HRIS.event_type", status: "통과" }] },
-    { label: "EMP-0189", cells: [{ value: "퇴직", source: "HRIS.employment_status", status: "통과" }, { value: "사용 중", source: "Graph.accountEnabled", status: "개선 필요" }, { value: "없음", source: "Graph.last_deactivated_at", status: "개선 필요" }, { value: "퇴직 후 1영업일", source: "HRIS.terminated_at", status: "개선 필요" }] },
-  ]} problem={{ rule: "퇴직자 계정·권한 회수", target: "EMP-0189", observed: "Entra accountEnabled=true · 비활성화 시각 없음", expected: "퇴직 후 1영업일 내 accountEnabled=false", source: "HRIS · Microsoft Graph Users" }} title="입·이동·퇴직 계정 회수 대조" />;
+/** Live provider results for a connector-backed board; undefined when the page did not query them. */
+export type LiveBoardData = { observations: LiveVerificationObservation[]; loading: boolean; error: string | null };
+
+// Controls in the existing (non-live) domains whose boards render live_observations.
+export const LIVE_BOARD_CONTROL_IDS = new Set(["AST-C-06", "AST-E-01", "HRS-C-01", "HRS-C-02"]);
+
+const judgmentStatus: Record<LiveVerificationJudgment, VerificationStatus> = { passed: "통과", failed: "개선 필요", inconclusive: "평가 불가" };
+
+function formatObservedAt(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? value : new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Seoul" }).format(date);
 }
 
-function TrainingCompletionBoard() {
-  return <EvidenceMatrix columns={["필수 과정", "이수 상태", "이수 완료일", "입사일 대비"]} rows={[
-    { label: "EMP-0142", cells: [{ value: "정보보호 기본교육", source: "LMS.course_name", status: "통과" }, { value: "완료", source: "LMS.completion_status", status: "통과" }, { value: "2026-02-12", source: "LMS.completed_at", status: "통과" }, { value: "입사 전 완료", source: "HRIS.start_date", status: "통과" }] },
-    { label: "EMP-0211", cells: [{ value: "정보보호 기본교육", source: "LMS.course_name", status: "통과" }, { value: "미완료", source: "LMS.completion_status", status: "개선 필요" }, { value: "없음", source: "LMS.completed_at", status: "개선 필요" }, { value: "입사 후 8일", source: "HRIS.start_date", status: "개선 필요" }] },
-  ]} problem={{ rule: "신규 인력의 업무 시작 전 필수 교육 이수", target: "EMP-0211", observed: "completion_status=미완료", expected: "completion_rate ≥ 95% 및 업무 시작 전 완료", source: "LMS 이수현황 · HRIS 입사일" }} title="교육 이수율·신규 입사자 대조" />;
+/** One matrix row per observation: the judged finding (with its original reference) and the provider that reported it. */
+function observationRows(observations: LiveVerificationObservation[]): MatrixRow[] {
+  const seen = new Map<string, number>();
+  return observations.map((item) => {
+    const count = (seen.get(item.target) ?? 0) + 1;
+    seen.set(item.target, count);
+    return {
+      label: count > 1 ? `${item.target} (${count})` : item.target,
+      cells: [
+        { value: item.summary, source: item.reference, status: judgmentStatus[item.judgment] ?? "평가 불가" },
+        { value: item.source, source: `수집 ${formatObservedAt(item.observed_at)}` },
+      ],
+    };
+  });
+}
+
+function LiveObservationMatrix({ finding, live, problem, title }: { finding: string; live?: LiveBoardData; problem: MatrixProblem; title: string }) {
+  const observations = live?.observations ?? [];
+  if (!observations.length) {
+    const message = live?.loading
+      ? "실제 보안 제공자 결과를 조회하고 있습니다."
+      : live?.error
+        ? `실시간 검증 결과를 불러오지 못했습니다: ${live.error}`
+        : "이 통제에는 연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다.";
+    return <section className="space-y-3"><p className="text-base font-semibold">{title}</p><p className="rounded-lg border px-4 py-6 text-sm text-muted-foreground">{message}</p></section>;
+  }
+  return <EvidenceMatrix columns={[finding, "수집 원천"]} issuesFirst problem={problem} rows={observationRows(observations)} title={title} />;
+}
+
+function HrLifecycleBoard({ live }: { live?: LiveBoardData }) {
+  return <LiveObservationMatrix finding="퇴직자 Entra ID 계정 상태" live={live} problem={{ rule: "퇴직자 계정·권한 회수", expected: "퇴직 처리된 직원의 Entra ID 계정 비활성화 또는 삭제", source: "Frappe HR · Microsoft Graph Users" }} title="퇴직자 계정 회수 대조" />;
+}
+
+function TrainingCompletionBoard({ live }: { live?: LiveBoardData }) {
+  return <LiveObservationMatrix finding="필수 보안교육 이수 상태" live={live} problem={{ rule: "전 인력의 필수 보안교육 이수", expected: "수강 등록된 모든 사용자가 과정 이수 완료", source: "Moodle LMS 과정 이수현황" }} title="필수 보안교육 이수 현황" />;
 }
 
 function BackupReliabilityBoard() {
@@ -251,37 +289,18 @@ function PhysicalAlarmBoard() {
   ]} problem={{ rule: "비인가·반복 실패 출입의 경보·조치", target: "door-lab-02", observed: "alarm=ACTIVE · acknowledged_at 없음", expected: "경보 생성 후 담당자 확인·해결 기록", source: "ThingsBoard CE Alarms · 출입 이벤트 시뮬레이터" }} title="물리 접근 이상 경보 검증 매트릭스" />;
 }
 
-function AssetEolScanBoard() {
-  return <EvidenceMatrix
-    title="자산 EOL 스캔 검증 매트릭스"
-    columns={["버전", "EOL 상태", "조치 현황"]}
-    rows={[
-      { label: "openssl", cells: [{ value: "1.1.1", source: "Trivy.package_version", status: "개선 필요" }, { value: "EOL", source: "Trivy.eol_status", status: "개선 필요" }, { value: "패치 예정 등록됨", source: "RemediationLog", status: "개선 필요" }] },
-      { label: "node", cells: [{ value: "24.x", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "업그레이드 완료 (2026-08-01)", source: "RemediationLog", status: "통과" }] },
-      { label: "python", cells: [{ value: "3.11", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "-", source: "RemediationLog", status: "통과" }] },
-      { label: "nginx", cells: [{ value: "1.25", source: "Trivy.package_version", status: "통과" }, { value: "지원중", source: "Trivy.eol_status", status: "통과" }, { value: "-", source: "RemediationLog", status: "통과" }] },
-    ]}
-    problem={{ rule: "EOL 패키지는 패치 완료 또는 승인된 예외 처리가 있어야 함", expected: "패치 완료 또는 예외 승인 등록", source: "Trivy scan report · package_inventory" }}
-  />;
+function AssetEolScanBoard({ live }: { live?: LiveBoardData }) {
+  return <LiveObservationMatrix finding="운영체제 지원 상태" live={live} problem={{ rule: "지원 종료(EOSL) 운영체제는 패치·교체 또는 승인된 예외가 있어야 함", expected: "Trivy 검사 대상 전체가 지원 중인 운영체제", source: "Trivy JSON 보고서" }} title="자산 EOL 스캔 검증 매트릭스" />;
 }
 
-function AssetNetworkConfigBoard() {
-  return <EvidenceMatrix
-    title="자산 네트워크 구성 대조 매트릭스"
-    columns={["자산대장 등록 구성", "AWS 실제 구성", "일치 여부"]}
-    rows={[
-      { label: "rds-customer-prod", cells: [{ value: "VPC-A · sg-app-db", source: "AssetRegister.network_config", status: "통과" }, { value: "VPC-A · sg-app-db", source: "AWS.describe_instances", status: "통과" }, { value: "일치", source: "calculated.diff", status: "통과" }] },
-      { label: "ec2-batch-worker", cells: [{ value: "VPC-A · sg-internal", source: "AssetRegister.network_config", status: "개선 필요" }, { value: "VPC-B · sg-public", source: "AWS.describe_instances", status: "개선 필요" }, { value: "불일치(미승인 이전)", source: "calculated.diff", status: "개선 필요" }] },
-      { label: "s3-backup-bucket", cells: [{ value: "Private", source: "AssetRegister.network_config", status: "개선 필요" }, { value: "Public Read 허용", source: "AWS.get_bucket_acl", status: "개선 필요" }, { value: "불일치", source: "calculated.diff", status: "개선 필요" }] },
-    ]}
-    problem={{ rule: "자산대장 등록 구성과 실제 클라우드 구성이 일치해야 함", expected: "자산대장 구성 = AWS 실제 구성", source: "AssetRegister · AWS Config" }}
-  />;
+function AssetNetworkConfigBoard({ live }: { live?: LiveBoardData }) {
+  return <LiveObservationMatrix finding="구성 대조 결과" live={live} problem={{ rule: "자산대장 등록 구성과 실제 클라우드 구성이 일치하고 관리 포트가 인터넷에 열려 있지 않아야 함", expected: "NetBox 구성 = AWS 실제 구성 · NACL SSH/RDP 차단 · VPC Flow Logs 활성", source: "AWS EC2 · VPC Flow Logs · NetBox" }} title="자산 네트워크 구성 대조 매트릭스" />;
 }
 
-function DomainContent({ controlId, domain }: { controlId: string; domain: DomainKey }) {
-  if (controlId === "AST-E-01") return <AssetNetworkConfigBoard />;
-  if (controlId === "AST-C-06") return <AssetEolScanBoard />;
-  if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard /> : <HrLifecycleBoard />;
+function DomainContent({ controlId, domain, live }: { controlId: string; domain: DomainKey; live?: LiveBoardData }) {
+  if (controlId === "AST-E-01") return <AssetNetworkConfigBoard live={live} />;
+  if (controlId === "AST-C-06") return <AssetEolScanBoard live={live} />;
+  if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard live={live} /> : <HrLifecycleBoard live={live} />;
   if (domain === "continuity") return <BackupReliabilityBoard />;
   if (domain === "protection") return controlId === "INF-E-01" ? <TransportProtectionBoard /> : <StoredDataProtectionBoard />;
   if (domain === "physical") return <PhysicalAlarmBoard />;
@@ -452,7 +471,7 @@ function ManualEvidenceBoard({ control }: { control: ControlVerificationInput })
     </section>
   );
 }
-export function DomainVerificationDashboard({ control, onRecordTest }: { control: ControlVerificationInput; onRecordTest: () => void }) {
+export function DomainVerificationDashboard({ control, live, onRecordTest }: { control: ControlVerificationInput; live?: LiveBoardData; onRecordTest: () => void }) {
   const resolvedDomain = resolveDomain(control.domain);
   if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div><Button onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>;
   const profile = getControlVerificationProfile(control.id);
@@ -460,7 +479,7 @@ export function DomainVerificationDashboard({ control, onRecordTest }: { control
     return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 수동 증적 검증</CardTitle><CardDescription className="mt-1">{control.title} · 담당자가 필요할 때 증적을 업로드해 검토합니다.</CardDescription></div><Button className="self-start" onClick={onRecordTest}>증적 검토 기록</Button></div></CardHeader><CardContent className="px-6 py-4"><ManualEvidenceBoard control={control} /></CardContent></Card>;
   }
   const isHybrid = profile.mode === "hybrid";
-  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div><Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} />{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
+  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div><Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
 }
 
 const cycleSnapshotDate = new Date(2026, 8, 27);

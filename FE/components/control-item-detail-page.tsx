@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Bot } from "lucide-react";
 
+import { LIVE_BOARD_CONTROL_IDS } from "@/components/control-verification-dashboard";
 import { ControlEvidenceTab } from "@/components/evidence/control-evidence-tab";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -292,6 +293,8 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const catalogControl = findCommonControl(identity.common_control.control_key);
   const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain };
   const usesLiveTestReview = getTestReviewDomainMode(control.domain) === "live";
+  // Connector-backed boards in the existing domains also read GET /verification.
+  const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id);
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
   const [verification, setVerification] = useState<InstanceControlVerification | null>(null);
@@ -302,7 +305,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const manualResultRetry = useRef<{ controlId: string; evidenceVersionId: string; checkedQuestionIds: string[]; key: string } | null>(null);
 
   useEffect(() => {
-    if (!usesLiveTestReview) return;
+    if (!fetchesVerification) return;
     const controller = new AbortController();
     getInstanceControlVerification(instanceControlId, controller.signal)
       .then((value) => {
@@ -316,7 +319,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
         if (!controller.signal.aborted) setVerificationLoading(false);
       });
     return () => controller.abort();
-  }, [instanceControlId, usesLiveTestReview, verificationRefresh]);
+  }, [fetchesVerification, instanceControlId, verificationRefresh]);
 
   const refreshVerification = () => {
     setVerificationLoading(true);
@@ -416,7 +419,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
         ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
-        : <ExistingDomainTestReview control={control} />}
+        : <ExistingDomainTestReview control={control} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 
       <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>

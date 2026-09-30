@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useApiList } from "@/hooks/use-api-list";
-import { api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
+import { api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
 
 const statusLabels: Record<string, string> = { open: "등록", in_progress: "진행 중", pending_retest: "재시험 대기", closed: "종결", active: "승인된 예외", expired: "만료" };
 type ActionTarget = { alert: VerificationAlert; kind: "issue" | "exception"; existingIssue?: IssueRecord };
@@ -174,8 +174,10 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
   const selectedEvidenceVersionIds = evidenceVersionIds.filter(id => context?.evidence_versions.some(item => item.id === id));
   const isAutomated = testTemplate?.collection_mode === "automated_collection";
   const isHybrid = testTemplate?.collection_mode === "hybrid_collection";
-  const allowsManualResult = !isAutomated;
-  const allowsAutomatedRequest = isAutomated || isHybrid;
+  // A hybrid retest completes only when both halves pass, so each half is offered until it has passed.
+  const hybridProgress = isHybrid ? context?.hybrid_progress ?? null : null;
+  const allowsManualResult = !isAutomated && !hybridProgress?.manual_passed;
+  const allowsAutomatedRequest = isAutomated || (isHybrid && !hybridProgress?.automated_passed);
 
   useEffect(() => {
     let cancelled = false;
@@ -196,9 +198,12 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
     if (retry.current.body !== fingerprint) retry.current = { body: fingerprint, key: crypto.randomUUID() };
     setBusy(true);
     try {
-      await post<RetestRecord>("/issues/" + encodeURIComponent(issue.id) + "/retests", body, retry.current.key);
+      const saved = await post<RetestRecord | RetestComponent>("/issues/" + encodeURIComponent(issue.id) + "/retests", body, retry.current.key);
       setConclusion(""); setEvidenceVersionIds([]); setExecutedAt(dateTimeLocalValue());
-      await onSaved("재시험 결과를 기록했습니다.");
+      setContextRevision(value => value + 1);
+      await onSaved("component" in saved
+        ? "수동 증적 검토 통과를 기록했습니다. 자동 검증도 통과해야 재시험이 완료됩니다."
+        : "재시험 결과를 기록했습니다.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "재시험 결과를 기록하지 못했습니다.");
     } finally { setBusy(false); }
@@ -236,6 +241,7 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
       {!!automatedRequests.data.length && <section aria-label="자동 검증 대기" className="space-y-2"><p className="text-sm font-medium">자동 검증 대기</p><ol className="space-y-2">{automatedRequests.data.map(item => <li key={item.id}><Card className="gap-3 py-4"><CardContent className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><Badge variant={item.status === "failed" ? "destructive" : "secondary"}>{item.status === "failed" ? "자동 검증 요청 실패" : item.status === "dispatched" ? "자동 검증 진행 중" : "자동 검증 대기"}</Badge><time className="text-sm text-muted-foreground">{new Date(item.requested_at).toLocaleString("ko-KR")}</time></div><p className="text-sm">{item.test_definition_title}</p><p className="text-xs text-muted-foreground">외부 수집 연동 대기 · 요청자 {item.requested_by}</p></CardContent></Card></li>)}</ol></section>}
       {issue.status === "pending_retest" && context ? <form onSubmit={submit} className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2">
         <div className="grid gap-1.5 sm:col-span-2"><Label>시험 템플릿</Label>{testTemplate ? <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{testTemplate.title} · rev.{testTemplate.revision_no}</p><Badge variant="outline">{isHybrid ? "수동 증적 + 자동 수집" : isAutomated ? "자동 수집" : "수동 업로드"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{testTemplate.method} · {testTemplate.pass_criteria}</p></div> : <p className="text-sm text-destructive">이 통제에 활성 시험 템플릿이 없습니다. 템플릿 설정을 먼저 완료하세요.</p>}</div>
+        {hybridProgress ? <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2"><span className="text-muted-foreground">완료 조건: 두 검증 모두 통과</span><Badge variant={hybridProgress.manual_passed ? "secondary" : "outline"}>수동 증적 검토 {hybridProgress.manual_passed ? "통과" : "대기"}</Badge><Badge variant={hybridProgress.automated_passed ? "secondary" : "outline"}>자동 검증 {hybridProgress.automated_passed ? "통과" : "대기"}</Badge></div> : null}
         {testDefinitionId && allowsManualResult ? <><div className="grid gap-1.5"><Label htmlFor="retest-outcome">결과</Label><Select value={outcome} onValueChange={value => setOutcome(value as RetestRecord["outcome"])}><SelectTrigger id="retest-outcome" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="passed">Pass</SelectItem><SelectItem value="failed">Fail</SelectItem><SelectItem value="inconclusive">판정 불가</SelectItem></SelectContent></Select></div><div className="grid gap-1.5"><Label htmlFor="retest-executed-at">실행 시각</Label><Input id="retest-executed-at" required type="datetime-local" max={dateTimeLocalValue()} value={executedAt} onChange={event => setExecutedAt(event.target.value)} /></div></> : null}
         {allowsAutomatedRequest ? <div className="rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2"><div className="flex flex-wrap items-center gap-2"><Badge variant="secondary">자동 검증 대기</Badge><p className="font-medium">{isHybrid ? "수동 증적과 별도로 외부 수집 검증을 요청합니다." : "이 템플릿은 외부 연동에서 증적을 수집합니다."}</p></div><p className="mt-1 text-muted-foreground">수집기·판정기가 원천 관측을 남길 때만 자동 결과가 재시험 이력에 기록됩니다.</p><Button className="mt-3" disabled={automationBusy || !testDefinitionId} onClick={requestAutomation} type="button">{automationBusy ? "요청 중…" : "자동 검증 요청"}</Button></div> : null}
         {allowsManualResult ? <div className="grid gap-2 sm:col-span-2"><div className="flex flex-wrap items-center justify-between gap-2"><Label>재시험 근거 증적</Label><Button type="button" variant="outline" size="sm" onClick={() => setUploadOpen(true)}>증적 업로드</Button></div>{context.evidence_versions.length ? <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border p-3">{context.evidence_versions.map(version => { const id = "retest-evidence-" + version.id; return <div className="flex items-start gap-2" key={version.id}><Checkbox id={id} checked={evidenceVersionIds.includes(version.id)} onCheckedChange={checked => setEvidenceVersionIds(previous => checked ? [...new Set([...previous, version.id])] : previous.filter(item => item !== version.id))} /><div className="grid gap-1"><Label htmlFor={id}>{version.title} · v{version.version_no}</Label><p className="text-xs text-muted-foreground">{version.validity_status === "expiring" ? "7일 이내 만료" : version.validity_status === "no_expiry" ? "유효기한 없음" : "유효"} · {new Date(version.submitted_at).toLocaleDateString("ko-KR")}</p></div></div>; })}</div> : <p className="text-sm text-muted-foreground">확인 완료된 유효 증적이 없습니다. 파일을 업로드한 뒤 확인이 끝나면 여기에서 선택할 수 있습니다.</p>}</div> : null}

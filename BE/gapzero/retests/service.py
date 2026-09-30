@@ -6,7 +6,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import psycopg
 
@@ -112,6 +112,171 @@ def _response(row: dict[str, Any], evidence_version_ids: list[str]) -> dict[str,
         "conclusion": row["conclusion"],
         "evidence_version_ids": evidence_version_ids,
     }
+
+
+SYSTEM_ACTOR_ID = "010000000000"
+COMPONENT_LABEL = {"manual": "수동 증적 검토", "automated": "자동 검증"}
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _open_component_passed(connection: Connection, issue_id: str, component: str) -> bool:
+    return connection.execute(
+        """
+        SELECT 1 FROM workflow.retest_components
+        WHERE issue_id=%s AND component=%s AND outcome='passed' AND retest_id IS NULL
+        """,
+        (issue_id, component),
+    ).fetchone() is not None
+
+
+def _component_response(row: dict[str, Any], evidence_version_ids: list[str]) -> dict[str, object]:
+    """Render one decided half of a hybrid retest that still waits for the other half."""
+
+    return {
+        "id": row["test_run_id"],
+        "issue_id": row["issue_id"],
+        "test_definition_id": row["test_definition_id"],
+        "component": row["component"],
+        "outcome": row["outcome"],
+        "executed_at": _iso(row["executed_at"]),
+        "executed_by": row["executed_by"],
+        "conclusion": row["conclusion"],
+        "evidence_version_ids": evidence_version_ids,
+        "awaiting": "automated" if row["component"] == "manual" else "manual",
+    }
+
+
+def _record_component(
+    connection: Connection,
+    issue_id: str,
+    instance_control_id: str,
+    test_run_id: str,
+    test_definition_id: str,
+    component: str,
+    outcome: str,
+    executed_at: datetime,
+    actor_id: str,
+    conclusion: str,
+) -> dict[str, Any]:
+    row = connection.execute(
+        """
+        INSERT INTO workflow.retest_components
+        (test_run_id, issue_id, test_definition_id, component, outcome, executed_at, executed_by, conclusion)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        RETURNING test_run_id, issue_id, test_definition_id, component, outcome, executed_at, executed_by, conclusion
+        """,
+        (test_run_id, issue_id, test_definition_id, component, outcome, executed_at, actor_id, conclusion),
+    ).fetchone()
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'retest_component_recorded','test_run',%s,%s,%s,%s)
+        """,
+        (f"retest-component-{test_run_id}", instance_control_id, test_run_id,
+         f"재시험 {COMPONENT_LABEL[component]} {outcome}: {conclusion}", executed_at, actor_id),
+    )
+    return row
+
+
+def _decide_hybrid(
+    connection: Connection,
+    issue_id: str,
+    instance_control_id: str,
+    test_definition_id: str,
+    revision_id: int,
+    actor_id: str,
+) -> dict[str, object] | None:
+    """Create the terminal Retest once a hybrid pair is decided, otherwise return None.
+
+    AND semantics: passed only when the manual and automated halves both passed;
+    any failed or inconclusive half decides the retest immediately.
+    """
+
+    components = connection.execute(
+        """
+        SELECT test_run_id, component, outcome, executed_at, conclusion
+        FROM workflow.retest_components
+        WHERE issue_id=%s AND retest_id IS NULL
+        ORDER BY executed_at, test_run_id
+        """,
+        (issue_id,),
+    ).fetchall()
+    outcomes = {item["outcome"] for item in components}
+    if outcomes - {"passed"}:
+        outcome = "failed" if "failed" in outcomes else "inconclusive"
+    elif {item["component"] for item in components} == {"manual", "automated"}:
+        outcome = "passed"
+    else:
+        return None
+
+    executed_at = max(item["executed_at"] for item in components)
+    conclusion = " / ".join(f"{COMPONENT_LABEL[item['component']]} {item['outcome']}: {item['conclusion']}" for item in components)
+    test_run_id = ids.next_id(connection, ids.TEST_RUN)
+    connection.execute(
+        """
+        INSERT INTO testing.test_runs
+        (id, instance_control_id, test_definition_revision_id, executed_by, status, finding_summary, started_at, completed_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        """,
+        (test_run_id, instance_control_id, revision_id, actor_id, outcome, conclusion, executed_at, executed_at),
+    )
+    # The terminal run cites the manual half's evidence so the Retest carries it.
+    evidence_version_ids = [
+        row["evidence_version_id"]
+        for row in connection.execute(
+            """
+            INSERT INTO testing.test_run_evidence(test_run_id,evidence_version_id,purpose)
+            SELECT DISTINCT %s, evidence_version_id, 'retest'
+            FROM testing.test_run_evidence
+            WHERE test_run_id = ANY(%s)
+            RETURNING evidence_version_id
+            """,
+            (test_run_id, [item["test_run_id"] for item in components]),
+        ).fetchall()
+    ]
+    retest_id = ids.next_id(connection, ids.RETEST)
+    row = connection.execute(
+        """
+        INSERT INTO workflow.retests
+        (id, issue_id, test_run_id, test_definition_id, outcome, executed_at, executed_by, conclusion, created_by)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        RETURNING id, issue_id, test_definition_id, outcome, executed_at, executed_by, conclusion, created_at, created_by
+        """,
+        (retest_id, issue_id, test_run_id, test_definition_id, outcome, executed_at, actor_id, conclusion, actor_id),
+    ).fetchone()
+    connection.execute(
+        "UPDATE workflow.retest_components SET retest_id=%s WHERE issue_id=%s AND retest_id IS NULL",
+        (retest_id, issue_id),
+    )
+    # A decided pair makes the other half's queued collection moot.
+    for pending in connection.execute(
+        """
+        UPDATE workflow.automated_retest_requests SET status='cancelled'
+        WHERE issue_id=%s AND status='pending_automation'
+        RETURNING test_run_id
+        """,
+        (issue_id,),
+    ).fetchall():
+        connection.execute(
+            "UPDATE testing.test_runs SET status='blocked', finding_summary='재시험이 확정되어 자동 검증을 취소했습니다.' WHERE id=%s",
+            (pending["test_run_id"],),
+        )
+    if outcome != "passed":
+        connection.execute(
+            "UPDATE workflow.issues SET status='in_progress',updated_at=now(),updated_by=%s,record_version=record_version+1 WHERE id=%s",
+            (actor_id, issue_id),
+        )
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'retest_completed','retest',%s,%s,%s,%s)
+        """,
+        (f"retest-{retest_id}", instance_control_id, retest_id, f"재시험 {outcome}: {conclusion}", executed_at, actor_id),
+    )
+    return _response(row, sorted(evidence_version_ids))
 
 
 def _issue_retest_context(connection: Connection, issue_id: str) -> dict[str, Any]:
@@ -247,6 +412,15 @@ def retest_context(connection: Connection, principal: dict[str, object], issue_i
             }
             for item in evidence_versions
         ],
+        # Which half of an open hybrid retest already passed; null for other modes.
+        "hybrid_progress": (
+            {
+                "manual_passed": _open_component_passed(connection, issue_id, "manual"),
+                "automated_passed": _open_component_passed(connection, issue_id, "automated"),
+            }
+            if template and template["collection_mode"] == "hybrid_collection"
+            else None
+        ),
     }
 
 
@@ -284,6 +458,7 @@ def list_automated_for_issue(
         FROM workflow.automated_retest_requests AS request
         JOIN testing.test_definitions AS definition ON definition.id = request.test_definition_id
         WHERE request.issue_id = %s
+          AND request.status IN ('pending_automation', 'dispatched', 'failed')
         ORDER BY request.requested_at DESC, request.test_run_id DESC
         """,
         (issue_id,),
@@ -462,6 +637,9 @@ def record(
     ).fetchone()
     if prior_passing:
         raise ApiProblem(409, "PASSING_RETEST_ALREADY_RECORDED", "이 개선과제에는 이미 통과한 재시험이 기록되어 있습니다.")
+    hybrid = revision["collection_mode"] == "hybrid_collection"
+    if hybrid and _open_component_passed(connection, issue_id, "manual"):
+        raise ApiProblem(409, "MANUAL_COMPONENT_ALREADY_PASSED", "수동 증적 검토는 이미 통과했습니다. 자동 검증 결과를 기다리세요.")
 
     test_run_id = ids.next_id(connection, ids.TEST_RUN)
     connection.execute(
@@ -472,6 +650,26 @@ def record(
         """,
         (test_run_id, issue["instance_control_id"], revision["id"], caller.id, outcome, conclusion, executed_at, executed_at),
     )
+    if hybrid:
+        for evidence_version_id in evidence_version_ids:
+            connection.execute(
+                "INSERT INTO testing.test_run_evidence(test_run_id,evidence_version_id,purpose) VALUES (%s,%s,'retest')",
+                (test_run_id, evidence_version_id),
+            )
+        component = _record_component(
+            connection, issue_id, issue["instance_control_id"], test_run_id, test_definition_id,
+            "manual", outcome, executed_at, caller.id, conclusion,
+        )
+        decided = _decide_hybrid(
+            connection, issue_id, issue["instance_control_id"], test_definition_id, revision["id"], caller.id,
+        )
+        result = decided or _component_response(component, evidence_version_ids)
+        connection.execute(
+            "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'createRetest',%s,%s,%s,%s)",
+            (caller.id, idempotency_key, fingerprint, json.dumps(result), 201 if decided else 202),
+        )
+        return result, False
+
     retest_id = ids.next_id(connection, ids.RETEST)
     row = connection.execute(
         """
@@ -589,11 +787,16 @@ def request_automated(
             "수동 업로드 템플릿은 증적을 선택해 재시험 결과를 기록하세요.",
         )
 
-    if definition["collection_mode"] == "automated_collection" and connection.execute(
+    # A hybrid retest is terminal-passed only after both halves passed, so the
+    # same check closes both modes; a hybrid still needing its manual half may
+    # not re-run an automated half that already passed.
+    if connection.execute(
         "SELECT 1 FROM workflow.retests WHERE issue_id=%s AND outcome='passed'",
         (issue_id,),
     ).fetchone():
         raise ApiProblem(409, "PASSING_RETEST_ALREADY_RECORDED", "이 개선과제에는 이미 통과한 재시험이 기록되어 있습니다.")
+    if definition["collection_mode"] == "hybrid_collection" and _open_component_passed(connection, issue_id, "automated"):
+        raise ApiProblem(409, "AUTOMATED_COMPONENT_ALREADY_PASSED", "자동 검증은 이미 통과했습니다. 수동 증적 검토 결과를 기록하세요.")
     if connection.execute(
         "SELECT 1 FROM workflow.automated_retest_requests WHERE issue_id=%s AND status='pending_automation'",
         (issue_id,),
@@ -637,3 +840,136 @@ def request_automated(
         (caller.id, idempotency_key, fingerprint, json.dumps(result)),
     )
     return result, False
+
+
+def _observation_summary(observations: list[dict[str, str]]) -> str:
+    counts = {judgment: sum(item.get("judgment") == judgment for item in observations) for judgment in ("passed", "failed", "inconclusive")}
+    summary = f"자동 수집 {len(observations)}건: 통과 {counts['passed']} · 실패 {counts['failed']} · 평가 불가 {counts['inconclusive']}"
+    problems = [f"{item.get('target', '-')}: {item.get('summary', '')}" for item in observations if item.get("judgment") != "passed"][:3]
+    return summary + (" — " + "; ".join(problems) if problems else "")
+
+
+def complete_automated(
+    connection: Connection,
+    test_run_id: str,
+    observations: list[dict[str, str]],
+    completed_at: datetime | None = None,
+) -> dict[str, object] | None:
+    """Record a collector's result for one queued automated retest request.
+
+    automated_collection: the result is the terminal Retest.
+    hybrid_collection: the result is the automated half; the Retest is created
+    only when _decide_hybrid finds the pair decided.
+    Returns None when the request is no longer pending.
+    """
+
+    from gapzero.verification.snapshots import judgment_for
+
+    at = (completed_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    request_row = connection.execute(
+        """
+        SELECT request.test_run_id, request.issue_id, request.test_definition_id, request.status,
+               issue.status AS issue_status, issue.instance_control_id,
+               run.test_definition_revision_id AS revision_id, revision.collection_mode
+        FROM workflow.automated_retest_requests AS request
+        JOIN workflow.issues AS issue ON issue.id = request.issue_id
+        JOIN testing.test_runs AS run ON run.id = request.test_run_id
+        JOIN testing.test_definition_revisions AS revision ON revision.id = run.test_definition_revision_id
+        WHERE request.test_run_id = %s
+        FOR UPDATE OF request, issue
+        """,
+        (test_run_id,),
+    ).fetchone()
+    if request_row is None or request_row["status"] != "pending_automation":
+        return None
+    issue_id = request_row["issue_id"]
+    if request_row["issue_status"] != "resolved":
+        connection.execute("UPDATE workflow.automated_retest_requests SET status='cancelled' WHERE test_run_id=%s", (test_run_id,))
+        connection.execute(
+            "UPDATE testing.test_runs SET status='blocked', finding_summary='개선과제가 재시험 대기 상태가 아니어서 자동 검증을 취소했습니다.' WHERE id=%s",
+            (test_run_id,),
+        )
+        return None
+
+    outcome = judgment_for(observations) if observations else "inconclusive"
+    summary = _observation_summary(observations)
+    connection.execute(
+        """
+        UPDATE testing.test_runs
+        SET status=%s, executed_by=%s, finding_summary=%s, started_at=%s, completed_at=%s
+        WHERE id=%s
+        """,
+        (outcome, SYSTEM_ACTOR_ID, summary, at, at, test_run_id),
+    )
+    connection.execute("UPDATE workflow.automated_retest_requests SET status='completed' WHERE test_run_id=%s", (test_run_id,))
+
+    if request_row["collection_mode"] == "hybrid_collection":
+        component = _record_component(
+            connection, issue_id, request_row["instance_control_id"], test_run_id, request_row["test_definition_id"],
+            "automated", outcome, at, SYSTEM_ACTOR_ID, summary,
+        )
+        decided = _decide_hybrid(
+            connection, issue_id, request_row["instance_control_id"], request_row["test_definition_id"],
+            request_row["revision_id"], SYSTEM_ACTOR_ID,
+        )
+        return decided or _component_response(component, [])
+
+    retest_id = ids.next_id(connection, ids.RETEST)
+    row = connection.execute(
+        """
+        INSERT INTO workflow.retests
+        (id, issue_id, test_run_id, test_definition_id, outcome, executed_at, executed_by, conclusion, created_by)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        RETURNING id, issue_id, test_definition_id, outcome, executed_at, executed_by, conclusion, created_at, created_by
+        """,
+        (retest_id, issue_id, test_run_id, request_row["test_definition_id"], outcome, at, SYSTEM_ACTOR_ID, summary, SYSTEM_ACTOR_ID),
+    ).fetchone()
+    if outcome != "passed":
+        connection.execute(
+            "UPDATE workflow.issues SET status='in_progress',updated_at=now(),updated_by=%s,record_version=record_version+1 WHERE id=%s",
+            (SYSTEM_ACTOR_ID, issue_id),
+        )
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'retest_completed','retest',%s,%s,%s,%s)
+        """,
+        (f"retest-{retest_id}", request_row["instance_control_id"], retest_id, f"재시험 {outcome}: {summary}", at, SYSTEM_ACTOR_ID),
+    )
+    return _response(row, [])
+
+
+def run_pending_automated_retests(
+    connection: Connection,
+    *,
+    collect: Callable[[str], list[dict[str, str]]] | None = None,
+    completed_at: datetime | None = None,
+) -> list[dict[str, object]]:
+    """Evaluate every queued automated retest whose control has a live collector.
+
+    A control without a collector stays pending: an absent connector is not a
+    failed or passed retest.
+    """
+
+    from gapzero.verification import live
+
+    collect = collect or live.collect
+    pending = connection.execute(
+        """
+        SELECT request.test_run_id, common.control_key
+        FROM workflow.automated_retest_requests AS request
+        JOIN workflow.issues AS issue ON issue.id = request.issue_id
+        JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
+        JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+        WHERE request.status = 'pending_automation'
+        ORDER BY request.requested_at, request.test_run_id
+        """
+    ).fetchall()
+    results = []
+    for item in pending:
+        if item["control_key"] not in live.COLLECTORS:
+            continue
+        result = complete_automated(connection, item["test_run_id"], collect(item["control_key"]), completed_at)
+        if result is not None:
+            results.append(result)
+    return results
