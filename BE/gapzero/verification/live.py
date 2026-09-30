@@ -141,7 +141,14 @@ def aws_network_baseline() -> list[dict[str, str]]:
             for group in page.get("SecurityGroups", []):
                 for permission in group.get("IpPermissions", []):
                     from_port, to_port = permission.get("FromPort"), permission.get("ToPort")
-                    exposes_admin_port = from_port is not None and to_port is not None and from_port <= 3389 and to_port >= 22
+                    # A range is an administrative exposure only when it contains
+                    # SSH (22) or RDP (3389).  The former broad comparison
+                    # accidentally classified ordinary web ports such as 80/443.
+                    exposes_admin_port = (
+                        from_port is not None
+                        and to_port is not None
+                        and (from_port <= 22 <= to_port or from_port <= 3389 <= to_port)
+                    )
                     internet = [item.get("CidrIp") for item in permission.get("IpRanges", [])] + [item.get("CidrIpv6") for item in permission.get("Ipv6Ranges", [])]
                     if exposes_admin_port and any(cidr in {"0.0.0.0/0", "::/0"} for cidr in internet):
                         findings.append(observation(
