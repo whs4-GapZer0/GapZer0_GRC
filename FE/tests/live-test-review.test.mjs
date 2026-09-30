@@ -38,6 +38,10 @@ const verification = {
     method: "자동 API 조회",
     sample: "연결된 대상 전체",
     pass_criteria: "통제 기준을 충족해야 합니다.",
+    required_sources: [
+      { source: "Frappe HR", reference: "/api/resource/Employee" },
+      { source: "Microsoft Graph Users", reference: "/users?$select=id,userPrincipalName,employeeId,accountEnabled" },
+    ],
   },
   cycle: {
     evidence_total: 0,
@@ -94,6 +98,29 @@ test("통과·실패·평가 불가 판정은 서로 다른 badge variant로 표
   }
   assert.match(markup, /검증 사이클/);
   assert.match(markup, /저장된 증적별 시험 결과/);
+});
+
+test("자동 통제는 관측 결과와 분리해 발행된 검증 원천을 표시한다", () => {
+  const markup = renderReview();
+
+  assert.match(markup, /검증 원천/);
+  assert.match(markup, /수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다/);
+  for (const source of verification.definition.required_sources) {
+    assert.ok(markup.includes(source.source), `required source is missing: ${source.source}`);
+    assert.ok(markup.includes(source.reference.replace("&", "&amp;")), `required reference is missing: ${source.reference}`);
+  }
+});
+
+test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    error: null,
+    loading: false,
+    onRefresh: () => {},
+    verification: { ...verification, live_observations: [] },
+  }));
+
+  assert.match(markup, /검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다/);
+  assert.doesNotMatch(markup, /연결된 실시간 제공자가 없거나/);
 });
 
 test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스트만 왼쪽 칸에 표시한다", () => {
