@@ -1,0 +1,639 @@
+"""Retest write model backed by the canonical workflow and testing schemas."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+import psycopg
+
+from gapzero import ids
+from gapzero.auth import Caller
+from gapzero.errors import ApiProblem
+
+Connection = psycopg.Connection[dict[str, Any]]
+
+
+def _timestamp(value: object, field: str) -> datetime:
+    if not isinstance(value, str):
+        raise ApiProblem(422, "INVALID_RETEST", f"{field}는 시간대를 포함한 RFC 3339 시각이어야 합니다.")
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ApiProblem(422, "INVALID_RETEST", f"{field}는 시간대를 포함한 RFC 3339 시각이어야 합니다.") from error
+    if result.tzinfo is None:
+        raise ApiProblem(422, "INVALID_RETEST", f"{field}에 시간대(예: Z, +09:00)를 포함하세요.")
+    return result.astimezone(timezone.utc)
+
+
+def _text(body: dict[str, object], field: str) -> str:
+    value = body.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ApiProblem(422, "INVALID_RETEST", f"{field}은(는) 필수입니다.")
+    return value.strip()
+
+
+def _evidence_ids(body: dict[str, object]) -> list[str]:
+    value = body.get("evidence_version_ids")
+    if value is None:
+        raise ApiProblem(422, "RETEST_EVIDENCE_REQUIRED", "수동 재시험에는 확인 완료된 증적 버전을 하나 이상 선택하세요.")
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise ApiProblem(422, "INVALID_RETEST", "evidence_version_ids는 증적 버전 ID 배열이어야 합니다.")
+    identifiers = list(dict.fromkeys(value))
+    if not identifiers:
+        raise ApiProblem(422, "RETEST_EVIDENCE_REQUIRED", "수동 재시험에는 확인 완료된 증적 버전을 하나 이상 선택하세요.")
+    return identifiers
+
+
+def _has_tester_role(principal: dict[str, object], instance_id: str) -> bool:
+    if "tester" in principal.get("roles", []):
+        return True
+    instance_roles = principal.get("instance_roles", {})
+    return isinstance(instance_roles, dict) and "tester" in instance_roles.get(instance_id, [])
+
+
+def _has_history_read_role(principal: dict[str, object], instance_id: str) -> bool:
+    """Allow only the role set that may inspect an Instance's assessment history."""
+
+    roles = principal.get("roles", [])
+    if isinstance(roles, list) and "tenant_admin" in roles:
+        return True
+    instance_roles = principal.get("instance_roles", {})
+    return (
+        isinstance(instance_roles, dict)
+        and bool({"control_owner", "reviewer", "tester"} & set(instance_roles.get(instance_id, [])))
+    )
+
+
+def _encode_cursor(row: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {
+            "executed_at": row["executed_at"].astimezone(timezone.utc).isoformat(timespec="microseconds"),
+            "id": row["id"],
+        },
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str | None) -> tuple[datetime, str] | None:
+    if cursor is None:
+        return None
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+        executed_at = _timestamp(payload.get("executed_at"), "cursor.executed_at")
+        identifier = payload.get("id")
+        if not isinstance(identifier, str) or not identifier:
+            raise ValueError("missing id")
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError, ApiProblem) as error:
+        raise ApiProblem(400, "INVALID_CURSOR", "cursor 값이 올바르지 않습니다.") from error
+    return executed_at, identifier
+
+
+def _response(row: dict[str, Any], evidence_version_ids: list[str]) -> dict[str, object]:
+    created_at = row["created_at"].astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    executed_at = row["executed_at"].astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return {
+        "id": row["id"],
+        "created_at": created_at,
+        "created_by": row["created_by"],
+        "updated_at": created_at,
+        "updated_by": row["created_by"],
+        "record_version": 1,
+        "issue_id": row["issue_id"],
+        "test_definition_id": row["test_definition_id"],
+        "outcome": row["outcome"],
+        "executed_at": executed_at,
+        "executed_by": row["executed_by"],
+        "conclusion": row["conclusion"],
+        "evidence_version_ids": evidence_version_ids,
+    }
+
+
+def _issue_retest_context(connection: Connection, issue_id: str) -> dict[str, Any]:
+    """Return the control identity needed to make a safe retest selection."""
+
+    issue = connection.execute(
+        """
+        SELECT issue.id, issue.title, issue.status, issue.instance_control_id,
+               control.instance_id, control.common_control_id,
+               common.control_key, common.title AS control_title,
+               instance.name AS instance_name
+        FROM workflow.issues AS issue
+        JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
+        JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+        JOIN grc.instances AS instance ON instance.id = control.instance_id
+        WHERE issue.id = %s
+        """,
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    return issue
+
+
+def _eligible_evidence_versions(connection: Connection, instance_control_id: str) -> list[dict[str, Any]]:
+    """Resolve one usable immutable version for each active control-evidence link.
+
+    A rolling link resolves to the newest usable version. A snapshot link may
+    use only its fixed version. This mirrors the evidence domain's definition
+    of usable: stored content, accepted review, and a current validity window.
+    """
+
+    return connection.execute(
+        """
+        WITH latest_review AS (
+            SELECT DISTINCT ON (evidence_version_id)
+                   evidence_version_id, decision
+            FROM evidence.evidence_version_reviews
+            ORDER BY evidence_version_id, reviewed_at DESC, id DESC
+        )
+        SELECT version.id, version.evidence_asset_id, asset.title,
+               version.version_no, version.submitted_at,
+               CASE
+                   WHEN version.valid_until IS NULL THEN 'no_expiry'
+                   WHEN version.valid_until <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Seoul')::date + 7 THEN 'expiring'
+                   ELSE 'valid'
+               END AS validity_status
+        FROM evidence.control_evidence_links AS link
+        JOIN evidence.evidence_assets AS asset ON asset.id = link.evidence_asset_id
+        JOIN LATERAL (
+            SELECT candidate.*
+            FROM evidence.evidence_versions AS candidate
+            JOIN latest_review AS review ON review.evidence_version_id = candidate.id
+            WHERE candidate.evidence_asset_id = asset.id
+              AND (link.link_mode = 'rolling' OR candidate.id = link.snapshot_version_id)
+              AND candidate.content_status = 'available'
+              AND review.decision = 'accepted'
+              AND (candidate.valid_from IS NULL OR candidate.valid_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Seoul')::date)
+              AND (candidate.valid_until IS NULL OR candidate.valid_until >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Seoul')::date)
+            ORDER BY candidate.version_no DESC
+            LIMIT 1
+        ) AS version ON true
+        WHERE link.instance_control_id = %s
+          AND link.unlinked_at IS NULL
+          AND asset.status = 'active'
+        ORDER BY asset.title, version.version_no DESC
+        """,
+        (instance_control_id,),
+    ).fetchall()
+
+
+def retest_context(connection: Connection, principal: dict[str, object], issue_id: str) -> dict[str, object]:
+    """Return server-resolved retest inputs; callers never type opaque IDs."""
+
+    issue = _issue_retest_context(connection, issue_id)
+    if not _has_history_read_role(principal, issue["instance_id"]):
+        raise ApiProblem(403, "RETEST_HISTORY_FORBIDDEN", "이 Instance의 재시험 이력을 조회할 권한이 없습니다.")
+
+    templates = connection.execute(
+        """
+        SELECT definition.id, definition.title, revision.revision_no,
+               revision.method, revision.pass_criteria, revision.collection_mode
+        FROM testing.test_definitions AS definition
+        JOIN LATERAL (
+            SELECT revision_no, method, pass_criteria, collection_mode
+            FROM testing.test_definition_revisions
+            WHERE test_definition_id = definition.id
+            ORDER BY revision_no DESC, id DESC
+            LIMIT 1
+        ) AS revision ON true
+        WHERE definition.common_control_id = %s
+          AND definition.status = 'active'
+        ORDER BY definition.title, definition.id
+        """,
+        (issue["common_control_id"],),
+    ).fetchall()
+    if len(templates) > 1:
+        raise ApiProblem(
+            409,
+            "TEST_TEMPLATE_CONFIGURATION_INVALID",
+            "이 통제에는 활성 시험 템플릿이 하나만 설정되어야 합니다.",
+        )
+    template = templates[0] if templates else None
+    evidence_versions = _eligible_evidence_versions(connection, issue["instance_control_id"])
+    return {
+        "issue_id": issue["id"],
+        "control": {
+            "id": issue["instance_control_id"],
+            "control_key": issue["control_key"],
+            "title": issue["control_title"],
+            "instance": {"id": issue["instance_id"], "name": issue["instance_name"]},
+        },
+        "test_template": (
+            {
+                "id": template["id"],
+                "title": template["title"],
+                "revision_no": template["revision_no"],
+                "method": template["method"],
+                "pass_criteria": template["pass_criteria"],
+                "collection_mode": template["collection_mode"],
+            }
+            if template
+            else None
+        ),
+        "evidence_versions": [
+            {
+                "id": item["id"],
+                "evidence_asset_id": item["evidence_asset_id"],
+                "title": item["title"],
+                "version_no": item["version_no"],
+                "submitted_at": item["submitted_at"].astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+                "validity_status": item["validity_status"],
+            }
+            for item in evidence_versions
+        ],
+    }
+
+
+def _automated_request_response(row: dict[str, Any]) -> dict[str, object]:
+    """Render a queued automated retest without calling it a test result."""
+
+    requested_at = row["requested_at"].astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return {
+        "id": row["test_run_id"],
+        "issue_id": row["issue_id"],
+        "test_definition_id": row["test_definition_id"],
+        "test_definition_title": row["test_definition_title"],
+        "status": row["status"],
+        "requested_at": requested_at,
+        "requested_by": row["requested_by"],
+    }
+
+
+def list_automated_for_issue(
+    connection: Connection,
+    principal: dict[str, object],
+    issue_id: str,
+) -> dict[str, object]:
+    """List non-terminal automatic evaluation requests for an Issue."""
+
+    issue = _issue_retest_context(connection, issue_id)
+    if not _has_history_read_role(principal, issue["instance_id"]):
+        raise ApiProblem(403, "RETEST_HISTORY_FORBIDDEN", "이 Instance의 재시험 이력을 조회할 권한이 없습니다.")
+
+    rows = connection.execute(
+        """
+        SELECT request.test_run_id, request.issue_id, request.test_definition_id,
+               definition.title AS test_definition_title, request.status,
+               request.requested_at, request.requested_by
+        FROM workflow.automated_retest_requests AS request
+        JOIN testing.test_definitions AS definition ON definition.id = request.test_definition_id
+        WHERE request.issue_id = %s
+        ORDER BY request.requested_at DESC, request.test_run_id DESC
+        """,
+        (issue_id,),
+    ).fetchall()
+    return {
+        "data": [_automated_request_response(row) for row in rows],
+        "page": {"next_cursor": None, "limit": 100},
+    }
+
+
+def list_for_issue(
+    connection: Connection,
+    principal: dict[str, object],
+    issue_id: str,
+    cursor: str | None,
+    limit: int,
+) -> dict[str, object]:
+    """Return one Issue's immutable retest history, newest execution first."""
+
+    issue = connection.execute(
+        """
+        SELECT issue.id, control.instance_id
+        FROM workflow.issues AS issue
+        JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
+        WHERE issue.id = %s
+        """,
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    if not _has_history_read_role(principal, issue["instance_id"]):
+        raise ApiProblem(403, "RETEST_HISTORY_FORBIDDEN", "이 Instance의 재시험 이력을 조회할 권한이 없습니다.")
+
+    position = _decode_cursor(cursor)
+    clauses = ["retest.issue_id = %s"]
+    params: list[object] = [issue_id]
+    if position:
+        clauses.append("(retest.executed_at, retest.id) < (%s, %s)")
+        params.extend(position)
+    params.append(limit + 1)
+    rows = connection.execute(
+        f"""
+        SELECT retest.id, retest.issue_id, retest.test_definition_id, retest.outcome,
+               retest.executed_at, retest.executed_by, retest.conclusion,
+               retest.created_at, retest.created_by,
+               COALESCE(
+                   array_agg(link.evidence_version_id ORDER BY link.evidence_version_id)
+                   FILTER (WHERE link.evidence_version_id IS NOT NULL),
+                   ARRAY[]::text[]
+               ) AS evidence_version_ids
+        FROM workflow.retests AS retest
+        LEFT JOIN testing.test_run_evidence AS link ON link.test_run_id = retest.test_run_id
+        WHERE {' AND '.join(clauses)}
+        GROUP BY retest.id
+        ORDER BY retest.executed_at DESC, retest.id DESC
+        LIMIT %s
+        """,
+        tuple(params),
+    ).fetchall()
+    window = rows[:limit]
+    return {
+        "data": [_response(row, list(row["evidence_version_ids"])) for row in window],
+        "page": {
+            "next_cursor": _encode_cursor(window[-1]) if len(rows) > limit else None,
+            "limit": limit,
+        },
+    }
+
+
+def record(
+    connection: Connection,
+    caller: Caller,
+    principal: dict[str, object],
+    issue_id: str,
+    body: dict[str, object],
+    idempotency_key: str,
+) -> tuple[dict[str, object], bool]:
+    """Persist a retest and its terminal test run in one transaction.
+
+    The raw workflow state stores `resolved`; workflow_api maps it to the public
+    `pending_retest` status.  A passing retest preserves that state for the
+    existing explicit issue-closing workflow, while a failed/inconclusive retest
+    reopens remediation as `in_progress`.
+    """
+
+    allowed = {"test_definition_id", "outcome", "executed_at", "conclusion", "evidence_version_ids"}
+    unexpected = sorted(set(body) - allowed)
+    if unexpected:
+        raise ApiProblem(422, "INVALID_RETEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
+    test_definition_id = _text(body, "test_definition_id")
+    outcome = _text(body, "outcome")
+    if outcome not in {"passed", "failed", "inconclusive"}:
+        raise ApiProblem(422, "INVALID_RETEST", "outcome은 passed, failed, inconclusive 중 하나여야 합니다.")
+    executed_at = _timestamp(body.get("executed_at"), "executed_at")
+    if executed_at > datetime.now(timezone.utc):
+        raise ApiProblem(422, "INVALID_RETEST", "미래 시각의 재시험 결과는 기록할 수 없습니다.")
+    conclusion = _text(body, "conclusion")
+    evidence_version_ids = _evidence_ids(body)
+
+    fingerprint = hashlib.sha256(
+        json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    saved = connection.execute(
+        "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='createRetest' AND key=%s FOR UPDATE",
+        (caller.id, idempotency_key),
+    ).fetchone()
+    if saved:
+        if saved["fingerprint"] != fingerprint:
+            raise ApiProblem(409, "IDEMPOTENCY_KEY_REUSED", "같은 Idempotency-Key에 다른 재시험 요청을 보낼 수 없습니다.")
+        return json.loads(saved["response"]), True
+
+    issue = connection.execute(
+        """
+        SELECT issue.id, issue.instance_control_id, issue.status,
+               control.instance_id, control.common_control_id
+        FROM workflow.issues AS issue
+        JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
+        WHERE issue.id = %s
+        FOR UPDATE OF issue
+        """,
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    if not _has_tester_role(principal, issue["instance_id"]):
+        raise ApiProblem(403, "TESTER_ROLE_REQUIRED", "이 Instance에서 재시험을 기록하려면 tester 역할이 필요합니다.")
+    if issue["status"] != "resolved":
+        raise ApiProblem(409, "ISSUE_NOT_PENDING_RETEST", "재시험은 pending_retest 상태의 개선과제에만 기록할 수 있습니다.")
+
+    if connection.execute(
+        "SELECT 1 FROM workflow.exceptions WHERE issue_id=%s AND status IN ('pending_approval', 'active')",
+        (issue_id,),
+    ).fetchone():
+        raise ApiProblem(409, "EXCEPTION_WORKSTREAM_ACTIVE", "활성 예외가 있는 개선과제에는 재시험을 기록할 수 없습니다.")
+
+    definition = connection.execute(
+        """
+        SELECT id FROM testing.test_definitions
+        WHERE id=%s AND common_control_id=%s AND status='active'
+        """,
+        (test_definition_id, issue["common_control_id"]),
+    ).fetchone()
+    if definition is None:
+        raise ApiProblem(422, "INVALID_TEST_DEFINITION", "이 통제에 활성화된 시험 정의가 아닙니다.")
+    revision = connection.execute(
+        """
+        SELECT id, collection_mode FROM testing.test_definition_revisions
+        WHERE test_definition_id=%s
+        ORDER BY revision_no DESC, id DESC
+        LIMIT 1
+        """,
+        (test_definition_id,),
+    ).fetchone()
+    if revision is None:
+        raise ApiProblem(409, "TEST_DEFINITION_UNPUBLISHED", "시험 정의의 발행된 revision이 없습니다.")
+    if revision["collection_mode"] == "automated_collection":
+        raise ApiProblem(
+            422,
+            "AUTOMATED_RETEST_REQUEST_REQUIRED",
+            "자동 수집 템플릿은 결과를 직접 기록할 수 없습니다. 자동 검증 요청을 사용하세요.",
+        )
+
+    if evidence_version_ids:
+        eligible = {item["id"] for item in _eligible_evidence_versions(connection, issue["instance_control_id"])}
+        ineligible = [value for value in evidence_version_ids if value not in eligible]
+        if ineligible:
+            raise ApiProblem(
+                422,
+                "EVIDENCE_VERSION_NOT_RETEST_ELIGIBLE",
+                "이 통제에 연결된 확인 완료·유효 증적 버전만 재시험 근거로 사용할 수 있습니다.",
+            )
+
+    prior_passing = connection.execute(
+        "SELECT 1 FROM workflow.retests WHERE issue_id=%s AND outcome='passed'",
+        (issue_id,),
+    ).fetchone()
+    if prior_passing:
+        raise ApiProblem(409, "PASSING_RETEST_ALREADY_RECORDED", "이 개선과제에는 이미 통과한 재시험이 기록되어 있습니다.")
+
+    test_run_id = ids.next_id(connection, ids.TEST_RUN)
+    connection.execute(
+        """
+        INSERT INTO testing.test_runs
+        (id, instance_control_id, test_definition_revision_id, executed_by, status, finding_summary, started_at, completed_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        """,
+        (test_run_id, issue["instance_control_id"], revision["id"], caller.id, outcome, conclusion, executed_at, executed_at),
+    )
+    retest_id = ids.next_id(connection, ids.RETEST)
+    row = connection.execute(
+        """
+        INSERT INTO workflow.retests
+        (id, issue_id, test_run_id, test_definition_id, outcome, executed_at, executed_by, conclusion, created_by)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        RETURNING id, issue_id, test_definition_id, outcome, executed_at, executed_by, conclusion, created_at, created_by
+        """,
+        (retest_id, issue_id, test_run_id, test_definition_id, outcome, executed_at, caller.id, conclusion, caller.id),
+    ).fetchone()
+    for evidence_version_id in evidence_version_ids:
+        connection.execute(
+            "INSERT INTO testing.test_run_evidence(test_run_id,evidence_version_id,purpose) VALUES (%s,%s,'retest')",
+            (test_run_id, evidence_version_id),
+        )
+
+    if outcome != "passed":
+        connection.execute(
+            "UPDATE workflow.issues SET status='in_progress',updated_at=now(),updated_by=%s,record_version=record_version+1 WHERE id=%s",
+            (caller.id, issue_id),
+        )
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'retest_completed','retest',%s,%s,%s,%s)
+        """,
+        (f"retest-{retest_id}", issue["instance_control_id"], retest_id, f"재시험 {outcome}: {conclusion}", executed_at, caller.id),
+    )
+
+    result = _response(row, evidence_version_ids)
+    connection.execute(
+        "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'createRetest',%s,%s,%s,201)",
+        (caller.id, idempotency_key, fingerprint, json.dumps(result)),
+    )
+    return result, False
+
+
+def request_automated(
+    connection: Connection,
+    caller: Caller,
+    principal: dict[str, object],
+    issue_id: str,
+    body: dict[str, object],
+    idempotency_key: str,
+) -> tuple[dict[str, object], bool]:
+    """Queue an automatic test without fabricating a terminal judgment.
+
+    The database has no evaluator in this slice. It creates a planned TestRun
+    for the collector/evaluator to complete later, while workflow.retests
+    remains terminal-only.
+    """
+
+    allowed = {"test_definition_id"}
+    unexpected = sorted(set(body) - allowed)
+    if unexpected:
+        raise ApiProblem(422, "INVALID_AUTOMATED_RETEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
+    test_definition_id = _text(body, "test_definition_id")
+
+    fingerprint = hashlib.sha256(
+        json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    saved = connection.execute(
+        "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='requestAutomatedRetest' AND key=%s FOR UPDATE",
+        (caller.id, idempotency_key),
+    ).fetchone()
+    if saved:
+        if saved["fingerprint"] != fingerprint:
+            raise ApiProblem(409, "IDEMPOTENCY_KEY_REUSED", "같은 Idempotency-Key에 다른 자동 검증 요청을 보낼 수 없습니다.")
+        return json.loads(saved["response"]), True
+
+    issue = connection.execute(
+        """
+        SELECT issue.id, issue.instance_control_id, issue.status,
+               control.instance_id, control.common_control_id
+        FROM workflow.issues AS issue
+        JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
+        WHERE issue.id = %s
+        FOR UPDATE OF issue
+        """,
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    if not _has_tester_role(principal, issue["instance_id"]):
+        raise ApiProblem(403, "TESTER_ROLE_REQUIRED", "이 Instance에서 자동 검증을 요청하려면 tester 역할이 필요합니다.")
+    if issue["status"] != "resolved":
+        raise ApiProblem(409, "ISSUE_NOT_PENDING_RETEST", "자동 검증은 pending_retest 상태의 개선과제에만 요청할 수 있습니다.")
+    if connection.execute(
+        "SELECT 1 FROM workflow.exceptions WHERE issue_id=%s AND status IN ('pending_approval', 'active')",
+        (issue_id,),
+    ).fetchone():
+        raise ApiProblem(409, "EXCEPTION_WORKSTREAM_ACTIVE", "활성 예외가 있는 개선과제에는 자동 검증을 요청할 수 없습니다.")
+
+    definition = connection.execute(
+        """
+        SELECT definition.id, revision.id AS revision_id, revision.collection_mode
+        FROM testing.test_definitions AS definition
+        JOIN LATERAL (
+            SELECT id, collection_mode
+            FROM testing.test_definition_revisions
+            WHERE test_definition_id = definition.id
+            ORDER BY revision_no DESC, id DESC
+            LIMIT 1
+        ) AS revision ON true
+        WHERE definition.id=%s AND definition.common_control_id=%s AND definition.status='active'
+        """,
+        (test_definition_id, issue["common_control_id"]),
+    ).fetchone()
+    if definition is None:
+        raise ApiProblem(422, "INVALID_TEST_DEFINITION", "이 통제에 활성화된 시험 정의가 아닙니다.")
+    if definition["collection_mode"] != "automated_collection":
+        raise ApiProblem(
+            422,
+            "MANUAL_RETEST_RESULT_REQUIRED",
+            "수동 업로드 템플릿은 증적을 선택해 재시험 결과를 기록하세요.",
+        )
+
+    if connection.execute(
+        "SELECT 1 FROM workflow.retests WHERE issue_id=%s AND outcome='passed'",
+        (issue_id,),
+    ).fetchone():
+        raise ApiProblem(409, "PASSING_RETEST_ALREADY_RECORDED", "이 개선과제에는 이미 통과한 재시험이 기록되어 있습니다.")
+    if connection.execute(
+        "SELECT 1 FROM workflow.automated_retest_requests WHERE issue_id=%s AND status='pending_automation'",
+        (issue_id,),
+    ).fetchone():
+        raise ApiProblem(409, "AUTOMATED_RETEST_ALREADY_PENDING", "이 개선과제에는 자동 검증 대기 요청이 이미 있습니다.")
+
+    requested_at = datetime.now(timezone.utc)
+    test_run_id = ids.next_id(connection, ids.TEST_RUN)
+    connection.execute(
+        """
+        INSERT INTO testing.test_runs
+        (id, instance_control_id, test_definition_revision_id, status, finding_summary)
+        VALUES (%s,%s,%s,'planned','자동 검증 대기')
+        """,
+        (test_run_id, issue["instance_control_id"], definition["revision_id"]),
+    )
+    row = connection.execute(
+        """
+        INSERT INTO workflow.automated_retest_requests
+        (test_run_id, issue_id, test_definition_id, status, requested_at, requested_by)
+        VALUES (%s,%s,%s,'pending_automation',%s,%s)
+        RETURNING test_run_id, issue_id, test_definition_id, status, requested_at, requested_by
+        """,
+        (test_run_id, issue_id, test_definition_id, requested_at, caller.id),
+    ).fetchone()
+    row["test_definition_title"] = connection.execute(
+        "SELECT title FROM testing.test_definitions WHERE id=%s",
+        (test_definition_id,),
+    ).fetchone()["title"]
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'automated_retest_requested','automated_retest_request',%s,'자동 검증 대기',%s,%s)
+        """,
+        (f"automated-retest-{test_run_id}", issue["instance_control_id"], test_run_id, requested_at, caller.id),
+    )
+
+    result = _automated_request_response(row)
+    connection.execute(
+        "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'requestAutomatedRetest',%s,%s,%s,201)",
+        (caller.id, idempotency_key, fingerprint, json.dumps(result)),
+    )
+    return result, False

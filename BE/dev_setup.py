@@ -20,7 +20,10 @@ import tempfile
 from pathlib import Path
 
 BE_DIRECTORY = Path(__file__).resolve().parent
-SEED_FILE = BE_DIRECTORY.parent / "database" / "seeds" / "evidence_demo.sql"
+SEED_FILES = (
+    BE_DIRECTORY.parent / "database" / "seeds" / "evidence_demo.sql",
+    BE_DIRECTORY.parent / "database" / "seeds" / "retest_template_plan.sql",
+)
 
 
 def load_env_file() -> None:
@@ -59,8 +62,9 @@ def main() -> int:
             connection.execute("INSERT INTO gapzero.schema_migrations (version) VALUES (%s)", (migration.name,))
             print(f"applied {migration.name}")
 
-        connection.execute(SEED_FILE.read_text(encoding="utf-8"))
-        print(f"loaded {SEED_FILE.name}")
+        for seed_file in SEED_FILES:
+            connection.execute(seed_file.read_text(encoding="utf-8"))
+            print(f"loaded {seed_file.name}")
 
         rows = connection.execute(
             "SELECT id, storage_reference, metadata FROM evidence.evidence_versions WHERE storage_reference LIKE 'evidence/0001/seed/%%'"
