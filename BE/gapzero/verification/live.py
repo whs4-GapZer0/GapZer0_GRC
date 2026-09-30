@@ -36,6 +36,18 @@ class ConnectorError(Exception):
     """A safe connector error that can be shown as an inconclusive result."""
 
 
+class ConnectorHTTPError(ConnectorError):
+    """A provider HTTP error whose status may have a documented meaning."""
+
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(
+            "외부 API 읽기 권한 또는 토큰이 유효하지 않습니다."
+            if status_code in {401, 403}
+            else f"외부 API가 HTTP {status_code} 오류를 반환했습니다."
+        )
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -177,9 +189,7 @@ def _json_request(url: str, *, headers: dict[str, str] | None = None, data: byte
         with urlopen(request, timeout=15, context=context) as response:
             return json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
-        if error.code in {401, 403}:
-            raise ConnectorError("외부 API 읽기 권한 또는 토큰이 유효하지 않습니다.") from error
-        raise ConnectorError(f"외부 API가 HTTP {error.code} 오류를 반환했습니다.") from error
+        raise ConnectorHTTPError(error.code) from error
     except (URLError, TimeoutError, json.JSONDecodeError) as error:
         raise ConnectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
 
@@ -277,14 +287,53 @@ def github_release_gate() -> list[dict[str, str]]:
         branch = repo.get("default_branch")
         if not branch:
             raise ConnectorError("GitHub 저장소의 기본 브랜치를 확인하지 못했습니다.")
-        protection = _json_request(f"{base}/branches/{branch}/protection", headers=headers)
-        protected = bool(protection.get("required_status_checks") or protection.get("required_pull_request_reviews"))
+        try:
+            protection = _json_request(f"{base}/branches/{branch}/protection", headers=headers)
+        except ConnectorHTTPError as error:
+            if error.status_code != 404:
+                protection_observation = observation(
+                    "GitHub REST API",
+                    f"{owner}/{repository}:{branch}",
+                    f"{base}/branches/{branch}/protection",
+                    "inconclusive",
+                    "기본 브랜치 보호 상태를 조회하지 못했습니다.",
+                )
+            else:
+                protection = None
+                protection_observation = observation(
+                    "GitHub REST API",
+                    f"{owner}/{repository}:{branch}",
+                    f"{base}/branches/{branch}/protection",
+                    "failed",
+                    "기본 브랜치 보호가 설정되지 않았습니다.",
+                )
+        except ConnectorError:
+            protection = None
+            protection_observation = observation(
+                "GitHub REST API",
+                f"{owner}/{repository}:{branch}",
+                f"{base}/branches/{branch}/protection",
+                "inconclusive",
+                "기본 브랜치 보호 상태를 조회하지 못했습니다.",
+            )
+        else:
+            protected = bool(protection.get("required_status_checks") or protection.get("required_pull_request_reviews"))
+            protection_observation = observation(
+                "GitHub REST API",
+                f"{owner}/{repository}:{branch}",
+                f"{base}/branches/{branch}/protection",
+                "passed" if protected else "failed",
+                "기본 브랜치 보호가 적용되어 있습니다." if protected else "기본 브랜치 보호가 설정되지 않았습니다.",
+            )
         runs = _json_request(f"{base}/actions/runs?per_page=1", headers=headers).get("workflow_runs", [])
         latest = runs[0] if runs else None
-        results = [observation("GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{branch}/protection", "passed" if protected else "failed", "기본 브랜치 보호가 적용되어 있습니다." if protected else "기본 브랜치에 필수 검사 또는 PR 검토 보호가 없습니다.")]
+        results = [protection_observation]
         if latest:
-            passed = latest.get("conclusion") == "success"
-            results.append(observation("GitHub Actions", latest.get("name", "latest workflow"), latest.get("html_url", f"{base}/actions/runs/{latest.get('id', '')}"), "passed" if passed else "failed", "최근 워크플로가 성공했습니다." if passed else f"최근 워크플로 상태: {latest.get('conclusion') or latest.get('status', 'unknown')}"))
+            completed = latest.get("status") == "completed"
+            passed = completed and latest.get("conclusion") == "success"
+            judgment = "passed" if passed else "failed" if completed else "inconclusive"
+            summary = "최근 워크플로가 성공했습니다." if passed else "최근 워크플로가 아직 완료되지 않았습니다." if not completed else f"최근 워크플로 상태: {latest.get('conclusion') or 'unknown'}"
+            results.append(observation("GitHub Actions", latest.get("name", "latest workflow"), latest.get("html_url", f"{base}/actions/runs/{latest.get('id', '')}"), judgment, summary))
         else:
             results.append(observation("GitHub Actions", f"{owner}/{repository}", f"{base}/actions/runs", "inconclusive", "최근 GitHub Actions 실행을 찾지 못했습니다."))
         return results

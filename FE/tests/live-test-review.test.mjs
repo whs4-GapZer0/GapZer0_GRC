@@ -95,9 +95,22 @@ test("통과·실패·평가 불가 판정은 서로 다른 badge variant로 표
   assert.match(markup, /저장된 증적별 시험 결과/);
 });
 
+test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음에 표시된다", () => {
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    afterOverview: React.createElement("div", null, "Prowler import slot"),
+    error: null,
+    loading: false,
+    onRefresh: () => {},
+    verification,
+  }));
+
+  assert.ok(markup.indexOf("검증 사이클") < markup.indexOf("Prowler import slot"));
+  assert.ok(markup.indexOf("Prowler import slot") < markup.indexOf("저장된 증적별 시험 결과"));
+});
+
 test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면을 연결한다", async () => {
   const detailPage = await readFile(path.join(frontendRoot, "components/control-item-detail-page.tsx"), "utf8");
 
   assert.match(detailPage, /getInstanceControlVerification\(instanceControlId, controller\.signal\)/);
-  assert.match(detailPage, /<LiveTestReview error=\{verificationError\}/);
+  assert.match(detailPage, /<LiveTestReview afterOverview=\{<ProwlerEvidenceImport instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>\}/);
 });

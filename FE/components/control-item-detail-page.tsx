@@ -4,6 +4,7 @@ import { getInstanceControlVerification, type ControlIdentity } from "@/lib/grc-
 import type { InstanceControlVerification } from "@/lib/api-types";
 import { ControlIssuesPanel, ControlHistoryPanel } from "@/components/control-workflow-panels";
 import { LiveTestReview } from "@/components/live-test-review";
+import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
 
 import { useEffect, useId, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -305,6 +306,12 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     return () => controller.abort();
   }, [instanceControlId, verificationRefresh]);
 
+  const refreshVerification = () => {
+    setVerificationLoading(true);
+    setVerificationError(null);
+    setVerificationRefresh((value) => value + 1);
+  };
+
   useEffect(() => {
     const navigateTo = (itemId: string) => {
       const params = new URLSearchParams(searchParamString);
@@ -351,7 +358,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
 
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
-      <TabsContent className="mt-0" value="test"><LiveTestReview error={verificationError} loading={verificationLoading} onRefresh={() => { setVerificationLoading(true); setVerificationError(null); setVerificationRefresh((value) => value + 1); }} verification={verification} /></TabsContent>
+      <TabsContent className="mt-0" value="test"><LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onRefresh={refreshVerification} verification={verification} /></TabsContent>
 
       <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>
 

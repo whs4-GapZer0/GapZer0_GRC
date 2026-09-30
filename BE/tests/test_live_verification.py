@@ -144,6 +144,39 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "inconclusive")
         self.assertIn("자격증명", observations[0]["summary"])
 
+    def test_github_missing_default_branch_protection_is_failed_and_incomplete_action_is_inconclusive(self):
+        with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(
+            live,
+            "_json_request",
+            side_effect=(
+                {"default_branch": "main"},
+                live.ConnectorHTTPError(404),
+                {"workflow_runs": [{"name": "fixture workflow", "status": "in_progress", "html_url": "https://fixture.invalid/actions/1"}]},
+            ),
+        ):
+            observations = live.github_release_gate()
+
+        self.assertEqual(observations[0]["judgment"], "failed")
+        self.assertIn("기본 브랜치 보호가 설정되지", observations[0]["summary"])
+        self.assertEqual(observations[1]["judgment"], "inconclusive")
+        self.assertIn("아직 완료되지", observations[1]["summary"])
+
+    def test_github_branch_protection_denial_keeps_successful_actions_observation(self):
+        with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(
+            live,
+            "_json_request",
+            side_effect=(
+                {"default_branch": "main"},
+                live.ConnectorHTTPError(403),
+                {"workflow_runs": [{"name": "fixture workflow", "status": "completed", "conclusion": "success", "html_url": "https://fixture.invalid/actions/1"}]},
+            ),
+        ):
+            observations = live.github_release_gate()
+
+        self.assertEqual(observations[0]["judgment"], "inconclusive")
+        self.assertEqual(observations[0]["summary"], "기본 브랜치 보호 상태를 조회하지 못했습니다.")
+        self.assertEqual(observations[1]["judgment"], "passed")
+
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True)
     @patch("gapzero.verification.live._aws_client", return_value=_ConnectorSecretClient())
     def test_connector_credentials_can_be_loaded_from_the_dedicated_secret(self, client):
