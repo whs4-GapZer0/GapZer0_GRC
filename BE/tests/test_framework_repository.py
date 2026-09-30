@@ -118,6 +118,14 @@ class PostgresCatalogTest(unittest.TestCase):
         summary=self.client.get('/api/v1/instances/'+instance['id']+'/control-summary')
         self.assertEqual(summary.status_code,200,summary.json)
         self.assertEqual(summary.json['compliance']['untested'],121)
+        first=self.client.get('/api/v1/instances/'+instance['id']+'/instance-controls?limit=100')
+        self.assertEqual(first.status_code,200,first.json)
+        self.assertEqual(len(first.json['data']),100)
+        self.assertEqual(first.json['page']['total_estimate'],121)
+        second=self.client.get('/api/v1/instances/'+instance['id']+'/instance-controls?limit=100&cursor='+first.json['page']['next_cursor'])
+        self.assertEqual(second.status_code,200,second.json)
+        self.assertEqual(len(second.json['data']),21)
+        self.assertIsNone(second.json['page']['next_cursor'])
 
     def test_verification_plan_keeps_catalog_names_and_uses_notion_collection_modes(self):
         plan = ROOT / "database" / "seeds" / "retest_template_plan.sql"

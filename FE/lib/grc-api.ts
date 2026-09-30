@@ -74,7 +74,15 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   let response: Response;
   try {
-    response = await fetch(origin + "/api/v1" + path, { ...init, headers, cache: "no-store", signal: init.signal ?? AbortSignal.timeout(15000) });
+    response = await fetch(origin + "/api/v1" + path, {
+      ...init,
+      headers,
+      // Live verification, evidence, and control requests keep the default
+      // no-store behavior.  The Instance directory opts into its own short,
+      // browser-private cache explicitly below.
+      cache: init.cache ?? "no-store",
+      signal: init.signal ?? AbortSignal.timeout(15000),
+    });
   } catch {
     throw new Error("API에 연결할 수 없습니다. 백엔드가 실행 중인지 확인하세요.");
   }
@@ -82,13 +90,16 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) throw new Error(body?.detail ?? "API 요청 실패 (" + response.status + ")");
   return body as T;
 }
-export async function allPages<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+export async function allPages<T>(path: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T[]> {
   const data: T[] = [];
   let cursor: string | null = null;
   const seen = new Set<string>();
   do {
     const suffix: string = cursor ? "&cursor=" + encodeURIComponent(cursor) : "";
-    const result: Page<T> = await api<Page<T>>(path + (path.includes("?") ? "&" : "?") + "limit=100" + suffix, { signal });
+    const result: Page<T> = await api<Page<T>>(
+      path + (path.includes("?") ? "&" : "?") + "limit=100" + suffix,
+      { ...init, signal: init.signal ?? signal },
+    );
     data.push(...result.data);
     cursor = result.page.next_cursor;
     if (cursor && seen.has(cursor)) throw new Error("API가 중복 페이지 커서를 반환했습니다.");

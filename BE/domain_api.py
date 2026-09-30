@@ -117,7 +117,15 @@ def handler(operation, document, definition):
                 else:
                     result, status = execute(s, operation, params, data, p, request.args), 200
             response = jsonify(result)
-            response.headers["Cache-Control"] = "private, no-store"
+            # The directory is navigation metadata.  It contains no live
+            # provider observation or evidence payload and is safe for a very
+            # short browser-private reuse.  Every control/test/evidence route
+            # remains no-store so verification decisions are always current.
+            if operation == "listInstances":
+                response.headers["Cache-Control"] = "private, max-age=10, must-revalidate"
+                response.headers["Vary"] = "Cookie"
+            else:
+                response.headers["Cache-Control"] = "private, no-store"
             if is_write:
                 resource = {"createInstance": "instances", "createIssueRecord": "issues", "createExceptionRecord": "exceptions"}[operation]
                 response.headers["Location"] = "/api/v1/" + resource + "/" + result["id"]
