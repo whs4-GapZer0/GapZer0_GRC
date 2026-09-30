@@ -352,6 +352,31 @@ class PostgresCatalogTest(unittest.TestCase):
                 (issue['id'],),
             ).fetchone()['count'],1)
 
+    def test_snapshot_guards_reject_only_snapshot_rows_and_keep_other_updates(self):
+        instance=self.instance();ic,_=self.failure(instance)
+        with self.factory() as db:
+            db.row_factory=dict_row
+            # Ordinary rows: the UPDATE must actually be stored, not silently dropped.
+            db.execute("UPDATE testing.test_runs SET finding_summary='갱신된 판정 사유' WHERE id='200000000001'")
+            db.execute("""UPDATE evidence.evidence_versions SET metadata=metadata||'{"checked":true}'::jsonb WHERE id='120000000000'""")
+            self.assertEqual(db.execute("SELECT finding_summary FROM testing.test_runs WHERE id='200000000001'").fetchone()['finding_summary'],'갱신된 판정 사유')
+            self.assertEqual(db.execute("SELECT metadata->>'checked' AS checked FROM evidence.evidence_versions WHERE id='120000000000'").fetchone()['checked'],'true')
+
+            db.execute("""
+                INSERT INTO testing.live_verification_snapshots
+                    (test_run_id,instance_control_id,evidence_version_id,scheduled_for,collected_at,snapshot_sha256)
+                VALUES ('200000000001',%s,'120000000000',now(),now(),%s)
+            """,(ic,'sha256:'+'0'*64))
+            db.commit()
+        # Snapshot rows stay immutable.
+        for statement in (
+            "UPDATE testing.test_runs SET finding_summary='변조' WHERE id='200000000001'",
+            "UPDATE evidence.evidence_versions SET metadata='{}'::jsonb WHERE id='120000000000'",
+        ):
+            with self.subTest(statement=statement), self.factory() as db:
+                with self.assertRaises(psycopg.errors.RaiseException):
+                    db.execute(statement)
+
     def test_permissions_are_live_and_scoped(self):
         a=self.instance();b=self.instance();ic,alert=self.failure(b)
         detail_path = '/api/v1/framework-releases/050000000001/080000000001'
