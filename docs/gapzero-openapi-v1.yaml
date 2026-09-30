@@ -23,6 +23,8 @@ tags:
     description: 증적, 파일 버전, 요청, 제출과 검토를 관리합니다.
   - name: Tests
     description: 인스턴스 통제 항목별 검증·재시험 결과를 관리합니다.
+  - name: Prowler
+    description: 기존 Evidence Version에 저장된 Prowler JSON/OCSF 결과를 검증 가능한 시험 결과로 import합니다.
   - name: Issues
     description: 검증 경고에서 생성되는 개선과제·예외와 재시험을 관리합니다.
 security:
@@ -299,6 +301,45 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/InstanceControlVerification'
+  /instance-controls/{instanceControlId}/prowler-imports:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Prowler, Evidence, Tests, Controls]
+      operationId: importProwlerEvidence
+      summary: Import Prowler JSON or OCSF JSON from an existing immutable Evidence Version
+      description: |
+        원본 파일은 이 API에 업로드하지 않습니다. 이미 Evidence 업로드 흐름을 통해 저장된
+        source_evidence_version_id, test_definition_revision_id, mapped_check_ids 세 필드를
+        모두 전달합니다. 서버가 해당 Evidence Version의 immutable object bytes를 읽어
+        저장된 SHA-256과 대조하며, mapped_check_ids에 명시한 check만 이 Instance Control의
+        Test Run으로 materialize됩니다. 원본 Prowler finding과 계정·리소스 식별자는 오류
+        응답에 포함하지 않습니다.
+      x-required-roles: [tenant_admin, control_owner, tester]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProwlerEvidenceImportRequest' }
+      responses:
+        '201':
+          $ref: '#/components/responses/ProwlerImport'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/ValidationError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/EvidenceContentUnavailable'
   /instance-controls/{instanceControlId}/verification-alerts:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
@@ -1167,6 +1208,10 @@ components:
       description: Catalog database or verified access context is unavailable or not configured
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    EvidenceContentUnavailable:
+      description: The stored Evidence Version object could not be read by the server
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Instance:
       description: Instance
       headers:
@@ -1218,6 +1263,10 @@ components:
       description: Verification definition, current cycle, and evidence-level results for one Instance Control
       content:
         application/json: { schema: { $ref: '#/components/schemas/InstanceControlVerification' } }
+    ProwlerImport:
+      description: Completed import of an existing Evidence Version into immutable Prowler findings and mapped Test Runs
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/ProwlerImport' } }
     TimelineList:
       description: Paged merged lineage records
       content:
@@ -1685,6 +1734,75 @@ components:
         evidence_results:
           type: array
           items: { $ref: '#/components/schemas/EvidenceVerificationResult' }
+        live_observations:
+          description: Additive live provider observations. These are current operational reads, not immutable audit evidence or a replacement for a recorded Test Run.
+          type: array
+          items: { $ref: '#/components/schemas/LiveVerificationObservation' }
+    ProwlerEvidenceImportRequest:
+      type: object
+      additionalProperties: false
+      required: [source_evidence_version_id, test_definition_revision_id, mapped_check_ids]
+      properties:
+        source_evidence_version_id:
+          $ref: '#/components/schemas/Id'
+          description: Existing Evidence Version that contains the Prowler JSON or OCSF JSON bytes.
+        test_definition_revision_id:
+          type: integer
+          minimum: 1
+          description: Active Test Definition revision for the same Common Control as the path Instance Control.
+        mapped_check_ids:
+          type: array
+          minItems: 1
+          maxItems: 25000
+          description: Only findings with one of these source check IDs become Test Runs for this control.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2000
+    ProwlerImportSummary:
+      type: object
+      additionalProperties: false
+      required: [source_format, finding_count, materialized_finding_count, passed_count, failed_count, inconclusive_count]
+      properties:
+        source_format: { type: string, enum: [prowler_json, ocsf_json] }
+        finding_count: { type: integer, minimum: 0 }
+        materialized_finding_count: { type: integer, minimum: 0 }
+        passed_count: { type: integer, minimum: 0 }
+        failed_count: { type: integer, minimum: 0 }
+        inconclusive_count: { type: integer, minimum: 0 }
+    ProwlerMaterializedTestRun:
+      type: object
+      additionalProperties: false
+      required: [test_run_id, check_id, judgment]
+      properties:
+        test_run_id: { $ref: '#/components/schemas/Id' }
+        check_id: { type: string }
+        judgment: { type: string, enum: [passed, failed, inconclusive] }
+    ProwlerImport:
+      type: object
+      additionalProperties: false
+      required: [id, status, source_evidence_version_id, instance_id, instance_control_id, summary, materialized_test_runs]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [completed] }
+        source_evidence_version_id: { $ref: '#/components/schemas/Id' }
+        instance_id: { $ref: '#/components/schemas/InstanceId' }
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        summary: { $ref: '#/components/schemas/ProwlerImportSummary' }
+        materialized_test_runs:
+          type: array
+          items: { $ref: '#/components/schemas/ProwlerMaterializedTestRun' }
+    LiveVerificationObservation:
+      type: object
+      additionalProperties: false
+      required: [source, target, reference, observed_at, judgment, summary]
+      properties:
+        source: { type: string }
+        target: { type: string }
+        reference: { type: string }
+        observed_at: { $ref: '#/components/schemas/Timestamp' }
+        judgment: { type: string, enum: [passed, failed, inconclusive] }
+        summary: { type: string }
     EvidenceVerificationResult:
       type: object
       additionalProperties: false

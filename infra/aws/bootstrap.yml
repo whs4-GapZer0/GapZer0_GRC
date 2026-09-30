@@ -167,6 +167,21 @@ Resources:
         - Key: Project
           Value: GapZer0
 
+  SecurityConnectorSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: JSON credentials for the external, read-only Test & Review connectors.
+    Properties:
+      Name: gapzero/security-connectors
+      Description: GapZer0 external connector credentials; only the EC2 runtime role may retrieve this secret.
+      SecretString: '{}'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
   WebRuntimeRole:
     Type: AWS::IAM::Role
     Metadata:
@@ -223,6 +238,40 @@ Resources:
                   Action: secretsmanager:GetSecretValue
                   Resource: !GetAtt Database.MasterUserSecret.SecretArn
                 - !Ref AWS::NoValue
+        - PolicyName: ReadLiveTestReviewSecurityState
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Generated from BE/gapzero/verification/live.py with IAM Policy
+              # Autopilot. These calls only read the account's current posture.
+              - Sid: ReadSecurityGroups
+                Effect: Allow
+                Action: ec2:DescribeSecurityGroups
+                Resource: '*'
+              - Sid: ReadIamCredentialReport
+                Effect: Allow
+                Action:
+                  - iam:GenerateCredentialReport
+                  - iam:GetCredentialReport
+                Resource: '*'
+              - Sid: ReadBucketBaselineConfiguration
+                Effect: Allow
+                Action:
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:GetEncryptionConfiguration
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::*'
+              - Sid: ListAccountBuckets
+                Effect: Allow
+                Action: s3:ListAllMyBuckets
+                Resource: '*'
+        - PolicyName: ReadSecurityConnectorSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlySecurityConnectorSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SecurityConnectorSecret
 
   WebInstanceProfile:
     Type: AWS::IAM::InstanceProfile
