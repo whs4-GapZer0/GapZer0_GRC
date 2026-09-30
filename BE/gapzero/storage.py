@@ -55,6 +55,23 @@ def put_file(key: str, path: Path, sha256_hex: str, content_type: str) -> str | 
     return response.get("VersionId")
 
 
+def put_bytes(key: str, body: bytes, sha256_hex: str, content_type: str) -> str | None:
+    """Store generated evidence without writing its bytes to the database or disk."""
+
+    extra: dict[str, str] = {}
+    if not os.environ.get("S3_ENDPOINT_URL"):
+        extra["ServerSideEncryption"] = "AES256"
+    response = _client().put_object(
+        Bucket=bucket(),
+        Key=key,
+        Body=body,
+        ContentType=content_type,
+        ChecksumSHA256=base64.b64encode(bytes.fromhex(sha256_hex)).decode(),
+        **extra,
+    )
+    return response.get("VersionId")
+
+
 def delete(key: str) -> None:
     _client().delete_object(Bucket=bucket(), Key=key)
 

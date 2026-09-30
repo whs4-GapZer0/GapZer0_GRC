@@ -1,3 +1,5 @@
+import type { InstanceControlId, InstanceControlVerification } from "@/lib/api-types";
+
 export type Page<T> = { data: T[]; page: { next_cursor: string | null; limit: number; total_estimate?: number } };
 export type ControlIdentity = {
   id: string; instance_id: string; common_control_id: string; owner_id: string;
@@ -60,4 +62,8 @@ export async function allPages<T>(path: string, signal?: AbortSignal): Promise<T
 }
 export function post<T>(path: string, body: unknown, key: string) {
   return api<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(body) });
+}
+
+export function getInstanceControlVerification(instanceControlId: InstanceControlId, signal?: AbortSignal) {
+  return api<InstanceControlVerification>(`/instance-controls/${encodeURIComponent(instanceControlId)}/verification`, { signal });
 }

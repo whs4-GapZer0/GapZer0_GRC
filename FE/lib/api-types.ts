@@ -37,6 +37,52 @@ export type InstanceType = "legal_entity" | "business_unit" | "system" | "servic
 export type InstanceStatus = "active" | "retired";
 export type LatestJudgment = "passed" | "failed" | "untested" | "blocked" | "inconclusive";
 
+export type LiveVerificationJudgment = "passed" | "failed" | "inconclusive";
+
+/** A point-in-time, read-only result from a configured security provider. */
+export type LiveVerificationObservation = {
+  source: string;
+  target: string;
+  reference: string;
+  observed_at: Timestamp;
+  judgment: LiveVerificationJudgment;
+  summary: string;
+};
+
+export type EvidenceVerificationResult = {
+  evidence_version_id: EvidenceVersionId;
+  evidence_reference: string;
+  evidence_title: string;
+  submitted_by: ActorReference;
+  tested_at: Timestamp | null;
+  judgment: LatestJudgment;
+  finding_summary: string;
+  retest_due_at?: Timestamp | null;
+};
+
+/** Response of `GET /instance-controls/{instanceControlId}/verification`. */
+export type InstanceControlVerification = {
+  instance_control_id: InstanceControlId;
+  definition: {
+    description: string;
+    method: string;
+    sample: string;
+    pass_criteria: string;
+  };
+  cycle: {
+    evidence_total: number;
+    passed_count: number;
+    failed_count: number;
+    inconclusive_count: number;
+    status: "operating" | "improvement_required" | "retest_due";
+    latest_tested_at: Timestamp | null;
+    next_test_at: Timestamp | null;
+  };
+  evidence_results: EvidenceVerificationResult[];
+  /** Optional for backwards compatibility with an API server before this addition. */
+  live_observations?: LiveVerificationObservation[];
+};
+
 /** Compliance rate for a scope. The server computes it; clients must not recompute or re-round. */
 export type InstanceComplianceMetric = {
   as_of: Timestamp;
