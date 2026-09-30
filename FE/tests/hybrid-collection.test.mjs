@@ -17,8 +17,22 @@ const vite = await createServer({
 const { DomainVerificationDashboard, getControlVerificationProfile } = await vite.ssrLoadModule("/components/control-verification-dashboard.tsx");
 const { ExistingDomainTestReview } = await vite.ssrLoadModule("/components/existing-domain-test-review.tsx");
 
-function reviewMarkup(id, title, domain) {
-  return renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control: { id, title, domain } }));
+function reviewMarkup(id, title, domain, props = {}) {
+  return renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control: { id, title, domain }, ...props }));
+}
+
+function verificationWith(observations, evidenceResults = []) {
+  return {
+    instance_control_id: "090001000001",
+    definition: { description: "fixture", method: "fixture", sample: "fixture", pass_criteria: "fixture" },
+    cycle: { evidence_total: evidenceResults.length, passed_count: 0, failed_count: 0, inconclusive_count: 0, status: "operating", latest_tested_at: null, next_test_at: null },
+    evidence_results: evidenceResults,
+    live_observations: observations,
+  };
+}
+
+function observation(source, target, reference, judgment, summary) {
+  return { source, target, reference, observed_at: "2026-09-30T01:00:00Z", judgment, summary };
 }
 
 after(async () => {
@@ -52,14 +66,51 @@ test("재시험 입력은 hybrid_collection에 수동 결과와 자동 요청을
   assert.match(panel, /자동 검증 요청/);
 });
 
-test("hybrid 통제의 증적별 시험 결과는 자기 도메인 자동 대조와 수동 증적만 표시한다", () => {
-  const eol = reviewMarkup("AST-C-06", "소프트웨어 수명주기 관리", "Asset management");
+test("hybrid 통제의 증적별 시험 결과는 저장된 시험 결과와 수동 증적만 표시한다", () => {
+  const stored = [{
+    evidence_version_id: "120000000009",
+    evidence_reference: "live-verification-AST-C-06.json",
+    evidence_title: "AST-C-06 자동 Test & Review 스냅샷",
+    submitted_by: { id: "010000000000", display_name: "System" },
+    tested_at: "2026-09-30T01:00:00Z",
+    judgment: "failed",
+    finding_summary: "자동 Test & Review 스냅샷: 1건 (failed)",
+    retest_due_at: null,
+  }];
+  const eol = reviewMarkup("AST-C-06", "소프트웨어 수명주기 관리", "Asset management", { verification: verificationWith([], stored) });
   assert.doesNotMatch(eol, /SCAN-TVM/);
-  assert.match(eol, /SCAN-AST-0601/);
+  assert.match(eol, /120000000009/);
   assert.match(eol, /MAN-AST-C-06/);
 
   const network = reviewMarkup("AST-E-01", "승인된 네트워크 통신·데이터 흐름 표현 유지", "Asset management");
   assert.doesNotMatch(network, /SCAN-TVM/);
-  assert.match(network, /SYNC-AST-E0101/);
   assert.match(network, /MAN-AST-E-01/);
 });
+
+const liveBoards = [
+  ["AST-C-06", "Asset management", observation("Trivy", "api:1.4", "s3://reports/trivy.json#api:1.4", "failed", "debian 9.13은(는) 지원이 종료된(EOSL) 운영체제입니다.")],
+  ["AST-E-01", "Asset management", observation("AWS EC2 Network ACL", "acl-default", "ec2:network-acl/acl-default", "failed", "인터넷 전체에서 관리 포트 22, 3389 인바운드를 허용합니다.")],
+  ["HRS-C-01", "Human resource security", observation("Frappe HR · Microsoft Graph", "김퇴사", "frappe:Employee/HR-EMP-0300", "failed", "퇴직(2026-09-01) 후에도 Entra ID 계정이 활성 상태입니다.")],
+  ["HRS-C-02", "Human resource security", observation("Moodle LMS", "이미이수", "moodle:course/7", "passed", "필수 보안교육을 이수했습니다.")],
+];
+
+for (const [controlId, domain, item] of liveBoards) {
+  test(`${controlId} 보드는 하드코딩 예시 대신 live_observations를 렌더링한다`, () => {
+    const markup = reviewMarkup(controlId, controlId, domain, { verification: verificationWith([item]) });
+
+    assert.doesNotMatch(markup, /EMP-0142|EMP-0189|EMP-0211|openssl|rds-customer-prod|ec2-batch-worker/);
+    assert.ok(markup.includes(item.target), "target은 매트릭스 행 이름");
+    assert.ok(markup.includes(item.summary), "summary는 판정 근거");
+    assert.ok(markup.includes(item.reference), "reference는 원본 참조");
+    assert.ok(markup.includes(item.source), "source는 수집 원천");
+    assert.match(markup, item.judgment === "failed" ? /개선 필요/ : /통과/);
+  });
+
+  test(`${controlId} 보드는 관측 결과가 없으면 빈 상태 문구를 표시한다`, () => {
+    const empty = reviewMarkup(controlId, controlId, domain, { verification: verificationWith([]) });
+    assert.match(empty, /연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다/);
+
+    const loading = reviewMarkup(controlId, controlId, domain, { verificationLoading: true });
+    assert.match(loading, /실제 보안 제공자 결과를 조회하고 있습니다/);
+  });
+}

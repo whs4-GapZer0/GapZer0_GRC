@@ -84,6 +84,9 @@ def create_retest(issueId: str) -> tuple[Response, int, dict[str, str]]:  # noqa
     with db.transaction() as connection:
         caller = current_user(connection)
         result, replayed = service.record(connection, caller, principal, issueId, body, idempotency_key)
+    if "component" in result:
+        # Half of a hybrid retest: accepted, but no terminal Retest exists yet.
+        return jsonify(result), 200 if replayed else 202, {}
     status = 200 if replayed else 201
     return jsonify(result), status, {"Location": f"/api/v1/issues/{issueId}/retests/{result['id']}"}
 

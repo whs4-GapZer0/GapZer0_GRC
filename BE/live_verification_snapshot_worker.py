@@ -1,4 +1,4 @@
-"""Run due live Test & Review snapshot cycles.
+"""Run due live Test & Review snapshot cycles and queued automated retests.
 
 Invoke this process from the platform scheduler (for example, once per minute).
 It never creates records for an on-demand verification page read.
@@ -12,6 +12,7 @@ import json
 import sys
 
 from gapzero import db
+from gapzero.retests.service import run_pending_automated_retests
 from gapzero.verification.snapshots import run_due_snapshots
 
 
@@ -36,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("DATABASE_URL or DB_HOST is required")
     with db.transaction() as connection:
         created = run_due_snapshots(connection, collected_at=at)
-    print(json.dumps({"created": created, "count": len(created)}, ensure_ascii=False))
+        retests = run_pending_automated_retests(connection, completed_at=at)
+    print(json.dumps({"created": created, "count": len(created), "retests": retests}, ensure_ascii=False))
     return 0
 
 

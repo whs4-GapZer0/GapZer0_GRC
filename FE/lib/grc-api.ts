@@ -44,10 +44,19 @@ export type RetestContext = {
     id: string; evidence_asset_id: string; title: string; version_no: number;
     submitted_at: string; validity_status: "no_expiry" | "valid" | "expiring";
   }>;
+  /** hybrid_collection only: which half of the open retest already passed. */
+  hybrid_progress?: { manual_passed: boolean; automated_passed: boolean } | null;
+};
+/** 202 response of createRetest for hybrid_collection: one passed half, awaiting the other. */
+export type RetestComponent = {
+  id: string; issue_id: string; test_definition_id: string;
+  component: "manual" | "automated"; outcome: "passed" | "failed" | "inconclusive";
+  executed_at: string; executed_by: string; conclusion: string;
+  evidence_version_ids: string[]; awaiting: "manual" | "automated";
 };
 export type AutomatedRetestRequest = {
   id: string; issue_id: string; test_definition_id: string; test_definition_title: string;
-  status: "pending_automation" | "dispatched" | "failed";
+  status: "pending_automation" | "dispatched" | "failed" | "completed" | "cancelled";
   requested_at: string; requested_by: string;
 };
 export type ExceptionRecord = {
