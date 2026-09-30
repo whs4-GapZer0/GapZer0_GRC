@@ -31,8 +31,8 @@ WITH verification_plan(control_key, collection_mode) AS (
         ('HRS-C-03', 'manual_upload'),
         ('AST-C-01', 'manual_upload'), ('AST-C-02', 'manual_upload'),
         ('AST-C-03', 'manual_upload'), ('AST-C-04', 'manual_upload'),
-        ('AST-C-05', 'manual_upload'), ('AST-C-06', 'manual_upload'),
-        ('AST-C-07', 'manual_upload'), ('AST-E-01', 'manual_upload'),
+        ('AST-C-05', 'manual_upload'), ('AST-C-06', 'hybrid_collection'),
+        ('AST-C-07', 'manual_upload'), ('AST-E-01', 'hybrid_collection'),
         ('AST-E-02', 'manual_upload'),
         ('APP-E-01', 'automated_collection'), ('SNS-C-01', 'automated_collection'),
         ('ISA-C-01', 'manual_upload'), ('ISA-C-02', 'manual_upload'),
@@ -134,6 +134,7 @@ SELECT definition.id,
        '검증 기획 산출물의 증적 취득 방식을 적용한 기본 재시험 템플릿.',
        CASE plan.collection_mode
            WHEN 'automated_collection' THEN '자동 수집 결과 검증'
+           WHEN 'hybrid_collection' THEN '수동 증적 검토 + 자동 수집 대조'
            ELSE '증적 문서 수동 검토'
        END,
        NULL,

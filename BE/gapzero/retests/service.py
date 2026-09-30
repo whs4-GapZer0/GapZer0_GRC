@@ -582,14 +582,14 @@ def request_automated(
     ).fetchone()
     if definition is None:
         raise ApiProblem(422, "INVALID_TEST_DEFINITION", "이 통제에 활성화된 시험 정의가 아닙니다.")
-    if definition["collection_mode"] != "automated_collection":
+    if definition["collection_mode"] not in {"automated_collection", "hybrid_collection"}:
         raise ApiProblem(
             422,
             "MANUAL_RETEST_RESULT_REQUIRED",
             "수동 업로드 템플릿은 증적을 선택해 재시험 결과를 기록하세요.",
         )
 
-    if connection.execute(
+    if definition["collection_mode"] == "automated_collection" and connection.execute(
         "SELECT 1 FROM workflow.retests WHERE issue_id=%s AND outcome='passed'",
         (issue_id,),
     ).fetchone():

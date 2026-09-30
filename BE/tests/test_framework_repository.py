@@ -137,6 +137,8 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(by_key['GOV-C-01'][2], 'GOV-C-01 · 전략 결과 검토·방향 조정')
         self.assertEqual(by_key['GOV-C-01'][3], 'manual_upload')
         self.assertEqual(by_key['IAM-C-01'][3], 'automated_collection')
+        self.assertEqual(by_key['AST-C-06'][3], 'hybrid_collection')
+        self.assertEqual(by_key['AST-E-01'][3], 'hybrid_collection')
         self.assertEqual(by_key['CON-C-01'][3], 'manual_upload')
         self.assertEqual(by_key['CON-C-03'][3], 'automated_collection')
         self.assertEqual(by_key['INF-C-01'][3], 'automated_collection')
@@ -316,6 +318,39 @@ class PostgresCatalogTest(unittest.TestCase):
                      'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
                 )
             self.assertEqual(direct_auto_result.exception.code,'AUTOMATED_RETEST_REQUEST_REQUIRED')
+
+    def test_hybrid_collection_keeps_manual_evidence_and_automation_separate(self):
+        instance=self.instance();ic,alert=self.failure(instance)
+        issue=self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).json
+        with self.factory() as db:
+            db.row_factory=dict_row
+            db.execute("""
+                UPDATE testing.test_definition_revisions
+                SET collection_mode='hybrid_collection'
+                WHERE test_definition_id='100000000001'
+            """)
+            db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
+
+            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            self.assertEqual(context['test_template']['collection_mode'],'hybrid_collection')
+
+            requested,_=request_automated(
+                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                {'test_definition_id':'100000000001'},str(uuid.uuid4()),
+            )
+            self.assertEqual(requested['status'],'pending_automation')
+
+            recorded,_=record_retest(
+                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                {'test_definition_id':'100000000001','outcome':'passed',
+                 'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'승인된 수동 증적 검토 통과',
+                 'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
+            )
+            self.assertEqual(recorded['outcome'],'passed')
+            self.assertEqual(db.execute(
+                "SELECT count(*) AS count FROM workflow.automated_retest_requests WHERE issue_id=%s AND status='pending_automation'",
+                (issue['id'],),
+            ).fetchone()['count'],1)
 
     def test_permissions_are_live_and_scoped(self):
         a=self.instance();b=self.instance();ic,alert=self.failure(b)
