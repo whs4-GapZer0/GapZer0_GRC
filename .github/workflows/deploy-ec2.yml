@@ -22,8 +22,6 @@ permissions:
 
 concurrency:
   group: gapzero-production-deploy
-  # A cancelled run could otherwise exit after starting a resource but before
-  # it has registered the one-hour stop schedule.
   cancel-in-progress: false
 
 env:
@@ -33,11 +31,10 @@ env:
   RDS_IDENTIFIER: gapzero-rds
   DB_NAME: gapzero
   PUBLIC_DOMAIN: whs4-gapzer0.kro.kr
-  AUTO_STOP_MINUTES: "60"
 
 jobs:
   deploy:
-    name: Build, deploy, and schedule stop
+    name: Build and deploy
     runs-on: ubuntu-latest
 
     steps:
@@ -140,10 +137,9 @@ jobs:
           echo "api_uri=$registry/$ECR_REPOSITORY:api-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "proxy_uri=$registry/$ECR_REPOSITORY:nginx-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Start resources and register one-hour stop schedules
+      - name: Start resources
         env:
           INSTANCE_ID: ${{ steps.resources.outputs.instance_id }}
-          ACCOUNT_ID: ${{ steps.resources.outputs.account_id }}
           DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'none' }}
         shell: bash
         run: |
@@ -161,45 +157,7 @@ jobs:
           if [ "$db_state" = "stopped" ]; then
             aws rds start-db-instance --db-instance-identifier "$RDS_IDENTIFIER" >/dev/null
           fi
-          if [ "$DATABASE_ACTION" != "none" ]; then
-            aws rds wait db-instance-available --db-instance-identifier "$RDS_IDENTIFIER"
-          fi
-
-          stop_at="$(date -u -d "+${AUTO_STOP_MINUTES} minutes" +'%Y-%m-%dT%H:%M:%S')"
-          scheduler_role="arn:aws:iam::${ACCOUNT_ID}:role/gapzero-scheduler-stop"
-
-          upsert_schedule() {
-            local name="$1"
-            local target_arn="$2"
-            local input="$3"
-            local target
-            target="$(jq -cn --arg arn "$target_arn" --arg role "$scheduler_role" --arg input "$input" \
-              '{Arn: $arn, RoleArn: $role, Input: $input}')"
-
-            local args=(
-              --name "$name"
-              --schedule-expression "at(${stop_at})"
-              --flexible-time-window '{"Mode":"OFF"}'
-              --target "$target"
-              --action-after-completion DELETE
-            )
-            if aws scheduler get-schedule --name "$name" >/dev/null 2>&1; then
-              aws scheduler update-schedule "${args[@]}" >/dev/null
-            else
-              aws scheduler create-schedule "${args[@]}" >/dev/null
-            fi
-          }
-
-          # Register before the remote deployment. This preserves the stop
-          # guarantee even when the deployment itself fails.
-          upsert_schedule \
-            gapzero-auto-stop-ec2 \
-            arn:aws:scheduler:::aws-sdk:ec2:stopInstances \
-            "$(jq -cn --arg id "$INSTANCE_ID" '{InstanceIds: [$id]}')"
-          upsert_schedule \
-            gapzero-auto-stop-rds \
-            arn:aws:scheduler:::aws-sdk:rds:stopDBInstance \
-            "$(jq -cn --arg id "$RDS_IDENTIFIER" '{DbInstanceIdentifier: $id}')"
+          aws rds wait db-instance-available --db-instance-identifier "$RDS_IDENTIFIER"
 
       - name: Wait for Systems Manager and deploy the image
         env:
@@ -339,5 +297,5 @@ jobs:
             echo
             echo "- Current HTTP endpoint: http://${public_ip}"
             echo "- HTTPS endpoint: https://${PUBLIC_DOMAIN}"
-            echo "- Auto-stop time: approximately ${AUTO_STOP_MINUTES} minutes after this run started its resources."
+            echo "- EC2 and RDS remain running after deployment. Stop them manually only when planned maintenance or cost control requires it."
           } >> "$GITHUB_STEP_SUMMARY"

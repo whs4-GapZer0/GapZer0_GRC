@@ -33,16 +33,15 @@ NODES = {
     'GITHUB': ('GitHub', 'main push / 수동 배포', 0.25, 4.80, 1.55, 0.82, 'F3E5F5', 'cloud'),
     'OIDC': ('GitHub OIDC', 'federation', 2.05, 4.80, 1.45, 0.82, 'E8EAF6', 'rrect'),
     'ROLE': ('IAM deploy role', 'gapzero-github-deploy', 3.78, 4.80, 1.75, 0.82, 'FCE4EC', 'rrect'),
-    'ACTIONS': ('GitHub Actions', 'build · deploy · 1시간 중지 예약', 5.80, 4.67, 2.20, 1.05, 'EDE7F6', 'rrect'),
+    'ACTIONS': ('GitHub Actions', 'build · deploy', 5.80, 4.67, 2.20, 1.05, 'EDE7F6', 'rrect'),
     'ECR': ('Amazon ECR', 'immutable · scan on push', 8.28, 4.35, 1.72, 0.82, 'FFF3E0', 'rrect'),
     'SSM': ('Systems Manager', 'RunShellScript', 8.28, 5.53, 1.72, 0.82, 'E0F2F1', 'rrect'),
-    'SCHEDULER': ('EventBridge Scheduler', 'EC2/RDS 단발 중지', 10.27, 4.78, 2.35, 0.95, 'FFFDE7', 'rrect'),
     'TLS': ('ZeroSSL TLS', 'GitHub Secrets로 암호화 저장', 3.78, 6.18, 1.75, 0.82, 'FFF8E1', 'cloud'),
 }
 EDGES = [
     ('USER', 'DNS'), ('DNS', 'EIP'), ('EIP', 'EC2'), ('EC2', 'EBS'), ('EC2', 'RDS'),
     ('GITHUB', 'OIDC'), ('OIDC', 'ROLE'), ('ROLE', 'ACTIONS'), ('TLS', 'ACTIONS'),
-    ('ACTIONS', 'ECR'), ('ACTIONS', 'SSM'), ('ACTIONS', 'SCHEDULER'), ('SSM', 'EC2'),
+    ('ACTIONS', 'ECR'), ('ACTIONS', 'SSM'), ('SSM', 'EC2'),
 ]  # (parent, child)
 
 
