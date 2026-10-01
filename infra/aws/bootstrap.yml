@@ -30,9 +30,14 @@ Parameters:
       - 'true'
       - 'false'
     Description: Temporarily allow the EC2 runtime to read the RDS master secret for the one-time database bootstrap.
+  ChibboTargetReadRoleArn:
+    Type: String
+    Default: ''
+    Description: Optional exact cross-account Chibbo posture-read role ARN. Leave empty to use this account's GapZeroReadOnlyRole.
 
 Conditions:
   AllowDatabaseBootstrapAdminSecretAccess: !Equals [!Ref AllowDatabaseBootstrapAdminSecretAccess, 'true']
+  HasChibboTargetReadRoleArn: !Not [!Equals [!Ref ChibboTargetReadRoleArn, '']]
 
 Resources:
   GitHubActionsOidcProvider:
@@ -264,6 +269,13 @@ Resources:
                 Effect: Allow
                 Action: s3:ListAllMyBuckets
                 Resource: '*'
+              - Sid: AssumeOnlyChibboPostureReadRole
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !If
+                  - HasChibboTargetReadRoleArn
+                  - !Ref ChibboTargetReadRoleArn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'
