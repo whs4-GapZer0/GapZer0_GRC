@@ -73,17 +73,9 @@ def handler(operation, document, definition):
             is_write = request.method == "POST"
             data = request.get_json(silent=True) if is_write else None
             if is_write:
-                # Creating an Instance is open to every approved member. Being an
-                # approved member is already proven twice before this point:
-                # principal() rejects an unauthenticated caller, and the principal
-                # resolver rejects a SAML identity that is not an active
-                # application user. No further role grant is required, so a team
-                # member can register the scope they are responsible for without
-                # waiting for a global administrator. Every other write still
-                # needs a workflow role.
-                required = set() if operation == "createInstance" else {"tenant_admin", "control_owner", "reviewer", "tester"}
-                if required and not set((p.get("roles", []) + [role for roles in p.get("instance_roles", {}).values() for role in roles])) & required:
-                    raise DomainError(403, "Role not permitted")
+                # Workflow authorization needs the persisted target owner, so check
+                # it inside the transaction below, before replay or mutation.
+                required = {"tenant_admin", "control_owner", "reviewer", "tester"}
                 schema = document["components"]["requestBodies"][definition["requestBody"]["$ref"].split("/")[-1]]["content"]["application/json"]["schema"]
                 schema_validate(data, schema, document)
                 try:
@@ -100,7 +92,11 @@ def handler(operation, document, definition):
                 # Also check scope before replaying a cached response.
                 if is_write and operation != "createInstance":
                     target = control(s, data["instance_control_id"], p)
-                    if "instance_roles" in p and not set(p.get("roles", [])) & required and not set(p["instance_roles"].get(target["instance_id"], [])) & required:
+                    scope = s.one("SELECT owner_id FROM grc_instances WHERE id=?", (target["instance_id"],))
+                    owns_target = p["actor_id"] == target.get("owner_id") or p["actor_id"] == scope["owner_id"]
+                    has_role = bool(set(p.get("roles", [])) & required or
+                                    set(p.get("instance_roles", {}).get(target["instance_id"], [])) & required)
+                    if not owns_target and not has_role:
                         raise DomainError(403, "Write role is not granted for this Instance")
                 fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest() if is_write else None
                 if is_write:

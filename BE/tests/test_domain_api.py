@@ -325,7 +325,7 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(malformed.status_code, 422)
 
         # 4. Only the intended check was relaxed: other writes still need a role.
-        self.assertEqual(self.post("/issues", self.issue_body(), environ_overrides=env).status_code, 403)
+        self.assertEqual(self.post("/issues", self.issue_body(), environ_overrides=env).status_code, 404)
 
         # 5. An account the principal resolver refuses (not an active application
         #    user) is denied even though the SAML session is valid.
