@@ -1,5 +1,6 @@
 """Domain service for the Instance / Issues / Exceptions WBS."""
 import base64
+import json
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -168,6 +169,29 @@ def next_cursor(identifier):
     return base64.urlsafe_b64encode(identifier.encode()).decode()
 
 
+def instance_control_register_cursor(value):
+    """Decode the stable, catalog-ordered cursor for the control register."""
+
+    if not value:
+        return -1, "", ""
+    try:
+        display_order, control_key, instance_control_id = json.loads(value)
+        if (not isinstance(display_order, int) or isinstance(display_order, bool)
+                or not isinstance(control_key, str) or not control_key
+                or not isinstance(instance_control_id, str) or not instance_control_id):
+            raise ValueError()
+        return display_order, control_key, instance_control_id
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raise DomainError(422, "Invalid instance control cursor")
+
+
+def next_instance_control_register_cursor(row):
+    return next_cursor(json.dumps(
+        [row["display_order"], row["control_key"], row["instance_control_id"]],
+        separators=(",", ":"),
+    ))
+
+
 def page(items, args):
     limit, last = page_request(args)
     try:
@@ -322,6 +346,7 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at):
     """Return one control-register page without per-row control/actor lookups."""
 
     limit, cursor = page_request(args)
+    display_order, control_key, instance_control_id = instance_control_register_cursor(cursor)
     q = args.get("q", "").strip().casefold()
     domain, judgment = args.get("domain", ""), args.get("latest_judgment", "")
     query = """WITH ranked_tests AS (
@@ -334,6 +359,7 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at):
         SELECT instance_control_id, judgment, tested_at FROM ranked_tests WHERE rank=1
     ), filtered AS (
         SELECT ic.id AS instance_control_id, cc.id AS common_control_id, cc.control_key, cc.title, cc.domain,
+               cc.display_order,
                owner.id AS owner_id, owner.display_name AS owner_display_name,
                latest.judgment AS latest_judgment, latest.tested_at AS latest_tested_at
         FROM grc_instance_controls ic
@@ -348,11 +374,14 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at):
         SELECT filtered.*, COUNT(*) OVER() AS total_estimate FROM filtered
     )
     SELECT * FROM numbered
-    WHERE (?='' OR instance_control_id>?)
-    ORDER BY instance_control_id
+    WHERE (? < 0 OR display_order > ?
+           OR (display_order = ? AND (control_key > ?
+               OR (control_key = ? AND instance_control_id > ?))))
+    ORDER BY display_order, control_key, instance_control_id
     LIMIT ?"""
     rows = s.all(query, (instance_id, instance_id, domain, domain, judgment, judgment,
-                         q, sql_contains(q), cursor, cursor, limit + 1))
+                         q, sql_contains(q), display_order, display_order, display_order,
+                         control_key, control_key, instance_control_id, limit + 1))
     has_next = len(rows) > limit
     rows = rows[:limit]
     compliance = control_compliance(s, instance_id, approved_ids, at)
@@ -364,7 +393,7 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at):
                  latest_tested_at=row["latest_tested_at"], evidence_count=0) for row in rows]
     total_estimate = int(rows[0]["total_estimate"]) if rows else 0
     return dict(instance_id=instance_id, as_of=at, compliance=compliance, data=data,
-                page={"limit": limit, "next_cursor": next_cursor(data[-1]["instance_control_id"]) if data and has_next else None,
+                page={"limit": limit, "next_cursor": next_instance_control_register_cursor(rows[-1]) if rows and has_next else None,
                       "total_estimate": total_estimate})
 
 
