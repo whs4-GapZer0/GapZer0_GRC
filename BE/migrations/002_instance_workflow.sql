@@ -7,6 +7,12 @@ CREATE TABLE IF NOT EXISTS grc_common_controls (
  domain TEXT NOT NULL, display_order INTEGER NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('draft','published','retired'))
 );
+-- Which Common Controls a new Instance of each type is provisioned with.
+CREATE TABLE IF NOT EXISTS grc_common_control_instance_types (
+ common_control_id TEXT NOT NULL REFERENCES grc_common_controls(id),
+ instance_type TEXT NOT NULL CHECK(instance_type IN ('legal_entity','service','system')),
+ PRIMARY KEY(common_control_id, instance_type)
+);
 CREATE TABLE IF NOT EXISTS grc_instances (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
  parent_id TEXT REFERENCES grc_instances(id), owner_id TEXT NOT NULL REFERENCES grc_actors(id),

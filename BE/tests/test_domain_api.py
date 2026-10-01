@@ -18,6 +18,12 @@ CONTROL = "090001000002"
 OTHER_CONTROL = "090001000018"
 
 
+def mapped_control_count(s, instance_type):
+    return s.one("""SELECT COUNT(*) AS n FROM grc_common_controls cc
+        JOIN grc_common_control_instance_types t ON t.common_control_id=cc.id
+        WHERE cc.status='published' AND t.instance_type=?""", (instance_type,))["n"]
+
+
 class DomainApiTest(unittest.TestCase):
     def test_postgres_only_catalog_routes_fail_cleanly_in_sqlite_demo(self):
         path = "/api/v1/framework-releases/050001000001/080001000001"
@@ -64,7 +70,8 @@ class DomainApiTest(unittest.TestCase):
     def test_instance_creation_atomic_published_only_and_idempotency(self):
         with self.store.transaction(write=True) as s:
             s.insert("grc_common_controls", dict(id="089999999999", control_key="DRAFT", title="Draft", domain="Draft", display_order=999, status="draft"))
-            count = s.one("SELECT COUNT(*) AS n FROM grc_common_controls WHERE status='published'")["n"]
+            s.insert("grc_common_control_instance_types", dict(common_control_id="089999999999", instance_type="service"))
+            count = mapped_control_count(s, "service")
         body = {"name": "새 서비스", "type": "service", "owner_id": ACTOR}
         key = str(uuid4())
         response = self.post("/instances", body, key)
@@ -80,6 +87,25 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(self.post("/instances", {**body, "name": "변경"}, key).status_code, 409)
         with self.store.transaction() as s:
             self.assertEqual(s.one("SELECT COUNT(*) AS n FROM grc_instance_controls WHERE instance_id=?", (value["id"],))["n"], count)
+
+    def test_instance_creation_provisions_only_controls_mapped_to_its_type(self):
+        """Legal entities, services and systems get their reviewed control sets."""
+        expected = {"legal_entity": 74, "service": 24, "system": 35}
+        for instance_type, count in expected.items():
+            with self.subTest(instance_type=instance_type):
+                created = self.validate("Instance", self.post("/instances", {"name": instance_type, "type": instance_type}), 201)
+                self.assertEqual(created["initial_provisioning"]["provisioned_instance_control_count"], count)
+                with self.store.transaction() as s:
+                    keys = {r["control_key"] for r in s.all("""SELECT cc.control_key FROM grc_instance_controls ic
+                        JOIN grc_common_controls cc ON cc.id=ic.common_control_id WHERE ic.instance_id=?""", (created["id"],))}
+                self.assertEqual(len(keys), count)
+        with self.store.transaction() as s:
+            self.assertEqual(s.one("""SELECT t.instance_type FROM grc_common_control_instance_types t
+                JOIN grc_common_controls cc ON cc.id=t.common_control_id WHERE cc.control_key='SCF-C-02'""")["instance_type"], "system")
+            published = s.one("SELECT COUNT(*) AS n FROM grc_common_controls WHERE status='published'")["n"]
+        # Types without a reviewed mapping keep the full published catalog.
+        unmapped = self.validate("Instance", self.post("/instances", {"name": "사업부", "type": "business_unit"}), 201)
+        self.assertEqual(unmapped["initial_provisioning"]["provisioned_instance_control_count"], published)
 
     def test_transaction_rolls_back_provisioning_failure(self):
         original = Session.insert
@@ -261,7 +287,7 @@ class DomainApiTest(unittest.TestCase):
         an explicit owner_id is still honoured.
         """
         with self.store.transaction() as s:
-            count = s.one("SELECT COUNT(*) AS n FROM grc_common_controls WHERE status='published'")["n"]
+            count = mapped_control_count(s, "service")
 
         created = self.validate("Instance", self.post("/instances", {"name": "담당자 자동", "type": "service"}), 201)
         self.assertEqual(created["owner_id"], ACTOR)
