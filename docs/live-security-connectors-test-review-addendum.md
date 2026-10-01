@@ -44,6 +44,8 @@ Manager JSON 시크릿에서 필요한 키를 요청 시 읽는다. 런타임 �
 분리 역할을 사용하는 경우에는 `AWS_TARGET_ROLE_ARN`과 선택
 `AWS_TARGET_ROLE_EXTERNAL_ID`를 같은 JSON에 두며, 이 값으로 단기 STS 세션을 만든다.
 대상 역할에는 이 시크릿을 읽는 권한을 주지 않는다.
+이 시크릿은 CloudFormation이 생성·초기화하지 않는 독립 운영 시크릿이며, 배포로
+기존 제공자 자격증명이 덮어써지는 것을 막는다.
 별도 AWS 계정을 대상으로 지정할 경우에는 GapZer0 bootstrap의
 `ChibboTargetReadRoleArn`에 정확히 같은 Role ARN을 설정하고, 대상 Role trust에는
 GapZer0 런타임 Role과 `AWS_TARGET_ROLE_EXTERNAL_ID` 조건을 함께 둔다. 기본값은
