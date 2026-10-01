@@ -11,7 +11,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useApiList } from "@/hooks/use-api-list";
-import { api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
+import type { InstanceControlRegisterRow } from "@/lib/api-types";
+import { allPages, type ControlIdentity, api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
 
 const statusLabels: Record<string, string> = { open: "등록", in_progress: "진행 중", pending_retest: "재시험 대기", closed: "종결", active: "승인된 예외", expired: "만료" };
 type ActionTarget = { alert: VerificationAlert; kind: "issue" | "exception"; existingIssue?: IssueRecord };
@@ -20,7 +21,23 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 function Registration({ target, onSaved, onCancel }: { target: ActionTarget; onSaved: () => void; onCancel: () => void }) {
   const [due, setDue] = useState("");
-  const [owner, setOwner] = useState("");
+  const [ownerName, setOwnerName] = useState(target.existingIssue?.owner.display_name ?? "");
+  const [ownerError, setOwnerError] = useState("");
+  useEffect(() => {
+    if (target.existingIssue) return;
+    let cancelled = false;
+    async function loadOwner() {
+      try {
+        const identity = await api<ControlIdentity>("/instance-controls/" + encodeURIComponent(target.alert.instance_control_id));
+        const rows = await allPages<InstanceControlRegisterRow>("/instances/" + encodeURIComponent(identity.instance_id) + "/instance-controls");
+        const row = rows.find(item => item.instance_control_id === target.alert.instance_control_id);
+        if (!row) throw new Error("통제 담당자를 찾을 수 없습니다.");
+        if (!cancelled) setOwnerName(row.owner.display_name);
+      } catch (cause) { if (!cancelled) setOwnerError((cause as Error).message); }
+    }
+    void loadOwner();
+    return () => { cancelled = true; };
+  }, [target.alert.instance_control_id, target.existingIssue]);
   const [reason, setReason] = useState("");
   const [compensating, setCompensating] = useState("");
   const [expiry, setExpiry] = useState("");
@@ -35,7 +52,7 @@ function Registration({ target, onSaved, onCancel }: { target: ActionTarget; onS
       const body = {
         instance_control_id: target.alert.instance_control_id, alert_id: target.alert.id,
         ...(target.existingIssue ? { existing_issue_id: target.existingIssue.id } : {
-          ...(owner ? { owner_id: owner } : {}),
+          // The server resolves the current control owner when saving.
           due_at: new Date(due + "T23:59:59+09:00").toISOString(),
         }),
         ...(target.kind === "exception" ? {
@@ -59,8 +76,10 @@ function Registration({ target, onSaved, onCancel }: { target: ActionTarget; onS
     <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
       {!target.existingIssue && <>
         <Field label="개선 기한"><Input required type="date" value={due} onChange={event => setDue(event.target.value)} /></Field>
-        <Field label="담당자 ID (비우면 통제 담당자)"><Input pattern="[0-9]{12}" value={owner} onChange={event => setOwner(event.target.value)} /></Field>
+
       </>}
+      <Field label="담당자 (자동 지정)"><Input readOnly value={ownerName} placeholder={ownerError ? "담당자 조회 실패" : "담당자 조회 중…"} /></Field>
+      {ownerError && <p role="alert" className="text-sm text-destructive">{ownerError} 새로 열어 다시 확인하세요.</p>}
       {target.kind === "exception" && <>
         <Field label="예외 유형"><select className="h-10 rounded border bg-background px-3" value={exceptionType} onChange={event => setExceptionType(event.target.value)}><option value="risk_acceptance">위험수용</option><option value="compensating_control">보상통제</option></select></Field>
         <Field label="예외 만료일"><Input required type="date" value={expiry} onChange={event => setExpiry(event.target.value)} /></Field>

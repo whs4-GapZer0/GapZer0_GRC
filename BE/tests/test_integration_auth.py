@@ -77,14 +77,14 @@ class SignedInAccessTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/instances").status_code,401)
         self.resolver.assert_not_called()
 
-    def test_member_can_list_but_other_writes_require_roles(self):
+    def test_member_can_list_and_invalid_workflow_payloads_are_rejected(self):
         self.sign_in()
         response = self.client.get("/api/v1/instances")
         self.assertEqual(response.status_code,200,response.json)
         self.assertEqual(len(response.json["data"]),2)
         for path in ("issues","exceptions","evidence-upload"):
             response = self.client.post("/api/v1/"+path,json={},headers={"Origin":"https://gapzero.test"})
-            self.assertEqual(response.status_code,403,(path,response.json))
+            self.assertEqual(response.status_code, 403 if path == "evidence-upload" else 422, (path,response.json))
 
     def test_member_can_create_and_replay_without_admin_role(self):
         self.sign_in()
