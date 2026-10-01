@@ -53,7 +53,7 @@ function CycleSummary({ onOpenIssues, verification }: { onOpenIssues?: () => voi
   return <Card aria-label="검증 사이클" className="min-w-0 h-full"><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">저장된 시험 결과와 다음 시험 일정을 확인합니다.</CardDescription></div><Badge variant={variant}>{status}</Badge></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-36 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>{cycle.passed_count} / {total}</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-4 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong className="text-right">{situation}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong className="text-right">{formatTime(cycle.latest_tested_at)}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong className="text-right">{formatTime(cycle.next_test_at)}</strong></div></div>{cycle.failed_count > 0 && onOpenIssues ? <Button className="mt-4 w-full" onClick={onOpenIssues} variant="outline">개선·예외에서 검증 경고 처리</Button> : null}</CardContent></Card>;
 }
 
-function ManualEvidenceChecklist({ checklist, evidenceVersions, saving, onSave }: {
+export function ManualEvidenceChecklist({ checklist, evidenceVersions, saving, onSave }: {
   checklist: ManualVerificationChecklistItem[];
   evidenceVersions: NonNullable<InstanceControlVerification["manual_evidence_versions"]>;
   saving: boolean;

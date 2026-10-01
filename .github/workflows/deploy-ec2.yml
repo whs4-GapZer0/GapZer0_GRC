@@ -140,7 +140,6 @@ jobs:
       - name: Start resources
         env:
           INSTANCE_ID: ${{ steps.resources.outputs.instance_id }}
-          DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'none' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -172,7 +171,9 @@ jobs:
           DB_HOST: ${{ steps.resources.outputs.db_host }}
           DB_SECRET_ARN: ${{ steps.resources.outputs.db_secret_arn }}
           DB_ADMIN_SECRET_ARN: ${{ steps.resources.outputs.db_admin_secret_arn }}
-          DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'none' }}
+          # Keep application code and its checked-in migration chain in sync on
+          # ordinary push deployments. Manual dispatch remains explicit.
+          DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'migrate' }}
           SAML_METADATA_B64: ${{ secrets.GAPZERO_SAML_IDP_METADATA_B64 }}
           AUTH_ALLOWED_SUBJECTS: ${{ secrets.GAPZERO_AUTH_ALLOWED_SUBJECTS }}
           AUTH_ALLOWED_EMAIL_DOMAINS: ${{ secrets.GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS }}
@@ -206,6 +207,41 @@ jobs:
           allowed_subjects_b64="$(printf %s "$AUTH_ALLOWED_SUBJECTS" | base64 | tr -d '\n')"
           allowed_domains_b64="$(printf %s "$AUTH_ALLOWED_EMAIL_DOMAINS" | base64 | tr -d '\n')"
 
+          snapshot_worker_unit="$(printf '%s\n' \
+            '[Unit]' \
+            'Description=GapZer0 scheduled Test and Review snapshot worker' \
+            'After=docker.service network-online.target' \
+            'Wants=network-online.target' \
+            '' \
+            '[Service]' \
+            'Type=oneshot' \
+            'TimeoutStartSec=10min' \
+            'StandardOutput=journal' \
+            'StandardError=journal' \
+            'SyslogIdentifier=gapzero-snapshot-worker' \
+            "Environment=AWS_REGION=${AWS_REGION}" \
+            "Environment=EVIDENCE_BUCKET=${EVIDENCE_BUCKET}" \
+            "Environment=DB_HOST=${DB_HOST}" \
+            "Environment=DB_NAME=${DB_NAME}" \
+            "Environment=DB_SECRET_ARN=${DB_SECRET_ARN}" \
+            'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' \
+            "ExecStartPre=-/usr/bin/docker rm -f gapzero-snapshot-worker" \
+            "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID ${API_IMAGE_URI} python live_verification_snapshot_worker.py")"
+          snapshot_worker_timer="$(printf '%s\n' \
+            '[Unit]' \
+            'Description=Run the GapZer0 snapshot worker every 15 minutes' \
+            '' \
+            '[Timer]' \
+            'OnCalendar=*-*-* *:0/15:00 UTC' \
+            'Persistent=true' \
+            'RandomizedDelaySec=30s' \
+            'Unit=gapzero-snapshot-worker.service' \
+            '' \
+            '[Install]' \
+            'WantedBy=timers.target')"
+          snapshot_worker_unit_b64="$(printf %s "$snapshot_worker_unit" | base64 | tr -d '\n')"
+          snapshot_worker_timer_b64="$(printf %s "$snapshot_worker_timer" | base64 | tr -d '\n')"
+
           commands="$(jq -cn \
             --arg region "$AWS_REGION" \
             --arg registry "$registry" \
@@ -223,9 +259,13 @@ jobs:
             --arg private_key "$TLS_PRIVATE_KEY_B64" \
             --arg saml_metadata "$SAML_METADATA_B64" \
             --arg allowed_subjects_b64 "$allowed_subjects_b64" \
-            --arg allowed_domains_b64 "$allowed_domains_b64" '[
+            --arg allowed_domains_b64 "$allowed_domains_b64" \
+            --arg snapshot_worker_unit "$snapshot_worker_unit_b64" \
+            --arg snapshot_worker_timer "$snapshot_worker_timer_b64" '[
             "set -euo pipefail",
             "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
+            "systemctl stop gapzero-snapshot-worker.timer gapzero-snapshot-worker.service || true",
+            "docker rm -f gapzero-snapshot-worker || true",
             "# Reclaim images and cache left by immutable SHA-tagged deployments before downloading a new image.",
             "docker container prune --force",
             "docker image prune --all --force",
@@ -261,6 +301,12 @@ jobs:
             "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e \"AWS_REGION=\($region)\" -e \"EVIDENCE_BUCKET=\($evidence_bucket)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" -e \"SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors\" -e \"GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr\" -e \"GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata\" -e \"GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml\" -e \"GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret\" -e \"GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects\" -e \"GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains\" -v /opt/gapzero/auth:/opt/gapzero/auth:ro \($api_image)",
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
+            "printf %s \"\($snapshot_worker_unit)\" | base64 --decode > /etc/systemd/system/gapzero-snapshot-worker.service",
+            "printf %s \"\($snapshot_worker_timer)\" | base64 --decode > /etc/systemd/system/gapzero-snapshot-worker.timer",
+            "chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service /etc/systemd/system/gapzero-snapshot-worker.timer",
+            "systemctl daemon-reload",
+            "systemctl enable --now gapzero-snapshot-worker.timer",
+            "systemctl is-enabled --quiet gapzero-snapshot-worker.timer",
             "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
             "# The new containers retain their images; this releases images from the previous deployment.",
             "docker image prune --all --force",

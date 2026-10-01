@@ -8,6 +8,7 @@ from typing import Any
 import psycopg
 
 from gapzero.errors import ApiProblem
+from gapzero.verification.connector_contract import normalize_observations
 from gapzero.verification import live
 from gapzero.verification.snapshots import next_scheduled_at
 
@@ -165,7 +166,7 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
     selected = control(connection, control_id, allowed_instances)
     collection_mode = selected.get("collection_mode")
     checklist = _manual_checklist(selected.get("manual_checklist"))
-    is_manual = collection_mode == "manual_upload"
+    is_manual = collection_mode in {"manual_upload", "hybrid_collection"}
     profile = live.control_profile(selected["control_key"])
     results = evidence_results(connection, control_id)
     latest = next((item["tested_at"] for item in results if item["tested_at"]), None)
@@ -213,5 +214,10 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
         },
         "evidence_results": results,
         "manual_evidence_versions": manual_evidence_versions(connection, control_id) if is_manual else [],
-        "live_observations": [] if is_manual else live.collect(selected["control_key"]),
+        # Hybrid controls intentionally expose both immutable uploaded evidence
+        # candidates and current read-only connector observations.
+        "live_observations": (
+            normalize_observations(live.collect(selected["control_key"]))
+            if collection_mode != "manual_upload" else []
+        ),
     }

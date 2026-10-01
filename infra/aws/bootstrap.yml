@@ -261,6 +261,14 @@ Resources:
                   - HasChibboTargetReadRoleArn
                   - !Ref ChibboTargetReadRoleArn
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
+              - Sid: ReadAwsBackupContinuityState
+                Effect: Allow
+                Action:
+                  - backup:ListProtectedResources
+                  - backup:ListBackupJobs
+                  - backup:ListRestoreJobs
+                  - backup:ListRecoveryPointsByResource
+                Resource: '*'
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'

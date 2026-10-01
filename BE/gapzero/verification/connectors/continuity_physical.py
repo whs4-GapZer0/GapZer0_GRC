@@ -1,0 +1,346 @@
+"""Read-only adapters for continuity and simulated physical-security checks.
+
+These adapters deliberately do not participate in ``live.py``.  The caller
+chooses when to register them, while this module keeps provider I/O bounded and
+returns only normalized observations.  Missing configuration, incomplete
+pages, and inaccessible sources are always *inconclusive*.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import ssl
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+try:  # Tests can inject a read-only client without installing cloud SDKs.
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError
+except ImportError:  # pragma: no cover - production installs requirements.txt
+    boto3 = None  # type: ignore[assignment]
+    Config = None  # type: ignore[assignment,misc]
+    BotoCoreError = ClientError = Exception  # type: ignore[assignment,misc]
+
+from gapzero.verification.connector_contract import normalize_observations
+
+
+MAX_PAGES = 20
+MAX_ITEMS = 2_000
+MAX_BYTES = 1_000_000
+HTTP_TIMEOUT_SECONDS = 10
+AWS_CONFIG = Config(retries={"total_max_attempts": 2, "mode": "standard"}, connect_timeout=5, read_timeout=10) if Config else None
+
+
+class ConnectorError(Exception):
+    """A display-safe error that must turn into an inconclusive observation."""
+
+
+class ConfigurationError(ConnectorError):
+    """A server-side connector setting is absent or invalid."""
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _observation(source: str, target: str, reference: str, judgment: str, summary: str, *, simulated: bool | None = None, connection_state: str = "connected") -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "source": source, "target": target, "reference": reference,
+        "observed_at": _now().isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "judgment": judgment, "summary": summary, "connection_state": connection_state,
+    }
+    if simulated is not None:
+        value["simulated"] = simulated
+    return value
+
+
+def _inconclusive(source: str, target: str, reference: str, message: str, *, simulated: bool | None = None, connection_state: str = "unavailable") -> list[dict[str, Any]]:
+    return normalize_observations([_observation(source, target, reference, "inconclusive", message or "외부 API 수집을 완료하지 못했습니다.", simulated=simulated, connection_state=connection_state)])
+
+
+def _https_url(value: str, label: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        raise ConfigurationError(f"{label} URL은 자격증명이 없는 HTTPS URL이어야 합니다.")
+    return value.rstrip("/")
+
+
+def _safe_next(base_url: str, next_url: str) -> str:
+    candidate = urljoin(base_url + "/", next_url)
+    base, parsed = urlsplit(base_url), urlsplit(candidate)
+    if parsed.scheme != "https" or (parsed.scheme, parsed.netloc) != (base.scheme, base.netloc):
+        raise ConnectorError("다음 페이지 URL이 HTTPS 동일 호스트가 아닙니다.")
+    return candidate
+
+
+def _json_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
+    """Perform one TLS-verified, non-redirecting bounded GET request."""
+
+    _https_url(url, "외부 API")
+    request = Request(url, headers={**headers, "Accept": "application/json"}, method="GET")
+    try:
+        opener = build_opener(_NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+        with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            if response.geturl() != url:
+                raise ConnectorError("외부 API가 리디렉션을 반환했습니다.")
+            payload = response.read(MAX_BYTES + 1)
+            if len(payload) > MAX_BYTES:
+                raise ConnectorError("외부 API 응답이 허용 크기를 초과했습니다.")
+            value = json.loads(payload.decode("utf-8"))
+    except HTTPError as error:
+        if error.code in {401, 403}:
+            raise ConnectorError("외부 API 읽기 권한 또는 토큰이 유효하지 않습니다.") from error
+        raise ConnectorError(f"외부 API가 HTTP {error.code} 오류를 반환했습니다.") from error
+    except (URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ConnectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
+    if not isinstance(value, dict):
+        raise ConnectorError("외부 API 응답 JSON 형식이 올바르지 않습니다.")
+    return value
+
+
+def _env_json(name: str) -> Any:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        raise ConfigurationError(f"{name} 설정이 없습니다.")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConfigurationError(f"{name} JSON 형식이 올바르지 않습니다.") from error
+
+
+def _aws_client(factory: Callable[..., Any] | None = None) -> Any:
+    region = os.environ.get("AWS_REGION", "").strip()
+    if not region:
+        raise ConfigurationError("AWS_REGION이 구성되지 않았습니다.")
+    if factory is None:
+        if boto3 is None:
+            raise ConfigurationError("AWS Backup SDK가 설치되지 않았습니다.")
+        factory = boto3.client
+    return factory("backup", region_name=region, config=AWS_CONFIG)
+
+
+def _aws_pages(client: Any, operation: str, result_key: str, **kwargs: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Use only AWS Backup list operations; return completeness separately."""
+
+    method = getattr(client, operation)
+    token: str | None = None
+    items: list[dict[str, Any]] = []
+    for _ in range(MAX_PAGES):
+        page = method(**({**kwargs, "NextToken": token} if token else kwargs))
+        values = page.get(result_key) if isinstance(page, dict) else None
+        if not isinstance(values, list) or any(not isinstance(item, dict) for item in values):
+            raise ConnectorError(f"AWS Backup {operation} 응답 형식이 올바르지 않습니다.")
+        items.extend(values)
+        if len(items) > MAX_ITEMS:
+            return items[:MAX_ITEMS], False
+        token = page.get("NextToken")
+        if not token:
+            return items, True
+        if not isinstance(token, str):
+            raise ConnectorError("AWS Backup 페이지 토큰 형식이 올바르지 않습니다.")
+    return items, False
+
+
+def _dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def collect_con_c_01(*, aws_client_factory: Callable[..., Any] | None = None, azure_get: Callable[[str, dict[str, str]], dict[str, Any]] = _json_get, now: Callable[[], datetime] = _now) -> list[dict[str, Any]]:
+    """CON-C-01: inspect AWS/Azure backup evidence without creating any job."""
+
+    return normalize_observations(_aws_backup_observations(aws_client_factory=aws_client_factory, now=now) + _azure_backup_observations(azure_get=azure_get, now=now))
+
+
+def _rpo_hours() -> float:
+    try:
+        rpo = float(os.environ.get("CONTINUITY_RPO_HOURS", ""))
+    except ValueError as error:
+        raise ConfigurationError("양수 CONTINUITY_RPO_HOURS를 구성해야 합니다.") from error
+    if rpo <= 0:
+        raise ConfigurationError("양수 CONTINUITY_RPO_HOURS를 구성해야 합니다.")
+    return rpo
+
+
+def _aws_backup_observations(*, aws_client_factory: Callable[..., Any] | None, now: Callable[[], datetime]) -> list[dict[str, Any]]:
+    try:
+        expected = _env_json("CONTINUITY_EXPECTED_ASSETS")
+        rpo_hours = _rpo_hours()
+        if not isinstance(expected, list) or not expected or any(not isinstance(item, str) or not item for item in expected):
+            raise ConfigurationError("CONTINUITY_EXPECTED_ASSETS에 하나 이상의 AWS 자산 ARN을 구성해야 합니다.")
+        client = _aws_client(aws_client_factory)
+        protected, complete_protected = _aws_pages(client, "list_protected_resources", "Results")
+        protected_arns = {str(item.get("ResourceArn")) for item in protected if item.get("ResourceArn")}
+        failed_jobs, complete_jobs = _aws_pages(client, "list_backup_jobs", "BackupJobs")
+        restore_jobs, complete_restores = _aws_pages(client, "list_restore_jobs", "RestoreJobs")
+        incomplete = not all((complete_protected, complete_jobs, complete_restores))
+        failed_by_resource = {str(job.get("ResourceArn")) for job in failed_jobs + restore_jobs if str(job.get("State", "")).upper() in {"FAILED", "ABORTED", "EXPIRED"}}
+        results: list[dict[str, Any]] = []
+        for arn in expected:
+            reference = f"aws-backup:{arn}"
+            if arn not in protected_arns:
+                results.append(_observation("AWS Backup", arn, reference, "failed", "예상 자산이 AWS Backup 보호 리소스에 없습니다."))
+                continue
+            points, complete_points = _aws_pages(client, "list_recovery_points_by_resource", "RecoveryPoints", ResourceArn=arn)
+            latest = max((_dt(point.get("CreationDate")) for point in points), default=None)
+            if arn in failed_by_resource:
+                results.append(_observation("AWS Backup", arn, reference, "failed", "이 자산에 실패한 Backup 또는 Restore job이 있습니다."))
+            elif not complete_points or incomplete:
+                results.append(_observation("AWS Backup", arn, reference, "inconclusive", "AWS Backup 결과 페이지가 완전하지 않아 RPO 준수를 판정할 수 없습니다."))
+            elif latest is None:
+                results.append(_observation("AWS Backup", arn, reference, "failed", "완료된 recovery point를 찾지 못했습니다."))
+            elif now().astimezone(timezone.utc) - latest > timedelta(hours=rpo_hours):
+                results.append(_observation("AWS Backup", arn, reference, "failed", f"최신 recovery point가 구성된 RPO {rpo_hours:g}시간을 초과했습니다."))
+            else:
+                results.append(_observation("AWS Backup", arn, reference, "passed", f"최신 recovery point가 구성된 RPO {rpo_hours:g}시간 이내입니다."))
+        return results
+    except ConfigurationError as error:
+        return _inconclusive("AWS Backup", "AWS account", "backup:ListProtectedResources", str(error), connection_state="unconnected")
+    except (ConnectorError, ClientError, BotoCoreError, AttributeError, TypeError, ValueError) as error:
+        return _inconclusive("AWS Backup", "AWS account", "backup:ListProtectedResources", str(error), connection_state="unavailable")
+
+
+def _azure_backup_observations(*, azure_get: Callable[[str, dict[str, str]], dict[str, Any]], now: Callable[[], datetime]) -> list[dict[str, Any]]:
+    """Read Azure Backup through ARM GET endpoints under Backup Reader permissions."""
+
+    reference = "Microsoft.RecoveryServices/vaults/backupProtectedItems"
+    try:
+        base = _https_url(os.environ.get("AZURE_MANAGEMENT_URL", "https://management.azure.com"), "Azure 관리")
+        vault_id = os.environ.get("AZURE_BACKUP_VAULT_RESOURCE_ID", "").strip()
+        token = os.environ.get("AZURE_BACKUP_ACCESS_TOKEN", "").strip()
+        expected = _env_json("CONTINUITY_EXPECTED_AZURE_ASSETS")
+        rpo_hours = _rpo_hours()
+        if not vault_id.startswith("/subscriptions/") or not token:
+            raise ConfigurationError("Azure Backup Reader 토큰과 vault resource ID가 구성되지 않았습니다.")
+        if not isinstance(expected, list) or not expected or any(not isinstance(item, str) or not item for item in expected):
+            raise ConfigurationError("CONTINUITY_EXPECTED_AZURE_ASSETS에 하나 이상의 Azure protected asset을 구성해야 합니다.")
+        headers = {"Authorization": f"Bearer {token}"}
+        protected_url = f"{base}{vault_id}/backupProtectedItems?{urlencode({'api-version': '2024-04-01'})}"
+        jobs_url = f"{base}{vault_id}/backupJobs?{urlencode({'api-version': '2024-04-01'})}"
+        protected_values, protected_complete = _page_values(azure_get, protected_url, headers)
+        job_values, jobs_complete = _page_values(azure_get, jobs_url, headers)
+        if not protected_complete or not jobs_complete:
+            raise ConnectorError("Azure Backup 결과가 페이지 또는 항목 제한을 초과했습니다.")
+        protected_by_name: dict[str, dict[str, Any]] = {}
+        for item in protected_values:
+            properties = item.get("properties") or {}
+            for candidate in (item.get("id"), item.get("name"), properties.get("friendlyName"), properties.get("sourceResourceId")):
+                if isinstance(candidate, str) and candidate:
+                    protected_by_name[candidate] = item
+        failed_names = {
+            str(value) for job in job_values for value in (
+                job.get("name"), (job.get("properties") or {}).get("entityFriendlyName"), (job.get("properties") or {}).get("backupManagementType"),
+            ) if str((job.get("properties") or {}).get("status", "")).lower() in {"failed", "cancelled"} and isinstance(value, str)
+        }
+        results: list[dict[str, Any]] = []
+        for asset in expected:
+            item = protected_by_name.get(asset)
+            asset_reference = f"azure-backup:{asset}"
+            if item is None:
+                results.append(_observation("Azure Backup", asset, asset_reference, "failed", "예상 Azure protected asset을 찾지 못했습니다."))
+                continue
+            properties = item.get("properties") or {}
+            latest = _dt(properties.get("lastRecoveryPointTime")) or _dt(properties.get("lastBackupTime"))
+            if asset in failed_names or str(item.get("name")) in failed_names or str(properties.get("friendlyName")) in failed_names:
+                results.append(_observation("Azure Backup", asset, asset_reference, "failed", "이 Azure protected asset에 실패 또는 취소된 backup job이 있습니다."))
+            elif latest is None:
+                results.append(_observation("Azure Backup", asset, asset_reference, "failed", "최근 backup 또는 recovery point 시각이 없어 RPO를 충족하는지 확인할 수 없습니다."))
+            elif now().astimezone(timezone.utc) - latest > timedelta(hours=rpo_hours):
+                results.append(_observation("Azure Backup", asset, asset_reference, "failed", f"최신 backup/recovery point가 구성된 RPO {rpo_hours:g}시간을 초과했습니다."))
+            else:
+                results.append(_observation("Azure Backup", asset, asset_reference, "passed", f"최신 backup/recovery point가 구성된 RPO {rpo_hours:g}시간 이내입니다."))
+        return results
+    except ConfigurationError as error:
+        return _inconclusive("Azure Backup", "Azure vault", reference, str(error), connection_state="unconnected")
+    except (ConnectorError, OSError, TimeoutError, TypeError, ValueError, KeyError) as error:
+        return _inconclusive("Azure Backup", "Azure vault", reference, str(error), connection_state="unavailable")
+
+
+def _page_values(get: Callable[[str, dict[str, str]], dict[str, Any]], url: str, headers: dict[str, str]) -> tuple[list[dict[str, Any]], bool]:
+    base = _https_url(url, "외부 API")
+    values: list[dict[str, Any]] = []
+    for _ in range(MAX_PAGES):
+        page = get(url, headers)
+        rows = page.get("results", page.get("data", page.get("value")))
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ConnectorError("외부 API 목록 응답 형식이 올바르지 않습니다.")
+        values.extend(rows)
+        if len(values) > MAX_ITEMS:
+            return values[:MAX_ITEMS], False
+        next_url = page.get("next") or page.get("nextLink")
+        if not next_url:
+            return values, True
+        if not isinstance(next_url, str):
+            raise ConnectorError("외부 API 다음 페이지 형식이 올바르지 않습니다.")
+        url = _safe_next(base, next_url)
+    return values, False
+
+
+def collect_phy_c_01(*, http_get: Callable[[str, dict[str, str]], dict[str, Any]] = _json_get, now: Callable[[], datetime] = _now) -> list[dict[str, Any]]:
+    """PHY-C-01: bind a NetBox physical door to simulated ThingsBoard telemetry."""
+
+    try:
+        bindings = _env_json("PHYSICAL_DOOR_BINDINGS_JSON")
+        netbox = _https_url(os.environ.get("NETBOX_API_URL", ""), "NetBox")
+        netbox_token = os.environ.get("NETBOX_API_TOKEN", "").strip()
+        thingsboard = _https_url(os.environ.get("THINGSBOARD_API_URL", ""), "ThingsBoard")
+        thingsboard_token = os.environ.get("THINGSBOARD_API_TOKEN", "").strip()
+        max_age = float(os.environ.get("PHYSICAL_DOOR_TELEMETRY_MAX_AGE_MINUTES", "15"))
+        if not isinstance(bindings, list) or not bindings or not netbox_token or not thingsboard_token or max_age <= 0:
+            raise ConfigurationError("물리 출입문 binding, HTTPS API URL, 토큰, telemetry 최대 시간을 구성해야 합니다.")
+        results: list[dict[str, Any]] = []
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                raise ConnectorError("물리 출입문 binding 형식이 올바르지 않습니다.")
+            door_id = str(binding.get("door_id") or "")
+            device_id = str(binding.get("netbox_device_id") or "")
+            tb_id = str(binding.get("thingsboard_device_id") or "")
+            if not all((door_id, device_id, tb_id)):
+                raise ConnectorError("물리 출입문 binding에 door_id, netbox_device_id, thingsboard_device_id가 필요합니다.")
+            netbox_row = http_get(f"{netbox}/api/dcim/devices/{device_id}/", {"Authorization": f"Token {netbox_token}"})
+            fields = netbox_row.get("custom_fields")
+            if not isinstance(fields, dict) or str(fields.get("physical_door_id") or "") != door_id or str(fields.get("thingsboard_device_id") or "") != tb_id:
+                results.append(_observation("NetBox physical door binding", door_id, f"netbox:device/{device_id}", "inconclusive", "NetBox 물리 위치·도어·ThingsBoard 시뮬레이터 binding이 일치하지 않습니다."))
+                results.append(_observation("ThingsBoard simulated door", door_id, f"thingsboard:device/{tb_id}", "inconclusive", "NetBox binding이 확인되지 않아 시뮬레이터 telemetry를 신뢰할 수 없습니다.", simulated=True))
+                continue
+            results.append(_observation("NetBox physical door binding", door_id, f"netbox:device/{device_id}", "passed", "NetBox의 물리 위치·도어·ThingsBoard 시뮬레이터 binding이 확인되었습니다."))
+            headers = {"X-Authorization": f"Bearer {thingsboard_token}"}
+            telemetry = http_get(f"{thingsboard}/api/plugins/telemetry/DEVICE/{tb_id}/values/timeseries?keys=doorState,lastSeen", headers)
+            alarms, complete = _page_values(http_get, f"{thingsboard}/api/alarm/DEVICE/{tb_id}?pageSize=100", headers)
+            state_rows = telemetry.get("doorState") if isinstance(telemetry.get("doorState"), list) else []
+            latest = state_rows[0] if state_rows and isinstance(state_rows[0], dict) else None
+            timestamp = _dt((latest or {}).get("ts"))
+            if timestamp is None and isinstance((latest or {}).get("ts"), (int, float)):
+                timestamp = datetime.fromtimestamp(float(latest["ts"]) / 1000, tz=timezone.utc)
+            state = str((latest or {}).get("value") or "").lower()
+            active_alarm = any(str(row.get("status", "")).upper() not in {"CLEARED", "RESOLVED"} for row in alarms)
+            ref = f"thingsboard:device/{tb_id}"
+            if not complete or timestamp is None or now().astimezone(timezone.utc) - timestamp > timedelta(minutes=max_age):
+                results.append(_observation("ThingsBoard simulated door", door_id, ref, "inconclusive", "시뮬레이터 telemetry 또는 alarm 페이지가 완전하지 않거나 오래되었습니다.", simulated=True))
+            elif active_alarm or state in {"open", "unlocked", "alarm"}:
+                results.append(_observation("ThingsBoard simulated door", door_id, ref, "failed", "시뮬레이터가 활성 alarm 또는 안전하지 않은 도어 상태를 보고했습니다.", simulated=True))
+            elif state in {"closed", "locked"}:
+                results.append(_observation("ThingsBoard simulated door", door_id, ref, "passed", "NetBox binding이 확인된 시뮬레이터 도어가 안전 상태이며 활성 alarm이 없습니다.", simulated=True))
+            else:
+                results.append(_observation("ThingsBoard simulated door", door_id, ref, "inconclusive", "시뮬레이터 도어 상태를 해석하지 못했습니다.", simulated=True))
+        return normalize_observations(results)
+    except ConfigurationError as error:
+        return _inconclusive("NetBox physical door binding", "physical door", "netbox:dcim/devices", str(error), connection_state="unconnected")
+    except (ConnectorError, OSError, TimeoutError, TypeError, ValueError, KeyError) as error:
+        return _inconclusive("NetBox physical door binding", "physical door", "netbox:dcim/devices", str(error), connection_state="unavailable")

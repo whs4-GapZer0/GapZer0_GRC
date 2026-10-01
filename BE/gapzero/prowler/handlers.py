@@ -22,6 +22,27 @@ from gapzero.prowler import service
 IMPORT_ROLES = {"tenant_admin", "control_owner", "tester"}
 IMPORT_OPERATION = "prowler.import_evidence_version"
 
+# These mappings constrain immutable Prowler imports to the exact Test &
+# Review controls that publish a Prowler evidence path. Client-side hints are
+# convenience only; this server-side allowlist is the enforcement point.
+PROWLER_IMPORT_CHECKS: dict[str, frozenset[str]] = {
+    "INF-C-01": frozenset({
+        "aws_s3_bucket_public_access_block",
+        "aws_s3_bucket_default_encryption",
+        "aws_s3_bucket_secure_transport_policy",
+    }),
+    "INF-E-01": frozenset({
+        "aws_elbv2_listeners_uses_https",
+        "aws_elbv2_listeners_uses_secure_ssl_cipher",
+        "aws_cloudfront_distributions_uses_https",
+    }),
+    "TVM-C-01": frozenset({
+        "aws_ec2_instance_older_than_specific_days",
+        "aws_ec2_instance_uses_approved_ami",
+        "aws_rds_instance_public_access",
+    }),
+}
+
 
 @dataclass(frozen=True)
 class StoredEvidenceObject:
@@ -33,6 +54,12 @@ class StoredEvidenceObject:
 class IdempotencyReceipt:
     response: dict[str, Any]
     status: int
+
+
+@dataclass(frozen=True)
+class ControlScope:
+    instance_id: str
+    control_key: str
 
 
 @contextmanager
@@ -189,15 +216,35 @@ def _allowed_write_instances() -> set[str] | None:
     return allowed
 
 
-def _require_control_scope(connection: Any, instance_control_id: str, allowed_instances: set[str] | None) -> str:
+def _require_control_scope(connection: Any, instance_control_id: str, allowed_instances: set[str] | None) -> ControlScope:
     row = connection.execute(
-        "SELECT instance_id FROM grc.instance_controls WHERE id = %s",
+        """
+        SELECT instance_control.instance_id, common.control_key
+        FROM grc.instance_controls AS instance_control
+        JOIN catalog.common_controls AS common ON common.id = instance_control.common_control_id
+        WHERE instance_control.id = %s
+        """,
         (instance_control_id,),
     ).fetchone()
     if row is None or (allowed_instances is not None and row["instance_id"] not in allowed_instances):
         # Do not disclose an Instance Control outside the caller's grant.
         raise ApiProblem(404, "INSTANCE_CONTROL_NOT_FOUND", "통제 항목을 찾을 수 없습니다.")
-    return row["instance_id"]
+    return ControlScope(instance_id=row["instance_id"], control_key=row["control_key"])
+
+
+def _require_prowler_mapping(scope: ControlScope, mapped_check_ids: set[str]) -> None:
+    """Reject an unrelated control or source check before any storage read."""
+
+    allowed_checks = PROWLER_IMPORT_CHECKS.get(scope.control_key)
+    if allowed_checks is None:
+        raise ApiProblem(422, "PROWLER_IMPORT_CONTROL_UNSUPPORTED", "이 통제는 Prowler 증적 import 대상으로 발행되지 않았습니다.")
+    if unknown := mapped_check_ids.difference(allowed_checks):
+        raise ApiProblem(
+            422,
+            "PROWLER_IMPORT_CHECK_NOT_ALLOWED",
+            "선택한 Prowler check가 이 통제의 허용 목록에 없습니다.",
+            extra={"unallowed_check_count": len(unknown)},
+        )
 
 
 def _require_stored_source(
@@ -247,7 +294,8 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
     # checked again immediately before the database write below.
     with db.transaction() as connection:
         caller = current_user(connection)
-        instance_id = _require_control_scope(connection, instanceControlId, allowed_instances)
+        scope = _require_control_scope(connection, instanceControlId, allowed_instances)
+        _require_prowler_mapping(scope, body["mapped_check_ids"])
         previous = _idempotent_receipt(
             connection,
             caller=caller,
@@ -259,7 +307,7 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
         source = _require_stored_source(
             connection,
             instance_control_id=instanceControlId,
-            instance_id=instance_id,
+            instance_id=scope.instance_id,
             source_evidence_version_id=body["source_evidence_version_id"],
         )
 
@@ -270,7 +318,8 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
             previous: IdempotencyReceipt | None = None
             with db.transaction() as connection:
                 caller: Caller = current_user(connection)
-                instance_id = _require_control_scope(connection, instanceControlId, allowed_instances)
+                scope = _require_control_scope(connection, instanceControlId, allowed_instances)
+                _require_prowler_mapping(scope, body["mapped_check_ids"])
                 # Serialize check-and-record by caller and retry key.  This
                 # guards two concurrent retries that both miss the first read.
                 connection.execute(
@@ -287,7 +336,7 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
                     _require_stored_source(
                         connection,
                         instance_control_id=instanceControlId,
-                        instance_id=instance_id,
+                        instance_id=scope.instance_id,
                         source_evidence_version_id=body["source_evidence_version_id"],
                     )
                     try:
@@ -295,7 +344,7 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
                             connection,
                             source=stream,
                             source_evidence_version_id=body["source_evidence_version_id"],
-                            instance_id=instance_id,
+                            instance_id=scope.instance_id,
                             instance_control_id=instanceControlId,
                             test_definition_revision_id=body["test_definition_revision_id"],
                             caller=caller,

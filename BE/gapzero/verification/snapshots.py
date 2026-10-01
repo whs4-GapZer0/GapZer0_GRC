@@ -17,13 +17,15 @@ from typing import Any, Callable
 import psycopg
 
 from gapzero import ids, storage
+from gapzero.verification.connector_contract import normalize_observations
 from gapzero.verification import live
 
 
 Connection = psycopg.Connection[dict[str, Any]]
 SYSTEM_ACTOR_ID = "010000000000"
 SNAPSHOT_DEFINITION_TITLE = "자동 Test & Review 스냅샷"
-SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v1"
+SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v2"
+LEGACY_SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v1"
 VALID_FREQUENCIES = {"daily", "monthly", "quarterly", "semiannual", "annual"}
 OBSERVATION_FIELDS = ("source", "target", "reference", "observed_at", "judgment", "summary")
 
@@ -69,26 +71,24 @@ def judgment_for(observations: list[dict[str, str]]) -> str:
     return "inconclusive"
 
 
-def _safe_observations(raw: list[dict[str, str]], control: ScheduledControl, collected_at: datetime) -> list[dict[str, str]]:
-    observations: list[dict[str, str]] = []
-    for item in raw:
-        if not isinstance(item, dict) or any(not isinstance(item.get(field), str) for field in OBSERVATION_FIELDS):
-            continue
-        observation = {field: item[field] for field in OBSERVATION_FIELDS}
-        if observation["judgment"] not in {"passed", "failed", "inconclusive"}:
-            observation["judgment"] = "inconclusive"
-            observation["summary"] = "수집기가 알 수 없는 판정값을 반환했습니다."
-        observations.append(observation)
-    if observations:
-        return observations
-    return [{
-        "source": "GapZer0 live verification worker",
-        "target": control.control_key,
-        "reference": f"verification:{control.control_key}",
-        "observed_at": iso(collected_at),
-        "judgment": "inconclusive",
-        "summary": "수집기가 관측 결과를 반환하지 않았습니다.",
-    }]
+def _safe_observations(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize provider observations without inventing provider evidence.
+
+    An empty collection is represented by the snapshot envelope itself.  Its
+    aggregate judgment is inconclusive, but it must not acquire a fabricated
+    provider row or a made-up source reference.
+    """
+
+    return normalize_observations(raw)
+
+
+def observations_from_snapshot(payload: object) -> list[dict[str, Any]]:
+    """Read v1 and v2 snapshots; v1 observations simply lack v2 extras."""
+
+    if not isinstance(payload, dict) or payload.get("schema_version") not in {LEGACY_SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA}:
+        return []
+    raw = payload.get("live_observations")
+    return normalize_observations(raw) if isinstance(raw, list) else []
 
 
 def _latest_completed_at(connection: Connection, control_id: str) -> datetime | None:
@@ -198,7 +198,7 @@ def materialize_control_if_due(
     control: ScheduledControl,
     *,
     collected_at: datetime,
-    collect: Callable[[str], list[dict[str, str]]] = live.collect,
+    collect: Callable[[str], list[dict[str, Any]]] = live.collect,
 ) -> dict[str, Any] | None:
     """Collect and persist exactly one due cycle for a control.
 
@@ -233,7 +233,7 @@ def materialize_control_now(
     *,
     collected_at: datetime | None = None,
     requested_by: str | None = None,
-    collect: Callable[[str], list[dict[str, str]]] = live.collect,
+    collect: Callable[[str], list[dict[str, Any]]] = live.collect,
 ) -> dict[str, Any]:
     """Persist one explicit, user-requested live verification result.
 
@@ -264,11 +264,11 @@ def _materialize(
     scheduled_for: datetime,
     trigger: str,
     requested_by: str,
-    collect: Callable[[str], list[dict[str, str]]],
+    collect: Callable[[str], list[dict[str, Any]]],
 ) -> dict[str, Any]:
     """Write one immutable provider snapshot after the caller chose its cycle."""
 
-    observations = _safe_observations(collect(control.control_key), control, collected_at)
+    observations = _safe_observations(collect(control.control_key))
     judgment = judgment_for(observations)
     payload = {
         "schema_version": SNAPSHOT_SCHEMA,

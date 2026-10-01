@@ -447,8 +447,9 @@ paths:
         source_evidence_version_id, test_definition_revision_id, mapped_check_ids 세 필드를
         모두 전달합니다. 서버가 해당 Evidence Version의 immutable object bytes를 읽어
         저장된 SHA-256과 대조하며, mapped_check_ids에 명시한 check만 이 Instance Control의
-        Test Run으로 materialize됩니다. 원본 Prowler finding과 계정·리소스 식별자는 오류
-        응답에 포함하지 않습니다.
+        Test Run으로 materialize됩니다. 서버는 `INF-C-01`, `INF-E-01`, `TVM-C-01`과 각
+        통제의 허용 check 목록만 수락하고, 이 검증은 object storage를 열기 전에 수행합니다.
+        원본 Prowler finding과 계정·리소스 식별자는 오류 응답에 포함하지 않습니다.
       x-required-roles: [tenant_admin, control_owner, tester]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1958,7 +1959,7 @@ components:
     InstanceControlVerification:
       type: object
       additionalProperties: false
-      required: [instance_control_id, definition, cycle, evidence_results, manual_evidence_versions, live_observations]
+      required: [instance_control_id, definition, cycle, evidence_results]
       properties:
         instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
         definition:
@@ -1976,6 +1977,16 @@ components:
             manual_checklist:
               type: array
               items: { $ref: '#/components/schemas/ManualVerificationChecklistItem' }
+            required_sources:
+              description: Published source contract for the control; not a synthetic provider observation.
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [source, reference]
+                properties:
+                  source: { type: string }
+                  reference: { type: string }
         cycle:
           type: object
           additionalProperties: false
@@ -2060,7 +2071,7 @@ components:
           type: array
           minItems: 1
           maxItems: 25000
-          description: Only findings with one of these source check IDs become Test Runs for this control.
+          description: Only server-allowed source checks for this Instance Control may become Test Runs. Unsupported controls or checks are rejected before evidence storage is opened.
           items:
             type: string
             minLength: 1
@@ -2109,6 +2120,11 @@ components:
         observed_at: { $ref: '#/components/schemas/Timestamp' }
         judgment: { type: string, enum: [passed, failed, inconclusive] }
         summary: { type: string }
+        connection_state: { type: string, enum: [connected, unconnected, unavailable] }
+        kind: { type: string }
+        finding_id: { type: string }
+        severity: { type: string }
+        simulated: { type: boolean, description: True only for intentionally simulated device telemetry. }
     EvidenceVerificationResult:
       type: object
       additionalProperties: false

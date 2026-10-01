@@ -4,7 +4,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { LiveVerificationJudgment, LiveVerificationObservation } from "@/lib/api-types";
+import type { InstanceControlVerification, LiveVerificationJudgment, LiveVerificationObservation } from "@/lib/api-types";
+import type { ReactNode } from "react";
 
 type DomainKey = "governance" | "legal" | "hr" | "asset" | "continuity" | "protection" | "supplier" | "physical" | "iam" | "configuration" | "application" | "network" | "assurance" | "event" | "vulnerability";
 type VerificationMode = "automatic" | "manual" | "hybrid";
@@ -29,23 +30,26 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "SCF-C-02": { schedule: "일일", sources: "Wazuh", trigger: "패키지·파일 변경 시 재실행", cadence: "daily" },
   "APP-E-01": { schedule: "PR·빌드·릴리스마다 + 일일 경보 동기화", sources: "GitHub · Trivy · Semgrep · Syft · Dependency-Track", cadence: "event" },
   "SNS-C-01": { schedule: "일일", sources: "AWS Security Group · Azure NSG · Flow Logs", cadence: "daily" },
-  "IEM-C-01": { schedule: "일 1회", sources: "Microsoft Entra ID · AWS CloudTrail · Wazuh", cadence: "daily" },
+  "IEM-C-01": { schedule: "일 1회", sources: "Microsoft Graph · Wazuh", cadence: "daily" },
   "IEM-C-04": { schedule: "일일", sources: "CloudWatch Logs Insights · Azure Flow Logs", cadence: "daily" },
   "IEM-C-05": { schedule: "일일", sources: "Microsoft Graph Sign-ins · Directory Audits", cadence: "daily" },
   "IEM-C-06": { schedule: "일일", sources: "Wazuh API · Wazuh Indexer", cadence: "daily" },
-  "IEM-C-07": { schedule: "일일", sources: "Microsoft Graph · AWS CloudTrail · Wazuh Indexer", cadence: "daily" },
-  "TVM-C-01": { schedule: "CI·이미지 빌드마다 + Prowler 일일 + Greenbone 주간", sources: "Trivy · Prowler · Greenbone · Dependency-Track", cadence: "event" },
+  "IEM-C-07": { schedule: "일일", sources: "Microsoft Graph · Wazuh", cadence: "daily" },
+  "TVM-C-01": { schedule: "Greenbone 완료 보고서·Dependency-Track 조회 + Prowler 증적 import", sources: "Prowler · Greenbone · Dependency-Track", cadence: "event" },
   "HRS-C-01": { schedule: "월 1회 + 인사 이벤트 발생 시", sources: "HRIS · Microsoft Entra ID", cadence: "monthly" },
   "HRS-C-02": { schedule: "연 1회 + 신규 입사 시", sources: "학습관리시스템(LMS) · HRIS", cadence: "annual" },
-  "CON-C-01": { schedule: "일 1회 + 월 1회 정책 준수 점검", sources: "AWS Backup", cadence: "daily" },
-  "INF-C-01": { schedule: "일 1회", sources: "AWS S3·KMS · Azure Key Vault · Prowler", cadence: "daily" },
-  "INF-E-01": { schedule: "일 1회", sources: "Prowler · TLS 설정 수집", cadence: "daily" },
-  "PHY-C-01": { schedule: "분기 + 인사 변경 시", sources: "배지·도어 시뮬레이터 · NetBox", cadence: "quarterly" },
+  "CON-C-01": { schedule: "일 1회 + 월 1회 정책 준수 점검", sources: "AWS Backup · Azure Backup", cadence: "daily" },
+  "INF-C-01": { schedule: "일 1회", sources: "Trivy secret report · Prowler import", cadence: "daily" },
+  "INF-E-01": { schedule: "증적 등록 시", sources: "Prowler immutable evidence import", cadence: "event" },
+  "PHY-C-01": { schedule: "분기 + 인사 변경 시", sources: "NetBox · ThingsBoard 도어 시뮬레이터", cadence: "quarterly" },
+  "SUP-C-02": { schedule: "일 1회", sources: "Dependency-Track", cadence: "daily" },
+  "SUP-C-06": { schedule: "일 1회", sources: "OpenSSF Scorecard · OpenSourceMalware", cadence: "daily" },
+  "SUP-E-04": { schedule: "일 1회", sources: "Dependency-Track · OpenSSF Scorecard · OpenSourceMalware", cadence: "daily" },
   "AST-C-06": { schedule: "월 1회", sources: "취약점스캐너(Trivy)", trigger: "EOL 소프트웨어 발견 시 조치 확인", cadence: "monthly" },
   "AST-E-01": { schedule: "월 1회", sources: "AWS SG·NACL·Flow Logs · NetBox", trigger: "네트워크 구성 변경 시 즉시 재검증", cadence: "monthly" },
 };
 
-const hybridControlIds = new Set(["AST-C-06", "AST-E-01"]);
+const hybridControlIds = new Set(["AST-C-06", "AST-E-01", "CON-C-01", "PHY-C-01", "SUP-C-02", "SUP-E-04"]);
 
 export type ControlVerificationInput = {
   id: string;
@@ -212,10 +216,20 @@ function RiskPrioritizationBoard() {
 }
 
 /** Live provider results for a connector-backed board; undefined when the page did not query them. */
-export type LiveBoardData = { observations: LiveVerificationObservation[]; loading: boolean; error: string | null };
+export type LiveBoardData = {
+  observations: LiveVerificationObservation[];
+  loading: boolean;
+  error: string | null;
+  /** Distinguishes an unconfigured connector from a configured but unavailable one. */
+  connectionState?: "connected" | "unconnected" | "unavailable";
+};
 
 // Controls in the existing (non-live) domains whose boards render live_observations.
-export const LIVE_BOARD_CONTROL_IDS = new Set(["AST-C-06", "AST-E-01", "HRS-C-01", "HRS-C-02"]);
+export const LIVE_BOARD_CONTROL_IDS = new Set([
+  "AST-C-06", "AST-E-01", "HRS-C-01", "HRS-C-02",
+  "CON-C-01", "INF-C-01", "INF-E-01", "IEM-C-01", "IEM-C-05", "IEM-C-06", "IEM-C-07",
+  "PHY-C-01", "TVM-C-01", "SUP-C-02", "SUP-C-06", "SUP-E-04",
+]);
 
 const judgmentStatus: Record<LiveVerificationJudgment, VerificationStatus> = { passed: "통과", failed: "개선 필요", inconclusive: "평가 불가" };
 
@@ -233,8 +247,8 @@ function observationRows(observations: LiveVerificationObservation[]): MatrixRow
     return {
       label: count > 1 ? `${item.target} (${count})` : item.target,
       cells: [
-        { value: item.summary, source: item.reference, status: judgmentStatus[item.judgment] ?? "평가 불가" },
-        { value: item.source, source: `수집 ${formatObservedAt(item.observed_at)}` },
+        { value: item.summary, source: `${item.reference}${item.finding_id ? ` · Finding ${item.finding_id}` : ""}`, status: judgmentStatus[item.judgment] ?? "평가 불가" },
+        { value: `${item.source}${item.kind ? ` · ${item.kind}` : ""}${item.severity ? ` · ${item.severity}` : ""}${item.simulated ? " · 시뮬레이션" : ""}`, source: `수집 ${formatObservedAt(item.observed_at)}` },
       ],
     };
   });
@@ -247,7 +261,11 @@ function LiveObservationMatrix({ finding, live, problem, title }: { finding: str
       ? "실제 보안 제공자 결과를 조회하고 있습니다."
       : live?.error
         ? `실시간 검증 결과를 불러오지 못했습니다: ${live.error}`
-        : "이 통제에는 연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다.";
+        : live?.connectionState === "unavailable"
+          ? "연결된 제공자를 현재 사용할 수 없습니다. 인증·권한 또는 제공자 상태를 확인하세요."
+          : live?.connectionState === "unconnected"
+            ? "이 통제에는 아직 연결된 실시간 제공자가 없습니다."
+            : "이 통제에는 연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다.";
     return <section className="space-y-3"><p className="text-base font-semibold">{title}</p><p className="rounded-lg border px-4 py-6 text-sm text-muted-foreground">{message}</p></section>;
   }
   return <EvidenceMatrix columns={[finding, "수집 원천"]} issuesFirst problem={problem} rows={observationRows(observations)} title={title} />;
@@ -261,34 +279,6 @@ function TrainingCompletionBoard({ live }: { live?: LiveBoardData }) {
   return <LiveObservationMatrix finding="필수 보안교육 이수 상태" live={live} problem={{ rule: "전 인력의 필수 보안교육 이수", expected: "수강 등록된 모든 사용자가 과정 이수 완료", source: "Moodle LMS 과정 이수현황" }} title="필수 보안교육 이수 현황" />;
 }
 
-function BackupReliabilityBoard() {
-  return <EvidenceMatrix columns={["최근 백업 상태", "마지막 성공 시각", "RPO 공백", "복구 작업 상태"]} rows={[
-    { label: "rds-customer-prod", cells: [{ value: "성공", source: "Backup.State", status: "통과" }, { value: "2026-09-27 03:10", source: "Backup.CreationDate", status: "통과" }, { value: "3시간", source: "calculated.rpo_gap", status: "통과" }, { value: "최근 시험 성공", source: "RestoreJob.Status", status: "통과" }] },
-    { label: "efs-export", cells: [{ value: "실패", source: "Backup.State", status: "개선 필요" }, { value: "2026-09-25 03:00", source: "Backup.CreationDate", status: "개선 필요" }, { value: "51시간", source: "calculated.rpo_gap", status: "개선 필요" }, { value: "시험 없음", source: "RestoreJob.Status", status: "개선 필요" }] },
-  ]} problem={{ rule: "백업 성공 및 RPO 충족", target: "efs-export", observed: "state=FAILED · rpo_gap=51시간", expected: "최근 백업 성공 및 정의된 RPO 이내", source: "AWS Backup ListBackupJobs · ListRestoreJobs" }} title="백업·복구 가능성 검증 매트릭스" />;
-}
-
-function StoredDataProtectionBoard() {
-  return <EvidenceMatrix columns={["암호화", "키 참조", "공개 접근", "검사 결과"]} rows={[
-    { label: "rds-customer-prod", cells: [{ value: "활성", source: "Prowler.encryption_enabled", status: "통과" }, { value: "alias/customer-prod", source: "KMS.KeyId", status: "통과" }, { value: "비공개", source: "Prowler.public_access", status: "통과" }, { value: "PASS", source: "Prowler.status_code", status: "통과" }] },
-    { label: "s3-customer-export", cells: [{ value: "비활성", source: "Prowler.encryption_enabled", status: "개선 필요" }, { value: "없음", source: "KMS.KeyId", status: "개선 필요" }, { value: "공개", source: "S3.PublicAccessBlock", status: "개선 필요" }, { value: "FAIL", source: "Prowler.status_code", status: "개선 필요" }] },
-  ]} problem={{ rule: "민감 저장소 암호화·공개 차단", target: "s3-customer-export", observed: "encryption_enabled=false · public_access=true", expected: "암호화 활성 및 승인 없는 공개 접근 없음", source: "AWS S3·KMS · Azure Key Vault · Prowler" }} title="저장 데이터 보호 검증 매트릭스" />;
-}
-
-function TransportProtectionBoard() {
-  return <EvidenceMatrix columns={["종단점", "TLS 버전", "인증서 상태", "검사 결과"]} rows={[
-    { label: "api.demo.example", cells: [{ value: "외부 API", source: "Prowler.endpoint", status: "통과" }, { value: "TLS 1.3", source: "Prowler.tls_version", status: "통과" }, { value: "유효", source: "Prowler.cert_status", status: "통과" }, { value: "PASS", source: "Prowler.status_code", status: "통과" }] },
-    { label: "legacy.demo.example", cells: [{ value: "외부 API", source: "Prowler.endpoint", status: "통과" }, { value: "TLS 1.0", source: "Prowler.tls_version", status: "개선 필요" }, { value: "유효", source: "Prowler.cert_status", status: "통과" }, { value: "FAIL", source: "Prowler.status_code", status: "개선 필요" }] },
-  ]} problem={{ rule: "외부 통신 구간의 TLS 최소 버전", target: "legacy.demo.example", observed: "tls_version=1.0", expected: "TLS 1.2 이상", source: "Prowler TLS 검사 결과" }} title="전송 구간 암호화 검증 매트릭스" />;
-}
-
-function PhysicalAlarmBoard() {
-  return <EvidenceMatrix columns={["이벤트 유형", "경보 생성", "담당자 확인", "해결 시각"]} rows={[
-    { label: "door-hq-01", cells: [{ value: "정상 출입", source: "ThingsBoard.event_type", status: "통과" }, { value: "해당 없음", source: "ThingsBoard.alarm", status: "통과" }, { value: "해당 없음", source: "ThingsBoard.acknowledged", status: "통과" }, { value: "해당 없음", source: "ThingsBoard.cleared", status: "통과" }] },
-    { label: "door-lab-02", cells: [{ value: "반복 인증 실패", source: "ThingsBoard.event_type", status: "개선 필요" }, { value: "경보 생성", source: "ThingsBoard.alarm", status: "통과" }, { value: "미확인", source: "ThingsBoard.acknowledged", status: "개선 필요" }, { value: "없음", source: "ThingsBoard.cleared", status: "개선 필요" }] },
-  ]} problem={{ rule: "비인가·반복 실패 출입의 경보·조치", target: "door-lab-02", observed: "alarm=ACTIVE · acknowledged_at 없음", expected: "경보 생성 후 담당자 확인·해결 기록", source: "ThingsBoard CE Alarms · 출입 이벤트 시뮬레이터" }} title="물리 접근 이상 경보 검증 매트릭스" />;
-}
-
 function AssetEolScanBoard({ live }: { live?: LiveBoardData }) {
   return <LiveObservationMatrix finding="운영체제 지원 상태" live={live} problem={{ rule: "지원 종료(EOSL) 운영체제는 패치·교체 또는 승인된 예외가 있어야 함", expected: "Trivy 검사 대상 전체가 지원 중인 운영체제", source: "Trivy JSON 보고서" }} title="자산 EOL 스캔 검증 매트릭스" />;
 }
@@ -298,12 +288,27 @@ function AssetNetworkConfigBoard({ live }: { live?: LiveBoardData }) {
 }
 
 function DomainContent({ controlId, domain, live }: { controlId: string; domain: DomainKey; live?: LiveBoardData }) {
+  if (LIVE_BOARD_CONTROL_IDS.has(controlId)) {
+    const contracts: Record<string, MatrixProblem & { finding: string; title: string }> = {
+      "CON-C-01": { finding: "백업·복구 관측 결과", title: "백업·복구 가능성 검증 매트릭스", rule: "백업 성공 및 RPO 충족", expected: "최근 백업 성공 및 정의된 RPO 이내", source: "AWS Backup · Azure Backup" },
+      "INF-C-01": { finding: "비밀정보 노출 검사 결과", title: "비밀정보 보호 검증 매트릭스", rule: "Trivy secret finding과 허용 Prowler finding 검토", expected: "secret finding 없음 및 Prowler 실패 finding 처리", source: "Trivy secret scan · Prowler import" },
+      "INF-E-01": { finding: "전송 구간 보호 검사 결과", title: "전송 구간 암호화 검증 매트릭스", rule: "외부 통신 구간의 TLS 최소 버전", expected: "TLS 1.2 이상", source: "Prowler TLS 검사 결과" },
+      "PHY-C-01": { finding: "물리 접근 경보 결과", title: "물리 접근 이상 경보 검증 매트릭스", rule: "비인가·반복 실패 출입의 경보·조치", expected: "경보 생성 후 담당자 확인·해결 기록", source: "ThingsBoard · NetBox · 출입 이벤트 시뮬레이터" },
+      "TVM-C-01": { finding: "취약점 우선순위 결과", title: "취약점 우선순위 매트릭스", rule: "중요 자산의 High·Critical 취약점", expected: "조치 또는 승인된 위험 수용", source: "Prowler import · Greenbone · Dependency-Track" },
+      "SUP-C-02": { finding: "공급망 구성요소 검사 결과", title: "공급망 구성요소 검증 매트릭스", rule: "공급자 구성요소의 알려진 취약점 검토", expected: "확인된 위험의 조치 또는 승인된 예외", source: "Dependency-Track" },
+      "SUP-C-06": { finding: "공급자 저장소 보안 검사 결과", title: "공급자 저장소 보안 검증 매트릭스", rule: "공개 공급자 저장소와 package 악성 징후 검토", expected: "Scorecard 검토 및 명시적 OSM 악성 match 없음", source: "OpenSSF Scorecard · OpenSourceMalware" },
+      "SUP-E-04": { finding: "공급자 위험 관측 결과", title: "공급자 위험 검증 매트릭스", rule: "공급자 위험의 추적 및 조치", expected: "Dependency-Track·Scorecard 검토 및 명시적 OSM 악성 match 없음", source: "Dependency-Track · OpenSSF Scorecard · OpenSourceMalware" },
+      "IEM-C-01": { finding: "보안 사건 상관 결과", title: "보안 사건·원본 기록 매트릭스", rule: "동일 식별자의 Graph sign-in·Wazuh alert 상관", expected: "상관 규칙 미일치 또는 검토 완료", source: "Microsoft Graph · Wazuh" },
+      "IEM-C-05": { finding: "사용자·권한 이상 탐지 결과", title: "사용자·권한 이상 탐지 검증 매트릭스", rule: "불가능한 이동·권한 상승·의심 로그인 탐지", expected: "규칙 실행 및 High 경보 검토", source: "Microsoft Graph" },
+      "IEM-C-06": { finding: "엔드포인트 이상 탐지 결과", title: "엔드포인트 이상 탐지 검증 매트릭스", rule: "엔드포인트 Agent·High 경보 수집", expected: "Agent 활성 및 High 경보 수집", source: "Wazuh" },
+      "IEM-C-07": { finding: "로그 생성·가용성 결과", title: "로그 생성·가용성 검증 매트릭스", rule: "필수 수집원 로그 최신성", expected: "조직이 정한 최신성 기준 이내", source: "Microsoft Graph · CloudTrail · Wazuh" },
+    };
+    const contract = contracts[controlId];
+    if (contract) return <LiveObservationMatrix finding={contract.finding} live={live} problem={contract} title={contract.title} />;
+  }
   if (controlId === "AST-E-01") return <AssetNetworkConfigBoard live={live} />;
   if (controlId === "AST-C-06") return <AssetEolScanBoard live={live} />;
   if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard live={live} /> : <HrLifecycleBoard live={live} />;
-  if (domain === "continuity") return <BackupReliabilityBoard />;
-  if (domain === "protection") return controlId === "INF-E-01" ? <TransportProtectionBoard /> : <StoredDataProtectionBoard />;
-  if (domain === "physical") return <PhysicalAlarmBoard />;
   if (domain === "iam") {
     if (controlId === "IAM-C-02") return <MfaVerificationBoard />;
     if (controlId === "IAM-E-01") return <IdentityBindingBoard />;
@@ -316,9 +321,6 @@ function DomainContent({ controlId, domain, live }: { controlId: string; domain:
   if (domain === "assurance") return <AssuranceClosureBoard />;
   if (domain === "event") {
     if (controlId === "IEM-C-04") return <NetworkEventBoard />;
-    if (controlId === "IEM-C-05") return <IdentityEventBoard />;
-    if (controlId === "IEM-C-06") return <EndpointEventBoard />;
-    if (controlId === "IEM-C-07") return <LogAvailabilityBoard />;
     return <EventCorrelationBoard />;
   }
   return <RiskPrioritizationBoard />;
@@ -471,52 +473,22 @@ function ManualEvidenceBoard({ control }: { control: ControlVerificationInput })
     </section>
   );
 }
-export function DomainVerificationDashboard({ control, live, onRecordTest }: { control: ControlVerificationInput; live?: LiveBoardData; onRecordTest: () => void }) {
+export function DomainVerificationDashboard({ control, live, onRecordTest, afterOverview }: { control: ControlVerificationInput; live?: LiveBoardData; onRecordTest?: () => void; afterOverview?: ReactNode }) {
   const resolvedDomain = resolveDomain(control.domain);
-  if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div><Button onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>;
+  if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div>{onRecordTest ? <Button onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>;
   const profile = getControlVerificationProfile(control.id);
   if (profile.mode === "manual") {
-    return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 수동 증적 검증</CardTitle><CardDescription className="mt-1">{control.title} · 담당자가 필요할 때 증적을 업로드해 검토합니다.</CardDescription></div><Button className="self-start" onClick={onRecordTest}>증적 검토 기록</Button></div></CardHeader><CardContent className="px-6 py-4"><ManualEvidenceBoard control={control} /></CardContent></Card>;
+    return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 수동 증적 검증</CardTitle><CardDescription className="mt-1">{control.title} · 담당자가 필요할 때 증적을 업로드해 검토합니다.</CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>증적 검토 기록</Button> : null}</div></CardHeader><CardContent className="px-6 py-4"><ManualEvidenceBoard control={control} /></CardContent></Card>;
   }
   const isHybrid = profile.mode === "hybrid";
-  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div><Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button></div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
+  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
 }
 
-const cycleSnapshotDate = new Date(2026, 8, 27);
-
-function formatCycleDate(date: Date) {
-  const year = date.getFullYear();
-  const month = `${date.getMonth() + 1}`.padStart(2, "0");
-  const day = `${date.getDate()}`.padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function addCycleInterval(date: Date, cadence: Exclude<CycleCadence, "event" | "realtime" | "manual">) {
-  const next = new Date(date);
-  if (cadence === "daily") next.setDate(next.getDate() + 1);
-  if (cadence === "monthly") next.setMonth(next.getMonth() + 1);
-  if (cadence === "quarterly") next.setMonth(next.getMonth() + 3);
-  if (cadence === "semiannual") next.setMonth(next.getMonth() + 6);
-  if (cadence === "annual") next.setFullYear(next.getFullYear() + 1);
-  return next;
-}
-
-function getVerificationCycle(profile: ControlVerificationProfile) {
-  if (profile.cadence === "manual") return { latestTest: "—", nextTest: "담당자 필요 시" };
-  if (profile.cadence === "event") return {
-    latestTest: formatCycleDate(cycleSnapshotDate),
-    nextTest: profile.schedule.startsWith("CI") ? "다음 CI·이미지 빌드 시" : "다음 PR·빌드·릴리스 시",
-  };
-  if (profile.cadence === "realtime") return { latestTest: formatCycleDate(cycleSnapshotDate), nextTest: "다음 경보 수집 시" };
-  return {
-    latestTest: formatCycleDate(cycleSnapshotDate),
-    nextTest: formatCycleDate(addCycleInterval(cycleSnapshotDate, profile.cadence)),
-  };
-}
-
-export function ControlVerificationCycle({ control }: { control: ControlVerificationInput }) {
+export function ControlVerificationCycle({ control, verification }: { control: ControlVerificationInput; verification?: InstanceControlVerification | null }) {
   const profile = getControlVerificationProfile(control.id);
-  const cycle = getVerificationCycle(profile);
+  const cycle = verification?.cycle;
+  const status = cycle?.status === "operating" ? "통과" : cycle?.status === "improvement_required" ? "개선 필요" : "평가 불가";
+  const current = !cycle ? "검증 사이클이 아직 구성되지 않았습니다." : cycle.evidence_total === 0 ? "저장된 시험 결과가 아직 없습니다." : cycle.failed_count > 0 ? `실패 증적 ${cycle.failed_count}건 조치 필요` : cycle.inconclusive_count > 0 ? `평가 불가 증적 ${cycle.inconclusive_count}건` : "저장된 증적이 모두 통과했습니다.";
 
-  return <Card aria-label={`${control.id} 검증 사이클`} className="min-w-0 h-full"><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">정의된 주기와 다음 시험 일정을 확인합니다.</CardDescription></div><VerificationBadge status="개선 필요" /></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-36 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>2 / 3</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-4 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">검증 주기</span><strong className="text-right">{profile.schedule}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong className="text-right">실패 증적 1건 조치 필요</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong className="text-right">{cycle.latestTest}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong className="text-right">{cycle.nextTest}</strong></div></div></CardContent></Card>;
+  return <Card aria-label={`${control.id} 검증 사이클`} className="min-w-0 h-full"><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">저장된 시험 결과 기준으로 표시합니다.</CardDescription></div><VerificationBadge status={status} /></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-36 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>{cycle ? `${cycle.passed_count} / ${cycle.evidence_total}` : "—"}</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-4 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">검증 주기</span><strong className="text-right">{profile.schedule}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong className="text-right">{current}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong className="text-right">{cycle?.latest_tested_at ? formatObservedAt(cycle.latest_tested_at) : "—"}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong className="text-right">{cycle?.next_test_at ? formatObservedAt(cycle.next_test_at) : "—"}</strong></div></div></CardContent></Card>;
 }

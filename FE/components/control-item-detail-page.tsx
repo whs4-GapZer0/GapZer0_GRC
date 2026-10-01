@@ -42,6 +42,12 @@ const taskCards: TaskCard[] = [
   { key: "history", tone: "history", title: "이력", count: null, detail: "이력 탭에서 변경 기록을 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
 ];
 
+const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string[]> = {
+  "INF-C-01": ["aws_s3_bucket_public_access_block", "aws_s3_bucket_default_encryption", "aws_s3_bucket_secure_transport_policy"],
+  "INF-E-01": ["aws_elbv2_listeners_uses_https", "aws_elbv2_listeners_uses_secure_ssl_cipher", "aws_cloudfront_distributions_uses_https"],
+  "TVM-C-01": ["aws_ec2_instance_older_than_specific_days", "aws_ec2_instance_uses_approved_ami", "aws_rds_instance_public_access"],
+};
+
 const donutColors: Record<TaskKey, { highlight: string; side: string; top: string }> = {
   evidence: { highlight: "var(--task-evidence-highlight)", side: "var(--task-evidence-side)", top: "var(--task-evidence)" },
   test: { highlight: "var(--task-test-highlight)", side: "var(--task-test-side)", top: "var(--task-test)" },
@@ -251,7 +257,7 @@ function TaskOverview({ controlCode, onTabChange, verification, assist }: { cont
   const result = assist.result;
   const sections = result?.sections;
   const sectionFor = (key: TaskKey): AiSection | null => sections && aiKeys[key] in sections ? (sections as Record<string, AiSection>)[aiKeys[key]] : null;
-  const operationCards = taskCards.map((card) => {
+  const aiCards = taskCards.map((card) => {
     const section = sectionFor(card.key);
     if (result && section) {
       const sources = cardSources[card.key];
@@ -261,6 +267,9 @@ function TaskOverview({ controlCode, onTabChange, verification, assist }: { cont
       return { ...card, count, aiGenerated: result.status !== "insufficient_data", compactSummary: section.summary,
         detail: sources.map(source => `${cardSourceLabels[source]} ${result.facts[source] ? `${result.facts[source].count}건` : "조회 불가"}`).join(" · ") + (latest ? ` · 최근 ${aiStamp(latest)}` : "") + (sources.some(source => result.facts[source]?.truncated) ? " · 일부 근거만 요약" : "") };
     }
+    return card;
+  });
+  const operationCards = aiCards.map((card) => {
     if (card.key !== "test") return card;
     if (!verification) return card;
     const attention = verification.cycle.failed_count + verification.cycle.inconclusive_count;
@@ -270,6 +279,27 @@ function TaskOverview({ controlCode, onTabChange, verification, assist }: { cont
       detail: `저장된 시험 ${verification.cycle.evidence_total}건 · 실패 ${verification.cycle.failed_count}건`,
       compactSummary: attention ? `실패·평가 불가 ${attention}건 · 실제 API 결과를 확인하세요.` : "실패·평가 불가 결과가 없습니다.",
     };
+  }).map((card) => {
+    if (!verification) return card;
+    if (card.key === "evidence") return {
+      ...card,
+      count: verification.cycle.evidence_total,
+      detail: `저장된 시험 증적 ${verification.cycle.evidence_total}건`,
+      compactSummary: "실제 Evidence Version 기반 시험 결과입니다.",
+    };
+    if (card.key === "issue") return {
+      ...card,
+      count: verification.cycle.failed_count,
+      detail: verification.cycle.failed_count ? `실패 시험 ${verification.cycle.failed_count}건` : "저장된 실패 시험이 없습니다.",
+      compactSummary: verification.cycle.failed_count ? "실패 결과를 개선·예외에서 검토하세요." : "개선 요청으로 연결된 실패 시험이 없습니다.",
+    };
+    if (card.key === "history") return {
+      ...card,
+      count: verification.evidence_results.length,
+      detail: `불변 시험 이력 ${verification.evidence_results.length}건`,
+      compactSummary: "저장된 시험 결과 기준으로 표시합니다.",
+    };
+    return card;
   });
   const visualTotal = operationCards.reduce((sum, card) => sum + Math.max(card.count ?? 0, 1), 0);
   const donutSlices: DonutSlice[] = [];
@@ -310,6 +340,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const catalogControl = findCommonControl(identity.common_control.control_key);
   const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain };
   const usesLiveTestReview = getTestReviewDomainMode(control.domain) === "live";
+  const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS[control.id];
   // Connector-backed boards in the existing domains also read GET /verification.
   const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id);
   const searchParamString = searchParams?.toString() ?? "";
@@ -388,6 +419,10 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     }
   };
 
+  const prowlerImport = prowlerAllowedCheckIds
+    ? <ProwlerEvidenceImport allowedCheckIds={prowlerAllowedCheckIds} instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />
+    : undefined;
+
   useEffect(() => {
     const navigateTo = (itemId: string) => {
       const params = new URLSearchParams(searchParamString);
@@ -435,8 +470,8 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
-        ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={() => { window.dispatchEvent(new Event("grc-workflow-changed")); refreshVerification(); }} />} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
-        : <ExistingDomainTestReview control={control} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
+        ? <LiveTestReview afterOverview={prowlerImport} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
+        : <ExistingDomainTestReview afterOverview={prowlerImport} control={control} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 
       <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>

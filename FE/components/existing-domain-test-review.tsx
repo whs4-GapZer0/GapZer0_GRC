@@ -1,7 +1,6 @@
 "use client";
 
-import { useState } from "react";
-
+import type { ReactNode } from "react";
 import {
   ControlVerificationCycle,
   DomainVerificationDashboard,
@@ -12,6 +11,7 @@ import {
   type LiveBoardData,
 } from "@/components/control-verification-dashboard";
 import type { InstanceControlVerification } from "@/lib/api-types";
+import { ManualEvidenceChecklist } from "@/components/live-test-review";
 import { StatusBadge } from "@/components/status-badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -56,48 +56,35 @@ function manualEvidenceRecord(control: ControlVerificationInput, retest: string)
 function existingEvidenceRecordsForControl(control: ControlVerificationInput, verification: InstanceControlVerification | null): TestResultRecord[] {
   const profile = getControlVerificationProfile(control.id);
   if (profile.mode === "manual") return [manualEvidenceRecord(control, "자동 일정 없음")];
-  if (profile.mode === "hybrid") return [...storedResultRecords(verification), manualEvidenceRecord(control, "자동 대조와 함께 검토")];
+  // A hybrid control's pending Evidence Versions belong in the checklist panel,
+  // not in immutable result history. Only saved results may appear as result rows.
+  if (profile.mode === "hybrid") return storedResultRecords(verification);
   if (LIVE_BOARD_CONTROL_IDS.has(control.id)) return storedResultRecords(verification);
 
-  return [
-    {
-      id: "SCAN-TVM-2401",
-      title: "취약점 Finding 수집",
-      uploader: "자동 수집",
-      submittedAt: "2026-09-18",
-      result: "개선 필요",
-      retest: "다음 CI·일일·주간 검사",
-      rationale: "Finding ID·자산 ID·탐지 시각·상태 연결을 확인합니다.",
-    },
-    {
-      id: "SCAN-TVM-2402",
-      title: "취약점 우선순위 계산",
-      uploader: "자동 수집",
-      submittedAt: "2026-09-18",
-      result: "통과",
-      retest: "다음 스캔 후 재계산",
-      rationale: "심각도와 자산 맥락을 바탕으로 우선순위를 재계산합니다.",
-    },
-  ];
+  return storedResultRecords(verification);
 }
 
-export function ExistingDomainTestReview({ control, verification = null, verificationError = null, verificationLoading = false }: {
+export function ExistingDomainTestReview({ control, verification = null, verificationError = null, verificationLoading = false, onSaveManualResult, afterOverview }: {
   control: ControlVerificationInput;
   verification?: InstanceControlVerification | null;
   verificationError?: string | null;
   verificationLoading?: boolean;
+  onSaveManualResult?: (input: { evidenceVersionId: string; checkedQuestionIds: string[] }) => Promise<void>;
+  afterOverview?: ReactNode;
 }) {
-  const [notice, setNotice] = useState("");
   const evidenceRecords = existingEvidenceRecordsForControl(control, verification);
   const live: LiveBoardData | undefined = LIVE_BOARD_CONTROL_IDS.has(control.id)
     ? { observations: verification?.live_observations ?? [], loading: verificationLoading, error: verificationError }
     : undefined;
+  const manualChecklist = verification?.definition.manual_checklist ?? [];
+  const manualEvidenceVersions = verification?.manual_evidence_versions ?? [];
+  const isHybrid = verification?.definition.collection_mode === "hybrid_collection";
 
   return <>
-    {notice ? <div className="operation-notice mb-5 flex items-center gap-2 rounded-lg border px-4 py-3 text-sm" role="status">{notice}</div> : null}
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(19rem,.85fr)] xl:items-stretch">
-      <DomainVerificationDashboard control={control} live={live} onRecordTest={() => setNotice("시험 결과 기록 초안을 열었습니다.")} />
-      <ControlVerificationCycle control={control} />
+      <DomainVerificationDashboard control={control} live={live} afterOverview={afterOverview} />
+      <ControlVerificationCycle control={control} verification={verification} />
+      {isHybrid ? <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>수동 증적 시험</CardTitle><CardDescription>자동 관측과 별도로, 발행된 체크리스트와 실제 Evidence Version을 선택해 불변 시험 결과를 기록합니다.</CardDescription></CardHeader><CardContent className="p-0">{verificationError ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 수동 시험 저장 실패: {verificationError}</p> : null}<ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} onSave={onSaveManualResult ?? (async () => undefined)} saving={verificationLoading} /></CardContent></Card> : null}
       <Card className="min-w-0 xl:col-span-2">
         <CardHeader className="border-b">
           <CardTitle>증적별 시험 결과</CardTitle>

@@ -44,16 +44,18 @@ function ReceiptSummary({ receipt }: { receipt: ProwlerImportReceipt }) {
   </Card>;
 }
 
-export function ProwlerEvidenceImport({ instanceControlId, onImported }: {
+export function ProwlerEvidenceImport({ instanceControlId, onImported, allowedCheckIds = [] }: {
   instanceControlId: InstanceControlId;
   onImported: () => void;
+  /** Server revalidates this exact list; this is an operator-facing hint only. */
+  allowedCheckIds?: readonly string[];
 }) {
   const [versions, setVersions] = useState<ProwlerEvidenceVersionOption[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(true);
   const [versionsUnavailable, setVersionsUnavailable] = useState(false);
   const [sourceVersionId, setSourceVersionId] = useState("");
   const [revisionId, setRevisionId] = useState("");
-  const [checkIdText, setCheckIdText] = useState("");
+  const [checkIdText, setCheckIdText] = useState(() => allowedCheckIds.join("\n"));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ProwlerImportReceipt | null>(null);
@@ -118,7 +120,7 @@ export function ProwlerEvidenceImport({ instanceControlId, onImported }: {
 
   return <div className="space-y-4">
     <Card className="min-w-0">
-      <CardHeader><CardTitle>Prowler 결과 가져오기</CardTitle><CardDescription>기존 Evidence 업로드 흐름으로 저장되고 이 통제에 연결된 JSON/OCSF 증적 버전만 사용합니다. 증적 버전, 시험 정의 revision ID, 명시적 check ID 목록을 모두 제출하며 이 화면에서는 파일을 업로드하지 않습니다.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Prowler 결과 가져오기</CardTitle><CardDescription>기존 Evidence 업로드 흐름으로 저장되고 이 통제에 연결된 JSON/OCSF 증적 버전만 사용합니다. 증적 버전, 시험 정의 revision ID, 명시적 check ID 목록을 모두 제출하며 이 화면에서는 파일을 업로드하지 않습니다. 서버가 통제별 허용 check를 다시 검증합니다.</CardDescription></CardHeader>
       <CardContent className="grid gap-4">
         <div className="grid gap-1.5">
           <Label htmlFor="prowler-evidence-version">저장된 증적 버전</Label>
@@ -131,7 +133,7 @@ export function ProwlerEvidenceImport({ instanceControlId, onImported }: {
         </div>
         <div className="grid gap-4 md:grid-cols-[minmax(15rem,.7fr)_minmax(0,1.3fr)]">
           <div className="grid gap-1.5"><Label htmlFor="prowler-test-definition-revision">시험 정의 revision ID</Label><Input id="prowler-test-definition-revision" inputMode="numeric" min="1" onChange={(event) => setRevisionId(event.target.value)} placeholder="예: 1" type="number" value={revisionId} /></div>
-          <div className="grid gap-1.5"><Label htmlFor="prowler-check-ids">명시적 Prowler check ID</Label><Textarea id="prowler-check-ids" onChange={(event) => setCheckIdText(event.target.value)} placeholder="check-id-1&#10;check-id-2" value={checkIdText} /><p className="text-xs text-muted-foreground">쉼표 또는 줄바꿈으로 구분합니다. 입력한 check만 이 통제의 시험 결과로 생성됩니다.</p></div>
+          <div className="grid gap-1.5"><Label htmlFor="prowler-check-ids">명시적 Prowler check ID</Label><Textarea id="prowler-check-ids" onChange={(event) => setCheckIdText(event.target.value)} placeholder="check-id-1&#10;check-id-2" value={checkIdText} /><p className="text-xs text-muted-foreground">쉼표 또는 줄바꿈으로 구분합니다. 입력한 check만 이 통제의 시험 결과로 생성됩니다.{allowedCheckIds.length ? " 현재 통제의 허용 check가 미리 입력되어 있습니다." : ""}</p></div>
         </div>
         {error ? <p aria-live="polite" className="rounded-md border border-destructive/35 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p> : null}
         <div><Button disabled={submitting || versionsLoading || versionsUnavailable || versions.length === 0} onClick={submit} type="button"><Download aria-hidden="true" /> {submitting ? <><LoaderCircle className="animate-spin" aria-hidden="true" /> 가져오는 중</> : "Prowler 결과 가져오기"}</Button></div>

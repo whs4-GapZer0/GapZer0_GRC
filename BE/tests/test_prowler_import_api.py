@@ -44,7 +44,7 @@ def source_document(*, finding_id: str = "test-api-finding") -> bytes:
                 "Provider": "test-provider",
                 "AccountId": "test-account-0001",
                 "ResourceId": "test-resource-0001",
-                "CheckID": "test_secure_configuration_check",
+                "CheckID": "aws_s3_bucket_public_access_block",
                 "Status": "FAIL",
                 "Severity": "high",
                 "AssessmentStartTime": "2026-09-30T00:00:00Z",
@@ -136,7 +136,7 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
             connection.execute(
                 """INSERT INTO catalog.common_controls
                    (id,framework_release_id,control_key,control_class,title,status)
-                   VALUES (%s,%s,'SCF-C-01','common','TEST ONLY · Secure configuration','published')""",
+                   VALUES (%s,%s,'INF-C-01','common','TEST ONLY · Information protection','published')""",
                 (cls.common_control_id, cls.release_id),
             )
             connection.execute(
@@ -234,7 +234,7 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
             json={
                 "source_evidence_version_id": evidence_version_id or self.evidence_version_id,
                 "test_definition_revision_id": self.test_definition_revision_id,
-                "mapped_check_ids": mapped_check_ids or ["test_secure_configuration_check"],
+                "mapped_check_ids": mapped_check_ids or ["aws_s3_bucket_public_access_block"],
             },
         )
 
@@ -257,7 +257,7 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
         })
         self.assertEqual(body["materialized_test_runs"], [{
             "test_run_id": "150001000001",
-            "check_id": "test_secure_configuration_check",
+            "check_id": "aws_s3_bucket_public_access_block",
             "judgment": "failed",
         }])
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
@@ -300,9 +300,14 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
 
         conflict = self.post_import(
             idempotency_key=key,
-            mapped_check_ids=["different-test-only-check"],
+            mapped_check_ids=["aws_s3_bucket_default_encryption"],
         )
         self.assertEqual((conflict.status_code, conflict.get_json()["code"]), (409, "IDEMPOTENCY_KEY_REUSED"))
+
+    def test_unallowed_prowler_check_is_rejected_before_storage_access(self) -> None:
+        response = self.post_import(mapped_check_ids=["not-an-information-protection-check"])
+
+        self.assertEqual((response.status_code, response.get_json()["code"]), (422, "PROWLER_IMPORT_CHECK_NOT_ALLOWED"))
 
     def test_snapshot_evidence_link_does_not_authorize_a_newer_version(self) -> None:
         snapshot_asset_id = "119998000002"

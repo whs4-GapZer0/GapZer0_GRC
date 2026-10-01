@@ -63,7 +63,7 @@ def record_result(
 ) -> dict[str, Any]:
     """Create one append-only manual result for the selected Evidence Version."""
 
-    if selected.get("collection_mode") != "manual_upload" or not selected.get("test_definition_revision_id"):
+    if selected.get("collection_mode") not in {"manual_upload", "hybrid_collection"} or not selected.get("test_definition_revision_id"):
         raise ApiProblem(409, "MANUAL_VERIFICATION_NOT_CONFIGURED", "이 통제는 수동 증적 시험으로 설정되어 있지 않습니다.")
     if not checklist:
         raise ApiProblem(409, "MANUAL_CHECKLIST_NOT_PUBLISHED", "발행된 수동 시험 체크리스트가 없습니다.")

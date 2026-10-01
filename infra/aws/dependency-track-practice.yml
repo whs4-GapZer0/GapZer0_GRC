@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Time-bounded, VPC-private Dependency-Track 5.1.1 practice environment for
+  GapZer0 Test & Review. Delete this stack and its connector credentials on
+  2026-10-17.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The VPC containing the deployed GapZer0 EC2 runtime.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A subnet with outbound HTTPS access for initial package and vulnerability-data downloads.
+  GapZeroRuntimeSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Only this security group may call the private Dependency-Track HTTPS endpoint.
+
+Resources:
+  DependencyTrackSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Dependency-Track practice endpoint reachable only from GapZer0 runtime.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: Private HTTPS from GapZer0 runtime only.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref GapZeroRuntimeSecurityGroupId
+      SecurityGroupEgress:
+        - Description: HTTPS for OS packages, container images, and vulnerability intelligence.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over UDP for provider hostname resolution.
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over TCP for provider hostname resolution.
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: gapzero-dtrack-practice-sg
+        - Key: Project
+          Value: GapZer0
+        - Key: ExpiresOn
+          Value: '2026-10-17'
+
+  DependencyTrackRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: gapzero-dtrack-practice-runtime
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: ExpiresOn
+          Value: '2026-10-17'
+
+  DependencyTrackInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: gapzero-dtrack-practice-runtime
+      Roles:
+        - !Ref DependencyTrackRuntimeRole
+
+  DependencyTrackInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+      InstanceType: t3.medium
+      IamInstanceProfile: !Ref DependencyTrackInstanceProfile
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref DependencyTrackSecurityGroup
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeSize: 20
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: gapzero-dtrack-practice
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Temporary Dependency-Track and OpenSourceMalware practice integration
+        - Key: ExpiresOn
+          Value: '2026-10-17'
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euo pipefail
+
+          dnf install -y docker openssl
+          systemctl enable --now docker
+
+          if ! docker compose version >/dev/null 2>&1; then
+            install -d -m 755 /usr/local/lib/docker/cli-plugins
+            curl --fail --silent --show-error --location --retry 3 \
+              https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64 \
+              --output /usr/local/lib/docker/cli-plugins/docker-compose
+            chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
+          fi
+
+          install -d -m 700 /opt/dependency-track/tls /opt/dependency-track/postgres /opt/dependency-track/api
+          # postgres:18-alpine runs its server as UID/GID 70. The host-bound
+          # data directory must be writable before Compose starts the server.
+          chown 70:70 /opt/dependency-track/postgres
+          # Dependency-Track 5.1.1 runs as UID/GID 1000 (dtrack) and writes
+          # its local file storage below /data.
+          chown 1000:1000 /opt/dependency-track/api
+          token="$(curl --fail --silent --show-error -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
+          private_ip="$(curl --fail --silent --show-error -H "X-aws-ec2-metadata-token: ${token}" http://169.254.169.254/latest/meta-data/local-ipv4)"
+          database_password="$(openssl rand -hex 32)"
+
+          openssl genrsa -out /opt/dependency-track/tls/ca.key 4096
+          openssl req -x509 -new -nodes -key /opt/dependency-track/tls/ca.key -sha256 -days 30 \
+            -subj '/CN=GapZer0 Dependency-Track Practice CA' \
+            -out /opt/dependency-track/tls/ca.crt
+          openssl genrsa -out /opt/dependency-track/tls/server.key 2048
+          openssl req -new -key /opt/dependency-track/tls/server.key \
+            -subj "/CN=${private_ip}" -out /opt/dependency-track/tls/server.csr
+          cat > /opt/dependency-track/tls/server.ext <<EOF
+          subjectAltName=IP:${private_ip}
+          extendedKeyUsage=serverAuth
+          keyUsage=digitalSignature,keyEncipherment
+          EOF
+          openssl x509 -req -in /opt/dependency-track/tls/server.csr \
+            -CA /opt/dependency-track/tls/ca.crt -CAkey /opt/dependency-track/tls/ca.key -CAcreateserial \
+            -out /opt/dependency-track/tls/server.crt -days 30 -sha256 \
+            -extfile /opt/dependency-track/tls/server.ext
+          rm -f /opt/dependency-track/tls/server.csr /opt/dependency-track/tls/server.ext /opt/dependency-track/tls/ca.srl
+          chmod 600 /opt/dependency-track/tls/*.key
+          chmod 644 /opt/dependency-track/tls/*.crt
+
+          cat > /opt/dependency-track/Caddyfile <<EOF
+          {
+            # Clients connecting to a private IP do not always send SNI. Keep
+            # the single, IP-SAN certificate selectable without weakening TLS.
+            default_sni ${private_ip}
+          }
+
+          https://${private_ip} {
+            tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+            reverse_proxy dtrack-apiserver:8080
+          }
+          EOF
+          chmod 600 /opt/dependency-track/Caddyfile
+
+          cat > /opt/dependency-track/compose.yml <<'EOF'
+          services:
+            postgres:
+              image: postgres:18-alpine
+              environment:
+                POSTGRES_DB: dtrack
+                POSTGRES_USER: dtrack
+                POSTGRES_PASSWORD: __DATABASE_PASSWORD__
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+                interval: 5s
+                timeout: 3s
+                retries: 12
+              volumes:
+                - /opt/dependency-track/postgres:/var/lib/postgresql
+              restart: unless-stopped
+            dtrack-apiserver:
+              image: ghcr.io/dependencytrack/apiserver:5.1.1
+              depends_on:
+                postgres:
+                  condition: service_healthy
+              deploy:
+                resources:
+                  limits:
+                    memory: 2g
+              environment:
+                DT_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dtrack
+                DT_DATASOURCE_USERNAME: dtrack
+                DT_DATASOURCE_PASSWORD: __DATABASE_PASSWORD__
+                DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED: 'false'
+              ports:
+                - 127.0.0.1:9000:9000
+              volumes:
+                - /opt/dependency-track/api:/data
+              restart: unless-stopped
+            caddy:
+              image: caddy:2.10.2-alpine
+              depends_on:
+                - dtrack-apiserver
+              ports:
+                - 443:443
+              volumes:
+                - /opt/dependency-track/Caddyfile:/etc/caddy/Caddyfile:ro
+                - /opt/dependency-track/tls:/etc/caddy/tls:ro
+              restart: unless-stopped
+          EOF
+          sed -i "s/__DATABASE_PASSWORD__/${database_password}/g" /opt/dependency-track/compose.yml
+          chmod 600 /opt/dependency-track/compose.yml
+
+          cd /opt/dependency-track
+          docker compose -f compose.yml pull
+          docker compose -f compose.yml up -d
+
+Outputs:
+  InstanceId:
+    Description: SSM-managed temporary Dependency-Track EC2 instance.
+    Value: !Ref DependencyTrackInstance
+  PrivateIp:
+    Description: Private HTTPS address host for the GapZer0 connector.
+    Value: !GetAtt DependencyTrackInstance.PrivateIp
+  SecurityGroupId:
+    Description: Inbound HTTPS is restricted to GapZer0 runtime security group.
+    Value: !Ref DependencyTrackSecurityGroup

@@ -47,6 +47,11 @@ export type LiveVerificationObservation = {
   observed_at: Timestamp;
   judgment: LiveVerificationJudgment;
   summary: string;
+  connection_state?: "connected" | "unconnected" | "unavailable";
+  kind?: string;
+  finding_id?: string;
+  severity?: string;
+  simulated?: boolean;
 };
 
 export type EvidenceVerificationResult = {

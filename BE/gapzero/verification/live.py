@@ -15,6 +15,7 @@ import os
 import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
@@ -23,6 +24,8 @@ from urllib.request import Request, urlopen
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+
+from gapzero.verification.connectors import continuity_physical, information_event, vulnerability_supplier
 
 
 AWS_CONFIG = Config(
@@ -189,6 +192,104 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         pass_criteria="수강 등록된 모든 사용자가 필수 보안교육을 이수해야 합니다.",
         required_sources=(
             RequiredSource("Moodle LMS", "/webservice/rest/server.php"),
+        ),
+    ),
+    "CON-C-01": ControlProfile(
+        method="AWS Backup·Azure Backup 읽기 전용 복구 시점과 job 상태 대조 + 복구 절차 증적 검토",
+        sample="CONTINUITY_EXPECTED_ASSETS에 등록된 AWS 자산과 Azure Backup vault 전체",
+        pass_criteria="두 클라우드의 보호 대상과 최근 복구 지점이 구성된 RPO 안에 있고, 실패·중단된 Backup 또는 Restore job이 없어야 합니다.",
+        required_sources=(
+            RequiredSource("AWS Backup", "backup:ListProtectedResources"),
+            RequiredSource("Azure Backup", "Microsoft.RecoveryServices/vaults/backupProtectedItems"),
+        ),
+    ),
+    "INF-C-01": ControlProfile(
+        method="Trivy secret report 읽기 + 허용된 Prowler 불변 증적 import",
+        sample="배포 대상 코드·이미지의 최신 Trivy secret report와 연결된 Prowler 증적",
+        pass_criteria="Trivy secret finding이 없고, 허용된 Prowler check의 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
+        required_sources=(
+            RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL"),
+            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+        ),
+    ),
+    "INF-E-01": ControlProfile(
+        method="허용된 Prowler check의 불변 증적 import",
+        sample="이 통제에 연결된 최신 Prowler JSON 또는 OCSF Evidence Version",
+        pass_criteria="허용된 Prowler check 결과가 불변 Evidence Version에서 materialize되고 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
+        required_sources=(RequiredSource("Prowler OSS", "evidence:prowler-import"),),
+    ),
+    "IEM-C-01": ControlProfile(
+        method="Microsoft Graph sign-in과 Wazuh alert의 제한된 시간창 상관 분석",
+        sample="최근 24시간의 Entra sign-in 및 Wazuh event",
+        pass_criteria="두 수집원이 모두 읽히고 동일 식별자의 미승인 상관 event가 없어야 합니다.",
+        required_sources=(
+            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
+            RequiredSource("Wazuh", "/security/events"),
+        ),
+    ),
+    "IEM-C-05": ControlProfile(
+        method="Microsoft Graph sign-in·directory activity 읽기",
+        sample="최근 24시간의 Entra sign-in 기록",
+        pass_criteria="범위가 완전히 읽히고 정의된 검토 기준에 따라 기록이 분석되어야 합니다.",
+        required_sources=(RequiredSource("Microsoft Graph", "/auditLogs/signIns"),),
+    ),
+    "IEM-C-06": ControlProfile(
+        method="Wazuh endpoint alert 읽기",
+        sample="최근 24시간의 Wazuh endpoint alert",
+        pass_criteria="고위험 endpoint alert가 없거나 모두 기록된 대응·예외와 연결되어야 합니다.",
+        required_sources=(RequiredSource("Wazuh", "/security/events"),),
+    ),
+    "IEM-C-07": ControlProfile(
+        method="Microsoft Graph·Wazuh event source 최신성 확인",
+        sample="같은 제한된 시간창의 두 event source",
+        pass_criteria="두 source 모두 읽히고 조직이 정한 최신성 기준을 충족해야 합니다.",
+        required_sources=(
+            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
+            RequiredSource("Wazuh", "/security/events"),
+        ),
+    ),
+    "PHY-C-01": ControlProfile(
+        method="NetBox 물리 도어 binding과 ThingsBoard 시뮬레이터 telemetry·alarm 대조 + 현장 증적 검토",
+        sample="PHYSICAL_DOOR_BINDINGS_JSON에 등록된 도어 전체",
+        pass_criteria="각 도어의 NetBox 위치·도어·ThingsBoard binding이 일치하고, 시뮬레이터가 최신 안전 상태이며 활성 alarm이 없어야 합니다.",
+        required_sources=(
+            RequiredSource("NetBox", "/api/dcim/devices/{id}/"),
+            RequiredSource("ThingsBoard simulator", "/api/plugins/telemetry/DEVICE/{id}/values/timeseries"),
+        ),
+    ),
+    "TVM-C-01": ControlProfile(
+        method="Greenbone 완료 report·Dependency-Track 읽기 + 허용된 Prowler 불변 증적 import",
+        sample="구성된 Greenbone completed report와 Dependency-Track project",
+        pass_criteria="High·Critical 취약점이 없거나 모두 승인된 처리·재시험과 연결되어야 합니다.",
+        required_sources=(
+            RequiredSource("Greenbone", "GREENBONE_COMPLETED_REPORT_URL"),
+            RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
+            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+        ),
+    ),
+    "SUP-C-02": ControlProfile(
+        method="Dependency-Track 구성요소·취약점 현황 읽기 + 공급망 검토 증적",
+        sample="구성된 Dependency-Track project",
+        pass_criteria="고위험 공급망 finding이 없거나 소유자·조치기한·승인된 예외가 있어야 합니다.",
+        required_sources=(RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),),
+    ),
+    "SUP-C-06": ControlProfile(
+        method="OpenSSF Scorecard와 필수 OpenSourceMalware package 조회",
+        sample="SCORECARD_REPOSITORIES allowlist와 Dependency-Track의 제한된 package inventory",
+        pass_criteria="Scorecard 결과를 검토하고 OpenSourceMalware가 명시적 malicious match를 반환하지 않아야 합니다.",
+        required_sources=(
+            RequiredSource("OpenSSF Scorecard", "api.securityscorecards.dev/projects/github.com/{owner}/{repo}"),
+            RequiredSource("OpenSourceMalware", "api.opensourcemalware.com/functions/v1/check-malicious"),
+        ),
+    ),
+    "SUP-E-04": ControlProfile(
+        method="Dependency-Track·OpenSSF Scorecard·필수 OpenSourceMalware 공급망 검토",
+        sample="구성된 Dependency-Track project와 SCORECARD_REPOSITORIES allowlist",
+        pass_criteria="고위험 Dependency-Track finding과 명시적 OpenSourceMalware malicious match가 없고 Scorecard 결과를 검토해야 합니다.",
+        required_sources=(
+            RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
+            RequiredSource("OpenSSF Scorecard", "api.securityscorecards.dev/projects/github.com/{owner}/{repo}"),
+            RequiredSource("OpenSourceMalware", "api.opensourcemalware.com/functions/v1/check-malicious"),
         ),
     ),
 }
@@ -1527,7 +1628,7 @@ def github_organization_members() -> list[dict[str, str]]:
         return [observation("GitHub Organization Members", "GitHub organization", reference, "inconclusive", str(error))]
 
 
-COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, str]]], ...]] = {
+COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "SCF-C-01": (aws_s3_baseline,),
     "SCF-C-02": (wazuh_agents, wazuh_endpoint_collection),
     "SNS-C-01": (aws_network_baseline,),
@@ -1541,10 +1642,21 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, str]]], ...]] = {
     "AST-E-01": (aws_network_config_check,),
     "HRS-C-01": (frappe_hr_offboarding,),
     "HRS-C-02": (moodle_completion_rate,),
+    "CON-C-01": (continuity_physical.collect_con_c_01,),
+    "INF-C-01": (information_event.collect_trivy_secret_report,),
+    "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
+    "IEM-C-05": (information_event.collect_graph_directory_activity,),
+    "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
+    "IEM-C-07": (information_event.collect_event_source_freshness,),
+    "PHY-C-01": (continuity_physical.collect_phy_c_01,),
+    "TVM-C-01": (partial(vulnerability_supplier.collect, "TVM-C-01"),),
+    "SUP-C-02": (partial(vulnerability_supplier.collect, "SUP-C-02"),),
+    "SUP-C-06": (partial(vulnerability_supplier.collect, "SUP-C-06"),),
+    "SUP-E-04": (partial(vulnerability_supplier.collect, "SUP-E-04"),),
 }
 
 
-def collect(control_key: str) -> list[dict[str, str]]:
+def collect(control_key: str) -> list[dict[str, Any]]:
     """Return only real provider observations for a mapped Test & Review control."""
 
     collectors = COLLECTORS.get(control_key, ())

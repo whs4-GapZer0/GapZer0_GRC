@@ -493,8 +493,10 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
 
-    def test_published_live_profiles_are_item_level_and_keep_manual_iam_c_03_out_of_collectors(self) -> None:
-        self.assertSetEqual(set(live.CONTROL_PROFILES), set(live.COLLECTORS))
+    def test_published_live_profiles_are_item_level_and_keep_import_only_controls_out_of_collectors(self) -> None:
+        self.assertTrue(set(live.COLLECTORS).issubset(live.CONTROL_PROFILES))
+        self.assertIn("INF-E-01", live.CONTROL_PROFILES)
+        self.assertNotIn("INF-E-01", live.COLLECTORS)
         self.assertNotIn("IAM-C-03", live.CONTROL_PROFILES)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
 
@@ -762,7 +764,7 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         run_params = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
         self.assertIn("failed", run_params)
 
-    def test_missing_observation_is_stored_as_inconclusive_not_passed(self) -> None:
+    def test_missing_observation_keeps_an_empty_evidence_list_and_is_inconclusive(self) -> None:
         connection = _SnapshotConnection(datetime(2026, 8, 29, 0, 0, tzinfo=timezone.utc))
         allocated = {
             snapshots.ids.TEST_DEFINITION: "150001000902",
@@ -773,7 +775,7 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         }
 
         with patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
-             patch.object(snapshots.storage, "put_bytes", return_value=None):
+             patch.object(snapshots.storage, "put_bytes", return_value=None) as put_bytes:
             created = snapshots.materialize_control_if_due(
                 connection,
                 self.control,
@@ -782,6 +784,9 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
             )
 
         self.assertEqual(created["judgment"], "inconclusive")
+        payload = json.loads(put_bytes.call_args.args[1])
+        self.assertEqual(payload["live_observations"], [])
+        self.assertEqual(payload["judgment"], "inconclusive")
         run_params = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
         self.assertIn("inconclusive", run_params)
 
