@@ -1,0 +1,154 @@
+"""Scoped repeatable-read snapshots; free text and identity never reach a model."""
+from datetime import datetime, timedelta, timezone
+import re
+
+from psycopg.rows import dict_row
+
+from framework_repository import application_connection, json_values
+from gapzero.errors import ApiProblem
+from .usage import KST
+
+SOURCE_QUERIES = {
+    "evidence": """SELECT l.id, l.instance_control_id AS control_id, GREATEST(l.linked_at,v.submitted_at) AS at,
+        v.id AS version_id, v.content_status AS status, v.valid_until AS valid_until,
+        ((v.valid_until+1)::timestamp AT TIME ZONE 'Asia/Seoul') AS due_at,
+        (v.content_status='available' AND (v.valid_from IS NULL OR v.valid_from<=current_date)
+          AND (v.valid_until IS NULL OR v.valid_until>=current_date)
+          AND (SELECT decision FROM evidence.evidence_version_reviews WHERE evidence_version_id=v.id
+               ORDER BY reviewed_at DESC,id DESC LIMIT 1)='accepted') AS usable,
+        (SELECT decision FROM evidence.evidence_version_reviews WHERE evidence_version_id=v.id
+         ORDER BY reviewed_at DESC,id DESC LIMIT 1) AS review_status
+        FROM evidence.control_evidence_links l
+        LEFT JOIN LATERAL (SELECT ev.* FROM evidence.evidence_versions ev
+            WHERE ev.evidence_asset_id=l.evidence_asset_id
+              AND (l.link_mode='rolling' OR ev.id=l.snapshot_version_id)
+            ORDER BY (ev.content_status='available' AND (ev.valid_from IS NULL OR ev.valid_from<=current_date)
+              AND (ev.valid_until IS NULL OR ev.valid_until>=current_date)
+              AND (SELECT decision FROM evidence.evidence_version_reviews WHERE evidence_version_id=ev.id
+                   ORDER BY reviewed_at DESC,id DESC LIMIT 1)='accepted') DESC NULLS LAST, ev.version_no DESC LIMIT 1) v ON true
+        JOIN grc.instance_controls c ON c.id=l.instance_control_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s) AND l.unlinked_at IS NULL""",
+    "requests": """SELECT r.id,r.instance_control_id AS control_id,r.state AS status,r.due_at AS due_at,r.created_at AS at
+        FROM evidence.evidence_requests r JOIN grc.instance_controls c ON c.id=r.instance_control_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+          AND r.state NOT IN ('accepted','cancelled')""",
+    "verification": """SELECT DISTINCT ON (c.id) t.id,c.id AS control_id,t.status,t.completed_at,COALESCE(t.completed_at,t.started_at,t.created_at) AS at
+        FROM testing.test_runs t JOIN grc.instance_controls c ON c.id=t.instance_control_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+        ORDER BY c.id,t.completed_at DESC NULLS LAST,t.created_at DESC,t.id DESC""",
+    "issues": """SELECT i.id,i.instance_control_id AS control_id,i.status,i.due_at,i.updated_at AS at
+        FROM workflow.issues i JOIN grc.instance_controls c ON c.id=i.instance_control_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+          AND i.status NOT IN ('resolved','closed')""",
+    "exceptions": """SELECT e.id,e.instance_control_id AS control_id,e.status,LEAST(e.expires_at,e.review_at) AS due_at,e.updated_at AS at
+        FROM workflow.exceptions e JOIN grc.instance_controls c ON c.id=e.instance_control_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+          AND e.status NOT IN ('rejected','expired','cancelled')""",
+    "history": """SELECT h.id,h.instance_control_id AS control_id,h.type AS status,h.occurred_at AS at
+        FROM workflow.control_events h JOIN grc.instance_controls c ON c.id=h.instance_control_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+          AND (%(since)s::timestamptz IS NULL OR h.occurred_at>=%(since)s) AND h.occurred_at<=%(as_of)s""",
+    "audit": """SELECT a.id::text AS id,c.id AS control_id,a.event_type AS status,a.occurred_at AS at
+        FROM audit.audit_events a JOIN audit.audit_streams s ON s.id=a.audit_stream_id
+        JOIN grc.instance_controls c ON c.instance_id=s.instance_id
+        WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
+          AND (%(since)s::timestamptz IS NULL OR a.occurred_at>=%(since)s) AND a.occurred_at<=%(as_of)s
+          AND ((a.subject_type='instance_control' AND a.subject_id=c.id) OR EXISTS (SELECT 1 FROM evidence.control_evidence_links l
+            JOIN evidence.evidence_versions v ON v.evidence_asset_id=l.evidence_asset_id
+            WHERE l.instance_control_id=c.id AND l.unlinked_at IS NULL AND a.subject_type='evidence_version' AND a.subject_id=v.id
+              AND (l.link_mode='rolling' OR v.id=l.snapshot_version_id))
+            OR EXISTS (SELECT 1 FROM evidence.control_evidence_links l WHERE l.instance_control_id=c.id
+                AND a.subject_type='evidence_link' AND a.subject_id=l.id)
+            OR EXISTS (SELECT 1 FROM evidence.evidence_requests r WHERE r.instance_control_id=c.id
+                AND a.subject_type='evidence_request' AND a.subject_id=r.id))""",
+}
+
+PRIORITY_QUERY = """SELECT c.id,c.id AS control_id,c.created_at AS at,'needs_review' AS status,
+    (CASE WHEN EXISTS (SELECT 1 FROM workflow.issues i WHERE i.instance_control_id=c.id
+        AND i.status NOT IN ('resolved','closed') AND i.due_at<%(as_of)s) THEN 5
+      WHEN (SELECT status FROM testing.test_runs t WHERE t.instance_control_id=c.id
+            ORDER BY completed_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 1)='failed' THEN 4
+      WHEN EXISTS (SELECT 1 FROM workflow.issues i WHERE i.instance_control_id=c.id AND i.status NOT IN ('resolved','closed')) THEN 3
+      WHEN EXISTS (SELECT 1 FROM evidence.evidence_requests r WHERE r.instance_control_id=c.id
+                   AND r.state NOT IN ('accepted','cancelled')) THEN 2 ELSE 0 END) AS score
+    FROM grc.instance_controls c WHERE c.instance_id=%(instance)s"""
+
+
+def windows(now):
+    today = now.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+    return {"recent_from": (today - timedelta(days=7)).isoformat(), "recent_until": now.isoformat(),
+            "upcoming_from": today.isoformat(), "upcoming_until": (today + timedelta(days=7)).isoformat(),
+            "timezone": "Asia/Seoul"}
+
+
+class PostgresAIReader:
+    def __init__(self, connection_factory=application_connection):
+        self.connection_factory = connection_factory
+
+    def read(self, kind, target_id, principal):
+        if not re.fullmatch(r"[0-9]{12}", target_id):
+            raise ApiProblem(404, "AI_TARGET_NOT_FOUND", "조회 가능한 대상을 찾을 수 없습니다.")
+        try:
+            with self.connection_factory() as connection:
+                with connection.cursor(row_factory=dict_row) as cursor:
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    cursor.execute("SET LOCAL statement_timeout = '3s'")
+                    cursor.execute("SET LOCAL TIME ZONE 'Asia/Seoul'")
+                    cursor.execute("SELECT transaction_timestamp() AS at")
+                    now = cursor.fetchone()["at"]
+                    if kind == "control":
+                        cursor.execute("SELECT instance_id FROM grc.instance_controls WHERE id=%s", (target_id,))
+                        row = cursor.fetchone()
+                        instance_id = row["instance_id"] if row else None
+                    else:
+                        cursor.execute("SELECT id AS instance_id FROM grc.instances WHERE id=%s", (target_id,))
+                        row = cursor.fetchone()
+                        instance_id = row["instance_id"] if row else None
+                    if (not instance_id or ("tenant_admin" not in principal.get("roles", [])
+                                            and instance_id not in principal.get("instance_ids", []))):
+                        raise ApiProblem(404, "AI_TARGET_NOT_FOUND", "조회 가능한 대상을 찾을 수 없습니다.")
+                    window = windows(now)
+                    params = {"instance": instance_id, "control": target_id if kind == "control" else None,
+                              "since": window["recent_from"] if kind == "instance" else None, "as_of": now,
+                              "until": window["upcoming_until"], "today": window["upcoming_from"]}
+                    sources, unavailable = {}, []
+                    queries = dict(SOURCE_QUERIES)
+                    if kind == "instance":
+                        queries["priority_controls"] = """SELECT id,control_id,at,score,
+                            CASE score WHEN 5 THEN 'overdue_issue' WHEN 4 THEN 'failed_test'
+                            WHEN 3 THEN 'open_issue' ELSE 'open_evidence_request' END AS status
+                            FROM (""" + PRIORITY_QUERY + ") ranked WHERE score>0"
+                    for name, sql in queries.items():
+                        cursor.execute("SAVEPOINT ai_source")
+                        try:
+                            extra = ",count(*) FILTER (WHERE status='failed') AS failed_count" if name == "verification" else (
+                                ",count(*) FILTER (WHERE usable IS NOT TRUE) AS attention_count" if name == "evidence" else (
+                                    ",count(*) FILTER (WHERE due_at<%(as_of)s) AS overdue_count" if name in {"requests", "issues", "exceptions"} else ""))
+                            cursor.execute("SELECT count(*) AS count,max(at) AS latest_at" + extra + " FROM (" + sql + ") records", params)
+                            facts = dict(cursor.fetchone())
+                            if name in {"evidence", "requests", "issues", "exceptions"}:
+                                cursor.execute("SELECT count(*) AS count FROM (" + sql + ") records WHERE due_at>=%(today)s AND due_at<%(until)s", params)
+                                facts["upcoming_count"] = cursor.fetchone()["count"]
+                            limit = 3 if name == "priority_controls" else 20
+                            order = "score DESC,id" if name == "priority_controls" else (
+                                "(status IN ('failed','blocked','inconclusive')) DESC,at DESC,id" if name == "verification" else (
+                                    "(usable IS NOT TRUE) DESC,at DESC,id" if name == "evidence" else (
+                                        "due_at ASC NULLS LAST,at DESC,id" if name in {"requests", "issues", "exceptions"} else "at DESC,id")))
+                            cursor.execute("SELECT * FROM (" + sql + ") records ORDER BY " + order + " LIMIT " + str(limit), params)
+                            facts["records"] = cursor.fetchall()
+                            facts["truncated"] = facts["count"] > limit
+                            sources[name] = facts
+                        except Exception:
+                            cursor.execute("ROLLBACK TO SAVEPOINT ai_source")
+                            unavailable.append(name)
+                        finally:
+                            cursor.execute("RELEASE SAVEPOINT ai_source")
+                    if not sources:
+                        raise ApiProblem(503, "AI_DATA_UNAVAILABLE", "조회 가능한 운영 데이터 소스가 없습니다.")
+                    return json_values({"kind": kind, "target_id": target_id, "instance_id": instance_id,
+                                        "data_as_of": now, "window": window, "sources": sources,
+                                        "unavailable_sources": unavailable})
+        except ApiProblem:
+            raise
+        except Exception:
+            raise ApiProblem(503, "AI_DATA_UNAVAILABLE", "운영 DB 스냅샷을 조회할 수 없습니다.") from None

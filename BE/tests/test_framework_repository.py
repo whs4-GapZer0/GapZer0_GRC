@@ -585,7 +585,7 @@ class PostgresCatalogTest(unittest.TestCase):
             self.assertEqual(stored,{'030000000901':'legal_entity','030000000902':'system'})
             self.assertEqual(db.execute("SELECT count(*) AS n FROM grc.instances WHERE instance_type='organization'").fetchone()['n'],0)
 
-    def test_permissions_are_live_and_scoped(self):
+    def test_member_read_access_and_scoped_writes_are_live(self):
         a=self.instance();b=self.instance();ic,alert=self.failure(b)
         detail_path = '/api/v1/framework-releases/050000000001/080000000001'
         related_path = detail_path + '/instance-controls'
@@ -595,13 +595,18 @@ class PostgresCatalogTest(unittest.TestCase):
             db.execute('DELETE FROM iam.global_role_assignments WHERE user_id=%s',(ACTOR,))
             db.execute("INSERT INTO iam.instance_role_assignments(instance_id,user_id,role_id) VALUES (%s,%s,'owner'),(%s,%s,'reader')",(a['id'],ACTOR,b['id'],ACTOR))
         self.assertEqual(self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).status_code,403)
-        self.assertEqual(self.post('/instances',dict(name='Denied',type='service',owner_id=ACTOR)).status_code,403)
+        # Approved active members may create/read instances; operational writes
+        # still require the DB role for the target instance.
+        created=self.post('/instances',dict(name='Member-created',type='service',owner_id=ACTOR))
+        self.assertEqual(created.status_code,201,created.json)
         with self.factory() as db:
             db.execute('DELETE FROM iam.instance_role_assignments WHERE user_id=%s',(ACTOR,))
-        self.assertEqual(self.client.get('/api/v1/instances').json['data'],[])
-        self.assertEqual(self.client.get('/api/v1/instances/'+a['id']).status_code,404)
-        self.assertEqual(self.client.get(detail_path).json['instance_control_count'], 0)
-        self.assertEqual(self.client.get(related_path).json['data'], [])
+        expected_ids={a['id'],b['id'],created.json['id']}
+        self.assertEqual({row['id'] for row in self.client.get('/api/v1/instances').json['data']},expected_ids)
+        self.assertEqual(self.client.get('/api/v1/instances/'+a['id']).status_code,200)
+        self.assertEqual(self.client.get(detail_path).json['instance_control_count'], 3)
+        self.assertEqual({row['instance']['id'] for row in self.client.get(related_path).json['data']},expected_ids)
+        self.assertEqual(self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).status_code,403)
         with self.factory() as db:
             db.execute("UPDATE iam.users SET status='inactive' WHERE id=%s",(ACTOR,))
         self.assertEqual(self.client.get('/api/v1/frameworks').status_code,403)

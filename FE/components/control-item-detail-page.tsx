@@ -6,6 +6,9 @@ import { ControlIssuesPanel, ControlHistoryPanel } from "@/components/control-wo
 import { ExistingDomainTestReview } from "@/components/existing-domain-test-review";
 import { LiveTestReview } from "@/components/live-test-review";
 import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
+import { AiAssistToolbar, AiReferences, aiStamp } from "@/components/ai-assist";
+import { useAiAssist } from "@/hooks/use-ai-assist";
+import type { AiSection } from "@/lib/api-ai-service";
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -26,16 +29,17 @@ type TaskCard = {
   key: TaskKey;
   tone: TaskTone;
   title: string;
-  count: number;
+  count: number | null;
+  aiGenerated?: boolean;
   detail: string;
   compactSummary: string;
 };
 
 const taskCards: TaskCard[] = [
-  { key: "evidence", tone: "evidence", title: "증적", count: 3, detail: "마지막 업로드 2026-09-18", compactSummary: "증적 3건 · 5일 경과되어 동기화 또는 재업로드가 필요합니다." },
-  { key: "test", tone: "test", title: "검증", count: 0, detail: "실제 시험 결과를 조회 중입니다.", compactSummary: "실시간 API 조회 결과를 반영합니다." },
-  { key: "issue", tone: "issue", title: "개선", count: 1, detail: "WRN-3103 · 개선 요청 우선", compactSummary: "경고 1건 · 개선 요청 또는 예외 검토가 필요합니다." },
-  { key: "history", tone: "history", title: "이력", count: 4, detail: "2026-09-18 증적 검토 승인", compactSummary: "변경 4건 · 최근 증적 교체와 시험 판정이 연결되었습니다." },
+  { key: "evidence", tone: "evidence", title: "증적", count: null, detail: "증적 탭에서 연결·검토 기록을 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
+  { key: "test", tone: "test", title: "검증", count: null, detail: "검증 탭에서 실제 시험 결과를 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
+  { key: "issue", tone: "issue", title: "개선", count: null, detail: "개선·예외 탭에서 진행 상태를 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
+  { key: "history", tone: "history", title: "이력", count: null, detail: "이력 탭에서 변경 기록을 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
 ];
 
 const donutColors: Record<TaskKey, { highlight: string; side: string; top: string }> = {
@@ -219,7 +223,7 @@ function TaskOverviewDonut({ activeTask, cards, onTaskChange, onTaskSelect, slic
         return <g className="task-donut-hover-label" pointerEvents="none">
           <path className="task-donut-hover-label-line" d={leaderPath} />
           <circle cx={label.anchor.x} cy={label.anchor.y} r="1.35" />
-          <text textAnchor={label.textAnchor} x={label.textX} y={label.end.y - 2}>{card.count}건</text>
+          <text textAnchor={label.textAnchor} x={label.textX} y={label.end.y - 2}>{card.count === null ? "미조회" : `${card.count}건`}</text>
         </g>;
       })() : null}
     </g>
@@ -234,19 +238,29 @@ function TaskOperationRow({ active, card, onActiveChange, onTabChange }: {
 }) {
   return <button aria-label={`${card.title} 작업 열기`} className="task-operation-row group w-full rounded-xl border bg-card px-3 py-3 text-left outline-none shadow-xs transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" data-active={active} data-tone={card.tone} onBlur={() => onActiveChange(null)} onClick={() => onTabChange(card.key)} onFocus={() => onActiveChange(card.key)} onPointerEnter={() => onActiveChange(card.key)} onPointerLeave={() => onActiveChange(null)} type="button">
     <span className="flex items-start justify-between gap-3"><span className="flex min-w-0 items-center gap-2"><span className="task-operation-indicator size-2 shrink-0 rounded-full" /><span className="task-operation-title font-semibold">{card.title}</span></span><ArrowRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5" aria-hidden="true" /></span>
-    <span className="mt-2 block text-xs leading-5 text-muted-foreground"><Bot className="task-operation-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">AI Copilot</span> · {card.compactSummary}</span>
+    <span className="mt-2 block text-xs leading-5 text-muted-foreground"><Bot className="task-operation-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">{card.aiGenerated ? "AI 요약" : "운영 기록"}</span> · {card.compactSummary}</span>
     <span className="mt-1 block text-xs text-muted-foreground">{card.detail}</span>
   </button>;
 }
 
-function TaskOverview({ controlCode, onTabChange, usesLiveTestReview, verification }: { controlCode: string; onTabChange: (tab: TaskKey) => void; usesLiveTestReview: boolean; verification: InstanceControlVerification | null }) {
-  const baseCards = usesLiveTestReview ? taskCards : taskCards.map((card) => card.key === "test" ? {
-    ...card,
-    count: 3,
-    detail: "EVD-2403 보완 필요 · 다음 2026-09-26",
-    compactSummary: "실패 증적 1건 · 재시험 전 보완이 필요합니다.",
-  } : card);
-  const operationCards = baseCards.map((card) => {
+const aiKeys = { evidence: "evidence", test: "verification", issue: "improvement", history: "history" } as const;
+const cardSources = { evidence: ["evidence", "requests"], test: ["verification"], issue: ["issues", "exceptions"], history: ["history", "audit"] } as const;
+const cardSourceLabels: Record<string, string> = { evidence: "증적 연결", requests: "미완료 요청", verification: "최신 시험", issues: "미완료 과제", exceptions: "진행 중 예외", history: "변경 이력", audit: "감사 이력" };
+
+function TaskOverview({ controlCode, onTabChange, verification, assist }: { controlCode: string; onTabChange: (tab: TaskKey) => void; verification: InstanceControlVerification | null; assist: ReturnType<typeof useAiAssist> }) {
+  const result = assist.result;
+  const sections = result?.sections;
+  const sectionFor = (key: TaskKey): AiSection | null => sections && aiKeys[key] in sections ? (sections as Record<string, AiSection>)[aiKeys[key]] : null;
+  const operationCards = taskCards.map((card) => {
+    const section = sectionFor(card.key);
+    if (result && section) {
+      const sources = cardSources[card.key];
+      const unavailable = sources.some(source => result.unavailable_sources.includes(source));
+      const count = unavailable ? null : sources.reduce((sum, source) => sum + (result.facts[source]?.count ?? 0), 0);
+      const latest = sources.flatMap(source => result.facts[source]?.latest_at ? [result.facts[source].latest_at!] : []).sort().at(-1);
+      return { ...card, count, aiGenerated: result.status !== "insufficient_data", compactSummary: section.summary,
+        detail: sources.map(source => `${cardSourceLabels[source]} ${result.facts[source] ? `${result.facts[source].count}건` : "조회 불가"}`).join(" · ") + (latest ? ` · 최근 ${aiStamp(latest)}` : "") + (sources.some(source => result.facts[source]?.truncated) ? " · 일부 근거만 요약" : "") };
+    }
     if (card.key !== "test") return card;
     if (!verification) return card;
     const attention = verification.cycle.failed_count + verification.cycle.inconclusive_count;
@@ -257,12 +271,12 @@ function TaskOverview({ controlCode, onTabChange, usesLiveTestReview, verificati
       compactSummary: attention ? `실패·평가 불가 ${attention}건 · 실제 API 결과를 확인하세요.` : "실패·평가 불가 결과가 없습니다.",
     };
   });
-  const visualTotal = operationCards.reduce((sum, card) => sum + Math.max(card.count, 1), 0);
+  const visualTotal = operationCards.reduce((sum, card) => sum + Math.max(card.count ?? 0, 1), 0);
   const donutSlices: DonutSlice[] = [];
   let cursor = 0;
   const sliceGap = 1.5;
   for (const card of operationCards) {
-    const span = (Math.max(card.count, 1) / visualTotal) * 360;
+    const span = (Math.max(card.count ?? 0, 1) / visualTotal) * 360;
     donutSlices.push({ endAngle: cursor + span - (sliceGap / 2), key: card.key, startAngle: cursor + (sliceGap / 2) });
     cursor += span;
   }
@@ -272,6 +286,7 @@ function TaskOverview({ controlCode, onTabChange, usesLiveTestReview, verificati
   return <div className="task-overview-layout grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)] lg:gap-8 lg:items-start xl:gap-10">
     <section aria-label="운영 작업 현황 도넛" className="min-w-0">
       <h2 className="mb-2 text-center text-lg font-semibold tracking-[-0.02em]">{displayCode} 통제 현황</h2>
+      <p className="text-center text-xs text-muted-foreground">업무 영역별 기록 탐색입니다. 조각 크기는 준수율·진행률을 뜻하지 않습니다.</p>
       <div className="task-overview-stage grid min-h-[22rem] place-items-center px-4 py-5 sm:min-h-[27rem]">
         <div className="task-overview-donut grid w-full max-w-[31rem] aspect-square place-items-center">
           <TaskOverviewDonut activeTask={activeTask} cards={operationCards} onTaskChange={setActiveTask} onTaskSelect={onTabChange} slices={donutSlices} />
@@ -279,7 +294,8 @@ function TaskOverview({ controlCode, onTabChange, usesLiveTestReview, verificati
       </div>
     </section>
     <aside aria-label="세부 운영 작업" className="grid gap-2 lg:w-full lg:pt-4">
-      {operationCards.map((card) => <TaskOperationRow active={activeTask === card.key} card={card} key={card.key} onActiveChange={setActiveTask} onTabChange={onTabChange} />)}
+      <AiAssistToolbar assist={assist} />
+      {operationCards.map((card) => <div key={card.key}><TaskOperationRow active={activeTask === card.key} card={card} onActiveChange={setActiveTask} onTabChange={onTabChange} />{result && sectionFor(card.key) && <AiReferences result={result} section={sectionFor(card.key)!} />}</div>)}
     </aside>
   </div>;
 }
@@ -288,6 +304,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const router = useRouter();
   const searchParams = useSearchParams();
   const instanceControlId = identity.id;
+  const assist = useAiAssist("control", instanceControlId);
   const original = findControlItem(instanceControlId);
   const instance = { ...original.instance, id: identity.instance.id, name: identity.instance.name };
   const catalogControl = findCommonControl(identity.common_control.control_key);
@@ -413,12 +430,12 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
       </TabsList>
 
-      <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} usesLiveTestReview={usesLiveTestReview} verification={verification} /></TabsContent>
+      <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} verification={verification} assist={assist} /></TabsContent>
 
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
-        ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
+        ? <LiveTestReview afterOverview={<ProwlerEvidenceImport instanceControlId={instanceControlId} key={instanceControlId} onImported={() => { window.dispatchEvent(new Event("grc-workflow-changed")); refreshVerification(); }} />} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
         : <ExistingDomainTestReview control={control} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 

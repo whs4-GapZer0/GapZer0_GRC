@@ -30,6 +30,84 @@ tags:
 security:
   - iamIdentityCenterSession: []
 paths:
+  /instance-controls/{instanceControlId}/ai-summary:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Controls]
+      operationId: generateControlAISummary
+      summary: Manually generate four grounded operational summaries for a permitted Instance Control
+      description: |
+        Scoped read access and a same-origin authenticated POST are required. No body or query is accepted.
+        Disabled by default. One request produces evidence/verification/improvement/history together.
+        Responses are not persisted or replayed. A reused user/request key returns 409 without another model call.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Grounded summary, partial sources, or insufficient data (no model call)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIAssistResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429':
+          description: Concurrent request or KST daily request/token/budget limit
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '502':
+          description: Model output failed schema or citation validation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503':
+          description: Disabled, unconfigured, or data/provider/usage store unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /instances/{instanceId}/ai-briefing:
+    parameters:
+      - $ref: '#/components/parameters/InstanceId'
+    post:
+      tags: [Organization]
+      operationId: generateInstanceAIBriefing
+      summary: Manually generate a DB-backed operational briefing for the selected permitted instance
+      description: |
+        Same protections and limits as ai-summary. No body or query is accepted.
+        Sections are attention/recent_changes/upcoming_actions/priority_controls.
+        The server determines KST date windows and at most three priority controls.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Selected-instance briefing; never based on frontend mock or local workflow data
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AIAssistResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429':
+          description: Concurrent generation or daily limit
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '502':
+          description: Invalid model output
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503':
+          description: Disabled or unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /instances:
     get:
       tags: [Organization]
@@ -1440,6 +1518,90 @@ components:
       description: Canonical resource or job URL
       schema: { type: string, format: uri-reference }
   schemas:
+    AIAssistResult:
+      type: object
+      additionalProperties: false
+      required: [status, target_id, generated_at, data_as_of, sections, references, facts, unavailable_sources, window]
+      properties:
+        status: { type: string, enum: [complete, partial, insufficient_data] }
+        target_id: { type: string, pattern: '^[0-9]{12}$' }
+        generated_at: { type: string, format: date-time }
+        data_as_of: { type: string, format: date-time }
+        sections:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [evidence, verification, improvement, history]
+              properties:
+                evidence: { $ref: '#/components/schemas/AIAssistSection' }
+                verification: { $ref: '#/components/schemas/AIAssistSection' }
+                improvement: { $ref: '#/components/schemas/AIAssistSection' }
+                history: { $ref: '#/components/schemas/AIAssistSection' }
+            - type: object
+              additionalProperties: false
+              required: [attention, recent_changes, upcoming_actions, priority_controls]
+              properties:
+                attention: { $ref: '#/components/schemas/AIAssistSection' }
+                recent_changes: { $ref: '#/components/schemas/AIAssistSection' }
+                upcoming_actions: { $ref: '#/components/schemas/AIAssistSection' }
+                priority_controls: { $ref: '#/components/schemas/AIAssistSection' }
+        references:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/AIAssistReference' }
+        facts:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [count, latest_at, truncated]
+            properties:
+              count: { type: integer, minimum: 0 }
+              latest_at: { type: [string, 'null'], format: date-time }
+              truncated: { type: boolean }
+              upcoming_count: { type: integer, minimum: 0 }
+              failed_count: { type: integer, minimum: 0 }
+              attention_count: { type: integer, minimum: 0 }
+              overdue_count: { type: integer, minimum: 0 }
+        unavailable_sources:
+          type: array
+          items: { type: string }
+        window:
+          type: object
+          additionalProperties: false
+          required: [recent_from, recent_until, upcoming_from, upcoming_until, timezone]
+          properties:
+            recent_from: { type: string, format: date-time }
+            recent_until: { type: string, format: date-time }
+            upcoming_from: { type: string, format: date-time }
+            upcoming_until: { type: string, format: date-time }
+            timezone: { type: string, const: Asia/Seoul }
+    AIAssistSection:
+      type: object
+      additionalProperties: false
+      required: [summary, reference_ids]
+      properties:
+        summary: { type: string, maxLength: 400 }
+        reference_ids:
+          type: array
+          maxItems: 6
+          uniqueItems: true
+          items: { type: string, pattern: '^r[0-9]+$' }
+    AIAssistReference:
+      type: object
+      additionalProperties: false
+      required: [record_type, record_id, control_id, label, href, recorded_at, state, due_at]
+      properties:
+        record_type: { type: string, enum: [evidence, requests, verification, issues, exceptions, history, audit, priority_controls] }
+        record_id: { type: string }
+        control_id: { type: string, pattern: '^[0-9]{12}$' }
+        label: { type: string }
+        href: { type: string, pattern: '^/control-items/[0-9]{12}\?tab=(evidence|test|issue|history|overview)$' }
+        recorded_at: { type: [string, 'null'], format: date-time }
+        state: { type: string }
+        due_at: { type: [string, 'null'], description: ISO date or timestamp from the server record }
+        evidence_version_id: { type: [string, 'null'], pattern: '^[0-9]{12}$' }
+        usable: { type: boolean }
+        review_status: { type: [string, 'null'] }
     Id:
       type: string
       pattern: '^[0-9]{12}$'

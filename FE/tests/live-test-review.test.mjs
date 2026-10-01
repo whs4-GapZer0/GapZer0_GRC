@@ -226,5 +226,5 @@ test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면�
   assert.match(detailPage, /recordManualVerificationResult\(instanceControlId/);
   assert.match(detailPage, /onSaveManualResult=\{saveManualVerificationResult\}/);
   assert.match(detailPage, /if \(receipt\.judgment === "failed"\) setActiveTab\("issue"\)/);
-  assert.match(detailPage, /<LiveTestReview afterOverview=\{<ProwlerEvidenceImport instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>\}.*onMaterializeFailure=\{materializeVerificationFailure\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
+  assert.match(detailPage, /<LiveTestReview afterOverview=\{<ProwlerEvidenceImport instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{.*refreshVerification.* \/>\}.*onMaterializeFailure=\{materializeVerificationFailure\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
 });

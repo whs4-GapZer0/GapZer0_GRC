@@ -1,0 +1,134 @@
+# Disposable, no host ports, no operational credentials or paid model calls.
+name: gapzero-ai-test
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ai_test
+      POSTGRES_PASSWORD: disposable-test-only
+      POSTGRES_DB: postgres
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_test -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  backend:
+    build:
+      context: .
+      dockerfile: BE/tests/Dockerfile
+    network_mode: service:db
+    environment:
+      FRAMEWORK_TEST_ADMIN_DSN: postgresql://ai_test:disposable-test-only@127.0.0.1:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+  frontend-checks:
+    build:
+      context: FE
+      target: build
+    command: ["sh", "-c", "node --experimental-strip-types --test tests/*.test.mjs && npx tsc --noEmit && npm run lint"]
+  s3:
+    profiles: [integration]
+    image: adobe/s3mock:latest
+    network_mode: service:db
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: gapzero-ai-test-evidence
+    depends_on:
+      db:
+        condition: service_healthy
+  backend-stack:
+    profiles: [integration]
+    build:
+      context: .
+      dockerfile: BE/tests/Dockerfile
+    network_mode: service:db
+    environment:
+      FRAMEWORK_TEST_ADMIN_DSN: postgresql://ai_test:disposable-test-only@127.0.0.1:5432/postgres
+      DATABASE_URL: postgresql://ai_test:disposable-test-only@127.0.0.1:5432/postgres
+      PGHOST: 127.0.0.1
+      PGUSER: ai_test
+      PGPASSWORD: disposable-test-only
+      S3_ENDPOINT_URL: http://127.0.0.1:9090
+      AWS_ACCESS_KEY_ID: disposable-test-only
+      AWS_SECRET_ACCESS_KEY: disposable-test-only
+      AWS_REGION: ap-northeast-2
+      EVIDENCE_BUCKET: gapzero-ai-test-evidence
+      GAPZERO_AI_ENABLED: "false"
+      GAPZERO_LOCAL_STACK: "1"
+      GAPZERO_POSTGRES_E2E: "1"
+    command: ["python", "BE/tests/stack_test_runner.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_started
+  fixture:
+    profiles: [browser]
+    build:
+      context: .
+      dockerfile: BE/tests/Dockerfile
+    network_mode: service:db
+    environment:
+      FRAMEWORK_TEST_ADMIN_DSN: postgresql://ai_test:disposable-test-only@127.0.0.1:5432/postgres
+      AI_TEST_MANIFEST: /qa/manifest.json
+    volumes:
+      - qa-manifest:/qa
+    command: ["python", "BE/tests/ai_assist_fixture_server.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5081/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  frontend:
+    profiles: [browser]
+    build: FE
+    network_mode: service:db
+    environment:
+      PORT: 5181
+      GRC_API_ORIGIN: http://127.0.0.1:5081
+    depends_on:
+      fixture:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5181/').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  proxy:
+    profiles: [browser]
+    image: nginx:alpine
+    network_mode: service:db
+    volumes:
+      - ./FE/tests/ai-test-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5182/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  browser:
+    profiles: [browser]
+    build:
+      context: FE
+      dockerfile: tests/Dockerfile.browser
+    network_mode: service:db
+    init: true
+    shm_size: 256mb
+    environment:
+      AI_TEST_MANIFEST: /qa/manifest.json
+      GRC_TEST_BASE_URL: http://localhost:5182
+      PLAYWRIGHT_CHANNEL: chromium
+    volumes:
+      - qa-manifest:/qa:ro
+    depends_on:
+      proxy:
+        condition: service_healthy
+volumes:
+  qa-manifest:

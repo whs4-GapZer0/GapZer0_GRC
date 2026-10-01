@@ -1,0 +1,15 @@
+.git
+.github
+FE
+infra
+output
+**/__pycache__
+**/.pytest_cache
+**/.vite
+**/.wrangler
+**/.venv
+**/instance
+**/*.sqlite3*
+**/.env*
+# The existing dev_setup/evidence tests read public example defaults.
+!BE/.env.example

@@ -7,6 +7,10 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   }
   const url = new URL("/api/v1/" + path.join("/"), process.env.GRC_API_ORIGIN ?? "http://127.0.0.1:5000");
   url.search = request.nextUrl.search;
+  const aiGeneration = request.method === "POST" && path.length === 3 && /^\d{12}$/.test(path[1]) && (
+    (path[0] === "instance-controls" && path[2] === "ai-summary") ||
+    (path[0] === "instances" && path[2] === "ai-briefing")
+  );
   try {
     const headers = new Headers();
     for (const key of ["content-type", "idempotency-key", "authorization", "cookie", "origin"]) {
@@ -16,7 +20,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     const upstream = await fetch(url, {
       method: request.method, headers, cache: "no-store", redirect: "manual",
       body: request.method === "POST" ? await request.text() : undefined,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(aiGeneration ? 60000 : 15000),
     });
     const responseHeaders = new Headers({ "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
     if (upstream.headers.has("location")) responseHeaders.set("location", upstream.headers.get("location")!);

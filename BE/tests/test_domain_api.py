@@ -21,10 +21,15 @@ OTHER_CONTROL = "090001000018"
 class DomainApiTest(unittest.TestCase):
     def test_postgres_only_catalog_routes_fail_cleanly_in_sqlite_demo(self):
         path = "/api/v1/framework-releases/050001000001/080001000001"
-        for suffix in ("", "/instance-controls"):
-            response = self.client.get(path + suffix)
-            self.assertEqual(response.status_code, 503)
-            self.assertEqual(response.json["code"], "CATALOG_UNAVAILABLE")
+        # This case simulates unavailable PostgreSQL, independently of another
+        # test suite or developer's DATABASE_URL/DB_HOST configuration.
+        with patch.object(self.app.config["FRAMEWORK_READER"], "connection_factory",
+                          side_effect=RuntimeError("Test catalog is unavailable")) as connect:
+            for suffix in ("", "/instance-controls"):
+                response = self.client.get(path + suffix)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json["code"], "CATALOG_UNAVAILABLE")
+            self.assertEqual(connect.call_count, 2)
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

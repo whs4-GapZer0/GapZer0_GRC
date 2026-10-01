@@ -39,6 +39,7 @@ from gapzero.evidence.handlers import HANDLERS as EVIDENCE_HANDLERS
 from gapzero.prowler.handlers import HANDLERS as PROWLER_HANDLERS
 from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
 from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
+from gapzero.ai_assist.handlers import HANDLERS as AI_HANDLERS
 
 # operationId -> view function for PostgreSQL-backed operations. Add each area's
 # handlers here; unlisted operations stay 501 (the SAML guard still applies).
@@ -48,6 +49,7 @@ HANDLERS = {
     **PROWLER_HANDLERS,
     **RETEST_HANDLERS,
     **VERIFICATION_HANDLERS,
+    **AI_HANDLERS,
 }
 
 API_PREFIX = "/api/v1"
@@ -351,13 +353,19 @@ def create_app(
                 app.logger.error("Principal lookup failed: %s", type(error).__name__)
                 return problem(503, "Authorization unavailable", "Application permissions could not be loaded.")
             principal = request.environ["gapzero.principal"]
-            if request.method in UNSAFE_HTTP_METHODS and request.endpoint in HANDLERS:
+            if request.method in UNSAFE_HTTP_METHODS and request.endpoint in HANDLERS and request.endpoint not in AI_HANDLERS:
                 write_roles = {"tenant_admin", "control_owner", "reviewer", "tester"}
                 granted = set(principal.get("roles", []))
                 granted.update(role for roles in principal.get("instance_roles", {}).values() for role in roles)
                 if not granted & write_roles:
                     return problem(403, "Access denied", "A product write role is required. Read access does not grant write permission.")
         return None
+
+    @app.after_request
+    def protect_ai_responses(response):
+        if request.endpoint in AI_HANDLERS:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/healthz")
     def health_check():

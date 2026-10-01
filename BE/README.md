@@ -26,6 +26,13 @@ python3 -m pip install -r BE/requirements-dev.txt
 PYTHONPATH=BE python3 -m unittest discover -s BE/tests -v
 ```
 
+## AI operational assistance
+
+AI operational assistance is disabled by default. Its two bodyless, authenticated
+POST endpoints, provider adapter, usage migration and activation settings are
+documented in [AI assistance implementation](../docs/ai-assist-implementation.md).
+They use scoped DB snapshots and never update business records.
+
 ## Framework read APIs
 
 - `GET /api/v1/frameworks?limit=50&cursor=...`: framework page with release

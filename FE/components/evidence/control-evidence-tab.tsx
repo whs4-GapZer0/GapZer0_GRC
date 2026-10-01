@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ActorReference, Classification, EvidenceLibraryItem, EvidenceRequest, InstanceControlEvidenceLinkItem, InstanceControlId, InstanceId } from "@/lib/api-types";
 import {
+  EVIDENCE_API_MODE,
   createEvidenceRequest,
   linkEvidence,
   listEvidenceRequests,
@@ -86,6 +87,7 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
   const run = async (action: () => Promise<string>) => {
     try {
       setNotice({ kind: "ok", message: await action() });
+      if (EVIDENCE_API_MODE === "live") window.dispatchEvent(new Event("grc-evidence-changed"));
       await load();
     } catch (error) {
       setNotice(problemNotice(error));

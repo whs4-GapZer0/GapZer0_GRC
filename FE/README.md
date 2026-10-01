@@ -24,7 +24,7 @@ GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통�
 - 운영 데이터는 데모 서비스 기반이며 운영 DB 집계 API는 아직 연결하지 않았습니다. 통제/증적 기준 시각과 서울 기준 기한 분류일을 표시합니다.
 - 프레임워크 구성 및 ISMS-P/CSF 매핑은 전체 v0.1 카탈로그 기준입니다. 매핑 통제 수는 준수율이 아니며 두 기준에 연결된 통제는 중복될 수 있습니다.
 - 요약에서 `/instances/:scopeId?judgment=passed`, `?domain=...`, `/improvements?instance=...&filter=open`, `/evidence?instance=...&evidence=...`, `/controls?class=...` 및 `?mapping=isms|csf|both`로 이동할 수 있습니다.
-- AI 기능, 알림 시스템, 전역 용어 통일은 이번 범위에 포함하지 않습니다.
+- AI 운영 브리핑은 서버 DB 기록을 사용하는 별도 수동 생성 영역입니다. 모델 설정 전에는 기본 비활성화 상태이며 기존 데모 통계·로컬 과제를 입력에 포함하지 않습니다. [AI 운영 보조 기능](../docs/ai-assist-implementation.md)을 참조하세요. 알림 시스템과 전역 용어 통일은 별도 범위입니다.
 
 대시보드 집계 검증: `node --experimental-strip-types --test tests/dashboard-model.test.mjs`
 
