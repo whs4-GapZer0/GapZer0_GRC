@@ -237,6 +237,8 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 ### 7.2 프레임워크·공통 통제
 
+FE의 최신 release 이동·이력·필터와 BE 조회 흐름은 [프레임워크 카탈로그 구현](./gapzero-framework-catalog-implementation.md)에 정리한다.
+
 | 메서드 | 경로 | 용도 |
 | --- | --- | --- |
 | GET | /frameworks | 자동 관리되는 GapZer0 Framework와 최신 release 목록 |
@@ -269,6 +271,7 @@ release 목록의 통제 요약에는 FE의 운영 문장 표시를 위한 `stat
 인증 실패는 401, 접근 권한 부족은 403, DB 또는 인증 연동 미구성·일시 장애는 503이며 오류 형식은 `application/problem+json`이다.
 
 구현 상태: 위 네 API의 HTTP 처리와 PostgreSQL 조회 SQL이 구현되어 있다. 저장소의 실제 마이그레이션과 초기 데이터를 로컬 PostgreSQL에 적용해 통합 테스트한다.
+현재 FE의 통제 요약 Sheet는 release 응답의 요약 필드를 사용하며 상세 전용 API·생성 통제 목록 API는 아직 호출하지 않는다. 아래의 상세 화면 연결 규칙은 해당 API를 연결할 때 적용한다.
 배포된 RDS의 마이그레이션 적용 상태, 운영 데이터 및 인증 연결은 배포 전에 별도로 확인해야 한다.
 기본 DB reader는 등록되어 있다. SAML 로그인 세션이 없으면 401을 반환하며, 로그인 후에도 검증된 카탈로그 접근·인스턴스 권한 컨텍스트가 연결되지 않으면 `503 CATALOG_NOT_CONFIGURED`를 반환한다. 상세 진행 상태와 테스트 방법은 `BE/README.md`를 참조한다.
 

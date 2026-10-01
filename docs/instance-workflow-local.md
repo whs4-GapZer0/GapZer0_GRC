@@ -54,7 +54,7 @@ FE에서 npm ci 후 npm run dev. http://localhost:5173/instances 에서:
 
 기록된 검증 결과는 대시보드 집계 6개 및 기존 워크플로 7개 테스트, TypeScript 검사, ESLint, 프로덕션 빌드 통과다. 브라우저에서는 인스턴스 선택·복원·전환, 기한 필터, 미완료 과제 필터 이동, 시험 결과·증적·매핑 상세 연결과 390px·768px·1440px 화면을 확인했다. 위 추가 확인 절차의 과제 생성부터 종결까지 대시보드 연계 전 과정을 새로 수행했다는 의미는 아니다.
 
-화면 구성은 [대시보드 디자인 시스템](./grc-operations-dashboard-design-system.md), 지표별 계산 기준과 운영 전환은 [상용화 구현 안내](./gapzero-production-implementation-guide-v1.md)의 메인 대시보드 절을 참고한다.
+현재 대시보드의 섹션·지표·데이터 출처는 [운영 대시보드 구현](./grc-operations-dashboard-implementation.md), 공통 UI는 [레이아웃·디자인 시스템](./grc-operations-dashboard-design-system.md), 운영 전환 기준은 [상용화 구현 안내](./gapzero-production-implementation-guide-v1.md)를 참고한다.
 
 ## 로컬 저장 모델과 범위
 

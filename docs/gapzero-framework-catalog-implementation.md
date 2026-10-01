@@ -1,0 +1,88 @@
+# GapZer0 프레임워크 카탈로그 조회 구현
+
+프레임워크 항목 기능은 발행된 Framework Release와 그 release에 속한 Common Control을 조회한다. FE는 서버가 지정한 최신 발행본으로 이동하고, 사용자가 release 이력을 선택하면 해당 버전의 카탈로그를 표시한다. 조회 API는 카탈로그의 생성·수정·발행을 수행하지 않는다.
+
+API 계약은 [운영 GRC API 명세 7.2](./gapzero-production-api-spec-v1.md#72-프레임워크공통-통제)와 [OpenAPI](./gapzero-openapi-v1.yaml), 실행·DB 설정은 [BE 안내](../BE/README.md)를 따른다.
+
+## 1. 화면 경로와 탐색
+
+| FE 경로·화면 | 동작 |
+| --- | --- |
+| `/controls` | `GET /api/v1/frameworks`로 조회한 서버의 `latest_release_id`를 사용해 최신 release 화면으로 이동 |
+| `/framework-releases/{releaseId}` | 해당 release의 메타데이터·분류·통제 목록 조회 |
+| 추적성 보기 | 프레임워크별 release 버전·상태·발행일·시행일 및 최신/현재 표시. 선택한 release의 카탈로그로 이동 |
+| 통제 요약 Sheet | 카탈로그 응답의 통제명·운영 문장·도메인·담당 역할·매핑·생성 통제 수 표시 |
+
+프레임워크 선택은 `framework_key`가 `gapzero` 또는 `gapzero-framework`인 후보가 하나면 이를 우선하며, 전체 후보가 하나인 경우에도 자동 선택한다. 여러 후보가 모호하면 선택 화면을 제공한다. 최신 ID가 없거나 발행본 목록과 일치하지 않으면 버전 문자열이나 배열 순서로 대체 추정하지 않는다.
+
+최신 release로 이동할 때 기존 `/controls` 쿼리의 `class`, `mapping`, `control`만 보존한다. release 이력에서 다른 버전을 선택할 때는 이 필터를 초기화한다. 추적성 보기는 대화상자를 열 때 목록을 조회한다.
+
+## 2. 카탈로그 목록과 통제 요약
+
+분류 필터는 Common·Enhancement·Local, 도메인 필터는 응답에 있는 도메인, 매핑 필터는 ISMS-P·CSF·양쪽 연결을 제공한다. 검색은 통제 코드·명칭·담당 역할과 매핑 식별자를 대상으로 한다. 건수와 목록은 선택한 release 응답에서 계산하며 정적 v0.1 카탈로그로 대체하지 않는다.
+
+표의 Control ID·통제명·운영 문장은 긴 문자열을 줄바꿈하고, 필터·검색 영역은 컨테이너 너비에 따라 재배치한다. 표는 독립 가로 스크롤을 사용한다. 처리 경로가 없는 목업 `변경 제안` 버튼은 제공하지 않는다.
+
+현재 FE의 통제 선택은 **release 응답 안의 요약 정보로 Sheet를 여는 방식**이다. 아래의 상세 전용 API와 생성된 instance control 목록 API는 BE에 구현되어 있으나 이 Sheet에서는 아직 호출하지 않는다. 따라서 세부 운영·평가 기준이나 실제 관계 목록을 표시하는 기능과 구분한다. `/control-items/{itemId}`는 운영 통제 인스턴스 상세 경로이며 Framework Release의 Common Control 상세 API와 다른 리소스다.
+
+## 3. 조회 API
+
+아래 경로는 `/api/v1` 접두사를 사용한다.
+
+| 메서드·경로 | 반환 내용 | 페이지·필터 |
+| --- | --- | --- |
+| `GET /frameworks` | framework별 release 이력과 nullable `latest_release_id` | framework 단위 `limit`, `cursor` |
+| `GET /framework-releases/{releaseId}` | release 메타데이터, Common Control 목록·운영 문장·매핑·접근 가능한 생성 통제 수 | release 전체 카탈로그 |
+| `GET /framework-releases/{releaseId}/{controlId}` | 요청 release에 속한 Common Control의 상세 기준 | release·control 소속 관계 확인 |
+| `GET /framework-releases/{releaseId}/{controlId}/instance-controls` | 접근 가능한 생성 통제의 인스턴스·담당자·운영 상태·최신 판정·활성 증적 링크 수 | `limit`, `cursor`, `status`, `owner_id` |
+
+목록의 `limit`은 기본 50, 최대 100이다. `page.next_cursor`가 있으면 같은 조건으로 다음 페이지를 요청한다. 관계 목록 커서는 release·통제·필터에 묶이며, 페이지마다 접근 권한을 다시 확인한다. `owner_id`는 IAM 사용자 문자열 ID의 정확한 값이고 `status`는 시험 판정이 아닌 운영 상태 필터다.
+
+release ID는 `05`, Common Control ID는 `08`로 시작하는 12자리 숫자 문자열이다. 표시용 `control_key`는 URL의 ID를 대신하지 않는다. 존재하는 통제에 접근 가능한 인스턴스가 없으면 `200`과 빈 목록을 반환하며, release와 통제의 소속 관계가 맞지 않으면 `404`를 반환한다.
+
+## 4. DB 조회와 권한
+
+조회 reader는 저장소의 `database/migrations/0001`~`0005` 스키마를 사용한다. v0.1 초기 카탈로그는 [0004 seed](../database/migrations/0004_seed_gapzero_framework_v0_1.sql)에 있다. Common Control의 release 소속을 먼저 확인하고 해당 통제의 최신 revision에서 기준·매핑을 읽는다. 다른 release의 통제나 revision으로 대체하지 않는다.
+
+release 이력에는 `published`, `superseded`, `archived`만 포함한다. 이력은 `source_published_at`, `published_at`, `created_at`, ID 내림차순이며 없는 날짜는 뒤로 보낸다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며 없으면 `null`이다.
+
+카탈로그 자체는 공용이고 생성 통제의 목록·건수는 검증된 접근 인스턴스 범위로 제한한다. SAML 세션에 더해 활성 IAM 사용자·DB 권한으로 구성한 `CatalogAccess`가 필요하다. 기본 접근 컨텍스트는 `workspace`이며 원시 요청 헤더로 권한을 부여하지 않는다.
+
+SQL은 매개변수화하고 읽기 전용 repeatable-read 트랜잭션 및 10초 statement timeout을 사용한다. 운영 상태·최신 시험 판정은 `grc.v_instance_control_register` 규칙을 따르며 진행 중·미실행 판정은 `untested`로 표현한다. `evidence_link_count`는 해제되지 않은 링크 수이고 유효 증적 확보율이 아니다.
+
+등록되지 않은 원문 URI·발행일·시행일·담당자는 `null`로 유지한다. 프레임워크·release의 감사 필드는 실제 DB 컬럼에서 읽으며 Common Control에 없는 메타데이터를 임의로 만들지 않는다. 명시적 SQLite 데모 모드에서는 framework·release 목록만 지원하고 PostgreSQL 전용 상세·관계 API는 `503`을 반환한다.
+
+## 5. FE 데이터 검증과 오류 처리
+
+FE API 서비스는 같은 출처의 세션 쿠키와 `no-store` 요청을 사용하고 응답을 Zod 스키마로 검증한다. framework 목록은 모든 페이지를 조회해 ID로 중복 제거하며 반복 커서가 나오면 오류로 처리한다. release 조회에서는 요청 ID와 응답 ID, 통제 건수와 배열 길이, 통제 ID 중복 여부를 확인한다.
+
+| 상황 | 처리 |
+| --- | --- |
+| 로딩·빈 목록·최신 발행본 없음 | 각각 안내. 발행본이 없으면 이력 조회 제공 |
+| `400` | 잘못된 ID·페이지·필터 요청 거부 |
+| `401` | 로그인 안내. FE에서 현재 경로를 `return_to`로 전달 |
+| `403` | 조회 권한 부족 안내 |
+| `404` | 조회할 수 없는 release 또는 잘못된 release·control 관계 안내 |
+| `503` | DB·접근 컨텍스트 미구성 또는 일시 장애 안내 |
+| 응답 형식·ID·건수 불일치 | FE에서 응답 오류로 처리 |
+
+BE 오류는 `application/problem+json`, 조회 응답은 `private, no-store` 캐시 정책을 사용한다. FE는 오류 시 목업으로 대체하지 않고 재시도를 제공한다. 로컬에서도 같은 출처의 `/api` 프록시와 BE 세션·DB 설정이 필요하다.
+
+## 6. 구현 파일
+
+| 책임 | 파일 |
+| --- | --- |
+| FE 진입·release 페이지 | [controls/page.tsx](../FE/app/controls/page.tsx), [framework-release-page.tsx](../FE/components/framework-release-page.tsx) |
+| 최신 release·이력 탐색 | [framework-navigation.tsx](../FE/components/framework-navigation.tsx) |
+| 카탈로그 필터·표·요약 | [common-control-list-page.tsx](../FE/components/common-control-list-page.tsx) |
+| FE 요청·응답 검증 | [api-framework-service.ts](../FE/lib/api-framework-service.ts) |
+| HTTP·접근 컨텍스트·페이지 처리 | [framework_api.py](../BE/framework_api.py) |
+| PostgreSQL 조회 | [framework_repository.py](../BE/framework_repository.py) |
+
+## 7. 검증과 화면 연결 경계
+
+FE 디렉터리에서 `npm run test:framework`를 실행한다. [탐색 테스트](../FE/tests/framework-navigation.test.mjs)는 서버 최신 ID 선택, 기존 링크 필터, 전체 페이지 조회, 반복 커서, 빈 응답, HTTP 오류와 잘못된 응답을 확인한다.
+
+BE 검증은 [API 테스트](../BE/tests/test_framework_api.py)와 [DB reader 테스트](../BE/tests/test_framework_repository.py)를 사용한다. 로컬 PostgreSQL 테스트 DB 설정과 실행 방법은 [BE 안내](../BE/README.md#schema-compatibility-and-integration-tests)에 있다. PostgreSQL 통합 테스트는 DSN을 설정하지 않으면 건너뛰므로 HTTP 테스트만 통과한 결과와 구분한다.
+
+상세 기준·생성 통제 목록을 FE에 표시하려면 이미 구현된 API 두 개의 응답을 별도로 연결해야 한다. 운영 배포에서는 마이그레이션 적용, RDS 연결, SAML 세션과 DB 권한 범위를 확인한다. 자동 release 동기화, 버전 간 비교, 검색·알림·AI 구현은 이 조회 기능과 별도 기능이다.
