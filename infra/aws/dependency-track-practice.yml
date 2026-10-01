@@ -135,6 +135,9 @@ Resources:
           openssl genrsa -out /opt/dependency-track/tls/ca.key 4096
           openssl req -x509 -new -nodes -key /opt/dependency-track/tls/ca.key -sha256 -days 30 \
             -subj '/CN=GapZer0 Dependency-Track Practice CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -addext 'subjectKeyIdentifier=hash' \
             -out /opt/dependency-track/tls/ca.crt
           openssl genrsa -out /opt/dependency-track/tls/server.key 2048
           openssl req -new -key /opt/dependency-track/tls/server.key \
