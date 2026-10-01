@@ -234,21 +234,45 @@ def observation(source: str, target: str, reference: str, judgment: str, summary
 def _configured(*names: str) -> tuple[str, ...]:
     values = tuple(os.environ.get(name, "").strip() for name in names)
     if not all(values):
-        secret_id = os.environ.get("SECURITY_CONNECTOR_SECRET_ID", "").strip()
-        if secret_id:
-            try:
-                payload = _aws_client("secretsmanager").get_secret_value(SecretId=secret_id)
-                secret_values = json.loads(payload.get("SecretString", "{}"))
-                if not isinstance(secret_values, dict):
-                    raise ValueError("connector secret must be a JSON object")
-                values = tuple(value or str(secret_values.get(name, "")).strip() for name, value in zip(names, values, strict=True))
-            except (BotoCoreError, ClientError) as error:
-                raise _aws_error(error) from error
-            except (TypeError, ValueError, json.JSONDecodeError) as error:
-                raise ConnectorError("연동 자격증명 시크릿 형식이 올바르지 않습니다.") from error
+        secret_values = _connector_secret_values()
+        values = tuple(value or str(secret_values.get(name, "")).strip() for name, value in zip(names, values, strict=True))
     if not all(values):
         raise ConnectorError("연동 자격증명이 아직 구성되지 않았습니다.")
     return values
+
+
+def _connector_secret_values() -> dict[str, Any]:
+    """Load external-connector configuration with the runtime's own role.
+
+    The target-account role is deliberately not used here: it can read only
+    infrastructure posture, never GapZer0's connector secret.  Keeping this
+    lookup separate also prevents recursive role-assumption while resolving
+    the target role's ARN.
+    """
+
+    secret_id = os.environ.get("SECURITY_CONNECTOR_SECRET_ID", "").strip()
+    if not secret_id:
+        return {}
+    try:
+        payload = _direct_aws_client("secretsmanager").get_secret_value(SecretId=secret_id)
+        values = json.loads(payload.get("SecretString", "{}"))
+        if not isinstance(values, dict):
+            raise ValueError("connector secret must be a JSON object")
+        return values
+    except (BotoCoreError, ClientError) as error:
+        raise _aws_error(error) from error
+    except (TypeError, ValueError, json.JSONDecodeError) as error:
+        raise ConnectorError("연동 자격증명 시크릿 형식이 올바르지 않습니다.") from error
+
+
+def _connector_value(name: str) -> str:
+    """Read an environment override or non-disclosed connector secret field."""
+
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    configured = _connector_secret_values().get(name, "")
+    return configured.strip() if isinstance(configured, str) else ""
 
 
 def _optional_configured(name: str) -> str:
@@ -260,30 +284,57 @@ def _optional_configured(name: str) -> str:
     retains Python's normal public trust store; it never disables validation.
     """
 
-    value = os.environ.get(name, "").strip()
-    if value:
-        return value
-    secret_id = os.environ.get("SECURITY_CONNECTOR_SECRET_ID", "").strip()
-    if not secret_id:
-        return ""
-    try:
-        payload = _aws_client("secretsmanager").get_secret_value(SecretId=secret_id)
-        secret_values = json.loads(payload.get("SecretString", "{}"))
-        if not isinstance(secret_values, dict):
-            raise ValueError("connector secret must be a JSON object")
-        configured = secret_values.get(name, "")
-        return configured.strip() if isinstance(configured, str) else ""
-    except (BotoCoreError, ClientError) as error:
-        raise _aws_error(error) from error
-    except (TypeError, ValueError, json.JSONDecodeError) as error:
-        raise ConnectorError("연동 자격증명 시크릿 형식이 올바르지 않습니다.") from error
+    return _connector_value(name)
 
 
-def _aws_client(service: str):
+def _direct_aws_client(service: str):
     region = os.environ.get("AWS_REGION", "").strip()
     if not region:
         raise ConnectorError("AWS_REGION이 구성되지 않았습니다.")
     return boto3.client(service, region_name=region, config=AWS_CONFIG)
+
+
+def _aws_client(service: str):
+    """Create a read-only client for the configured target AWS account.
+
+    Without ``AWS_TARGET_ROLE_ARN`` the existing instance/task role is used.
+    With it, the GapZer0 runtime first retrieves the connector configuration
+    with its own role, then uses short-lived STS credentials only for target
+    posture reads.  No access key is persisted by this module.
+    """
+
+    role_arn = os.environ.get("AWS_TARGET_ROLE_ARN", "").strip()
+    external_id = os.environ.get("AWS_TARGET_ROLE_EXTERNAL_ID", "").strip()
+    if not role_arn:
+        secret_values = _connector_secret_values()
+        configured_role = secret_values.get("AWS_TARGET_ROLE_ARN", "")
+        configured_external_id = secret_values.get("AWS_TARGET_ROLE_EXTERNAL_ID", "")
+        role_arn = configured_role.strip() if isinstance(configured_role, str) else ""
+        if not external_id and isinstance(configured_external_id, str):
+            external_id = configured_external_id.strip()
+    elif not external_id:
+        configured_external_id = _connector_secret_values().get("AWS_TARGET_ROLE_EXTERNAL_ID", "")
+        if isinstance(configured_external_id, str):
+            external_id = configured_external_id.strip()
+    if not role_arn:
+        return _direct_aws_client(service)
+    if not role_arn.startswith("arn:") or ":role/" not in role_arn:
+        raise ConnectorError("AWS 대상 읽기 Role ARN 형식이 올바르지 않습니다.")
+    assume_args: dict[str, str] = {"RoleArn": role_arn, "RoleSessionName": "gapzero-live-read"}
+    if external_id:
+        assume_args["ExternalId"] = external_id
+    try:
+        credentials = _direct_aws_client("sts").assume_role(**assume_args)["Credentials"]
+        return boto3.client(
+            service,
+            region_name=os.environ["AWS_REGION"].strip(),
+            config=AWS_CONFIG,
+            aws_access_key_id=credentials["AccessKeyId"],
+            aws_secret_access_key=credentials["SecretAccessKey"],
+            aws_session_token=credentials["SessionToken"],
+        )
+    except (BotoCoreError, ClientError, KeyError) as error:
+        raise _aws_error(error) from error
 
 
 def _aws_error(error: Exception) -> ConnectorError:

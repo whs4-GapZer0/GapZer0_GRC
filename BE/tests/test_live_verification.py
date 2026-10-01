@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch, sentinel
+from unittest.mock import Mock, call, patch, sentinel
 
 from botocore.exceptions import ClientError, EndpointConnectionError
 
@@ -113,8 +113,20 @@ def _netbox_baseline() -> dict[str, dict[str, object]]:
 
 
 class _ConnectorSecretClient:
+    def __init__(self, secret_string: str | None = None):
+        self.secret_string = secret_string or '{"GITHUB_OWNER":"whs4-GapZer0","GITHUB_REPOSITORY":"GapZer0_GRC","GITHUB_TOKEN":"fixture-token"}'
+
     def get_secret_value(self, **_):
-        return {"SecretString": '{"GITHUB_OWNER":"whs4-GapZer0","GITHUB_REPOSITORY":"GapZer0_GRC","GITHUB_TOKEN":"fixture-token"}'}
+        return {"SecretString": self.secret_string}
+
+
+class _StsClient:
+    def __init__(self):
+        self.calls = []
+
+    def assume_role(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"Credentials": {"AccessKeyId": "ASIAfixture", "SecretAccessKey": "fixture-secret", "SessionToken": "fixture-session"}}
 
 
 class _SnapshotQuery:
@@ -354,13 +366,59 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "passed")
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True)
-    @patch("gapzero.verification.live._aws_client", return_value=_ConnectorSecretClient())
+    @patch("gapzero.verification.live._direct_aws_client", return_value=_ConnectorSecretClient())
     def test_connector_credentials_can_be_loaded_from_the_dedicated_secret(self, client):
         self.assertEqual(
             live._configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN"),
             ("whs4-GapZer0", "GapZer0_GRC", "fixture-token"),
         )
         client.assert_called_once_with("secretsmanager")
+
+    @patch.dict(os.environ, {
+        "AWS_REGION": "ap-northeast-2",
+        "AWS_TARGET_ROLE_ARN": "arn:aws:iam::992764023398:role/GapZeroReadOnlyRole",
+        "AWS_TARGET_ROLE_EXTERNAL_ID": "gapzero-chibbo-readonly-v1",
+    }, clear=True)
+    @patch("gapzero.verification.live.boto3.client")
+    @patch("gapzero.verification.live._direct_aws_client")
+    def test_aws_target_role_uses_short_lived_sts_credentials(self, direct_client, boto_client):
+        sts = _StsClient()
+        direct_client.return_value = sts
+        target_client = sentinel.target_client
+        boto_client.return_value = target_client
+
+        self.assertIs(live._aws_client("ec2"), target_client)
+        self.assertEqual(sts.calls, [{
+            "RoleArn": "arn:aws:iam::992764023398:role/GapZeroReadOnlyRole",
+            "RoleSessionName": "gapzero-live-read",
+            "ExternalId": "gapzero-chibbo-readonly-v1",
+        }])
+        boto_client.assert_called_once_with(
+            "ec2", region_name="ap-northeast-2", config=live.AWS_CONFIG,
+            aws_access_key_id="ASIAfixture", aws_secret_access_key="fixture-secret", aws_session_token="fixture-session",
+        )
+
+    @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True)
+    @patch("gapzero.verification.live.boto3.client")
+    @patch("gapzero.verification.live._direct_aws_client")
+    def test_aws_target_role_from_connector_secret_uses_direct_secret_and_sts_clients(self, direct_client, boto_client):
+        secret_client = _ConnectorSecretClient('{"AWS_TARGET_ROLE_ARN":"arn:aws:iam::992764023398:role/GapZeroReadOnlyRole","AWS_TARGET_ROLE_EXTERNAL_ID":"gapzero-chibbo-readonly-v1"}')
+        sts = _StsClient()
+        direct_client.side_effect = [secret_client, sts]
+        target_client = sentinel.target_client
+        boto_client.return_value = target_client
+
+        self.assertIs(live._aws_client("s3"), target_client)
+        self.assertEqual(direct_client.call_args_list, [call("secretsmanager"), call("sts")])
+        self.assertEqual(sts.calls, [{
+            "RoleArn": "arn:aws:iam::992764023398:role/GapZeroReadOnlyRole",
+            "RoleSessionName": "gapzero-live-read",
+            "ExternalId": "gapzero-chibbo-readonly-v1",
+        }])
+        boto_client.assert_called_once_with(
+            "s3", region_name="ap-northeast-2", config=live.AWS_CONFIG,
+            aws_access_key_id="ASIAfixture", aws_secret_access_key="fixture-secret", aws_session_token="fixture-session",
+        )
 
 
 class LiveVerificationFailureRegressionTest(unittest.TestCase):
