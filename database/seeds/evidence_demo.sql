@@ -16,7 +16,7 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO grc.instances (id, instance_type, name, owner_id) VALUES
     ('030001000001', 'service', '고객 서비스 A', '010001000001'),
-    ('030001000002', 'organization', '해외 법인 C', '010001000002'),
+    ('030001000002', 'legal_entity', '해외 법인 C', '010001000002'),
     ('030001000003', 'system', '본사 보안 플랫폼', '010001000003'),
     ('030001000004', 'system', 'AWS 운영 플랫폼', '010001000004')
 ON CONFLICT (id) DO NOTHING;

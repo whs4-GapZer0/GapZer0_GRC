@@ -573,6 +573,18 @@ class PostgresCatalogTest(unittest.TestCase):
                 with self.assertRaises(psycopg.errors.RaiseException):
                     db.execute(statement)
 
+    def test_legacy_organization_instances_are_stored_as_legal_entity(self):
+        migration=(MIGRATIONS/"0018_instance_type_legal_entity.sql").read_text(encoding="utf-8")
+        with self.factory() as db:
+            db.row_factory=dict_row
+            db.execute("""INSERT INTO grc.instances(id,instance_type,name,owner_id)
+                VALUES ('030000000901','organization','레거시 법인',%s),('030000000902','system','시스템',%s)""",(ACTOR,ACTOR))
+            db.execute(migration)
+            stored={row['id']:row['instance_type'] for row in db.execute(
+                "SELECT id,instance_type FROM grc.instances WHERE id IN ('030000000901','030000000902')").fetchall()}
+            self.assertEqual(stored,{'030000000901':'legal_entity','030000000902':'system'})
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM grc.instances WHERE instance_type='organization'").fetchone()['n'],0)
+
     def test_permissions_are_live_and_scoped(self):
         a=self.instance();b=self.instance();ic,alert=self.failure(b)
         detail_path = '/api/v1/framework-releases/050000000001/080000000001'
