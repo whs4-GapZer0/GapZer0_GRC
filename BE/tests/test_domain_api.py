@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -118,6 +117,32 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(zero["compliance"]["denominator"], 0)
         self.validate("InstanceControlRegister", self.client.get(f"/api/v1/instances/{SCOPE}/instance-controls?latest_judgment=failed"))
         self.validate("InstanceControl", self.client.get(f"/api/v1/instance-controls/{CONTROL}"))
+
+    def test_instance_control_register_uses_catalog_control_order_across_pages(self):
+        """The register follows the catalog sequence, not random instance-control IDs."""
+
+        instance_id = "039999999999"
+        expected = ["GOV-C-01", "GOV-C-02", "IAM-C-01"]
+        with self.store.transaction(write=True) as s:
+            s.insert("grc_instances", dict(id=instance_id, name="정렬 검증", type="system", parent_id=None,
+                     owner_id=ACTOR, status="active", provisioned_count=len(expected),
+                     created_at=now(), created_by=ACTOR))
+            for control_key, instance_control_id in zip(expected, ["099999999903", "099999999901", "099999999902"]):
+                common_control = s.one("SELECT id FROM grc_common_controls WHERE control_key=?", (control_key,))
+                s.insert("grc_instance_controls", dict(id=instance_control_id, instance_id=instance_id,
+                         common_control_id=common_control["id"], owner_id=ACTOR, created_at=now()))
+
+        control_keys, cursor = [], None
+        for _ in expected:
+            page = self.validate("InstanceControlRegister", self.client.get(
+                f"/api/v1/instances/{instance_id}/instance-controls",
+                query_string={"limit": 1, **({"cursor": cursor} if cursor else {})},
+            ))
+            control_keys.extend(row["common_control"]["control_key"] for row in page["data"])
+            cursor = page["page"]["next_cursor"]
+
+        self.assertEqual(control_keys, expected)
+        self.assertIsNone(cursor)
 
     def test_instance_directory_reads_are_batched_and_summary_reads_exceptions_once(self):
         """A 121-control Instance must not issue one SQL read per register row."""
