@@ -129,6 +129,32 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(len(second.json['data']),21)
         self.assertIsNone(second.json['page']['next_cursor'])
 
+    def test_instance_register_preserves_catalog_control_order(self):
+        """The operational register follows the published GOV-first catalog order."""
+
+        instance_id = '039999999999'
+        expected = ['GOV-C-01', 'GOV-C-02', 'APP-E-01']
+        with self.factory() as db:
+            db.execute("""INSERT INTO grc.instances
+                (id,instance_type,name,owner_id,provisioned_count,created_by)
+                VALUES (%s,'system','Catalog order test',%s,3,%s)""", (instance_id, ACTOR, ACTOR))
+            for control_key, instance_control_id in zip(expected, ['099999999903', '099999999901', '099999999902']):
+                db.execute("""INSERT INTO grc.instance_controls
+                    (id,instance_id,common_control_id,owner_id,frequency)
+                    SELECT %s,%s,id,%s,'ad_hoc' FROM catalog.common_controls WHERE control_key=%s""",
+                           (instance_control_id, instance_id, ACTOR, control_key))
+
+        control_keys, cursor = [], None
+        for _ in expected:
+            page = self.client.get('/api/v1/instances/' + instance_id + '/instance-controls',
+                                   query_string={'limit': 1, **({'cursor': cursor} if cursor else {})})
+            self.assertEqual(page.status_code, 200, page.json)
+            control_keys.extend(row['common_control']['control_key'] for row in page.json['data'])
+            cursor = page.json['page']['next_cursor']
+
+        self.assertEqual(control_keys, expected)
+        self.assertIsNone(cursor)
+
     def test_verification_plan_keeps_catalog_names_and_uses_notion_collection_modes(self):
         plan = ROOT / "database" / "seeds" / "retest_template_plan.sql"
         with self.factory() as db:

@@ -60,7 +60,8 @@ CREATE OR REPLACE VIEW workflow_api.grc_actors AS SELECT id,display_name FROM ia
 CREATE OR REPLACE VIEW workflow_api.grc_instances AS SELECT id,name,instance_type AS type,parent_id,owner_id,lifecycle_status AS status,provisioned_count,created_at,created_by FROM grc.instances;
 CREATE OR REPLACE VIEW workflow_api.grc_instance_controls AS SELECT id,instance_id,common_control_id,owner_id,created_at FROM grc.instance_controls;
 CREATE OR REPLACE VIEW workflow_api.grc_common_controls AS
- SELECT c.id,c.control_key,c.title,r.domain,0 AS display_order,
+ SELECT c.id,c.control_key,c.title,r.domain,
+ row_number() OVER (PARTITION BY c.framework_release_id ORDER BY c.id)::integer AS display_order,
  CASE WHEN f.status='published' THEN c.status ELSE 'retired' END AS status
  FROM catalog.common_controls c JOIN catalog.framework_releases f ON f.id=c.framework_release_id
  JOIN LATERAL (SELECT domain FROM catalog.common_control_revisions WHERE common_control_id=c.id ORDER BY id DESC LIMIT 1) r ON true;
