@@ -463,6 +463,25 @@ def create_from_alert(s, data, p, as_exception=False):
     return exception_json(s, item, p)
 
 
+MAPPED_INSTANCE_TYPES = {"legal_entity", "service", "system"}
+
+
+def applicable_catalog(s, instance_type):
+    """Published Common Controls a new Instance of this type is provisioned with.
+
+    Legal entities, services and systems receive only the controls mapped to
+    their type. Types without a reviewed mapping (business unit, data domain,
+    location) keep the full published catalog until one is agreed.
+    """
+    mapped_type = {"organization": "legal_entity"}.get(instance_type, instance_type)
+    if mapped_type not in MAPPED_INSTANCE_TYPES:
+        return s.all("SELECT * FROM grc_common_controls WHERE status='published' ORDER BY display_order,id")
+    return s.all("""SELECT cc.* FROM grc_common_controls cc
+        JOIN grc_common_control_instance_types t ON t.common_control_id=cc.id
+        WHERE cc.status='published' AND t.instance_type=?
+        ORDER BY cc.display_order,cc.id""", (mapped_type,))
+
+
 def execute(s, operation, params, data, p, args):
     if operation == "createInstance":
         # The owner defaults to the signed-in caller. A client cannot know the
@@ -473,7 +492,7 @@ def execute(s, operation, params, data, p, args):
         actor(s, owner_id)
         if data.get("parent_id"):
             instance(s, data["parent_id"], p)
-        catalog = s.all("SELECT * FROM grc_common_controls WHERE status='published' ORDER BY display_order,id")
+        catalog = applicable_catalog(s, data["type"])
         row = dict(id=uid("03"), name=data["name"].strip(), type=data["type"], parent_id=data.get("parent_id"),
                    owner_id=owner_id, status="active", provisioned_count=len(catalog), created_at=now(), created_by=p["actor_id"])
         s.insert("grc_instances", row)

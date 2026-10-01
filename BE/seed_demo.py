@@ -15,8 +15,11 @@ def seed_demo(store):
             return
         for i, name in enumerate(["로컬 개발자", "김대리", "박과장", "이과장"]):
             s.insert("grc_actors", {"id": str(100000000001 + i), "display_name": name})
+        instance_types = json.loads((Path(__file__).parent / "fixtures/local-control-instance-types.json").read_text(encoding="utf-8"))
         for cc in catalog:
             s.insert("grc_common_controls", {**cc, "status": "published"})
+            for instance_type in instance_types.get(cc["control_key"], []):
+                s.insert("grc_common_control_instance_types", dict(common_control_id=cc["id"], instance_type=instance_type))
         scopes = [("고객 서비스 A", "service"), ("해외 법인 C", "legal_entity"),
                   ("본사 보안 플랫폼", "system"), ("AWS 운영 플랫폼", "system")]
         for index, (name, kind) in enumerate(scopes):

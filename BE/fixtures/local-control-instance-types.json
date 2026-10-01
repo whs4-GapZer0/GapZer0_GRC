@@ -1,0 +1,377 @@
+{
+  "GOV-C-01": [
+    "legal_entity"
+  ],
+  "GOV-C-02": [
+    "legal_entity"
+  ],
+  "GOV-C-03": [
+    "legal_entity"
+  ],
+  "GOV-C-04": [
+    "legal_entity"
+  ],
+  "GOV-C-05": [
+    "legal_entity"
+  ],
+  "GOV-C-06": [
+    "legal_entity"
+  ],
+  "GOV-C-07": [
+    "legal_entity"
+  ],
+  "GOV-C-08": [
+    "legal_entity"
+  ],
+  "GOV-C-09": [
+    "legal_entity"
+  ],
+  "GOV-C-10": [
+    "legal_entity"
+  ],
+  "GOV-C-11": [
+    "legal_entity"
+  ],
+  "GOV-E-01": [
+    "legal_entity"
+  ],
+  "GOV-E-02": [
+    "legal_entity"
+  ],
+  "GOV-E-03": [
+    "legal_entity"
+  ],
+  "GOV-E-04": [
+    "legal_entity"
+  ],
+  "GOV-E-05": [
+    "legal_entity"
+  ],
+  "GOV-E-06": [
+    "legal_entity"
+  ],
+  "AST-C-01": [
+    "legal_entity"
+  ],
+  "AST-C-02": [
+    "legal_entity"
+  ],
+  "AST-C-03": [
+    "legal_entity"
+  ],
+  "AST-C-04": [
+    "legal_entity"
+  ],
+  "AST-C-05": [
+    "legal_entity",
+    "service"
+  ],
+  "AST-C-06": [
+    "system"
+  ],
+  "AST-C-07": [
+    "system"
+  ],
+  "AST-E-01": [
+    "system"
+  ],
+  "AST-E-02": [
+    "service",
+    "system"
+  ],
+  "CON-C-01": [
+    "system"
+  ],
+  "CON-C-02": [
+    "system"
+  ],
+  "CON-C-03": [
+    "system"
+  ],
+  "CON-C-04": [
+    "legal_entity"
+  ],
+  "CON-C-05": [
+    "legal_entity"
+  ],
+  "CON-C-06": [
+    "service"
+  ],
+  "CON-C-07": [
+    "system"
+  ],
+  "CON-C-08": [
+    "service",
+    "system"
+  ],
+  "CON-E-01": [
+    "legal_entity"
+  ],
+  "CON-E-02": [
+    "system"
+  ],
+  "CON-E-03": [
+    "legal_entity"
+  ],
+  "HRS-C-01": [
+    "legal_entity"
+  ],
+  "HRS-C-02": [
+    "legal_entity"
+  ],
+  "HRS-C-03": [
+    "legal_entity"
+  ],
+  "IAM-C-01": [
+    "service",
+    "system"
+  ],
+  "IAM-C-02": [
+    "service",
+    "system"
+  ],
+  "IAM-C-03": [
+    "service",
+    "system"
+  ],
+  "IAM-E-01": [
+    "service",
+    "system"
+  ],
+  "IAM-E-02": [
+    "system"
+  ],
+  "IAM-L-01": [
+    "service"
+  ],
+  "INF-C-01": [
+    "legal_entity",
+    "system"
+  ],
+  "INF-E-01": [
+    "system"
+  ],
+  "INF-E-02": [
+    "service",
+    "system"
+  ],
+  "INF-L-01": [
+    "service"
+  ],
+  "INF-L-02": [
+    "service"
+  ],
+  "INF-L-03": [
+    "service"
+  ],
+  "ISA-C-01": [
+    "legal_entity"
+  ],
+  "ISA-C-02": [
+    "legal_entity"
+  ],
+  "ISA-C-03": [
+    "legal_entity"
+  ],
+  "ISA-C-04": [
+    "legal_entity"
+  ],
+  "ISA-C-05": [
+    "legal_entity"
+  ],
+  "IEM-C-01": [
+    "system"
+  ],
+  "IEM-C-02": [
+    "legal_entity"
+  ],
+  "IEM-C-03": [
+    "system"
+  ],
+  "IEM-C-04": [
+    "system"
+  ],
+  "IEM-C-05": [
+    "system"
+  ],
+  "IEM-C-06": [
+    "system"
+  ],
+  "IEM-C-07": [
+    "system"
+  ],
+  "IEM-C-08": [
+    "legal_entity"
+  ],
+  "IEM-C-09": [
+    "legal_entity"
+  ],
+  "IEM-C-10": [
+    "legal_entity"
+  ],
+  "IEM-C-11": [
+    "legal_entity"
+  ],
+  "IEM-C-12": [
+    "legal_entity"
+  ],
+  "IEM-C-13": [
+    "legal_entity"
+  ],
+  "IEM-C-14": [
+    "legal_entity"
+  ],
+  "IEM-C-15": [
+    "legal_entity"
+  ],
+  "IEM-C-16": [
+    "legal_entity"
+  ],
+  "IEM-C-17": [
+    "legal_entity"
+  ],
+  "IEM-C-18": [
+    "system"
+  ],
+  "IEM-E-01": [
+    "legal_entity"
+  ],
+  "IEM-E-02": [
+    "legal_entity"
+  ],
+  "IEM-E-03": [
+    "legal_entity"
+  ],
+  "IEM-E-04": [
+    "system"
+  ],
+  "LCM-E-01": [
+    "legal_entity"
+  ],
+  "LCM-L-01": [
+    "service"
+  ],
+  "LCM-L-02": [
+    "service"
+  ],
+  "LCM-L-03": [
+    "service"
+  ],
+  "LCM-L-04": [
+    "service"
+  ],
+  "LCM-L-05": [
+    "service"
+  ],
+  "LCM-L-06": [
+    "service"
+  ],
+  "LCM-L-07": [
+    "service"
+  ],
+  "LCM-L-08": [
+    "service"
+  ],
+  "LCM-L-09": [
+    "service"
+  ],
+  "PHY-C-01": [
+    "legal_entity"
+  ],
+  "PHY-C-02": [
+    "legal_entity"
+  ],
+  "PHY-C-03": [
+    "legal_entity"
+  ],
+  "PHY-L-01": [
+    "legal_entity",
+    "service"
+  ],
+  "APP-E-01": [
+    "system"
+  ],
+  "SCF-C-01": [
+    "system"
+  ],
+  "SCF-C-02": [
+    "system"
+  ],
+  "SUP-C-01": [
+    "system"
+  ],
+  "SUP-C-02": [
+    "legal_entity"
+  ],
+  "SUP-C-03": [
+    "legal_entity"
+  ],
+  "SUP-C-04": [
+    "legal_entity"
+  ],
+  "SUP-C-05": [
+    "legal_entity"
+  ],
+  "SUP-C-06": [
+    "legal_entity"
+  ],
+  "SUP-C-07": [
+    "legal_entity"
+  ],
+  "SUP-C-08": [
+    "legal_entity"
+  ],
+  "SUP-E-01": [
+    "legal_entity"
+  ],
+  "SUP-E-02": [
+    "legal_entity"
+  ],
+  "SUP-E-03": [
+    "legal_entity"
+  ],
+  "SUP-E-04": [
+    "legal_entity"
+  ],
+  "SUP-E-05": [
+    "legal_entity"
+  ],
+  "SUP-L-01": [
+    "legal_entity",
+    "service"
+  ],
+  "SNS-C-01": [
+    "system"
+  ],
+  "TVM-C-01": [
+    "system"
+  ],
+  "TVM-C-02": [
+    "legal_entity"
+  ],
+  "TVM-C-03": [
+    "legal_entity"
+  ],
+  "TVM-C-04": [
+    "legal_entity"
+  ],
+  "TVM-C-05": [
+    "legal_entity"
+  ],
+  "TVM-C-06": [
+    "legal_entity",
+    "system"
+  ],
+  "TVM-E-01": [
+    "legal_entity"
+  ],
+  "TVM-E-02": [
+    "legal_entity"
+  ],
+  "TVM-E-03": [
+    "system"
+  ],
+  "TVM-E-04": [
+    "system"
+  ]
+}
