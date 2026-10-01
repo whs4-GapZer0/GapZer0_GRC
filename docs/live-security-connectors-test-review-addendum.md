@@ -32,15 +32,24 @@ AWS 이외의 비밀은 Secrets Manager에서 주입된 환경 변수로만 읽�
 
 | 통합 | 런타임 설정 | 발급 방식 | 최소한의 범위 |
 | --- | --- | --- | --- |
-| AWS | `AWS_REGION` 및 인스턴스 역할 | 장기 Access Key 대신 instance role | 구현 후 `iam-policy-autopilot`으로 생성한 읽기 정책만 연결 |
+| AWS | `AWS_REGION`, 인스턴스 역할, 선택 `AWS_TARGET_ROLE_ARN` | 장기 Access Key 대신 instance role, 대상 계정은 STS AssumeRole | 대상 역할에는 읽기 API만 부여하고 GapZer0 시크릿은 원래 런타임 역할만 읽음 |
 | Wazuh | `WAZUH_API_URL`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, 선택 `WAZUH_CA_BUNDLE` | Wazuh의 읽기 전용 서비스 계정 | JWT는 요청마다 획득하고 보관하지 않음 |
 | Microsoft Graph | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | Entra 앱 등록의 client-credentials | 읽기 전용 application permission과 admin consent |
-| GitHub | `GITHUB_OWNER`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN` | 가능하면 GitHub App installation token; 초기에는 만료일이 있는 fine-grained token | 지정 저장소의 Administration/Actions 읽기 |
+| GitHub | `GITHUB_OWNER`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN` | 만료일이 있는 fine-grained PAT 1개 | 지정 저장소의 Administration/Actions/Security events 및 조직 Members 읽기 |
 
 배포 환경에서는 위 값을 컨테이너 환경변수로 직접 전달하지 않는다. EC2 런타임은
 `SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors`만 받고, 해당 AWS Secrets
 Manager JSON 시크릿에서 필요한 키를 요청 시 읽는다. 런타임 역할에는 이 시크릿 한
-개에 대한 `secretsmanager:GetSecretValue`만 부여한다.
+개에 대한 `secretsmanager:GetSecretValue`만 부여한다. 대상 AWS가 분리됐거나 논리적
+분리 역할을 사용하는 경우에는 `AWS_TARGET_ROLE_ARN`과 선택
+`AWS_TARGET_ROLE_EXTERNAL_ID`를 같은 JSON에 두며, 이 값으로 단기 STS 세션을 만든다.
+대상 역할에는 이 시크릿을 읽는 권한을 주지 않는다.
+이 시크릿은 CloudFormation이 생성·초기화하지 않는 독립 운영 시크릿이며, 배포로
+기존 제공자 자격증명이 덮어써지는 것을 막는다.
+별도 AWS 계정을 대상으로 지정할 경우에는 GapZer0 bootstrap의
+`ChibboTargetReadRoleArn`에 정확히 같은 Role ARN을 설정하고, 대상 Role trust에는
+GapZer0 런타임 Role과 `AWS_TARGET_ROLE_EXTERNAL_ID` 조건을 함께 둔다. 기본값은
+같은 계정의 `GapZeroReadOnlyRole`이며, 이는 계정 분리가 아닌 역할 기반 논리 분리다.
 
 TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh만 `WAZUH_CA_BUNDLE`으로
 명시적으로 신뢰한다. 인증서 검증을 끄는 설정은 제공하지 않는다.

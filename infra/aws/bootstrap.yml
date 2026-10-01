@@ -30,9 +30,14 @@ Parameters:
       - 'true'
       - 'false'
     Description: Temporarily allow the EC2 runtime to read the RDS master secret for the one-time database bootstrap.
+  ChibboTargetReadRoleArn:
+    Type: String
+    Default: ''
+    Description: Optional exact cross-account Chibbo posture-read role ARN. Leave empty to use this account's GapZeroReadOnlyRole.
 
 Conditions:
   AllowDatabaseBootstrapAdminSecretAccess: !Equals [!Ref AllowDatabaseBootstrapAdminSecretAccess, 'true']
+  HasChibboTargetReadRoleArn: !Not [!Equals [!Ref ChibboTargetReadRoleArn, '']]
 
 Resources:
   GitHubActionsOidcProvider:
@@ -167,21 +172,6 @@ Resources:
         - Key: Project
           Value: GapZer0
 
-  SecurityConnectorSecret:
-    Type: AWS::SecretsManager::Secret
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Metadata:
-      com.aws.cloudformation.Context:
-        Description: JSON credentials for the external, read-only Test & Review connectors.
-    Properties:
-      Name: gapzero/security-connectors
-      Description: GapZer0 external connector credentials; only the EC2 runtime role may retrieve this secret.
-      SecretString: '{}'
-      Tags:
-        - Key: Project
-          Value: GapZer0
-
   WebRuntimeRole:
     Type: AWS::IAM::Role
     Metadata:
@@ -264,6 +254,13 @@ Resources:
                 Effect: Allow
                 Action: s3:ListAllMyBuckets
                 Resource: '*'
+              - Sid: AssumeOnlyChibboPostureReadRole
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !If
+                  - HasChibboTargetReadRoleArn
+                  - !Ref ChibboTargetReadRoleArn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'
@@ -271,7 +268,10 @@ Resources:
               - Sid: ReadOnlySecurityConnectorSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref SecurityConnectorSecret
+                # The connector secret predates this stack and must remain
+                # independently managed: stack updates must never replace or
+                # initialize its live provider credentials.
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
 
   WebInstanceProfile:
     Type: AWS::IAM::InstanceProfile

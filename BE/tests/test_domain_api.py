@@ -122,7 +122,7 @@ class DomainApiTest(unittest.TestCase):
         """The register follows the catalog sequence, not random instance-control IDs."""
 
         instance_id = "039999999999"
-        expected = ["GOV-C-01", "GOV-C-02", "IAM-C-01"]
+        expected = ["GOV-C-01", "GOV-C-02", "APP-E-01"]
         with self.store.transaction(write=True) as s:
             s.insert("grc_instances", dict(id=instance_id, name="정렬 검증", type="system", parent_id=None,
                      owner_id=ACTOR, status="active", provisioned_count=len(expected),
