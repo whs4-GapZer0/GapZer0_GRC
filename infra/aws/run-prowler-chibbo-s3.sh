@@ -28,7 +28,10 @@ run_dir="$(mktemp -d "${OUTPUT_ROOT}/.scan.XXXXXX")"
 # is removed by the EXIT trap below.
 chmod 0733 "$run_dir"
 cleanup() {
-  find "$run_dir" -mindepth 1 -maxdepth 1 -type f -delete
+  # Prowler creates /output/compliance as well as the report.  Remove only the
+  # per-run scratch tree, after the report is safely archived, so a successful
+  # scan never leaves unreadable temporary directories on the runtime host.
+  find "$run_dir" -mindepth 1 -depth -delete
   rmdir "$run_dir" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -71,7 +74,9 @@ fi
 # IMDSv2 hop limit 2 is explicitly configured on gapzero-web so this isolated
 # container can use the host's temporary instance-role credential.  Prowler
 # performs the target-role STS assumption itself; it receives no credential
-# values through environment variables or files.
+# values through environment variables or files.  Prowler v5 expects every
+# selected check after one --check/-c flag; repeating the flag retains only
+# the final value and would silently reduce this three-check INF-C-01 scan.
 docker run --rm \
   --name "$CONTAINER_NAME" \
   --cap-drop ALL \
@@ -83,9 +88,10 @@ docker run --rm \
     --role-session-name "gapzero-prowler-chibbo" \
     --session-duration 3600 \
     --external-id "$target_external_id" \
-    --check s3_bucket_level_public_access_block \
-    --check s3_bucket_default_encryption \
-    --check s3_bucket_secure_transport_policy \
+    --check \
+      s3_bucket_level_public_access_block \
+      s3_bucket_default_encryption \
+      s3_bucket_secure_transport_policy \
     --resource-arn "${resource_arns[@]}" \
     --output-formats json-ocsf \
     --output-filename "$OUTPUT_NAME" \
