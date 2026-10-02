@@ -3,8 +3,7 @@
 import Link from "next/link";
 import { Bot, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { useAiAssist } from "@/hooks/use-ai-assist";
+import type { useAiAssist } from "@/hooks/use-ai-assist";
 import { instanceSectionKeys, type AiResult, type AiSection } from "@/lib/api-ai-service";
 
 type Assist = ReturnType<typeof useAiAssist>;
@@ -42,17 +41,16 @@ export function AiReferences({ result, section }: { result: AiResult; section: A
   })}</ul>;
 }
 
-export function AiBriefingPanel({ instanceId }: { instanceId: string }) {
-  const assist = useAiAssist("instance", instanceId);
+export function AiBriefingContent({ assist }: { assist: Assist }) {
   const titles = { attention: "현재 주의할 상태", recent_changes: "최근 7일 변화", upcoming_actions: "향후 7일 조치", priority_controls: "우선 확인 통제 · 최대 3개" };
   const sections = assist.result?.sections as Record<string, AiSection> | undefined;
-  return <Card className="gap-4 p-5 sm:p-6" aria-label="AI 운영 브리핑">
-    <div><p className="eyebrow">AI ASSIST</p><h2 className="mt-1 text-lg font-semibold">AI 운영 브리핑</h2><p className="mt-1 text-sm text-muted-foreground">선택한 인스턴스 {instanceId}의 DB 기록을 요약합니다. 데모 통계·브라우저에 저장한 과제는 입력에 포함하지 않습니다.</p></div>
+  return <div className="space-y-5 wrap-anywhere">
+    <p className="text-sm leading-6 text-muted-foreground">선택한 인스턴스의 DB 기록을 요약합니다. 데모 통계·브라우저에 저장한 과제는 입력에 포함하지 않습니다.</p>
     <AiAssistToolbar assist={assist} briefing />
     {assist.result && <>
-      <div className="grid gap-3 md:grid-cols-2">{instanceSectionKeys.map(key => <section key={key} className="rounded-xl border p-4"><h3 className="text-sm font-semibold">{titles[key]}</h3><p className="mt-2 text-sm leading-6">{sections && key in sections ? sections[key].summary : "확인 가능한 기록 없음"}</p>{sections && key in sections && <AiReferences result={assist.result!} section={sections[key]} />}</section>)}</div>
+      <div className="grid gap-3">{instanceSectionKeys.map(key => <section key={key} className="min-w-0 rounded-xl border p-4"><h3 className="text-sm font-semibold">{titles[key]}</h3><p className="mt-2 text-sm leading-6">{sections && key in sections ? sections[key].summary : "확인 가능한 기록 없음"}</p>{sections && key in sections && <AiReferences result={assist.result!} section={sections[key]} />}</section>)}</div>
       <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">운영 기록 집계와 기간 확인</summary><p className="mt-2">최근 변화: {aiStamp(assist.result.window.recent_from)} ~ {aiStamp(assist.result.window.recent_until)}. 향후 기한: {aiStamp(assist.result.window.upcoming_from)} ~ {aiStamp(assist.result.window.upcoming_until)} (종료 시각 미포함, 서울).</p><ul className="mt-2 space-y-1">{Object.entries(assist.result.facts).map(([source, fact]) => <li key={source}>{sourceLabels[source]}: {fact.count}건{fact.failed_count !== undefined && ` · 실패 ${fact.failed_count}건`}{fact.attention_count !== undefined && ` · 사용 가능 조건 미충족 ${fact.attention_count}건`}{fact.overdue_count !== undefined && ` · 기한 초과 ${fact.overdue_count}건`}{fact.upcoming_count !== undefined && ` · 향후 기한 ${fact.upcoming_count}건`}{fact.truncated && " · 일부 근거만 요약"}</li>)}</ul></details>
     </>}
     <p className="text-xs text-muted-foreground">AI 설명은 검토를 돕는 참고 정보입니다. 근거 기록에서 상태와 조치 필요 여부를 확인하세요.</p>
-  </Card>;
+  </div>;
 }

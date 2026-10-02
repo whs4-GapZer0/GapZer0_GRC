@@ -14,7 +14,7 @@ import { loadDashboard } from "@/lib/dashboard-service";
 import { buildDashboard, daysAway, filterTasks, seoulDay, type DashboardSource, type DashboardTask, type TaskFilter } from "@/lib/dashboard-model";
 import { frameworkCatalog, frameworkStats } from "@/lib/framework-catalog";
 import { matchesMapping } from "@/lib/catalog-mapping";
-import { AiBriefingPanel } from "@/components/ai-assist";
+import { AiAssistantSheet } from "@/components/ai-assistant-sheet";
 
 const selectionKey = "gapzero.dashboard.instance.v1";
 const percent = (count: number, total: number) => total ? `${Math.round(count / total * 100)}%` : "—";
@@ -66,8 +66,8 @@ function InstanceDashboard({ instance }: { instance: Instance }) {
     const timer = window.setInterval(updateDay, 60000);
     return () => { current = false; window.clearInterval(timer); };
   }, [instance.id, attempt]);
-  if (error) return <><Card className={panel}><p role="alert">{error}</p><Button onClick={() => { setError(""); setSource(null); setAttempt(value => value + 1); }} className="self-start">다시 불러오기</Button></Card><AiBriefingPanel instanceId={instance.id} /></>;
-  if (!source || !workflow.ready || !today) return <><Card className={panel}><p role="status">선택한 인스턴스의 운영 현황을 불러오는 중입니다.</p></Card><AiBriefingPanel instanceId={instance.id} /></>;
+  if (error) return <Card className={panel}><p role="alert">{error}</p><Button onClick={() => { setError(""); setSource(null); setAttempt(value => value + 1); }} className="self-start">다시 불러오기</Button></Card>;
+  if (!source || !workflow.ready || !today) return <Card className={panel}><p role="status">선택한 인스턴스의 운영 현황을 불러오는 중입니다.</p></Card>;
   const model = buildDashboard(source, workflow.error ? [] : workflow.records, today);
   const tasks = filterTasks(model.tasks, filter, today).filter(task => kind === "all" || task.kind === kind);
   const registerPath = `/instances/${instance.id}`;
@@ -88,7 +88,6 @@ function InstanceDashboard({ instance }: { instance: Instance }) {
       <p className="text-xs text-muted-foreground">시험 통과율은 법적 준수 판정이 아닙니다. 증적 확보율은 검토 승인·보관·유효기간을 만족하는 연결 버전 기준입니다.</p>
       {!model.total && <p className="rounded-lg border p-4 text-sm">적용된 통제가 없습니다. 통제를 등록한 뒤 운영 현황을 확인하세요.</p>}
     </section>
-    <AiBriefingPanel instanceId={instance.id} />
     <div className="grid items-start gap-5 xl:grid-cols-2">
       <Card className={panel}>
         <div><p className="eyebrow">NEEDS ATTENTION</p><h2 className="mt-1 text-lg font-semibold">우선 확인 항목</h2></div>
@@ -146,7 +145,10 @@ export function OperationsDashboard() {
   }
   return <div className="space-y-6">
     <section className="space-y-4" aria-labelledby="dashboard-title">
-      <div><p className="eyebrow">GRC OPERATIONS</p><h1 id="dashboard-title" className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">운영 개요</h1><p className="mt-2 text-sm text-muted-foreground">인스턴스의 운영 상태를 확인하고, 필요한 조치로 이어가세요.</p></div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div><p className="eyebrow">GRC OPERATIONS</p><h1 id="dashboard-title" className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">운영 개요</h1><p className="mt-2 text-sm text-muted-foreground">인스턴스의 운영 상태를 확인하고, 필요한 조치로 이어가세요.</p></div>
+        <AiAssistantSheet instance={instance} />
+      </div>
       <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border bg-card p-4">
         <label className="grid w-full max-w-md gap-2 text-sm font-medium">조회 인스턴스<select aria-label="조회 인스턴스" className="dashboard-select" value={selected} disabled={!instances} onChange={event => selectInstance(event.target.value)}><option value="">인스턴스를 선택하세요</option>{instances?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <Badge variant="outline">데모 데이터 · 운영 DB 미연결</Badge>
