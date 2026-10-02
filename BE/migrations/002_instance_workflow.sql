@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS grc_instance_controls (
  id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES grc_instances(id),
  common_control_id TEXT NOT NULL REFERENCES grc_common_controls(id),
  owner_id TEXT NOT NULL REFERENCES grc_actors(id), created_at TEXT NOT NULL,
+ frequency TEXT NOT NULL DEFAULT 'ad_hoc',
  UNIQUE(instance_id, common_control_id)
 );
 -- Read-side integration table: the testing owner publishes effective results here.

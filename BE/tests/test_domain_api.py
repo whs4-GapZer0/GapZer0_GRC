@@ -107,6 +107,32 @@ class DomainApiTest(unittest.TestCase):
         unmapped = self.validate("Instance", self.post("/instances", {"name": "사업부", "type": "business_unit"}), 201)
         self.assertEqual(unmapped["initial_provisioning"]["provisioned_instance_control_count"], published)
 
+    def test_instance_creation_applies_published_connector_cadences(self):
+        legal_entity = self.validate("Instance", self.post("/instances", {"name": "cadence legal", "type": "legal_entity"}), 201)
+        system = self.validate("Instance", self.post("/instances", {"name": "cadence system", "type": "system"}), 201)
+        with self.store.transaction() as s:
+            legal_cadences = {
+                row["control_key"]: row["frequency"]
+                for row in s.all("""SELECT control.frequency, common.control_key
+                                  FROM grc_instance_controls AS control
+                                  JOIN grc_common_controls AS common ON common.id = control.common_control_id
+                                  WHERE control.instance_id=?""", (legal_entity["id"],))
+            }
+            system_cadences = {
+                row["control_key"]: row["frequency"]
+                for row in s.all("""SELECT control.frequency, common.control_key
+                                  FROM grc_instance_controls AS control
+                                  JOIN grc_common_controls AS common ON common.id = control.common_control_id
+                                  WHERE control.instance_id=?""", (system["id"],))
+            }
+        self.assertEqual(legal_cadences["PHY-C-01"], "quarterly")
+        self.assertEqual(legal_cadences["SUP-C-06"], "daily")
+        self.assertEqual(legal_cadences["SUP-C-02"], "daily")
+        self.assertEqual(system_cadences["CON-C-01"], "daily")
+        self.assertEqual(system_cadences["INF-C-01"], "daily")
+        self.assertEqual(system_cadences["IEM-C-01"], "daily")
+        self.assertEqual(system_cadences["TVM-C-01"], "daily")
+
     def test_transaction_rolls_back_provisioning_failure(self):
         original = Session.insert
         def broken(session, table, data):

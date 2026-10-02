@@ -8,9 +8,21 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "database" / "migrations" / "0019_publish_eunsu_test_review_definitions.sql"
+CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live_verification_controls.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
+    def test_connector_controls_created_after_catalog_setup_receive_the_published_cadence(self) -> None:
+        sql = CADENCE_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("instance_control.frequency = 'ad_hoc'", sql)
+        self.assertIn("WHEN 'PHY-C-01' THEN 'quarterly'", sql)
+        for control_key in (
+            "CON-C-01", "INF-C-01", "IEM-C-01", "IEM-C-05", "IEM-C-06", "IEM-C-07",
+            "PHY-C-01", "TVM-C-01", "SUP-C-02", "SUP-C-06", "SUP-E-04",
+        ):
+            self.assertIn(f"'{control_key}'", sql)
+
     def test_connector_scope_is_published_without_the_development_seed(self) -> None:
         sql = MIGRATION.read_text(encoding="utf-8")
 

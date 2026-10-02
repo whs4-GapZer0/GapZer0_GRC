@@ -225,7 +225,7 @@ jobs:
             "Environment=DB_NAME=${DB_NAME}" \
             "Environment=DB_SECRET_ARN=${DB_SECRET_ARN}" \
             'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' \
-            "ExecStartPre=-/usr/bin/docker rm -f gapzero-snapshot-worker" \
+            "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" \
             "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID ${API_IMAGE_URI} python live_verification_snapshot_worker.py")"
           snapshot_worker_timer="$(printf '%s\n' \
             '[Unit]' \
@@ -265,7 +265,7 @@ jobs:
             "set -euo pipefail",
             "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
             "systemctl stop gapzero-snapshot-worker.timer gapzero-snapshot-worker.service || true",
-            "docker rm -f gapzero-snapshot-worker || true",
+            "if docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then docker rm -f gapzero-snapshot-worker; fi",
             "# Reclaim images and cache left by immutable SHA-tagged deployments before downloading a new image.",
             "docker container prune --force",
             "docker image prune --all --force",

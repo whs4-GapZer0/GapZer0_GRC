@@ -465,6 +465,31 @@ def create_from_alert(s, data, p, as_exception=False):
 
 MAPPED_INSTANCE_TYPES = {"legal_entity", "service", "system"}
 
+# Instance provisioning deliberately keeps the ordinary catalog controls
+# ad-hoc. Connector-backed controls are different: their published Test &
+# Review profiles define a concrete cadence, and the snapshot worker needs the
+# same cadence in the operational record. Keep this mapping beside the one
+# write path that creates instance controls.
+AUTOMATED_CONTROL_FREQUENCIES = {
+    "CON-C-01": "daily",
+    "INF-C-01": "daily",
+    "IEM-C-01": "daily",
+    "IEM-C-05": "daily",
+    "IEM-C-06": "daily",
+    "IEM-C-07": "daily",
+    "PHY-C-01": "quarterly",
+    "TVM-C-01": "daily",
+    "SUP-C-02": "daily",
+    "SUP-C-06": "daily",
+    "SUP-E-04": "daily",
+}
+
+
+def initial_control_frequency(control_key):
+    """Return the published connector cadence or the general ad-hoc default."""
+
+    return AUTOMATED_CONTROL_FREQUENCIES.get(control_key, "ad_hoc")
+
 
 def applicable_catalog(s, instance_type):
     """Published Common Controls a new Instance of this type is provisioned with.
@@ -498,7 +523,8 @@ def execute(s, operation, params, data, p, args):
         s.insert("grc_instances", row)
         for cc in catalog:
             s.insert("grc_instance_controls", dict(id=uid("09"), instance_id=row["id"],
-                      common_control_id=cc["id"], owner_id=owner_id, created_at=row["created_at"]))
+                      common_control_id=cc["id"], owner_id=owner_id, created_at=row["created_at"],
+                      frequency=initial_control_frequency(cc["control_key"])))
         return instance_json(s, row, True)
     if operation == "listInstances":
         return list_instances_page(s, p, args)
