@@ -338,7 +338,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const original = findControlItem(instanceControlId);
   const instance = { ...original.instance, id: identity.instance.id, name: identity.instance.name };
   const catalogControl = findCommonControl(identity.common_control.control_key);
-  const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain };
+  const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain, frequency: identity.frequency };
   const usesLiveTestReview = getTestReviewDomainMode(control.domain) === "live";
   const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS[control.id];
   // Connector-backed boards in the existing domains also read GET /verification.

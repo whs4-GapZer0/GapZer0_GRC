@@ -54,7 +54,7 @@ function manualEvidenceRecord(control: ControlVerificationInput, retest: string)
 }
 
 function existingEvidenceRecordsForControl(control: ControlVerificationInput, verification: InstanceControlVerification | null): TestResultRecord[] {
-  const profile = getControlVerificationProfile(control.id);
+  const profile = getControlVerificationProfile(control.id, control.frequency);
   if (profile.mode === "manual") return [manualEvidenceRecord(control, "자동 일정 없음")];
   // A hybrid control's pending Evidence Versions belong in the checklist panel,
   // not in immutable result history. Only saved results may appear as result rows.

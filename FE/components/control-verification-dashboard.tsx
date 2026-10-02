@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 
 type DomainKey = "governance" | "legal" | "hr" | "asset" | "continuity" | "protection" | "supplier" | "physical" | "iam" | "configuration" | "application" | "network" | "assurance" | "event" | "vulnerability";
 type VerificationMode = "automatic" | "manual" | "hybrid";
-type CycleCadence = "daily" | "monthly" | "quarterly" | "semiannual" | "annual" | "event" | "realtime" | "manual";
+type CycleCadence = "daily" | "weekly" | "monthly" | "quarterly" | "semiannual" | "annual" | "event" | "realtime" | "manual";
 
 type ControlVerificationProfile = {
   mode: VerificationMode;
@@ -35,26 +35,25 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "IEM-C-05": { schedule: "일일", sources: "Microsoft Graph Sign-ins · Directory Audits", cadence: "daily" },
   "IEM-C-06": { schedule: "일일", sources: "Wazuh API · Wazuh Indexer", cadence: "daily" },
   "IEM-C-07": { schedule: "일일", sources: "Microsoft Graph · Wazuh", cadence: "daily" },
-  "TVM-C-01": { schedule: "일 1회 + Greenbone 완료 보고서·Dependency-Track 조회", sources: "Prowler · Greenbone · Dependency-Track", cadence: "daily" },
+  "TVM-C-01": { schedule: "CI/이미지 빌드마다 + Prowler 일일 + Greenbone 주간", sources: "Trivy · Prowler · Greenbone · Dependency-Track", cadence: "daily" },
   "HRS-C-01": { schedule: "월 1회 + 인사 이벤트 발생 시", sources: "HRIS · Microsoft Entra ID", cadence: "monthly" },
   "HRS-C-02": { schedule: "연 1회 + 신규 입사 시", sources: "학습관리시스템(LMS) · HRIS", cadence: "annual" },
   "CON-C-01": { schedule: "일 1회 + 월 1회 정책 준수 점검", sources: "AWS Backup · Azure Backup", cadence: "daily" },
-  "INF-C-01": { schedule: "일 1회", sources: "Trivy secret report · Prowler import", cadence: "daily" },
+  "INF-C-01": { schedule: "커밋·배포 시마다(CI 연동) + 주 1회 전체 스캔", sources: "Trivy secret report · Prowler import", cadence: "weekly" },
   "INF-E-01": { schedule: "증적 등록 시", sources: "Prowler immutable evidence import", cadence: "event" },
   "PHY-C-01": { schedule: "분기 + 인사 변경 시", sources: "NetBox · ThingsBoard 도어 시뮬레이터", cadence: "quarterly" },
-  "SUP-C-02": { schedule: "일 1회", sources: "Dependency-Track", cadence: "daily" },
-  "SUP-C-06": { schedule: "일 1회", sources: "OpenSSF Scorecard · OpenSourceMalware", cadence: "daily" },
-  "SUP-E-04": { schedule: "일 1회", sources: "Dependency-Track · OpenSSF Scorecard · OpenSourceMalware", cadence: "daily" },
+  "SUP-C-06": { schedule: "월 1회", sources: "OpenSSF Scorecard · OpenSourceMalware", cadence: "monthly" },
   "AST-C-06": { schedule: "월 1회", sources: "취약점스캐너(Trivy)", trigger: "EOL 소프트웨어 발견 시 조치 확인", cadence: "monthly" },
   "AST-E-01": { schedule: "월 1회", sources: "AWS SG·NACL·Flow Logs · NetBox", trigger: "네트워크 구성 변경 시 즉시 재검증", cadence: "monthly" },
 };
 
-const hybridControlIds = new Set(["AST-C-06", "AST-E-01", "CON-C-01", "PHY-C-01", "SUP-C-02", "SUP-E-04"]);
+const hybridControlIds = new Set(["AST-C-06", "AST-E-01", "CON-C-01", "PHY-C-01"]);
 
 export type ControlVerificationInput = {
   id: string;
   title: string;
   domain: string;
+  frequency?: string;
   evidence?: string;
   assessmentQuestions?: string;
 };
@@ -79,10 +78,21 @@ function resolveDomain(domain: string): DomainKey | null {
   return null;
 }
 
-export function getControlVerificationProfile(controlId: string): ControlVerificationProfile {
+const frequencySchedule: Record<string, string> = {
+  daily: "일 1회",
+  weekly: "주 1회",
+  monthly: "월 1회",
+  quarterly: "분기 1회",
+  semiannual: "반기 1회",
+  annual: "연 1회",
+  event_driven: "이벤트 발생 시",
+  ad_hoc: "수동 검토",
+};
+
+export function getControlVerificationProfile(controlId: string, frequency?: string): ControlVerificationProfile {
   const automatic = automaticControlProfiles[controlId];
   if (automatic) return { mode: hybridControlIds.has(controlId) ? "hybrid" : "automatic", ...automatic };
-  return { mode: "manual", schedule: "수동 · 담당자 필요 시", sources: "담당자 업로드", cadence: "manual" };
+  return { mode: "manual", schedule: frequencySchedule[frequency ?? ""] ?? "수동 · 담당자 필요 시", sources: "담당자 업로드", cadence: "manual" };
 }
 
 function VerificationBadge({ status }: { status: VerificationStatus }) {
@@ -482,7 +492,7 @@ function ManualEvidenceBoard({ control }: { control: ControlVerificationInput })
 export function DomainVerificationDashboard({ control, live, onRecordTest, afterOverview }: { control: ControlVerificationInput; live?: LiveBoardData; onRecordTest?: () => void; afterOverview?: ReactNode }) {
   const resolvedDomain = resolveDomain(control.domain);
   if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div>{onRecordTest ? <Button onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>;
-  const profile = getControlVerificationProfile(control.id);
+  const profile = getControlVerificationProfile(control.id, control.frequency);
   if (profile.mode === "manual") {
     return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 수동 증적 검증</CardTitle><CardDescription className="mt-1">{control.title} · 담당자가 필요할 때 증적을 업로드해 검토합니다.</CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>증적 검토 기록</Button> : null}</div></CardHeader><CardContent className="px-6 py-4"><ManualEvidenceBoard control={control} /></CardContent></Card>;
   }
@@ -491,7 +501,7 @@ export function DomainVerificationDashboard({ control, live, onRecordTest, after
 }
 
 export function ControlVerificationCycle({ control, verification }: { control: ControlVerificationInput; verification?: InstanceControlVerification | null }) {
-  const profile = getControlVerificationProfile(control.id);
+  const profile = getControlVerificationProfile(control.id, control.frequency);
   const cycle = verification?.cycle;
   const status = cycle?.status === "operating" ? "통과" : cycle?.status === "improvement_required" ? "개선 필요" : "평가 불가";
   const current = !cycle ? "검증 사이클이 아직 구성되지 않았습니다." : cycle.evidence_total === 0 ? "저장된 시험 결과가 아직 없습니다." : cycle.failed_count > 0 ? `실패 증적 ${cycle.failed_count}건 조치 필요` : cycle.inconclusive_count > 0 ? `평가 불가 증적 ${cycle.inconclusive_count}건` : "저장된 증적이 모두 통과했습니다.";

@@ -664,6 +664,13 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
             datetime(2026, 10, 1, 3, 45, tzinfo=timezone.utc),
         )
 
+    def test_weekly_cycle_preserves_the_scheduled_clock_time(self) -> None:
+        latest = datetime(2026, 9, 30, 3, 45, tzinfo=timezone.utc)
+        self.assertEqual(
+            snapshots.next_scheduled_at("weekly", latest),
+            datetime(2026, 10, 7, 3, 45, tzinfo=timezone.utc),
+        )
+
     def test_due_cycle_persists_json_evidence_version_test_run_and_library_link(self) -> None:
         connection = _SnapshotConnection(datetime(2026, 8, 29, 0, 0, tzinfo=timezone.utc))
         observations = [

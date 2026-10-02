@@ -465,30 +465,59 @@ def create_from_alert(s, data, p, as_exception=False):
 
 MAPPED_INSTANCE_TYPES = {"legal_entity", "service", "system"}
 
-# Instance provisioning deliberately keeps the ordinary catalog controls
-# ad-hoc. Connector-backed controls are different: their published Test &
-# Review profiles define a concrete cadence, and the snapshot worker needs the
-# same cadence in the operational record. Keep this mapping beside the one
-# write path that creates instance controls.
-AUTOMATED_CONTROL_FREQUENCIES = {
+# The published item-level Test & Review plan is the sole source for these
+# defaults.  A cadence can describe a manual review as well as a connector
+# collection: ``ad_hoc`` means the plan explicitly calls for a manual review
+# without a time cadence, while ``event_driven`` waits for its named business
+# event.  The snapshot worker separately limits itself to live collectors and
+# timer-compatible frequencies, so saving a manual cadence never fabricates a
+# provider observation.
+PUBLISHED_CONTROL_FREQUENCIES = {
+    # Secure configuration
+    "SCF-C-01": "daily", "SCF-C-02": "daily",
+    # Human resource security
+    "HRS-C-01": "monthly", "HRS-C-02": "annual", "HRS-C-03": "annual",
+    # Asset management
+    "AST-C-01": "quarterly", "AST-C-02": "monthly", "AST-C-03": "semiannual",
+    "AST-C-04": "annual", "AST-C-05": "semiannual", "AST-C-06": "monthly",
+    "AST-C-07": "semiannual", "AST-E-01": "monthly", "AST-E-02": "semiannual",
+    # Application and system/network security
+    "APP-E-01": "daily", "SNS-C-01": "daily",
+    # Continuity: backup status is daily; its monthly policy review is a
+    # separate event within the same published control.
     "CON-C-01": "daily",
-    "INF-C-01": "daily",
-    "IEM-C-01": "daily",
-    "IEM-C-05": "daily",
-    "IEM-C-06": "daily",
-    "IEM-C-07": "daily",
-    "PHY-C-01": "quarterly",
-    "TVM-C-01": "daily",
-    "SUP-C-02": "daily",
-    "SUP-C-06": "daily",
-    "SUP-E-04": "daily",
+    # The Trivy secret scan is CI/deploy triggered plus a weekly full scan.
+    "INF-C-01": "weekly", "INF-E-01": "daily",
+    # Information security assurance
+    "ISA-C-01": "quarterly", "ISA-C-02": "ad_hoc", "ISA-C-03": "ad_hoc",
+    "ISA-C-04": "monthly", "ISA-C-05": "annual",
+    # Information security event management
+    "IEM-C-01": "daily", "IEM-C-02": "event_driven", "IEM-C-03": "ad_hoc",
+    "IEM-C-04": "daily", "IEM-C-05": "daily", "IEM-C-06": "daily", "IEM-C-07": "daily",
+    "IEM-C-08": "ad_hoc", "IEM-C-09": "ad_hoc", "IEM-C-10": "ad_hoc", "IEM-C-11": "ad_hoc",
+    "IEM-C-12": "ad_hoc", "IEM-C-13": "ad_hoc", "IEM-C-14": "ad_hoc", "IEM-C-15": "ad_hoc",
+    "IEM-C-16": "ad_hoc", "IEM-C-17": "ad_hoc", "IEM-C-18": "ad_hoc",
+    "IEM-E-01": "monthly", "IEM-E-02": "ad_hoc", "IEM-E-03": "ad_hoc", "IEM-E-04": "ad_hoc",
+    # Supplier relationships
+    "SUP-C-01": "semiannual", "SUP-C-02": "event_driven", "SUP-C-03": "event_driven",
+    "SUP-C-04": "event_driven", "SUP-C-05": "daily", "SUP-C-06": "monthly",
+    "SUP-C-07": "event_driven",
+    # Threat and vulnerability management.  TVM-C-01's daily timer is the
+    # Prowler component; CI/image and Greenbone-weekly work remain distinct
+    # triggers in its published schedule text.
+    "TVM-C-01": "daily", "TVM-C-02": "daily", "TVM-C-03": "ad_hoc", "TVM-C-04": "ad_hoc",
+    "TVM-C-05": "ad_hoc", "TVM-C-06": "ad_hoc", "TVM-E-01": "ad_hoc", "TVM-E-02": "ad_hoc",
+    "TVM-E-03": "event_driven", "TVM-E-04": "ad_hoc",
+    # Physical security: C-02 also produces real-time alarms; monthly is the
+    # scheduled log-review cadence represented in the control record.
+    "PHY-C-01": "quarterly", "PHY-C-02": "monthly", "PHY-C-03": "quarterly", "PHY-L-01": "quarterly",
 }
 
 
 def initial_control_frequency(control_key):
-    """Return the published connector cadence or the general ad-hoc default."""
+    """Return the published item cadence or the general ad-hoc default."""
 
-    return AUTOMATED_CONTROL_FREQUENCIES.get(control_key, "ad_hoc")
+    return PUBLISHED_CONTROL_FREQUENCIES.get(control_key, "ad_hoc")
 
 
 def applicable_catalog(s, instance_type):
@@ -553,7 +582,7 @@ def execute(s, operation, params, data, p, args):
             scope = instance(s, ic["instance_id"], p)
             return {**meta(ic, actor=scope["created_by"]), **ic, "common_control": common(s, ic["common_control_id"]),
                     "instance": {key: scope[key] for key in ("id", "name", "type")},
-                    "frequency": "ad_hoc", "operational_state": "not_ready"}
+                    "frequency": ic["frequency"], "operational_state": "not_ready"}
         if operation == "listInstanceControlVerificationAlerts":
             rows = s.all("SELECT * FROM grc_verification_alerts WHERE instance_control_id=? ORDER BY id", (ic["id"],))
             return page([{**meta(a, a["detected_at"], a["reported_by"]), **a, "reported_by": actor(s, a["reported_by"])} for a in rows], args)

@@ -1651,7 +1651,7 @@ components:
       enum: [public, internal, confidential, restricted]
     Frequency:
       type: string
-      enum: [ad_hoc, daily, monthly, quarterly, semiannual, annual, event_driven]
+      enum: [ad_hoc, daily, weekly, monthly, quarterly, semiannual, annual, event_driven]
     ResourceMeta:
       type: object
       required: [id, created_at, created_by, updated_at, updated_by, record_version]

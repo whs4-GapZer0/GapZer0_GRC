@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "database" / "migrations" / "0019_publish_eunsu_test_review_definitions.sql"
 CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live_verification_controls.sql"
+PUBLISHED_CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0022_align_instance_control_cadences_to_published_plan.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -46,6 +47,20 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
 
         self.assertNotIn("database/seeds", sql)
         self.assertIn("INSERT INTO testing.test_definitions", sql)
+
+    def test_published_plan_migration_keeps_each_item_cadence_distinct(self) -> None:
+        sql = PUBLISHED_CADENCE_MIGRATION.read_text(encoding="utf-8")
+
+        for control_key, frequency in {
+            "INF-C-01": "weekly",
+            "SUP-C-02": "event_driven",
+            "SUP-C-06": "monthly",
+            "TVM-C-01": "daily",
+            "PHY-C-01": "quarterly",
+            "IEM-E-01": "monthly",
+        }.items():
+            self.assertIn(f"('{control_key}', '{frequency}')", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM cadence.frequency", sql)
 
     def test_migration_keeps_executed_revision_immutable(self) -> None:
         sql = MIGRATION.read_text(encoding="utf-8")

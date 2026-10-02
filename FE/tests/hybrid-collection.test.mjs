@@ -45,6 +45,13 @@ for (const controlId of ["AST-C-06", "AST-E-01"]) {
   });
 }
 
+test("노션 항목별 주기는 주간·월간·이벤트 주기를 일반 일일 주기로 바꾸지 않는다", () => {
+  assert.equal(getControlVerificationProfile("INF-C-01").schedule, "커밋·배포 시마다(CI 연동) + 주 1회 전체 스캔");
+  assert.equal(getControlVerificationProfile("SUP-C-06").schedule, "월 1회");
+  assert.equal(getControlVerificationProfile("SUP-C-02", "event_driven").schedule, "이벤트 발생 시");
+  assert.equal(getControlVerificationProfile("ISA-C-01", "quarterly").schedule, "분기 1회");
+});
+
 test("AST-C-06 화면은 수동 수명주기 증적과 자동 Trivy 대조를 함께 표시한다", () => {
   const markup = renderToStaticMarkup(React.createElement(DomainVerificationDashboard, {
     control: { id: "AST-C-06", title: "소프트웨어 수명주기 관리", domain: "Asset management" },

@@ -15,6 +15,7 @@ import type {
 export type Page<T> = { data: T[]; page: { next_cursor: string | null; limit: number; total_estimate?: number } };
 export type ControlIdentity = {
   id: string; instance_id: string; common_control_id: string; owner_id: string;
+  frequency: string;
   instance: { id: string; name: string; type: string };
   common_control: { id: string; control_key: string; title: string; domain: string };
 };

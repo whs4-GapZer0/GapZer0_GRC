@@ -126,12 +126,21 @@ class DomainApiTest(unittest.TestCase):
                                   WHERE control.instance_id=?""", (system["id"],))
             }
         self.assertEqual(legal_cadences["PHY-C-01"], "quarterly")
-        self.assertEqual(legal_cadences["SUP-C-06"], "daily")
-        self.assertEqual(legal_cadences["SUP-C-02"], "daily")
+        self.assertEqual(legal_cadences["SUP-C-06"], "monthly")
+        self.assertEqual(legal_cadences["SUP-C-02"], "event_driven")
+        self.assertEqual(legal_cadences["SUP-C-05"], "daily")
+        self.assertEqual(legal_cadences["SUP-E-04"], "ad_hoc")
+        self.assertEqual(legal_cadences["IEM-C-02"], "event_driven")
         self.assertEqual(system_cadences["CON-C-01"], "daily")
-        self.assertEqual(system_cadences["INF-C-01"], "daily")
+        self.assertEqual(system_cadences["INF-C-01"], "weekly")
         self.assertEqual(system_cadences["IEM-C-01"], "daily")
         self.assertEqual(system_cadences["TVM-C-01"], "daily")
+
+    def test_instance_control_detail_exposes_its_persisted_published_cadence(self):
+        response = self.validate("InstanceControl", self.client.get(f"/api/v1/instance-controls/{CONTROL}"))
+        with self.store.transaction() as s:
+            expected = s.one("SELECT frequency FROM grc_instance_controls WHERE id=?", (CONTROL,))["frequency"]
+        self.assertEqual(response["frequency"], expected)
 
     def test_transaction_rolls_back_provisioning_failure(self):
         original = Session.insert

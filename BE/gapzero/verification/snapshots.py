@@ -26,7 +26,10 @@ SYSTEM_ACTOR_ID = "010000000000"
 SNAPSHOT_DEFINITION_TITLE = "자동 Test & Review 스냅샷"
 SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v2"
 LEGACY_SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v1"
-VALID_FREQUENCIES = {"daily", "monthly", "quarterly", "semiannual", "annual"}
+# ``event_driven`` controls are triggered by their owning workflow, not by the
+# snapshot timer.  Weekly is an actual periodic cadence in the published
+# Test & Review plan (for example the full Trivy secret scan).
+VALID_FREQUENCIES = {"daily", "weekly", "monthly", "quarterly", "semiannual", "annual"}
 OBSERVATION_FIELDS = ("source", "target", "reference", "observed_at", "judgment", "summary")
 
 
@@ -58,6 +61,8 @@ def next_scheduled_at(frequency: str, latest: datetime | None) -> datetime | Non
         return None
     if frequency == "daily":
         return latest + timedelta(days=1)
+    if frequency == "weekly":
+        return latest + timedelta(days=7)
     months = {"monthly": 1, "quarterly": 3, "semiannual": 6, "annual": 12}.get(frequency)
     return add_months(latest, months) if months else None
 
