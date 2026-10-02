@@ -14,7 +14,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Bot } from "lucide-react";
 
-import { LIVE_BOARD_CONTROL_IDS } from "@/components/control-verification-dashboard";
+import { getControlVerificationProfile, LIVE_BOARD_CONTROL_IDS } from "@/components/control-verification-dashboard";
 import { ControlEvidenceTab } from "@/components/evidence/control-evidence-tab";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -342,7 +342,10 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const usesLiveTestReview = getTestReviewDomainMode(control.domain) === "live";
   const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS[control.id];
   // Connector-backed boards in the existing domains also read GET /verification.
-  const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id);
+  // Manual-only controls (collection_mode is decided server-side) must read it too,
+  // otherwise their checklist card never gets real data or a save action — see
+  // ExistingDomainTestReview's showManualChecklist gate below.
+  const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id) || getControlVerificationProfile(control.id, control.frequency).mode === "manual";
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
   const [verification, setVerification] = useState<InstanceControlVerification | null>(null);

@@ -4,8 +4,6 @@ import type { ReactNode } from "react";
 import {
   ControlVerificationCycle,
   DomainVerificationDashboard,
-  getControlVerificationProfile,
-  getManualEvidenceContract,
   LIVE_BOARD_CONTROL_IDS,
   type ControlVerificationInput,
   type LiveBoardData,
@@ -40,30 +38,6 @@ function storedResultRecords(verification: InstanceControlVerification | null): 
   }));
 }
 
-function manualEvidenceRecord(control: ControlVerificationInput, retest: string): TestResultRecord {
-  const contract = getManualEvidenceContract(control);
-  return {
-    id: `MAN-${control.id}`,
-    title: `${control.title} 검토 증적`,
-    uploader: "—",
-    submittedAt: "—",
-    result: "미시험",
-    retest,
-    rationale: `${contract.sheetOrScope}의 필수 필드와 검토 기준을 업로드 후 실행합니다.`,
-  };
-}
-
-function existingEvidenceRecordsForControl(control: ControlVerificationInput, verification: InstanceControlVerification | null): TestResultRecord[] {
-  const profile = getControlVerificationProfile(control.id, control.frequency);
-  if (profile.mode === "manual") return [manualEvidenceRecord(control, "자동 일정 없음")];
-  // A hybrid control's pending Evidence Versions belong in the checklist panel,
-  // not in immutable result history. Only saved results may appear as result rows.
-  if (profile.mode === "hybrid") return storedResultRecords(verification);
-  if (LIVE_BOARD_CONTROL_IDS.has(control.id)) return storedResultRecords(verification);
-
-  return storedResultRecords(verification);
-}
-
 export function ExistingDomainTestReview({ control, verification = null, verificationError = null, verificationLoading = false, onSaveManualResult, afterOverview }: {
   control: ControlVerificationInput;
   verification?: InstanceControlVerification | null;
@@ -72,7 +46,6 @@ export function ExistingDomainTestReview({ control, verification = null, verific
   onSaveManualResult?: (input: { evidenceVersionId: string; checkedQuestionIds: string[] }) => Promise<void>;
   afterOverview?: ReactNode;
 }) {
-  const evidenceRecords = existingEvidenceRecordsForControl(control, verification);
   const live: LiveBoardData | undefined = LIVE_BOARD_CONTROL_IDS.has(control.id)
     ? {
       observations: verification?.live_observations ?? [],
@@ -83,20 +56,42 @@ export function ExistingDomainTestReview({ control, verification = null, verific
     : undefined;
   const manualChecklist = verification?.definition.manual_checklist ?? [];
   const manualEvidenceVersions = verification?.manual_evidence_versions ?? [];
-  const isHybrid = verification?.definition.collection_mode === "hybrid_collection";
+  const collectionMode = verification?.definition.collection_mode;
+  // A manual-only control's checklist + 시험방법/표본/통과기준 now render inside
+  // DomainVerificationDashboard's single combined card — the same layout
+  // LiveTestReview uses for its own manual controls — instead of a second,
+  // separate card here. Only hybrid controls (automated board + a manual
+  // checklist alongside it) still need their own checklist card below.
+  const showManualChecklist = collectionMode === "hybrid_collection";
+  const manual = collectionMode === "manual_upload" ? {
+    checklist: manualChecklist,
+    evidenceVersions: manualEvidenceVersions,
+    onSave: onSaveManualResult ?? (async () => undefined),
+    saving: verificationLoading,
+    error: verificationError,
+    method: verification?.definition.method ?? "—",
+    sample: verification?.definition.sample ?? "—",
+    passCriteria: verification?.definition.pass_criteria ?? "—",
+  } : undefined;
+  // A manual-only control's result row is real stored evidence or nothing — never
+  // a fabricated "not yet tested" placeholder. The pending Evidence Version for a
+  // not-yet-saved manual/hybrid test belongs in the checklist panel above, not
+  // here; this section is immutable saved-result history only, same as LiveTestReview,
+  // which shows "저장된 시험 증적이 아직 없습니다." when empty.
+  const evidenceRecords = storedResultRecords(verification);
 
   return <>
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(19rem,.85fr)] xl:items-stretch">
-      <DomainVerificationDashboard control={control} live={live} afterOverview={afterOverview} />
+      <DomainVerificationDashboard control={control} live={live} manual={manual} afterOverview={afterOverview} />
       <ControlVerificationCycle control={control} verification={verification} />
-      {isHybrid ? <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>수동 증적 시험</CardTitle><CardDescription>자동 관측과 별도로, 발행된 체크리스트와 실제 Evidence Version을 선택해 불변 시험 결과를 기록합니다.</CardDescription></CardHeader><CardContent className="p-0">{verificationError ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 수동 시험 저장 실패: {verificationError}</p> : null}<ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} onSave={onSaveManualResult ?? (async () => undefined)} saving={verificationLoading} /></CardContent></Card> : null}
+      {showManualChecklist ? <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>수동 증적 시험</CardTitle><CardDescription>발행된 체크리스트와 실제 Evidence Version을 선택해 불변 시험 결과를 기록합니다.</CardDescription></CardHeader><CardContent className="p-0">{verificationError ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 수동 시험 저장 실패: {verificationError}</p> : null}<ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} onSave={onSaveManualResult ?? (async () => undefined)} saving={verificationLoading} /></CardContent></Card> : null}
       <Card className="min-w-0 xl:col-span-2">
         <CardHeader className="border-b">
-          <CardTitle>증적별 시험 결과</CardTitle>
-          <CardDescription>실패 증적은 재시험으로 이어지고, 제출·검토 상태와 분리해 판정합니다.</CardDescription>
+          <CardTitle>저장된 증적별 시험 결과</CardTitle>
+          <CardDescription>불변 이력으로 보관된 시험 결과입니다. 실패는 재시험 흐름에서 후속 조치합니다.</CardDescription>
         </CardHeader>
         <CardContent className="divide-y p-0">
-          {evidenceRecords.length ? null : <p className="px-6 py-8 text-sm text-muted-foreground">저장된 시험 결과가 아직 없습니다.</p>}
+          {evidenceRecords.length ? null : <p className="px-6 py-8 text-sm text-muted-foreground">저장된 시험 증적이 아직 없습니다.</p>}
           {evidenceRecords.map((record) => <article className="grid gap-3 p-4 md:grid-cols-[minmax(0,1.1fr)_7rem_7rem_8rem_minmax(0,1fr)] md:items-center" key={record.id}>
             <div><p className="font-medium">{record.title}</p><p className="mt-1 text-xs text-muted-foreground">{record.id} · 제출자 {record.uploader}</p></div>
             <p className="text-sm">{record.submittedAt}</p>

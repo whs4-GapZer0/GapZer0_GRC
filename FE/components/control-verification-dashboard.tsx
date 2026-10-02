@@ -4,7 +4,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { InstanceControlVerification, LiveVerificationJudgment, LiveVerificationObservation } from "@/lib/api-types";
+import type { InstanceControlVerification, LiveVerificationJudgment, LiveVerificationObservation, ManualVerificationChecklistItem } from "@/lib/api-types";
+import { ManualEvidenceChecklist } from "@/components/live-test-review";
 import type { ReactNode } from "react";
 
 type DomainKey = "governance" | "legal" | "hr" | "asset" | "continuity" | "protection" | "supplier" | "physical" | "iam" | "configuration" | "application" | "network" | "assurance" | "event" | "vulnerability";
@@ -45,9 +46,12 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "SUP-C-06": { schedule: "월 1회", sources: "OpenSSF Scorecard · OpenSourceMalware", cadence: "monthly" },
   "AST-C-06": { schedule: "월 1회", sources: "취약점스캐너(Trivy)", trigger: "EOL 소프트웨어 발견 시 조치 확인", cadence: "monthly" },
   "AST-E-01": { schedule: "월 1회", sources: "AWS SG·NACL·Flow Logs · NetBox", trigger: "네트워크 구성 변경 시 즉시 재검증", cadence: "monthly" },
+  // No collector exists yet for AST-C-01/AST-C-02: the matrix stays empty and only the manual review runs.
+  "AST-C-01": { schedule: "자동 수집기 연동 전 · 분기 1회 수동 대조", sources: "자산 실사 기록 · (연동 전) 자동 탐지 소스 미정", cadence: "quarterly" },
+  "AST-C-02": { schedule: "자동 수집기 연동 전 · 월 1회 수동 대조", sources: "소프트웨어 자산관리 기록 · (연동 전) 자동 탐지 소스 미정", cadence: "monthly" },
 };
 
-const hybridControlIds = new Set(["AST-C-06", "AST-E-01", "CON-C-01", "PHY-C-01"]);
+const hybridControlIds = new Set(["AST-C-01", "AST-C-02", "AST-C-06", "AST-E-01", "CON-C-01", "PHY-C-01"]);
 
 export type ControlVerificationInput = {
   id: string;
@@ -238,7 +242,7 @@ export type LiveBoardData = {
 
 // Controls in the existing (non-live) domains whose boards render live_observations.
 export const LIVE_BOARD_CONTROL_IDS = new Set([
-  "AST-C-06", "AST-E-01", "HRS-C-01", "HRS-C-02",
+  "AST-C-01", "AST-C-02", "AST-C-06", "AST-E-01", "HRS-C-01", "HRS-C-02",
   "CON-C-01", "INF-C-01", "INF-E-01", "IEM-C-01", "IEM-C-05", "IEM-C-06", "IEM-C-07",
   "PHY-C-01", "TVM-C-01", "SUP-C-02", "SUP-C-06", "SUP-E-04",
 ]);
@@ -306,6 +310,8 @@ function AssetNetworkConfigBoard({ live }: { live?: LiveBoardData }) {
 function DomainContent({ controlId, domain, live }: { controlId: string; domain: DomainKey; live?: LiveBoardData }) {
   if (LIVE_BOARD_CONTROL_IDS.has(controlId)) {
     const contracts: Record<string, MatrixProblem & { finding: string; title: string }> = {
+      "AST-C-01": { finding: "하드웨어 자산 인벤토리 대조 결과", title: "하드웨어 자산 인벤토리 검증 매트릭스", rule: "자산대장 등록 자산과 실제 보유 자산의 일치", expected: "자산대장 = 실사/자동탐지 결과, 미등록·누락 자산 없음", source: "자산 실사 기록 · (연동 전) 자동 탐지 소스 미정" },
+      "AST-C-02": { finding: "소프트웨어·서비스 인벤토리 대조 결과", title: "소프트웨어·서비스 인벤토리 검증 매트릭스", rule: "인벤토리 등록 소프트웨어·서비스와 실제 사용 현황의 일치", expected: "인벤토리 = 실사용 현황, 미승인 SaaS·서비스 없음", source: "소프트웨어 자산관리 기록 · (연동 전) 자동 탐지 소스 미정" },
       "CON-C-01": { finding: "백업·복구 관측 결과", title: "백업·복구 가능성 검증 매트릭스", rule: "백업 성공 및 RPO 충족", expected: "최근 백업 성공 및 정의된 RPO 이내", source: "AWS Backup · Azure Backup" },
       "INF-C-01": { finding: "비밀정보 노출 검사 결과", title: "비밀정보 보호 검증 매트릭스", rule: "Trivy secret finding과 허용 Prowler finding 검토", expected: "secret finding 없음 및 Prowler 실패 finding 처리", source: "Trivy secret scan · Prowler import" },
       "INF-E-01": { finding: "전송 구간 보호 검사 결과", title: "전송 구간 암호화 검증 매트릭스", rule: "외부 통신 구간의 TLS 최소 버전", expected: "TLS 1.2 이상", source: "Prowler TLS 검사 결과" },
@@ -416,49 +422,14 @@ export function getManualEvidenceContract(control: ControlVerificationInput): Ma
   return { kind: "register", file: `${control.id}_검증대장.xlsx`, sheetOrScope: "검증 대상", fields: ["통제 대상 ID", "담당자", "검토 일자", "승인 또는 증거 참조"], passFormula: "requiredColumnsPresent AND invalidRecordCount = 0", failFormula: "필수 열·필수값 누락 > 0" };
 }
 
-function manualReviewChecks(control: ControlVerificationInput, contract: ManualEvidenceContract) {
-  if (contract.checklist) return contract.checklist;
-  if (control.id.startsWith("IAM-")) return [
-    "승인 역할표에 없는 활성 특권 권한이 없는가?",
-    "특권 계정마다 최근 검토일이 있고, 내부 검토 기한을 넘지 않았는가?",
-    "예외 계정마다 승인 근거와 만료일이 있고, 만료된 예외가 없는가?",
-  ];
-  if (control.id.startsWith("AST-")) return [
-    "운영 중인 모든 자산이 자산 목록과 소유자·수명주기 대장에 모두 있는가?",
-    "각 자산에 소유자, 분류, 상태가 입력되어 있는가?",
-    "최근 검토일이 정해진 검토 기한을 넘지 않았는가?",
-  ];
-  if (control.id === "LCM-L-04") return [
-    "수신거부 처리 기록과 발송대장에 동일한 고객 ID가 연결되는가?",
-    "철회 시각 이후에 발송된 기록이 없는가?",
-    "동의 상태·철회 시각·발송 시각이 모두 기록되어 있는가?",
-  ];
-  if (contract.kind === "ocr") return [
-    `${contract.fields.join(", ")}이(가) 문서에서 모두 추출되는가?`,
-    "승인·통지·시행 일자가 확인되는가?",
-    "읽기 불확실한 항목은 검토자가 원문으로 재확인했는가?",
-  ];
-  if (control.id.startsWith("CON-")) return [
-    "서비스 또는 업무별 복구 목표와 책임자가 모두 등록되어 있는가?",
-    "최근 복구시험 또는 승인 기록이 있는가?",
-    "기한이 지난 복구계획·조치가 없는가?",
-  ];
-  if (control.id.startsWith("SUP-")) return [
-    "모든 공급자에 서비스·데이터 접근 범위와 위험 등급이 있는가?",
-    "각 공급자에 계약 또는 보안평가 증거가 연결되어 있는가?",
-    "기한이 지난 평가나 미종결 조치가 없는가?",
-  ];
-  return [
-    `${contract.fields.join(", ")}이(가) 빠짐없이 입력되어 있는가?`,
-    "각 기록에 담당자와 검토 또는 승인 일자가 있는가?",
-    "기한이 지난 기록 또는 증거 누락 건이 없는가?",
-  ];
-}
-
+// The interactive checklist (numbered questions + pass/fail + save) now lives
+// in a single place — ManualEvidenceChecklist, rendered from real DB data via
+// ExistingDomainTestReview's showManualChecklist gate. ManualEvidenceBoard
+// below only shows the static upload-format spec; it must not duplicate that
+// checklist with hardcoded questions.
 function ManualEvidenceBoard({ control }: { control: ControlVerificationInput }) {
   const contract = getManualEvidenceContract(control);
   const format = contract.kind === "ocr" ? "문서 OCR" : contract.kind === "comparison" ? "두 출처 대조" : "대장 완전성";
-  const checklist = manualReviewChecks(control, contract);
   const comparisonSource = `${contract.leftSource} ↔ ${contract.rightSource} · ${contract.joinKey}`;
   const processingRule = contract.kind === "ocr"
     ? "OCR 추출값 정규화·신뢰도 확인"
@@ -481,20 +452,43 @@ function ManualEvidenceBoard({ control }: { control: ControlVerificationInput })
           <TableBody><TableRow><TableCell className="font-medium">{contract.file}</TableCell><TableCell>{contract.sheetOrScope}</TableCell><TableCell>{contract.kind === "comparison" ? comparisonSource : contract.fields.join(" · ")}</TableCell><TableCell>{processingRule}</TableCell></TableRow></TableBody>
         </Table>
       </div>
-      <div className="mt-4 rounded-lg border">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/50 px-3 py-2"><p className="text-sm font-semibold">검토 체크리스트</p><Badge variant="secondary">모두 충족 시 통과</Badge></div>
-        <ol className="divide-y">{checklist.map((question, index) => <li className="flex gap-3 px-3 py-3" key={question}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">{index + 1}</span><p className="pt-0.5 text-sm leading-6">{question}</p></li>)}</ol>
-        <p className="border-t px-3 py-2 text-sm text-muted-foreground">하나라도 충족하지 못하면 개선 필요로 판정하고, 업로드 데이터가 없으면 평가 불가로 표시합니다.</p>
-      </div>
     </section>
   );
 }
-export function DomainVerificationDashboard({ control, live, onRecordTest, afterOverview }: { control: ControlVerificationInput; live?: LiveBoardData; onRecordTest?: () => void; afterOverview?: ReactNode }) {
+/** Real DB-backed data for a manual-only control's combined checklist card (see below). */
+export type ManualTestPanelData = {
+  checklist: ManualVerificationChecklistItem[];
+  evidenceVersions: NonNullable<InstanceControlVerification["manual_evidence_versions"]>;
+  onSave: (input: { evidenceVersionId: string; checkedQuestionIds: string[] }) => Promise<void>;
+  saving: boolean;
+  error: string | null;
+  method: string;
+  sample: string;
+  passCriteria: string;
+};
+
+export function DomainVerificationDashboard({ control, live, manual, onRecordTest, afterOverview }: { control: ControlVerificationInput; live?: LiveBoardData; manual?: ManualTestPanelData; onRecordTest?: () => void; afterOverview?: ReactNode }) {
   const resolvedDomain = resolveDomain(control.domain);
   if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div>{onRecordTest ? <Button onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>;
   const profile = getControlVerificationProfile(control.id, control.frequency);
   if (profile.mode === "manual") {
-    return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · 수동 증적 검증</CardTitle><CardDescription className="mt-1">{control.title} · 담당자가 필요할 때 증적을 업로드해 검토합니다.</CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>증적 검토 기록</Button> : null}</div></CardHeader><CardContent className="px-6 py-4"><ManualEvidenceBoard control={control} /></CardContent></Card>;
+    // Mirrors LiveTestReview's manual-test card exactly (same title/description,
+    // same ManualEvidenceChecklist, same 시험방법/표본/통과기준 grid, one Card) so a
+    // manual-only control looks identical whichever path renders it.
+    return <Card className="min-w-0 h-full gap-0">
+      <CardHeader className="!block min-w-0 border-b !px-6 !py-4">
+        <div className="min-w-0"><CardTitle>수동 증적 시험</CardTitle><CardDescription className="mt-1">업로드된 증적을 발행된 평가 질문으로 확인합니다.</CardDescription></div>
+      </CardHeader>
+      <CardContent className="p-0">
+        {manual?.error ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 저장 실패: {manual.error}</p> : null}
+        <ManualEvidenceChecklist checklist={manual?.checklist ?? []} evidenceVersions={manual?.evidenceVersions ?? []} onSave={manual?.onSave ?? (async () => undefined)} saving={manual?.saving ?? false} />
+        <div className="grid gap-3 border-t p-6 sm:grid-cols-3">
+          <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">{manual?.method ?? "—"}</p></div>
+          <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">{manual?.sample ?? "—"}</p></div>
+          <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">{manual?.passCriteria ?? "—"}</p></div>
+        </div>
+      </CardContent>
+    </Card>;
   }
   const isHybrid = profile.mode === "hybrid";
   return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
