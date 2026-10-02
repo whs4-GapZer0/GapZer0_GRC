@@ -11,6 +11,7 @@ MIGRATION = ROOT / "database" / "migrations" / "0019_publish_eunsu_test_review_d
 CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live_verification_controls.sql"
 PUBLISHED_CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0022_align_instance_control_cadences_to_published_plan.sql"
 CADENCE_FOLLOW_UP_MIGRATION = ROOT / "database" / "migrations" / "0023_reconcile_published_cadence_followups.sql"
+ISA_CHECKLIST_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_isa_test_review_checklists.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -83,6 +84,22 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         }.items():
             self.assertIn(f"('{control_key}', '{frequency}')", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM cadence.frequency", sql)
+
+    def test_isa_checklists_are_published_without_the_development_seed(self) -> None:
+        sql = ISA_CHECKLIST_MIGRATION.read_text(encoding="utf-8")
+
+        for number in range(1, 6):
+            control_key = f"ISA-C-0{number}"
+            self.assertIn(f"('{control_key}', '15000290000{number}'", sql)
+            self.assertIn(f"'{control_key}-AQ-I-01'", sql)
+            self.assertIn(f"'{control_key}-AQ-O-01'", sql)
+        self.assertNotIn("database/seeds", sql.split("CREATE TEMP TABLE")[1])
+        self.assertIn("INSERT INTO testing.test_definitions", sql)
+        # Executed revisions stay immutable; authored values are never overwritten.
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("latest.revision_no + 1", sql)
+        self.assertIn("ORDER BY definition.id, revision.revision_no DESC, revision.id DESC", sql)
+        self.assertIn("jsonb_array_length(coalesce(revision.manual_checklist, '[]'::jsonb)) > 0", sql)
 
 
 if __name__ == "__main__":

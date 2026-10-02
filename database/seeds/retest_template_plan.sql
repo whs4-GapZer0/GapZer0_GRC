@@ -199,7 +199,9 @@ WHERE revision.id = latest_iam_c_03.id;
 --
 -- Still missing real checklist content anywhere in the codebase (not
 -- generated here — need the control's actual requirement text first):
--- LCM-L-04, AST-C-01, HRS-C-03, ISA-C-01, ISA-C-02, ISA-C-03, ISA-C-04, ISA-C-05.
+-- LCM-L-04, AST-C-01, HRS-C-03 (since authored and published by 0024).
+-- ISA-C-01..05: published by migration 0025_publish_isa_test_review_checklists.sql
+-- (checklist, method, sample and pass criteria from the planning artifact).
 
 WITH latest_gov_c_01 AS (
     SELECT DISTINCT ON (definition.id) revision.id
