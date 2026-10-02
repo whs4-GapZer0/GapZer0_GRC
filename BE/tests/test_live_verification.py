@@ -861,6 +861,31 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
             {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},
         ])
 
+    def test_worker_collects_a_missing_initial_snapshot_before_waiting_for_the_next_cycle(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(
+                id="090001000001", instance_id="030001000001", common_control_id="080001000001",
+                control_key="SUP-C-06", title="supplier", frequency="monthly",
+                created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            ),
+            snapshots.ScheduledControl(
+                id="090001000002", instance_id="030001000001", common_control_id="080001000002",
+                control_key="CON-C-01", title="continuity", frequency="daily",
+                created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            ),
+        ]
+        initial = {"instance_control_id": controls[0].id, "judgment": "passed"}
+        scheduled = {"instance_control_id": controls[1].id, "judgment": "inconclusive"}
+        at = datetime(2026, 10, 2, tzinfo=timezone.utc)
+        with patch.object(snapshots, "due_controls", return_value=controls), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", side_effect=[initial, None]) as initial_snapshot, \
+             patch.object(snapshots, "materialize_control_if_due", return_value=scheduled) as due_snapshot:
+            actual = snapshots.run_due_snapshots(object(), collected_at=at)
+
+        self.assertEqual(actual, [initial, scheduled])
+        self.assertEqual(initial_snapshot.call_count, 2)
+        due_snapshot.assert_called_once_with(unittest.mock.ANY, controls[1], collected_at=at)
+
     def test_explicit_snapshot_write_calls_all_registered_provider_controls_through_one_alertable_test_run_path(self) -> None:
         class Connection:
             def __init__(self):

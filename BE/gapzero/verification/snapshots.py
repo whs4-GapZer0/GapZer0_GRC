@@ -256,6 +256,41 @@ def materialize_control_now(
     )
 
 
+def materialize_initial_snapshot_if_missing(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime,
+    collect: Callable[[str], list[dict[str, Any]]] = live.collect,
+) -> dict[str, Any] | None:
+    """Create exactly one automatic baseline for a newly connected control.
+
+    A scheduled control can have a recent Test Run for another evidence path
+    while never having saved a connector observation.  Waiting until that
+    unrelated cycle becomes due leaves the Test & Review screen permanently
+    empty after a connector is first deployed.  The snapshot table, not the
+    Test Run table, is the authoritative marker for this initial collection.
+    """
+
+    at = collected_at.astimezone(timezone.utc)
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-snapshot:{control.id}",))
+    existing = connection.execute(
+        "SELECT 1 FROM testing.live_verification_snapshots WHERE instance_control_id = %s LIMIT 1",
+        (control.id,),
+    ).fetchone()
+    if existing is not None:
+        return None
+    return _materialize(
+        connection,
+        control,
+        collected_at=at,
+        scheduled_for=at,
+        trigger="initial",
+        requested_by=SYSTEM_ACTOR_ID,
+        collect=collect,
+    )
+
+
 def _materialize(
     connection: Connection,
     control: ScheduledControl,
@@ -398,8 +433,14 @@ def due_controls(connection: Connection) -> list[ScheduledControl]:
 
 
 def run_due_snapshots(connection: Connection, *, collected_at: datetime | None = None) -> list[dict[str, Any]]:
-    """Run all currently due connector-backed controls once and return created records."""
+    """Create a missing initial snapshot, then run currently due cycles once."""
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    return [created for control in due_controls(connection)
-            if (created := materialize_control_if_due(connection, control, collected_at=at)) is not None]
+    created: list[dict[str, Any]] = []
+    for control in due_controls(connection):
+        initial = materialize_initial_snapshot_if_missing(connection, control, collected_at=at)
+        if initial is not None:
+            created.append(initial)
+        elif (scheduled := materialize_control_if_due(connection, control, collected_at=at)) is not None:
+            created.append(scheduled)
+    return created
