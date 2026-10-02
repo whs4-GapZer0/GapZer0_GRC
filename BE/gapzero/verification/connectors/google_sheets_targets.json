@@ -1,0 +1,22 @@
+{
+  "_설명": "구글 시트 수집 대상 설정. spreadsheet_id는 구글 시트로 변환한 뒤 URL의 /d/와 /edit 사이 값. rule_instances는 규칙별로 결과를 붙일 instance_id 목록이며, 비어 있으면 그 규칙은 어느 인스턴스에도 적용하지 않는다. 서비스 계정 키는 여기에 넣지 않는다(Secrets Manager의 GOOGLE_SERVICE_ACCOUNT_JSON).",
+  "spreadsheets": {
+    "02_통제운영대장": {"spreadsheet_id": "", "local_file": "02_통제운영대장.xlsx"},
+    "04_개인정보_처리현황표": {"spreadsheet_id": "", "local_file": "04_개인정보_처리현황표.xlsx"},
+    "05_인원·권한_관리대장": {"spreadsheet_id": "", "local_file": "05_인원·권한_관리대장.xlsx"},
+    "06_자산·공급자_관리대장": {"spreadsheet_id": "", "local_file": "06_자산·공급자_관리대장.xlsx"},
+    "07_변경·취약점_관리대장": {"spreadsheet_id": "", "local_file": "07_변경·취약점_관리대장.xlsx"}
+  },
+  "rule_instances": {
+    "retention_overdue": [],
+    "revocation_same_day": [],
+    "vulnerability_deadline": [],
+    "risk_owner": [],
+    "latest_minutes_signed": [],
+    "high_risk_deadline": [],
+    "rights_request_deadline": [],
+    "pledge_training": [],
+    "supplier_review": [],
+    "change_segregation": []
+  }
+}
