@@ -20,6 +20,11 @@ on:
         required: false
         default: false
         type: boolean
+      inspect_chibbo_prowler:
+        description: Print the Prowler systemd state and recent service log after deployment.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -183,6 +188,9 @@ jobs:
           # The default remains the daily systemd timer, so normal deployments
           # never add a scan or delay the application rollout.
           RUN_CHIBBO_PROWLER_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.run_chibbo_prowler_now || 'false' }}
+          # This is a read-only operator diagnostic. It prints only service
+          # state and the recent journal; it never reads evidence contents.
+          INSPECT_CHIBBO_PROWLER: ${{ github.event_name == 'workflow_dispatch' && inputs.inspect_chibbo_prowler || 'false' }}
           SAML_METADATA_B64: ${{ secrets.GAPZERO_SAML_IDP_METADATA_B64 }}
           AUTH_ALLOWED_SUBJECTS: ${{ secrets.GAPZERO_AUTH_ALLOWED_SUBJECTS }}
           AUTH_ALLOWED_EMAIL_DOMAINS: ${{ secrets.GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS }}
@@ -304,6 +312,7 @@ jobs:
             --arg db_admin_secret_arn "$DB_ADMIN_SECRET_ARN" \
             --arg database_action "$DATABASE_ACTION" \
             --arg run_chibbo_prowler_now "$RUN_CHIBBO_PROWLER_NOW" \
+            --arg inspect_chibbo_prowler "$INSPECT_CHIBBO_PROWLER" \
             --arg certificate "$TLS_CERT_B64" \
             --arg ca_bundle "$TLS_CA_BUNDLE_B64" \
             --arg private_key "$TLS_PRIVATE_KEY_B64" \
@@ -373,6 +382,7 @@ jobs:
             "docker builder prune --all --force || true",
             "# Do not block the application deployment on a scan. ExecStartPost writes the marker only after a successful archive upload. A manual workflow dispatch may request one immediate scan; normal deployments remain timer-only once initialized.",
             "if [ ! -e /var/lib/gapzero/prowler/.initial-run-complete ] || [ \"\($run_chibbo_prowler_now)\" = \"true\" ]; then systemctl start --no-block gapzero-prowler-chibbo-s3.service; fi",
+            "if [ \"\($inspect_chibbo_prowler)\" = \"true\" ]; then systemctl show gapzero-prowler-chibbo-s3.service --property=ActiveState --property=SubState --property=Result --property=ExecMainStatus --no-pager; journalctl --unit=gapzero-prowler-chibbo-s3.service --no-pager --output=cat --lines=80; fi",
             "docker system df"
           ]')"
           command_id="$(aws ssm send-command \
@@ -387,7 +397,7 @@ jobs:
             exit 1
           fi
 
-          if [ "$DATABASE_ACTION" = "inspect" ]; then
+          if [ "$DATABASE_ACTION" = "inspect" ] || [ "$INSPECT_CHIBBO_PROWLER" = "true" ]; then
             aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
               --query StandardOutputContent --output text
           fi
