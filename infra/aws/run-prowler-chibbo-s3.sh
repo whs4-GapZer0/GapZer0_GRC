@@ -21,6 +21,12 @@ readonly CONTAINER_NAME="gapzero-prowler-chibbo-s3"
 umask 077
 install -d -m 700 "$OUTPUT_ROOT"
 run_dir="$(mktemp -d "${OUTPUT_ROOT}/.scan.XXXXXX")"
+# The upstream Prowler image deliberately runs as an unprivileged user.  The
+# host creates the scratch directory as root because this script is started by
+# systemd, so grant that container user create/traverse access without making
+# the directory listable.  The directory remains private to this one scan and
+# is removed by the EXIT trap below.
+chmod 0733 "$run_dir"
 cleanup() {
   find "$run_dir" -mindepth 1 -maxdepth 1 -type f -delete
   rmdir "$run_dir" 2>/dev/null || true
