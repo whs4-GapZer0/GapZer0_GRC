@@ -1002,5 +1002,94 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         self.assertTrue(any("workflow.idempotency" in statement for statement, _ in connection.executed))
 
 
+class _DefinitionConnection:
+    """Answers the definition lookups by substring and records every statement."""
+
+    def __init__(self, *, revision=None, active=None):
+        self.revision, self.active, self.executed = revision, active, []
+
+    def execute(self, statement, params=None):
+        text = str(statement)
+        self.executed.append((text, params))
+        if "SELECT revision.id" in text:
+            return _SnapshotQuery({"id": self.revision} if self.revision else None)
+        if "SELECT id FROM testing.test_definitions" in text:
+            return _SnapshotQuery({"id": self.active} if self.active else None)
+        if "RETURNING id" in text:
+            return _SnapshotQuery({"id": 902})
+        return _SnapshotQuery()
+
+    def inserted_definitions(self):
+        return [params for text, params in self.executed if "INSERT INTO testing.test_definitions" in text]
+
+
+class SnapshotDefinitionConstraintTest(unittest.TestCase):
+    """testing.test_definitions allows one active definition per common control (0007)."""
+
+    control = snapshots.ScheduledControl(
+        id="090001000001", instance_id="030001000001", common_control_id="080000000041",
+        control_key="CON-C-01", title="continuity", frequency="daily",
+        created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    )
+
+    def test_snapshot_reuses_a_published_active_definition(self) -> None:
+        connection = _DefinitionConnection(revision=777)
+
+        self.assertEqual(snapshots._ensure_definition(connection, self.control), 777)
+        self.assertEqual(connection.inserted_definitions(), [])
+        lookup = next(text for text, _ in connection.executed if "SELECT revision.id" in text)
+        self.assertNotIn("definition.title", lookup)
+
+    def test_active_definition_without_revision_gets_a_revision_not_a_second_definition(self) -> None:
+        connection = _DefinitionConnection(active="150000000041")
+
+        self.assertEqual(snapshots._ensure_definition(connection, self.control), 902)
+        self.assertEqual(connection.inserted_definitions(), [])
+        revision = next(params for text, params in connection.executed if "INSERT INTO testing.test_definition_revisions" in text)
+        self.assertEqual(revision[0], "150000000041")
+
+    def test_control_without_any_definition_still_gets_the_snapshot_definition(self) -> None:
+        connection = _DefinitionConnection()
+        with patch.object(snapshots.ids, "next_id", return_value="150001000999"):
+            self.assertEqual(snapshots._ensure_definition(connection, self.control), 902)
+        self.assertEqual(connection.inserted_definitions(), [("150001000999", "080000000041", snapshots.SNAPSHOT_DEFINITION_TITLE)])
+
+
+class RunDueSnapshotsIsolationTest(unittest.TestCase):
+    def controls(self):
+        return [
+            snapshots.ScheduledControl(
+                id=f"09000100000{number}", instance_id="030001000001", common_control_id=f"08000100000{number}",
+                control_key=key, title=key, frequency="daily", created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            )
+            for number, key in ((1, "CON-C-01"), (2, "APP-E-01"), (3, "IAM-C-02"))
+        ]
+
+    def test_one_failing_control_does_not_roll_back_the_others(self) -> None:
+        class Connection:
+            def __init__(self):
+                self.savepoints = 0
+
+            @contextmanager
+            def transaction(self):
+                self.savepoints += 1
+                yield
+
+        def initial(connection, control, **kwargs):
+            if control.control_key == "CON-C-01":
+                raise RuntimeError('duplicate key value violates unique constraint "one_active_test_definition_per_common_control"')
+            return {"instance_control_id": control.id, "judgment": "passed"}
+
+        connection = Connection()
+        with patch.object(snapshots, "due_controls", return_value=self.controls()), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", side_effect=initial):
+            actual = snapshots.run_due_snapshots(connection, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+        self.assertEqual(connection.savepoints, 3)
+        self.assertEqual(actual[0]["error"], "RuntimeError")
+        self.assertEqual(actual[0]["control_key"], "CON-C-01")
+        self.assertEqual([item["instance_control_id"] for item in actual[1:]], ["090001000002", "090001000003"])
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
