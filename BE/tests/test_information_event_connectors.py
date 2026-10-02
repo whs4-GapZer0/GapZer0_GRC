@@ -56,3 +56,55 @@ class InformationEventConnectorTest(unittest.TestCase):
         # A missing Wazuh config means source freshness is not a pass.
         fresh = collect_event_source_freshness({k:v for k,v in CONFIG.items() if not k.startswith("WAZUH_")}, transport=Transport([]))
         self.assertEqual(fresh[0]["judgment"], "inconclusive")
+
+class DefaultTransportTest(unittest.TestCase):
+    """The real transport must build its opener; a TypeError here failed IEM-C-01/05 in production."""
+
+    def test_default_transport_verifies_tls_through_an_https_handler(self) -> None:
+        import ssl
+        from urllib.request import HTTPSHandler
+        from gapzero.verification.connectors import information_event
+
+        class Response:
+            status = 200
+            url = "https://graph.microsoft.com/v1.0/users"
+
+            def read(self, limit):
+                return b'{"value": []}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        captured = {}
+
+        class Opener:
+            def open(self, request, timeout):
+                captured["timeout"] = timeout
+                return Response()
+
+        def fake_build_opener(*handlers, **kwargs):
+            captured["handlers"], captured["kwargs"] = handlers, kwargs
+            return Opener()
+
+        with patch.object(information_event, "build_opener", side_effect=fake_build_opener):
+            response = information_event._default_transport(
+                information_event.HttpRequest("GET", "https://graph.microsoft.com/v1.0/users", {})
+            )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(captured["kwargs"], {})
+        https = [handler for handler in captured["handlers"] if isinstance(handler, HTTPSHandler)]
+        self.assertEqual(len(https), 1)
+        self.assertEqual(https[0]._context.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_real_build_opener_accepts_the_transport_handlers(self) -> None:
+        import ssl
+        from urllib.request import HTTPSHandler, build_opener
+        from gapzero.verification.connectors import information_event
+
+        opener = build_opener(information_event._NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+        self.assertTrue(hasattr(opener, "open"))
+
