@@ -8,6 +8,7 @@ changes the next test date.
 from __future__ import annotations
 
 from calendar import monthrange
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -113,6 +114,11 @@ def _latest_completed_at(connection: Connection, control_id: str) -> datetime | 
 
 
 def _ensure_definition(connection: Connection, control: ScheduledControl) -> int:
+    # testing.test_definitions allows exactly one active definition per common
+    # control (one_active_test_definition_per_common_control).  A snapshot is
+    # therefore recorded against that definition's latest revision whatever its
+    # title (for example one published by migration 0019/0024); a dedicated
+    # snapshot definition is created only when the control has none.
     connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-definition:{control.common_control_id}",))
     row = connection.execute(
         """
@@ -120,22 +126,28 @@ def _ensure_definition(connection: Connection, control: ScheduledControl) -> int
         FROM testing.test_definitions AS definition
         JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id = definition.id
         WHERE definition.common_control_id = %s
-          AND definition.title = %s
           AND definition.status = 'active'
-        ORDER BY revision.revision_no DESC
+        ORDER BY revision.revision_no DESC, revision.id DESC
         LIMIT 1
         """,
-        (control.common_control_id, SNAPSHOT_DEFINITION_TITLE),
+        (control.common_control_id,),
     ).fetchone()
     if row:
         return row["id"]
 
-    definition_id = ids.next_id(connection, ids.TEST_DEFINITION)
-    connection.execute(
-        """INSERT INTO testing.test_definitions (id, common_control_id, title)
-           VALUES (%s, %s, %s)""",
-        (definition_id, control.common_control_id, SNAPSHOT_DEFINITION_TITLE),
-    )
+    active = connection.execute(
+        "SELECT id FROM testing.test_definitions WHERE common_control_id = %s AND status = 'active' LIMIT 1",
+        (control.common_control_id,),
+    ).fetchone()
+    if active is not None:
+        definition_id = active["id"]
+    else:
+        definition_id = ids.next_id(connection, ids.TEST_DEFINITION)
+        connection.execute(
+            """INSERT INTO testing.test_definitions (id, common_control_id, title)
+               VALUES (%s, %s, %s)""",
+            (definition_id, control.common_control_id, SNAPSHOT_DEFINITION_TITLE),
+        )
     revision = connection.execute(
         """
         INSERT INTO testing.test_definition_revisions
@@ -438,14 +450,28 @@ def due_controls(connection: Connection) -> list[ScheduledControl]:
 
 
 def run_due_snapshots(connection: Connection, *, collected_at: datetime | None = None) -> list[dict[str, Any]]:
-    """Create a missing initial snapshot, then run currently due cycles once."""
+    """Create a missing initial snapshot, then run currently due cycles once.
+
+    Each control runs in its own savepoint: one failing control is reported
+    (``error``) without rolling back the snapshots of every other control.
+    """
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     created: list[dict[str, Any]] = []
     for control in due_controls(connection):
-        initial = materialize_initial_snapshot_if_missing(connection, control, collected_at=at)
-        if initial is not None:
-            created.append(initial)
-        elif (scheduled := materialize_control_if_due(connection, control, collected_at=at)) is not None:
-            created.append(scheduled)
+        savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+        try:
+            with savepoint:
+                initial = materialize_initial_snapshot_if_missing(connection, control, collected_at=at)
+                if initial is not None:
+                    created.append(initial)
+                elif (scheduled := materialize_control_if_due(connection, control, collected_at=at)) is not None:
+                    created.append(scheduled)
+        except Exception as error:  # noqa: BLE001 - reported per control, never hides other controls
+            created.append({
+                "instance_control_id": control.id,
+                "control_key": control.control_key,
+                "error": type(error).__name__,
+                "detail": str(error)[:300],
+            })
     return created

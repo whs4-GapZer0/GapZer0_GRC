@@ -38,7 +38,9 @@ def main(argv: list[str] | None = None) -> int:
     with db.transaction() as connection:
         created = run_due_snapshots(connection, collected_at=at)
         retests = run_pending_automated_retests(connection, completed_at=at)
-    print(json.dumps({"created": created, "count": len(created), "retests": retests}, ensure_ascii=False))
+    errors = [item for item in created if "error" in item]
+    snapshots = [item for item in created if "error" not in item]
+    print(json.dumps({"created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests}, ensure_ascii=False))
     return 0
 
 
