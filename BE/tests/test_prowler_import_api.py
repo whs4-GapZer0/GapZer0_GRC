@@ -44,7 +44,7 @@ def source_document(*, finding_id: str = "test-api-finding") -> bytes:
                 "Provider": "test-provider",
                 "AccountId": "test-account-0001",
                 "ResourceId": "test-resource-0001",
-                "CheckID": "aws_s3_bucket_public_access_block",
+                "CheckID": "s3_bucket_level_public_access_block",
                 "Status": "FAIL",
                 "Severity": "high",
                 "AssessmentStartTime": "2026-09-30T00:00:00Z",
@@ -234,7 +234,7 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
             json={
                 "source_evidence_version_id": evidence_version_id or self.evidence_version_id,
                 "test_definition_revision_id": self.test_definition_revision_id,
-                "mapped_check_ids": mapped_check_ids or ["aws_s3_bucket_public_access_block"],
+                "mapped_check_ids": mapped_check_ids or ["s3_bucket_level_public_access_block"],
             },
         )
 
@@ -257,7 +257,7 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
         })
         self.assertEqual(body["materialized_test_runs"], [{
             "test_run_id": "150001000001",
-            "check_id": "aws_s3_bucket_public_access_block",
+            "check_id": "s3_bucket_level_public_access_block",
             "judgment": "failed",
         }])
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
@@ -300,7 +300,7 @@ class ProwlerEvidenceImportApiE2ETest(unittest.TestCase):
 
         conflict = self.post_import(
             idempotency_key=key,
-            mapped_check_ids=["aws_s3_bucket_default_encryption"],
+            mapped_check_ids=["s3_bucket_default_encryption"],
         )
         self.assertEqual((conflict.status_code, conflict.get_json()["code"]), (409, "IDEMPOTENCY_KEY_REUSED"))
 

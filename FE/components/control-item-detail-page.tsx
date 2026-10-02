@@ -43,7 +43,7 @@ const taskCards: TaskCard[] = [
 ];
 
 const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string[]> = {
-  "INF-C-01": ["aws_s3_bucket_public_access_block", "aws_s3_bucket_default_encryption", "aws_s3_bucket_secure_transport_policy"],
+  "INF-C-01": ["s3_bucket_level_public_access_block", "s3_bucket_default_encryption", "s3_bucket_secure_transport_policy"],
   "INF-E-01": ["aws_elbv2_listeners_uses_https", "aws_elbv2_listeners_uses_secure_ssl_cipher", "aws_cloudfront_distributions_uses_https"],
   "TVM-C-01": ["aws_ec2_instance_older_than_specific_days", "aws_ec2_instance_uses_approved_ami", "aws_rds_instance_public_access"],
 };

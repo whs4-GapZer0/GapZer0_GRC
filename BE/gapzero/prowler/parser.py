@@ -225,7 +225,11 @@ def _ocsf_finding(record: Mapping[str, Any]) -> NormalizedFinding:
     # Prowler's pass/fail outcome is emitted as ``status_code``.
     status = _required(record, ("status_code", "status"), "status")
     severity = _required(record, ("severity", "severity_id"), "severity")
-    timestamp = _first(info, ("created_time_dt", "created_time", "time"))
+    # Prowler 5.44 emits both ``created_time_dt`` (a timezone-less display
+    # string) and ``created_time`` (the authoritative epoch timestamp).  Do
+    # not interpret the display string as UTC: prefer its unambiguous epoch
+    # value and retain the existing rejection of arbitrary naive timestamps.
+    timestamp = _first(info, ("created_time", "time", "created_time_dt"))
     if timestamp is None:
         timestamp = _first(record, ("time_dt", "time"))
     collected_at = _timestamp(timestamp, "collected_at")

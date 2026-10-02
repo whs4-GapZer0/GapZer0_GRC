@@ -21,7 +21,7 @@ def native_finding(**overrides: object) -> dict[str, object]:
         "Provider": "aws",
         "AccountId": "account-a",
         "ResourceId": "resource-a",
-        "CheckID": "aws_s3_bucket_public_access_block",
+        "CheckID": "s3_bucket_level_public_access_block",
         "CheckTitle": "Public access block is enabled",
         "Status": "PASS",
         "Severity": "high",
@@ -44,7 +44,7 @@ def ocsf_finding(**overrides: object) -> dict[str, object]:
         "resources": [{"uid": "arn:example:resource-a"}],
         "finding_info": {
             "uid": "ocsf-finding-001",
-            "analytic": {"uid": "aws_s3_bucket_public_access_block"},
+            "analytic": {"uid": "s3_bucket_level_public_access_block"},
             "title": "Prowler OCSF result",
         },
         "unmapped": {"ignored": "not-persisted"},
@@ -66,7 +66,7 @@ class ProwlerParserTest(unittest.TestCase):
         self.assertEqual(batch.source_format, "prowler_json")
         self.assertEqual([finding.judgment for finding in batch.findings], ["passed", "failed"])
         self.assertEqual(batch.findings[0].source_finding_id, "prowler-finding-001")
-        self.assertEqual(batch.findings[0].check_id, "aws_s3_bucket_public_access_block")
+        self.assertEqual(batch.findings[0].check_id, "s3_bucket_level_public_access_block")
         self.assertEqual(batch.findings[0].account_identifier, "account-a")
         self.assertEqual(batch.findings[0].resource_identifier, "resource-a")
         self.assertEqual(batch.findings[0].collected_at, datetime(2026, 9, 30, 1, 2, 3, tzinfo=timezone.utc))
@@ -80,6 +80,19 @@ class ProwlerParserTest(unittest.TestCase):
         self.assertEqual((finding.source_status, finding.judgment), ("ERROR", "inconclusive"))
         self.assertEqual(finding.source_finding_id, "ocsf-finding-001")
         self.assertEqual(finding.resource_identifier, "arn:example:resource-a")
+
+    def test_actual_prowler_ocsf_prefers_epoch_over_naive_display_timestamp(self) -> None:
+        finding = ocsf_finding(status_code="PASS")
+        finding_info = finding["finding_info"]
+        assert isinstance(finding_info, dict)
+        # Prowler 5.44 writes this pair for the same finding.  The ``*_dt``
+        # value has no UTC offset, while the epoch field is unambiguous.
+        finding_info.update({"created_time": 1_790_919_445, "created_time_dt": "2026-10-02T14:37:25.532398"})
+
+        parsed = parser.parse_result_file(json.dumps([finding]).encode()).findings[0]
+
+        self.assertEqual(parsed.judgment, "passed")
+        self.assertEqual(parsed.collected_at, datetime(2026, 10, 2, 5, 37, 25, tzinfo=timezone.utc))
 
     def test_unknown_status_is_inconclusive(self) -> None:
         batch = parser.parse_result_file(json.dumps([native_finding(Status="MANUAL_REVIEW")]).encode())
@@ -190,7 +203,7 @@ class ProwlerImportServiceTest(unittest.TestCase):
             instance_control_id="090001000001",
             test_definition_revision_id=1,
             caller=self.caller,
-            mapped_check_ids={"aws_s3_bucket_public_access_block"},
+            mapped_check_ids={"s3_bucket_level_public_access_block"},
             allowed_instance_ids={"030001000001"},
         )
 
@@ -241,7 +254,7 @@ class ProwlerImportServiceTest(unittest.TestCase):
                 instance_control_id="090001000001",
                 test_definition_revision_id=1,
                 caller=self.caller,
-                mapped_check_ids={"aws_s3_bucket_public_access_block"},
+                mapped_check_ids={"s3_bucket_level_public_access_block"},
                 allowed_instance_ids={"030001000001"},
             )
 
