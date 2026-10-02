@@ -391,11 +391,40 @@ jobs:
             --parameters "$(jq -cn --argjson commands "$commands" '{commands: $commands}')" \
             --query 'Command.CommandId' --output text)"
 
-          if ! aws ssm wait command-executed --command-id "$command_id" --instance-id "$INSTANCE_ID"; then
-            aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
-              --query '{status:Status,stdout:StandardOutputContent,stderr:StandardErrorContent}' --output json
-            exit 1
-          fi
+          # The AWS CLI command-executed waiter only checks for about 100
+          # seconds.  A managed node may legitimately keep a Run Command
+          # Pending while it completes a separate, bounded maintenance unit
+          # such as the detached Prowler scan.  Poll the explicit invocation
+          # state instead, without treating that queueing as a deployment
+          # failure.  Failed terminal states still surface the SSM output.
+          deadline=$((SECONDS + 1200))
+          last_status=""
+          while :; do
+            if invocation="$(aws ssm get-command-invocation \
+              --command-id "$command_id" --instance-id "$INSTANCE_ID" --output json 2>/dev/null)"; then
+              command_status="$(jq -r '.Status // "Unknown"' <<<"$invocation")"
+              if [ "$command_status" != "$last_status" ]; then
+                echo "SSM command status: $command_status"
+                last_status="$command_status"
+              fi
+              case "$command_status" in
+                Success) break ;;
+                Cancelled|Cancelling|Failed|TimedOut)
+                  jq '{status: .Status, stdout: .StandardOutputContent, stderr: .StandardErrorContent}' <<<"$invocation"
+                  exit 1
+                  ;;
+              esac
+            fi
+
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Timed out waiting 20 minutes for the SSM command." >&2
+              if [ -n "${invocation:-}" ]; then
+                jq '{status: .Status, stdout: .StandardOutputContent, stderr: .StandardErrorContent}' <<<"$invocation"
+              fi
+              exit 1
+            fi
+            sleep 5
+          done
 
           if [ "$DATABASE_ACTION" = "inspect" ] || [ "$INSPECT_CHIBBO_PROWLER" = "true" ]; then
             aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
