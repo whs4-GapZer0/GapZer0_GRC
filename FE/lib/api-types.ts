@@ -123,6 +123,8 @@ export type InstanceControlVerification = {
   manual_evidence_versions?: ManualVerificationEvidenceVersion[];
   /** Optional for backwards compatibility with an API server before this addition. */
   live_observations?: LiveVerificationObservation[];
+  /** Latest saved connector snapshot state; opening the screen never re-runs providers. */
+  live_observation_state?: "available" | "pending" | "unavailable" | "not_applicable";
 };
 
 /** Immutable receipt from explicitly saving the current provider observations. */

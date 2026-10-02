@@ -46,6 +46,16 @@ test("연결 미설정과 제공자 사용 불가 상태를 구분한다", () =>
   assert.match(unavailable, /현재 사용할 수 없습니다/);
 });
 
+test("자동 스냅샷이 아직 없을 때 화면 열기로 제공자를 재호출하지 않는 상태를 안내한다", () => {
+  const markup = renderToStaticMarkup(React.createElement(DomainVerificationDashboard, {
+    control,
+    onRecordTest: () => {},
+    live: { observations: [], loading: false, error: null, snapshotState: "pending" },
+  }));
+  assert.match(markup, /첫 자동 수집 결과를 기다리고 있습니다/);
+  assert.match(markup, /외부 보안 제공자를 다시 호출하지 않으며/);
+});
+
 test("사이클은 API 저장값을 사용하고 미구성 상태를 명시한다", () => {
   const actual = renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control, verification: verification() }));
   assert.match(actual, /1 \/ 3/);

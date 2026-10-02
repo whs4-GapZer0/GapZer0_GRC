@@ -2007,9 +2007,13 @@ components:
           type: array
           items: { $ref: '#/components/schemas/ManualVerificationEvidenceVersion' }
         live_observations:
-          description: Additive live provider observations. These are current operational reads, not immutable audit evidence or a replacement for a recorded Test Run.
+          description: Additive observations from the newest immutable provider snapshot. Reading this endpoint never contacts a security provider or creates audit evidence.
           type: array
           items: { $ref: '#/components/schemas/LiveVerificationObservation' }
+        live_observation_state:
+          description: Availability of the newest immutable provider snapshot for non-manual controls.
+          type: string
+          enum: [available, pending, unavailable, not_applicable]
     LiveVerificationSnapshotReceipt:
       type: object
       additionalProperties: false

@@ -131,6 +131,19 @@ class ContinuityConnectorTest(TestCase):
             results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=azure_ok, now=lambda: NOW)
         self.assertEqual(results[-1]["connection_state"], "unconnected")
 
+    def test_continuity_reads_expected_baselines_from_the_deployed_connector_secret(self):
+        secret = {
+            "CONTINUITY_EXPECTED_ASSETS": '["' + ASSET + '"]',
+            "CONTINUITY_RPO_HOURS": "24",
+            "AZURE_BACKUP_ACCESS_TOKEN": "test-token",
+            "AZURE_BACKUP_VAULT_RESOURCE_ID": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.RecoveryServices/vaults/vault",
+            "CONTINUITY_EXPECTED_AZURE_ASSETS": '["' + AZURE_ASSET + '"]',
+        }
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True), \
+             patch("gapzero.verification.connectors.runtime_settings._secret_values", return_value=secret):
+            results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=azure_ok, now=lambda: NOW)
+        self.assertEqual([item["judgment"] for item in results], ["passed", "passed"])
+
 
 class PhysicalConnectorTest(TestCase):
     def setUp(self):

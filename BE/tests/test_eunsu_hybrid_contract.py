@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch, sentinel
@@ -38,6 +40,29 @@ class _Connection:
 
 
 class EunsuHybridContractTest(unittest.TestCase):
+    def test_latest_snapshot_is_read_locally_and_tampering_is_not_rendered(self):
+        observation = {
+            "source": "OpenSourceMalware", "target": "fixture", "reference": "pkg:pypi/fixture",
+            "observed_at": "2026-10-01T00:00:00Z", "judgment": "passed", "summary": "no known match",
+        }
+        body = json.dumps({"schema_version": snapshots.SNAPSHOT_SCHEMA, "live_observations": [observation]}).encode()
+
+        class SnapshotConnection:
+            def execute(self, *_args, **_kwargs):
+                return _Query({"storage_reference": "evidence/live.json", "storage_version_id": "v1", "sha256": "sha256:" + sha256(body).hexdigest()})
+
+        with patch.object(service.storage, "get_bytes", return_value=body) as get_bytes:
+            actual, state = service.latest_live_observations(SnapshotConnection(), CONTROL_ID)
+        self.assertEqual((actual, state), ([observation], "available"))
+        get_bytes.assert_called_once_with("evidence/live.json", version_id="v1")
+
+        class TamperedConnection:
+            def execute(self, *_args, **_kwargs):
+                return _Query({"storage_reference": "evidence/live.json", "storage_version_id": None, "sha256": "sha256:" + "0" * 64})
+
+        with patch.object(service.storage, "get_bytes", return_value=body):
+            self.assertEqual(service.latest_live_observations(TamperedConnection(), CONTROL_ID), ([], "unavailable"))
+
     def test_normalized_contract_keeps_valid_optional_context(self):
         observation = normalize_observation({
             "source": "OpenSourceMalware", "target": "fixture-package", "reference": "pkg:pypi/fixture",
@@ -78,12 +103,13 @@ class EunsuHybridContractTest(unittest.TestCase):
         with patch.object(service, "control", return_value=selected), \
              patch.object(service, "evidence_results", return_value=[]), \
              patch.object(service, "manual_evidence_versions", return_value=candidates), \
-             patch("gapzero.verification.service.live.collect", return_value=live_result) as collect:
+             patch.object(service, "latest_live_observations", return_value=(live_result, "available")) as latest:
             response = service.response(sentinel.connection, CONTROL_ID)
 
-        collect.assert_called_once_with("SUP-E-04")
+        latest.assert_called_once_with(sentinel.connection, CONTROL_ID)
         self.assertEqual(response["manual_evidence_versions"], candidates)
         self.assertEqual(response["live_observations"], live_result)
+        self.assertEqual(response["live_observation_state"], "available")
 
     def test_hybrid_control_accepts_real_manual_result(self):
         selected = {

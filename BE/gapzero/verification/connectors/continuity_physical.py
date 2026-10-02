@@ -9,10 +9,9 @@ pages, and inaccessible sources are always *inconclusive*.
 from __future__ import annotations
 
 import json
-import os
 import ssl
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -27,6 +26,7 @@ except ImportError:  # pragma: no cover - production installs requirements.txt
     BotoCoreError = ClientError = Exception  # type: ignore[assignment,misc]
 
 from gapzero.verification.connector_contract import normalize_observations
+from gapzero.verification.connectors.runtime_settings import RuntimeSettingsError, values as runtime_settings
 
 
 MAX_PAGES = 20
@@ -108,8 +108,15 @@ def _json_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
     return value
 
 
-def _env_json(name: str) -> Any:
-    raw = os.environ.get(name, "").strip()
+def _settings() -> Mapping[str, str]:
+    try:
+        return runtime_settings()
+    except RuntimeSettingsError as error:
+        raise ConfigurationError(str(error)) from error
+
+
+def _env_json(settings: Mapping[str, str], name: str) -> Any:
+    raw = settings.get(name, "").strip()
     if not raw:
         raise ConfigurationError(f"{name} 설정이 없습니다.")
     try:
@@ -118,8 +125,8 @@ def _env_json(name: str) -> Any:
         raise ConfigurationError(f"{name} JSON 형식이 올바르지 않습니다.") from error
 
 
-def _aws_client(factory: Callable[..., Any] | None = None) -> Any:
-    region = os.environ.get("AWS_REGION", "").strip()
+def _aws_client(settings: Mapping[str, str], factory: Callable[..., Any] | None = None) -> Any:
+    region = settings.get("AWS_REGION", "").strip()
     if not region:
         raise ConfigurationError("AWS_REGION이 구성되지 않았습니다.")
     if factory is None:
@@ -165,12 +172,22 @@ def _dt(value: Any) -> datetime | None:
 def collect_con_c_01(*, aws_client_factory: Callable[..., Any] | None = None, azure_get: Callable[[str, dict[str, str]], dict[str, Any]] = _json_get, now: Callable[[], datetime] = _now) -> list[dict[str, Any]]:
     """CON-C-01: inspect AWS/Azure backup evidence without creating any job."""
 
-    return normalize_observations(_aws_backup_observations(aws_client_factory=aws_client_factory, now=now) + _azure_backup_observations(azure_get=azure_get, now=now))
-
-
-def _rpo_hours() -> float:
     try:
-        rpo = float(os.environ.get("CONTINUITY_RPO_HOURS", ""))
+        settings = _settings()
+    except ConfigurationError as error:
+        return normalize_observations(
+            _inconclusive("AWS Backup", "AWS account", "backup:ListProtectedResources", str(error), connection_state="unconnected")
+            + _inconclusive("Azure Backup", "Azure vault", "Microsoft.RecoveryServices/vaults/backupProtectedItems", str(error), connection_state="unconnected")
+        )
+    return normalize_observations(
+        _aws_backup_observations(settings, aws_client_factory=aws_client_factory, now=now)
+        + _azure_backup_observations(settings, azure_get=azure_get, now=now)
+    )
+
+
+def _rpo_hours(settings: Mapping[str, str]) -> float:
+    try:
+        rpo = float(settings.get("CONTINUITY_RPO_HOURS", ""))
     except ValueError as error:
         raise ConfigurationError("양수 CONTINUITY_RPO_HOURS를 구성해야 합니다.") from error
     if rpo <= 0:
@@ -178,13 +195,13 @@ def _rpo_hours() -> float:
     return rpo
 
 
-def _aws_backup_observations(*, aws_client_factory: Callable[..., Any] | None, now: Callable[[], datetime]) -> list[dict[str, Any]]:
+def _aws_backup_observations(settings: Mapping[str, str], *, aws_client_factory: Callable[..., Any] | None, now: Callable[[], datetime]) -> list[dict[str, Any]]:
     try:
-        expected = _env_json("CONTINUITY_EXPECTED_ASSETS")
-        rpo_hours = _rpo_hours()
+        expected = _env_json(settings, "CONTINUITY_EXPECTED_ASSETS")
+        rpo_hours = _rpo_hours(settings)
         if not isinstance(expected, list) or not expected or any(not isinstance(item, str) or not item for item in expected):
             raise ConfigurationError("CONTINUITY_EXPECTED_ASSETS에 하나 이상의 AWS 자산 ARN을 구성해야 합니다.")
-        client = _aws_client(aws_client_factory)
+        client = _aws_client(settings, aws_client_factory)
         protected, complete_protected = _aws_pages(client, "list_protected_resources", "Results")
         protected_arns = {str(item.get("ResourceArn")) for item in protected if item.get("ResourceArn")}
         failed_jobs, complete_jobs = _aws_pages(client, "list_backup_jobs", "BackupJobs")
@@ -216,16 +233,16 @@ def _aws_backup_observations(*, aws_client_factory: Callable[..., Any] | None, n
         return _inconclusive("AWS Backup", "AWS account", "backup:ListProtectedResources", str(error), connection_state="unavailable")
 
 
-def _azure_backup_observations(*, azure_get: Callable[[str, dict[str, str]], dict[str, Any]], now: Callable[[], datetime]) -> list[dict[str, Any]]:
+def _azure_backup_observations(settings: Mapping[str, str], *, azure_get: Callable[[str, dict[str, str]], dict[str, Any]], now: Callable[[], datetime]) -> list[dict[str, Any]]:
     """Read Azure Backup through ARM GET endpoints under Backup Reader permissions."""
 
     reference = "Microsoft.RecoveryServices/vaults/backupProtectedItems"
     try:
-        base = _https_url(os.environ.get("AZURE_MANAGEMENT_URL", "https://management.azure.com"), "Azure 관리")
-        vault_id = os.environ.get("AZURE_BACKUP_VAULT_RESOURCE_ID", "").strip()
-        token = os.environ.get("AZURE_BACKUP_ACCESS_TOKEN", "").strip()
-        expected = _env_json("CONTINUITY_EXPECTED_AZURE_ASSETS")
-        rpo_hours = _rpo_hours()
+        base = _https_url(settings.get("AZURE_MANAGEMENT_URL", "https://management.azure.com"), "Azure 관리")
+        vault_id = settings.get("AZURE_BACKUP_VAULT_RESOURCE_ID", "").strip()
+        token = settings.get("AZURE_BACKUP_ACCESS_TOKEN", "").strip()
+        expected = _env_json(settings, "CONTINUITY_EXPECTED_AZURE_ASSETS")
+        rpo_hours = _rpo_hours(settings)
         if not vault_id.startswith("/subscriptions/") or not token:
             raise ConfigurationError("Azure Backup Reader 토큰과 vault resource ID가 구성되지 않았습니다.")
         if not isinstance(expected, list) or not expected or any(not isinstance(item, str) or not item for item in expected):
@@ -296,12 +313,13 @@ def collect_phy_c_01(*, http_get: Callable[[str, dict[str, str]], dict[str, Any]
     """PHY-C-01: bind a NetBox physical door to simulated ThingsBoard telemetry."""
 
     try:
-        bindings = _env_json("PHYSICAL_DOOR_BINDINGS_JSON")
-        netbox = _https_url(os.environ.get("NETBOX_API_URL", ""), "NetBox")
-        netbox_token = os.environ.get("NETBOX_API_TOKEN", "").strip()
-        thingsboard = _https_url(os.environ.get("THINGSBOARD_API_URL", ""), "ThingsBoard")
-        thingsboard_token = os.environ.get("THINGSBOARD_API_TOKEN", "").strip()
-        max_age = float(os.environ.get("PHYSICAL_DOOR_TELEMETRY_MAX_AGE_MINUTES", "15"))
+        settings = _settings()
+        bindings = _env_json(settings, "PHYSICAL_DOOR_BINDINGS_JSON")
+        netbox = _https_url(settings.get("NETBOX_API_URL", ""), "NetBox")
+        netbox_token = settings.get("NETBOX_API_TOKEN", "").strip()
+        thingsboard = _https_url(settings.get("THINGSBOARD_API_URL", ""), "ThingsBoard")
+        thingsboard_token = settings.get("THINGSBOARD_API_TOKEN", "").strip()
+        max_age = float(settings.get("PHYSICAL_DOOR_TELEMETRY_MAX_AGE_MINUTES", "15"))
         if not isinstance(bindings, list) or not bindings or not netbox_token or not thingsboard_token or max_age <= 0:
             raise ConfigurationError("물리 출입문 binding, HTTPS API URL, 토큰, telemetry 최대 시간을 구성해야 합니다.")
         results: list[dict[str, Any]] = []

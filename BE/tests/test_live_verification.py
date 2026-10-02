@@ -846,11 +846,13 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
             "test_pass_criteria": None,
             "frequency": "daily",
         }
-        with patch.object(service, "control", return_value=selected), patch.object(service, "evidence_results", return_value=[]), patch.object(live, "collect", return_value=[]) as collect:
-            result = service.response(object(), INSTANCE_CONTROL_ID)
+        connection = object()
+        with patch.object(service, "control", return_value=selected), patch.object(service, "evidence_results", return_value=[]), patch.object(service, "latest_live_observations", return_value=([], "pending")) as latest:
+            result = service.response(connection, INSTANCE_CONTROL_ID)
 
         self.assertEqual(result["live_observations"], [])
-        collect.assert_called_once_with("IAM-C-01")
+        self.assertEqual(result["live_observation_state"], "pending")
+        latest.assert_called_once_with(connection, INSTANCE_CONTROL_ID)
         self.assertEqual(result["definition"]["method"], "Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조")
         self.assertEqual(result["definition"]["required_sources"], [
             {"source": "Frappe HR", "reference": "/api/resource/Employee"},

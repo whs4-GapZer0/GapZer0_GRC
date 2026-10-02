@@ -72,6 +72,26 @@ def put_bytes(key: str, body: bytes, sha256_hex: str, content_type: str) -> str 
     return response.get("VersionId")
 
 
+def get_bytes(key: str, *, version_id: str | None = None, maximum_bytes: int = 1_000_000) -> bytes:
+    """Read one bounded, immutable evidence object for a server-side consumer.
+
+    Browsers still receive only presigned download URLs.  This is deliberately
+    for trusted application code that needs to render the latest saved
+    verification snapshot without calling an external security provider again.
+    """
+
+    if maximum_bytes < 1:
+        raise ValueError("maximum_bytes must be positive")
+    parameters: dict[str, str] = {"Bucket": bucket(), "Key": key}
+    if version_id:
+        parameters["VersionId"] = version_id
+    response = _client().get_object(**parameters)
+    body = response["Body"].read(maximum_bytes + 1)
+    if len(body) > maximum_bytes:
+        raise ValueError("stored object exceeds the permitted size")
+    return body
+
+
 def delete(key: str) -> None:
     _client().delete_object(Bucket=bucket(), Key=key)
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 from datetime import UTC, datetime
+import os
+from unittest.mock import patch
 
 from gapzero.verification.connectors.information_event import HttpResponse, collect_event_source_freshness, collect_graph_wazuh_correlation, collect_trivy_secret_report, collect_wazuh_endpoint_alerts
 
@@ -30,6 +32,13 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertEqual(collect_trivy_secret_report({}, transport=Transport([]))[0]["connection_state"], "unconnected")
         result = collect_trivy_secret_report(CONFIG, transport=Transport([response({"Results": "bad"})]))
         self.assertEqual(result[0]["judgment"], "inconclusive")
+
+    def test_trivy_reads_the_deployed_connector_secret_when_no_explicit_config_is_given(self):
+        secret = {"TRIVY_SECRET_REPORT_URL": CONFIG["TRIVY_SECRET_REPORT_URL"]}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True), \
+             patch("gapzero.verification.connectors.runtime_settings._secret_values", return_value=secret):
+            result = collect_trivy_secret_report(transport=Transport([response({"Results": []})]))
+        self.assertEqual(result[0]["judgment"], "passed")
 
     def test_redirect_cross_host_and_provider_error_are_inconclusive(self):
         for item in (response({"Results": []}, "https://other.example/x"), response({}, status=429)):

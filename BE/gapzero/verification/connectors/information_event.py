@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import ssl
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,6 +18,7 @@ from urllib.parse import quote, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from gapzero.verification.connector_contract import normalize_observations
+from gapzero.verification.connectors.runtime_settings import RuntimeSettingsError, values as runtime_settings
 
 MAX_BYTES = 1_000_000
 MAX_ITEMS = 500
@@ -96,11 +96,21 @@ def _response(request: HttpRequest, transport: Transport) -> Any:
         raise CollectorError("공급자 응답 JSON 형식이 올바르지 않습니다.") from error
 
 
-def _config(config: Mapping[str, str] | None, *keys: str) -> tuple[str, ...]:
-    values = tuple(((config.get(key) if config is not None else os.environ.get(key, "")) or "").strip() for key in keys)
-    if any(not value for value in values):
+def _config(config: Mapping[str, str], *keys: str) -> tuple[str, ...]:
+    resolved = tuple((config.get(key, "") or "").strip() for key in keys)
+    if any(not value for value in resolved):
         raise CollectorError("필수 connector 설정이 없습니다.")
-    return values
+    return resolved
+
+
+def _settings(config: Mapping[str, str] | None) -> Mapping[str, str]:
+    try:
+        resolved = runtime_settings(config)
+    except RuntimeSettingsError as error:
+        raise CollectorError(str(error)) from error
+    # Microsoft Graph's stable public endpoint is an implementation default;
+    # credentials are still required and remain server-side.
+    return {**resolved, "GRAPH_API_URL": resolved.get("GRAPH_API_URL", "https://graph.microsoft.com/v1.0")}
 
 
 def _now(now: datetime | None) -> datetime:
@@ -123,7 +133,7 @@ def collect_trivy_secret_report(config: Mapping[str, str] | None = None, *, tran
     Secret values and matched text are never copied into observations.
     """
     try:
-        (url,) = _config(config, "TRIVY_SECRET_REPORT_URL")
+        (url,) = _config(_settings(config), "TRIVY_SECRET_REPORT_URL")
         payload = _response(HttpRequest("GET", url, {}), transport)
         results = payload.get("Results") if isinstance(payload, dict) else None
         if not isinstance(results, list) or len(results) > MAX_ITEMS:
@@ -147,7 +157,7 @@ def collect_trivy_secret_report(config: Mapping[str, str] | None = None, *, tran
 
 
 def _graph_token(config: Mapping[str, str] | None, transport: Transport) -> tuple[str, str]:
-    tenant, client_id, secret, base = _config(config, "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL")
+    tenant, client_id, secret, base = _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL")
     _https(base)
     token_url = f"https://login.microsoftonline.com/{quote(tenant, safe='')}/oauth2/v2.0/token"
     body = urlencode({"client_id": client_id, "client_secret": secret, "scope": f"{base.rstrip('/')}/.default", "grant_type": "client_credentials"}).encode()
@@ -178,7 +188,7 @@ def _graph_items(url: str, token: str, transport: Transport) -> list[dict[str, A
 
 
 def _wazuh_token(config: Mapping[str, str] | None, transport: Transport) -> tuple[str, Mapping[str, str]]:
-    base, username, password = _config(config, "WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
+    base, username, password = _config(_settings(config), "WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
     _https(base)
     basic = base64.b64encode(f"{username}:{password}".encode()).decode()
     payload = _response(HttpRequest("POST", base.rstrip("/") + "/security/user/authenticate", {"Authorization": f"Basic {basic}"}, b""), transport)
@@ -255,7 +265,7 @@ def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, 
 def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
     """IEM-C-07: verifies both configured sources can be read in one time window."""
     try:
-        _config(config, "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL", "WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
+        _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL", "WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
     except CollectorError as error:
         return _inconclusive("Graph + Wazuh freshness", "GRAPH_API_URL|WAZUH_API_URL", error)
     graph_result = collect_graph_directory_activity(config, transport=transport, now=now, window=window)

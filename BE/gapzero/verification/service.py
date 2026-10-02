@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from typing import Any
 
 import psycopg
 
+from gapzero import storage
 from gapzero.errors import ApiProblem
-from gapzero.verification.connector_contract import normalize_observations
-from gapzero.verification import live
+from gapzero.verification import live, snapshots
 from gapzero.verification.snapshots import next_scheduled_at
 
 
@@ -162,6 +164,48 @@ def next_test_at(frequency: str, latest: datetime | None) -> str | None:
     return _iso(next_scheduled_at(frequency, latest))
 
 
+def latest_live_observations(connection: Connection, control_id: str) -> tuple[list[dict[str, Any]], str]:
+    """Return the newest immutable provider snapshot without re-contacting providers.
+
+    A control-detail GET must be bounded by local database and evidence-object
+    reads.  Network calls to Scorecard, OSM, backup APIs, and other providers
+    are made only by the scheduled snapshot worker or an explicit materialize
+    action.  A missing or unreadable snapshot is represented separately so the
+    UI never fabricates an observation.
+    """
+
+    row = connection.execute(
+        """
+        SELECT version.storage_reference,
+               version.metadata->>'storage_version_id' AS storage_version_id,
+               version.sha256
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+          AND version.storage_reference IS NOT NULL
+          AND version.content_status = 'available'
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
+        LIMIT 1
+        """,
+        (control_id,),
+    ).fetchone()
+    if row is None:
+        return [], "pending"
+
+    try:
+        raw = storage.get_bytes(row["storage_reference"], version_id=row["storage_version_id"])
+        digest = row["sha256"]
+        if not isinstance(digest, str) or not digest.startswith("sha256:"):
+            return [], "unavailable"
+        if sha256(raw).hexdigest() != digest.removeprefix("sha256:"):
+            return [], "unavailable"
+        payload = json.loads(raw.decode("utf-8"))
+        observations = snapshots.observations_from_snapshot(payload)
+    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+        return [], "unavailable"
+    return observations, "available"
+
+
 def response(connection: Connection, control_id: str, allowed_instances: set[str] | None = None) -> dict[str, Any]:
     selected = control(connection, control_id, allowed_instances)
     collection_mode = selected.get("collection_mode")
@@ -200,6 +244,10 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
             for source in profile.required_sources
         ] if profile is not None else [],
     }
+    live_observations, live_observation_state = (
+        latest_live_observations(connection, control_id)
+        if collection_mode != "manual_upload" else ([], "not_applicable")
+    )
     return {
         "instance_control_id": control_id,
         "definition": definition,
@@ -215,9 +263,8 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
         "evidence_results": results,
         "manual_evidence_versions": manual_evidence_versions(connection, control_id) if is_manual else [],
         # Hybrid controls intentionally expose both immutable uploaded evidence
-        # candidates and current read-only connector observations.
-        "live_observations": (
-            normalize_observations(live.collect(selected["control_key"]))
-            if collection_mode != "manual_upload" else []
-        ),
+        # candidates and the latest immutable connector observations.  A GET
+        # never calls external providers.
+        "live_observations": live_observations,
+        "live_observation_state": live_observation_state,
     }

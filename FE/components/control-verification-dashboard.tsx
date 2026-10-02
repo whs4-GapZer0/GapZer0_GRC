@@ -220,6 +220,8 @@ export type LiveBoardData = {
   observations: LiveVerificationObservation[];
   loading: boolean;
   error: string | null;
+  /** The latest saved snapshot is still pending or could not be read. */
+  snapshotState?: "available" | "pending" | "unavailable" | "not_applicable";
   /** Distinguishes an unconfigured connector from a configured but unavailable one. */
   connectionState?: "connected" | "unconnected" | "unavailable";
 };
@@ -261,6 +263,10 @@ function LiveObservationMatrix({ finding, live, problem, title }: { finding: str
       ? "실제 보안 제공자 결과를 조회하고 있습니다."
       : live?.error
         ? `실시간 검증 결과를 불러오지 못했습니다: ${live.error}`
+        : live?.snapshotState === "pending"
+          ? "첫 자동 수집 결과를 기다리고 있습니다. 화면을 열어도 외부 보안 제공자를 다시 호출하지 않으며, 수집 워커가 결과를 저장하면 여기에 표시됩니다."
+          : live?.snapshotState === "unavailable"
+            ? "최근 자동 수집 결과를 읽지 못했습니다. 증적 저장소 또는 수집 워커 상태를 확인하세요."
         : live?.connectionState === "unavailable"
           ? "연결된 제공자를 현재 사용할 수 없습니다. 인증·권한 또는 제공자 상태를 확인하세요."
           : live?.connectionState === "unconnected"

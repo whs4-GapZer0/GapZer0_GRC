@@ -74,7 +74,12 @@ export function ExistingDomainTestReview({ control, verification = null, verific
 }) {
   const evidenceRecords = existingEvidenceRecordsForControl(control, verification);
   const live: LiveBoardData | undefined = LIVE_BOARD_CONTROL_IDS.has(control.id)
-    ? { observations: verification?.live_observations ?? [], loading: verificationLoading, error: verificationError }
+    ? {
+      observations: verification?.live_observations ?? [],
+      loading: verificationLoading,
+      error: verificationError,
+      snapshotState: verification?.live_observation_state,
+    }
     : undefined;
   const manualChecklist = verification?.definition.manual_checklist ?? [];
   const manualEvidenceVersions = verification?.manual_evidence_versions ?? [];

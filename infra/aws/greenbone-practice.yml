@@ -1,0 +1,137 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Time-bounded private Greenbone Community Edition practice environment for
+  GapZer0 Test & Review. It is for student lab use only and expires 2026-10-17.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC containing the GapZer0 runtime.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private/NAT-enabled subnet used for feed and container image downloads.
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.medium
+      - t3.large
+    Description: t3.medium meets Greenbone's minimum 2 core/4 GB lab requirement.
+  ComposeUrl:
+    Type: String
+    Default: https://greenbone.github.io/docs/latest/_static/compose.yaml
+    Description: Official Greenbone Community Containers Compose source.
+
+Resources:
+  GreenboneSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound network access; Greenbone is administered through SSM port forwarding only.
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - Description: HTTPS only for official container images and vulnerability feeds.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over UDP.
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over TCP.
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: gapzero-greenbone-practice-sg
+        - Key: Project
+          Value: GapZer0
+        - Key: ExpiresOn
+          Value: '2026-10-17'
+
+  GreenboneRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: gapzero-greenbone-practice-runtime
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: ExpiresOn
+          Value: '2026-10-17'
+
+  GreenboneInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: gapzero-greenbone-practice-runtime
+      Roles:
+        - !Ref GreenboneRuntimeRole
+
+  GreenboneInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: '{{resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id}}'
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref GreenboneInstanceProfile
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref GreenboneSecurityGroup
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeSize: 60
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: gapzero-greenbone-practice
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Temporary Greenbone Community Edition read-only report lab
+        - Key: ExpiresOn
+          Value: '2026-10-17'
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          # The lab security group permits HTTPS and DNS only. Ubuntu's EC2
+          # mirror defaults to HTTP, so make package retrieval use the allowed
+          # encrypted transport before the first refresh.
+          sed -i 's|http://|https://|g' /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update
+          apt-get install -y ca-certificates curl docker.io docker-compose-v2
+          systemctl enable --now docker
+          install -d -m 700 /opt/greenbone
+          curl --fail --silent --show-error --location '${ComposeUrl}' --output /opt/greenbone/compose.yaml
+          chmod 600 /opt/greenbone/compose.yaml
+          cd /opt/greenbone
+          docker compose -f compose.yaml pull
+          docker compose -f compose.yaml up -d
+
+Outputs:
+  InstanceId:
+    Description: SSM-managed Greenbone lab EC2 instance.
+    Value: !Ref GreenboneInstance
+  PrivateIp:
+    Description: The instance is intentionally not publicly reachable.
+    Value: !GetAtt GreenboneInstance.PrivateIp
+  SecurityGroupId:
+    Description: No inbound rules are configured.
+    Value: !Ref GreenboneSecurityGroup
