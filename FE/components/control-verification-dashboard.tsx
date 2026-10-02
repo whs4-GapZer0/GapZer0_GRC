@@ -20,7 +20,8 @@ type ControlVerificationProfile = {
   cadence: CycleCadence;
 };
 
-type VerificationStatus = "통과" | "개선 필요" | "평가 불가";
+// "운영 중"/"재시험 필요" describe a whole verification cycle; matrix cells use the other three.
+type VerificationStatus = "통과" | "개선 필요" | "평가 불가" | "운영 중" | "재시험 필요";
 
 const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, "mode">> = {
   "IAM-C-01": { schedule: "일일 대조", sources: "HRIS · Microsoft Entra ID · AWS IAM · GitHub", trigger: "퇴직·이동 발생 시 즉시 재검증", cadence: "daily" },
@@ -100,7 +101,7 @@ export function getControlVerificationProfile(controlId: string, frequency?: str
 }
 
 function VerificationBadge({ status }: { status: VerificationStatus }) {
-  const variant = status === "개선 필요" ? "destructive" : status === "통과" ? "secondary" : "outline";
+  const variant = status === "개선 필요" || status === "재시험 필요" ? "destructive" : status === "통과" || status === "운영 중" ? "secondary" : "outline";
   return <Badge variant={variant}>{status}</Badge>;
 }
 
@@ -497,7 +498,8 @@ export function DomainVerificationDashboard({ control, live, manual, onRecordTes
 export function ControlVerificationCycle({ control, verification }: { control: ControlVerificationInput; verification?: InstanceControlVerification | null }) {
   const profile = getControlVerificationProfile(control.id, control.frequency);
   const cycle = verification?.cycle;
-  const status = cycle?.status === "operating" ? "통과" : cycle?.status === "improvement_required" ? "개선 필요" : "평가 불가";
+  // Same mapping as LiveTestReview's CycleSummary: "operating" covers both "no results yet" and "all passed".
+  const status: VerificationStatus = !cycle ? "평가 불가" : cycle.status === "retest_due" ? "재시험 필요" : cycle.status === "improvement_required" ? "개선 필요" : "운영 중";
   const current = !cycle ? "검증 사이클이 아직 구성되지 않았습니다." : cycle.evidence_total === 0 ? "저장된 시험 결과가 아직 없습니다." : cycle.failed_count > 0 ? `실패 증적 ${cycle.failed_count}건 조치 필요` : cycle.inconclusive_count > 0 ? `평가 불가 증적 ${cycle.inconclusive_count}건` : "저장된 증적이 모두 통과했습니다.";
 
   return <Card aria-label={`${control.id} 검증 사이클`} className="min-w-0 h-full"><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">저장된 시험 결과 기준으로 표시합니다.</CardDescription></div><VerificationBadge status={status} /></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-36 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>{cycle ? `${cycle.passed_count} / ${cycle.evidence_total}` : "—"}</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-4 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">검증 주기</span><strong className="text-right">{profile.schedule}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong className="text-right">{current}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong className="text-right">{cycle?.latest_tested_at ? formatObservedAt(cycle.latest_tested_at) : "—"}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong className="text-right">{cycle?.next_test_at ? formatObservedAt(cycle.next_test_at) : "—"}</strong></div></div></CardContent></Card>;
