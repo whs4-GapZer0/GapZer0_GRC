@@ -317,7 +317,7 @@ export type EvidenceRequestId = string;
 export type EvidenceLinkId = string;
 
 export type Classification = "public" | "internal" | "confidential" | "restricted";
-export type Frequency = "ad_hoc" | "monthly" | "quarterly" | "semiannual" | "annual" | "event_driven";
+export type Frequency = "ad_hoc" | "daily" | "weekly" | "monthly" | "quarterly" | "semiannual" | "annual" | "event_driven";
 
 export type EvidenceReviewStatus = "pending_review" | "accepted" | "rejected" | "needs_information";
 export type EvidenceValidityStatus = "valid" | "expiring" | "expired" | "no_expiry";

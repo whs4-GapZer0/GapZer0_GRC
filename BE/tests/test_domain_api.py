@@ -109,6 +109,7 @@ class DomainApiTest(unittest.TestCase):
 
     def test_instance_creation_applies_published_connector_cadences(self):
         legal_entity = self.validate("Instance", self.post("/instances", {"name": "cadence legal", "type": "legal_entity"}), 201)
+        service = self.validate("Instance", self.post("/instances", {"name": "cadence service", "type": "service"}), 201)
         system = self.validate("Instance", self.post("/instances", {"name": "cadence system", "type": "system"}), 201)
         with self.store.transaction() as s:
             legal_cadences = {
@@ -117,6 +118,13 @@ class DomainApiTest(unittest.TestCase):
                                   FROM grc_instance_controls AS control
                                   JOIN grc_common_controls AS common ON common.id = control.common_control_id
                                   WHERE control.instance_id=?""", (legal_entity["id"],))
+            }
+            service_cadences = {
+                row["control_key"]: row["frequency"]
+                for row in s.all("""SELECT control.frequency, common.control_key
+                                  FROM grc_instance_controls AS control
+                                  JOIN grc_common_controls AS common ON common.id = control.common_control_id
+                                  WHERE control.instance_id=?""", (service["id"],))
             }
             system_cadences = {
                 row["control_key"]: row["frequency"]
@@ -131,10 +139,14 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(legal_cadences["SUP-C-05"], "daily")
         self.assertEqual(legal_cadences["SUP-E-04"], "ad_hoc")
         self.assertEqual(legal_cadences["IEM-C-02"], "event_driven")
+        self.assertEqual(service_cadences["IAM-C-01"], "daily")
+        self.assertEqual(service_cadences["IAM-C-02"], "daily")
+        self.assertEqual(service_cadences["IAM-E-01"], "daily")
         self.assertEqual(system_cadences["CON-C-01"], "daily")
         self.assertEqual(system_cadences["INF-C-01"], "weekly")
         self.assertEqual(system_cadences["IEM-C-01"], "daily")
         self.assertEqual(system_cadences["TVM-C-01"], "daily")
+        self.assertEqual(system_cadences["IAM-E-02"], "daily")
 
     def test_instance_control_detail_exposes_its_persisted_published_cadence(self):
         response = self.validate("InstanceControl", self.client.get(f"/api/v1/instance-controls/{CONTROL}"))

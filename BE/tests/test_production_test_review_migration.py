@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "database" / "migrations" / "0019_publish_eunsu_test_review_definitions.sql"
 CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live_verification_controls.sql"
 PUBLISHED_CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0022_align_instance_control_cadences_to_published_plan.sql"
+CADENCE_FOLLOW_UP_MIGRATION = ROOT / "database" / "migrations" / "0023_reconcile_published_cadence_followups.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -69,6 +70,19 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("changed.revision_no + 1", sql)
         self.assertIn("ORDER BY definition.id, revision.revision_no DESC, revision.id DESC", sql)
         self.assertIn("jsonb_array_length(revision.manual_checklist) > 0", sql)
+
+    def test_follow_up_migration_corrects_already_deployed_cadence_defaults(self) -> None:
+        sql = CADENCE_FOLLOW_UP_MIGRATION.read_text(encoding="utf-8")
+
+        for control_key, frequency in {
+            "IAM-C-01": "daily",
+            "IAM-C-02": "daily",
+            "IAM-E-01": "daily",
+            "IAM-E-02": "daily",
+            "SUP-E-04": "ad_hoc",
+        }.items():
+            self.assertIn(f"('{control_key}', '{frequency}')", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM cadence.frequency", sql)
 
 
 if __name__ == "__main__":

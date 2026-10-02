@@ -483,6 +483,9 @@ PUBLISHED_CONTROL_FREQUENCIES = {
     "AST-C-07": "semiannual", "AST-E-01": "monthly", "AST-E-02": "semiannual",
     # Application and system/network security
     "APP-E-01": "daily", "SNS-C-01": "daily",
+    # Identity and access management: these established live collector checks
+    # are the daily records in the published Test & Review plan.
+    "IAM-C-01": "daily", "IAM-C-02": "daily", "IAM-E-01": "daily", "IAM-E-02": "daily",
     # Continuity: backup status is daily; its monthly policy review is a
     # separate event within the same published control.
     "CON-C-01": "daily",

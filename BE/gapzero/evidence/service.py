@@ -30,7 +30,7 @@ from gapzero.evidence.file_check import CheckedFile
 KST = timezone(timedelta(hours=9))  # Korea has no DST.
 EXPIRING_WINDOW_DAYS = 7
 CLASSIFICATIONS = {"public", "internal", "confidential", "restricted"}
-FREQUENCIES = {"ad_hoc", "daily", "monthly", "quarterly", "semiannual", "annual", "event_driven"}
+FREQUENCIES = {"ad_hoc", "daily", "weekly", "monthly", "quarterly", "semiannual", "annual", "event_driven"}
 SOURCE_TYPE_TO_API = {"manual_upload": "manual_upload", "connector": "connector", "external_reference": "link"}
 # New Instances store the API value 'legal_entity'; 'organization' is kept for legacy rows.
 INSTANCE_TYPE_TO_API = {"organization": "legal_entity", "legal_entity": "legal_entity", "service": "service", "system": "system"}
