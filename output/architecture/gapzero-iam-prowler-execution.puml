@@ -1,0 +1,67 @@
+@startuml gapzero-iam-prowler-execution
+title GapZer0 · 치뽀 AWS 권한 경로와 정기 Prowler 실행
+
+top to bottom direction
+skinparam shadowing false
+skinparam defaultFontName "Apple SD Gothic Neo"
+skinparam packageStyle rectangle
+skinparam ArrowColor #5A5A5A
+skinparam NoteBackgroundColor #FFF9C4
+skinparam NoteBorderColor #D6C26E
+
+cloud "GitHub Actions" as GitHub #F3E5F5
+rectangle "GitHub OIDC Provider" as OIDC #E8EAF6
+rectangle "IAM Role\ngapzero-github-deploy\n배포 전용" as DeployRole #FCE4EC
+
+package "AWS 계정 · ap-northeast-2" #F7FBFF {
+  rectangle "Amazon ECR\nGapZer0 immutable image" as ECR #FFF3E0
+  rectangle "Systems Manager\nAWS-RunShellScript" as SSM #E0F2F1
+
+  node "EC2 · gapzero-web\nIMDSv2 required · hop limit 2" as EC2 #E1F5FE {
+    rectangle "Instance Profile\ngapzero-ec2-runtime" as Profile #E3F2FD
+    rectangle "IAM Role\ngapzero-ec2-runtime\n런타임 최소 권한" as RuntimeRole #FCE4EC
+    rectangle "GapZer0 API / snapshot worker" as App #E3F2FD
+    rectangle "systemd timer\n정기 Prowler runner\n이번 배포 적용" as Prowler #E8F5E9
+  }
+
+  rectangle "Secrets Manager\ngapzero/security-connectors\ntarget Role ARN · ExternalId" as ConnectorSecret #FFF8E1
+  rectangle "IAM Role\nGapZeroReadOnlyRole\n치뽀 대상 읽기 전용" as TargetRole #FCE4EC
+  cloud "치뽀 AWS 대상\nS3 · EC2 · IAM · VPC\n구성 조회만" as Chibbo #E8F5E9
+}
+
+GitHub --> OIDC : ID token
+OIDC --> DeployRole : AssumeRoleWithWebIdentity
+DeployRole --> ECR : build / push
+DeployRole --> SSM : deploy command
+SSM --> EC2 : 컨테이너·timer 반영
+ECR --> EC2 : image pull
+
+Profile --> RuntimeRole : EC2 instance credential
+RuntimeRole --> ConnectorSecret : GetSecretValue\n이 시크릿 1개만
+App --> RuntimeRole : IMDSv2 temporary credential
+Prowler --> RuntimeRole : IMDSv2 temporary credential
+RuntimeRole --> TargetRole : sts:AssumeRole\nExternalId required
+TargetRole --> Chibbo : read-only APIs\nno S3 object read · no mutation
+App --> TargetRole : live collection
+Prowler --> TargetRole : scheduled Prowler scan
+
+note bottom of RuntimeRole
+  Trust: ec2.amazonaws.com
+  Runtime: ECR pull, SSM, app DB secret,
+  evidence object access, connector secret,
+  target role AssumeRole only
+end note
+
+note bottom of TargetRole
+  Trust: gapzero-ec2-runtime only
+  + exact ExternalId condition
+  Direct 6kitty profile cannot assume this role
+end note
+
+note bottom of Prowler
+  Prowler results are immutable source evidence.
+  Automatic runner does not turn results into
+  a control decision until authorized evidence import.
+end note
+
+@enduml

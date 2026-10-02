@@ -27,9 +27,9 @@ IMPORT_OPERATION = "prowler.import_evidence_version"
 # convenience only; this server-side allowlist is the enforcement point.
 PROWLER_IMPORT_CHECKS: dict[str, frozenset[str]] = {
     "INF-C-01": frozenset({
-        "aws_s3_bucket_public_access_block",
-        "aws_s3_bucket_default_encryption",
-        "aws_s3_bucket_secure_transport_policy",
+        "s3_bucket_level_public_access_block",
+        "s3_bucket_default_encryption",
+        "s3_bucket_secure_transport_policy",
     }),
     "INF-E-01": frozenset({
         "aws_elbv2_listeners_uses_https",
