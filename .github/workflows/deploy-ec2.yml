@@ -263,7 +263,8 @@ jobs:
             'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' \
             'Environment=PROWLER_IMAGE=prowlercloud/prowler:5.44.0' \
             'Environment="CHIBBO_PROWLER_RESOURCE_ARNS=arn:aws:s3:::chibbofoundationdev-resumebucketd07ccf44-qafw6x5inl7b arn:aws:s3:::chibbofoundationdev-auditbucketb01e0ae8-ybo7z4dbx7bo"' \
-            'ExecStart=/usr/local/libexec/gapzero-run-prowler-chibbo-s3')"
+            'ExecStart=/usr/local/libexec/gapzero-run-prowler-chibbo-s3' \
+            'ExecStartPost=/usr/bin/touch /var/lib/gapzero/prowler/.initial-run-complete')"
           prowler_runner_timer="$(printf '%s\n' \
             '[Unit]' \
             'Description=Run the GapZer0 Chibbo S3 Prowler source scan daily' \
@@ -360,9 +361,8 @@ jobs:
             "# The new containers retain their images; this releases images from the previous deployment.",
             "docker image prune --all --force",
             "docker builder prune --all --force || true",
-            "# Keep the pinned scanner image after pruning.  The initial source scan below then verifies both its execution path and its archive destination.",
-            "docker pull prowlercloud/prowler:5.44.0",
-            "if [ ! -e /var/lib/gapzero/prowler/.initial-run-complete ]; then systemctl start gapzero-prowler-chibbo-s3.service && touch /var/lib/gapzero/prowler/.initial-run-complete; fi",
+            "# Do not block the application deployment on the first scan.  ExecStartPost writes the marker only after a successful archive upload.",
+            "if [ ! -e /var/lib/gapzero/prowler/.initial-run-complete ]; then systemctl start --no-block gapzero-prowler-chibbo-s3.service; fi",
             "docker system df"
           ]')"
           command_id="$(aws ssm send-command \
