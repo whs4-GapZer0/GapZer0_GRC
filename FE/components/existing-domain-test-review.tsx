@@ -52,6 +52,12 @@ export function ExistingDomainTestReview({ control, verification = null, verific
       loading: verificationLoading,
       error: verificationError,
       snapshotState: verification?.live_observation_state,
+      definition: verification ? {
+        requiredSources: verification.definition.required_sources ?? [],
+        method: verification.definition.method,
+        sample: verification.definition.sample,
+        passCriteria: verification.definition.pass_criteria,
+      } : undefined,
     }
     : undefined;
   const manualChecklist = verification?.definition.manual_checklist ?? [];

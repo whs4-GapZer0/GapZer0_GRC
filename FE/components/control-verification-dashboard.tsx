@@ -239,6 +239,15 @@ export type LiveBoardData = {
   snapshotState?: "available" | "pending" | "unavailable" | "not_applicable";
   /** Distinguishes an unconfigured connector from a configured but unavailable one. */
   connectionState?: "connected" | "unconnected" | "unavailable";
+  /** Published test definition from GET /verification (same fields LiveTestReview shows). */
+  definition?: LiveDefinitionData;
+};
+
+export type LiveDefinitionData = {
+  requiredSources: NonNullable<InstanceControlVerification["definition"]["required_sources"]>;
+  method: string;
+  sample: string;
+  passCriteria: string;
 };
 
 // Controls in the existing (non-live) domains whose boards render live_observations.
@@ -274,7 +283,9 @@ function observationRows(observations: LiveVerificationObservation[]): MatrixRow
 function LiveObservationMatrix({ finding, live, problem, title }: { finding: string; live?: LiveBoardData; problem: MatrixProblem; title: string }) {
   const observations = live?.observations ?? [];
   if (!observations.length) {
-    const message = live?.loading
+    const message = live?.definition && !live.definition.requiredSources.length && !live.loading && !live.error
+      ? "이 통제에는 발행된 실시간 제공자 원천이 없습니다."
+      : live?.loading
       ? "실제 보안 제공자 결과를 조회하고 있습니다."
       : live?.error
         ? `실시간 검증 결과를 불러오지 못했습니다: ${live.error}`
@@ -286,7 +297,9 @@ function LiveObservationMatrix({ finding, live, problem, title }: { finding: str
           ? "연결된 제공자를 현재 사용할 수 없습니다. 인증·권한 또는 제공자 상태를 확인하세요."
           : live?.connectionState === "unconnected"
             ? "이 통제에는 아직 연결된 실시간 제공자가 없습니다."
-            : "이 통제에는 연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다.";
+            : live?.definition?.requiredSources.length
+              ? "검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다."
+              : "이 통제에는 연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다.";
     return <section className="space-y-3"><p className="text-base font-semibold">{title}</p><p className="rounded-lg border px-4 py-6 text-sm text-muted-foreground">{message}</p></section>;
   }
   return <EvidenceMatrix columns={[finding, "수집 원천"]} issuesFirst problem={problem} rows={observationRows(observations)} title={title} />;
@@ -492,7 +505,8 @@ export function DomainVerificationDashboard({ control, live, manual, onRecordTes
     </Card>;
   }
   const isHybrid = profile.mode === "hybrid";
-  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
+  const requiredSources = live?.definition?.requiredSources ?? [];
+  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div>{requiredSources.length ? <div aria-label="검증 원천" className="mt-3"><p className="text-xs font-medium text-muted-foreground">검증 원천 <span className="font-normal">· 수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다.</span></p><div className="mt-2 flex flex-wrap gap-2">{requiredSources.map((item) => <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 px-2 py-1 text-xs" key={`${item.source}:${item.reference}`} title={item.reference}><span className="font-medium">{item.source}</span><span className="truncate font-mono text-muted-foreground">원본: {item.reference}</span></span>)}</div></div> : null}</CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}<div className="grid gap-3 border-t pt-6 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">{live?.definition?.method ?? "—"}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">{live?.definition?.sample ?? "—"}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">{live?.definition?.passCriteria ?? "—"}</p></div></div></CardContent></Card>;
 }
 
 export function ControlVerificationCycle({ control, verification }: { control: ControlVerificationInput; verification?: InstanceControlVerification | null }) {

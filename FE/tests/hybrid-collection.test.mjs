@@ -114,8 +114,17 @@ for (const [controlId, domain, item] of liveBoards) {
   });
 
   test(`${controlId} 보드는 관측 결과가 없으면 빈 상태 문구를 표시한다`, () => {
+    // Same wording as LiveTestReview: a published source contract vs none at all.
     const empty = reviewMarkup(controlId, controlId, domain, { verification: verificationWith([]) });
-    assert.match(empty, /연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다/);
+    assert.match(empty, /이 통제에는 발행된 실시간 제공자 원천이 없습니다/);
+
+    const sourced = verificationWith([]);
+    sourced.definition = { ...sourced.definition, method: "원천 대조", sample: "대상 전체", pass_criteria: "실패 없음", required_sources: [{ source: "Fixture Provider", reference: "fixture:read" }] };
+    const awaiting = reviewMarkup(controlId, controlId, domain, { verification: sourced });
+    assert.match(awaiting, /검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다/);
+    assert.match(awaiting, /aria-label="검증 원천"/);
+    assert.ok(awaiting.includes("Fixture Provider") && awaiting.includes("원본: fixture:read"), "required_sources 배지");
+    for (const value of ["원천 대조", "대상 전체", "실패 없음"]) assert.ok(awaiting.includes(value), `시험방법/표본/통과기준: ${value}`);
 
     const loading = reviewMarkup(controlId, controlId, domain, { verificationLoading: true });
     assert.match(loading, /실제 보안 제공자 결과를 조회하고 있습니다/);
