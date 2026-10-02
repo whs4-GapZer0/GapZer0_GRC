@@ -46,7 +46,10 @@ export function ExistingDomainTestReview({ control, verification = null, verific
   onSaveManualResult?: (input: { evidenceVersionId: string; checkedQuestionIds: string[] }) => Promise<void>;
   afterOverview?: ReactNode;
 }) {
-  const live: LiveBoardData | undefined = LIVE_BOARD_CONTROL_IDS.has(control.id)
+  const collectionMode = verification?.definition.collection_mode;
+  // Connector boards plus any control whose published collection_mode is
+  // automated/hybrid (e.g. Google Sheets ledger rules) render live_observations.
+  const live: LiveBoardData | undefined = LIVE_BOARD_CONTROL_IDS.has(control.id) || collectionMode === "automated_collection" || collectionMode === "hybrid_collection"
     ? {
       observations: verification?.live_observations ?? [],
       loading: verificationLoading,
@@ -62,7 +65,6 @@ export function ExistingDomainTestReview({ control, verification = null, verific
     : undefined;
   const manualChecklist = verification?.definition.manual_checklist ?? [];
   const manualEvidenceVersions = verification?.manual_evidence_versions ?? [];
-  const collectionMode = verification?.definition.collection_mode;
   // A manual-only control's checklist + 시험방법/표본/통과기준 now render inside
   // DomainVerificationDashboard's single combined card — the same layout
   // LiveTestReview uses for its own manual controls — instead of a second,
@@ -88,7 +90,7 @@ export function ExistingDomainTestReview({ control, verification = null, verific
 
   return <>
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(19rem,.85fr)] xl:items-stretch">
-      <DomainVerificationDashboard control={control} live={live} manual={manual} afterOverview={afterOverview} />
+      <DomainVerificationDashboard afterOverview={afterOverview} collectionMode={collectionMode} control={control} live={live} manual={manual} />
       <ControlVerificationCycle control={control} verification={verification} />
       {showManualChecklist ? <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>수동 증적 시험</CardTitle><CardDescription>발행된 체크리스트와 실제 Evidence Version을 선택해 불변 시험 결과를 기록합니다.</CardDescription></CardHeader><CardContent className="p-0">{verificationError ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 수동 시험 저장 실패: {verificationError}</p> : null}<ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} onSave={onSaveManualResult ?? (async () => undefined)} saving={verificationLoading} /></CardContent></Card> : null}
       <Card className="min-w-0 xl:col-span-2">

@@ -8,6 +8,7 @@ changes the next test date.
 from __future__ import annotations
 
 from calendar import monthrange
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -22,6 +23,8 @@ from gapzero.verification import live
 
 
 Connection = psycopg.Connection[dict[str, Any]]
+InstanceCollect = Callable[[str, str], list[dict[str, Any]]]
+InstanceMode = Callable[[str, str], str | None]
 SYSTEM_ACTOR_ID = "010000000000"
 SNAPSHOT_DEFINITION_TITLE = "자동 Test & Review 스냅샷"
 SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v2"
@@ -113,6 +116,10 @@ def _latest_completed_at(connection: Connection, control_id: str) -> datetime | 
 
 
 def _ensure_definition(connection: Connection, control: ScheduledControl) -> int:
+    # testing.test_definitions allows exactly one active definition per common
+    # control (one_active_test_definition_per_common_control).  A snapshot is
+    # therefore recorded against that definition's latest revision whatever its
+    # title; a dedicated snapshot definition is created only when none exists.
     connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-definition:{control.common_control_id}",))
     row = connection.execute(
         """
@@ -120,22 +127,28 @@ def _ensure_definition(connection: Connection, control: ScheduledControl) -> int
         FROM testing.test_definitions AS definition
         JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id = definition.id
         WHERE definition.common_control_id = %s
-          AND definition.title = %s
           AND definition.status = 'active'
-        ORDER BY revision.revision_no DESC
+        ORDER BY revision.revision_no DESC, revision.id DESC
         LIMIT 1
         """,
-        (control.common_control_id, SNAPSHOT_DEFINITION_TITLE),
+        (control.common_control_id,),
     ).fetchone()
     if row:
         return row["id"]
 
-    definition_id = ids.next_id(connection, ids.TEST_DEFINITION)
-    connection.execute(
-        """INSERT INTO testing.test_definitions (id, common_control_id, title)
-           VALUES (%s, %s, %s)""",
-        (definition_id, control.common_control_id, SNAPSHOT_DEFINITION_TITLE),
-    )
+    active = connection.execute(
+        "SELECT id FROM testing.test_definitions WHERE common_control_id = %s AND status = 'active' LIMIT 1",
+        (control.common_control_id,),
+    ).fetchone()
+    if active is not None:
+        definition_id = active["id"]
+    else:
+        definition_id = ids.next_id(connection, ids.TEST_DEFINITION)
+        connection.execute(
+            """INSERT INTO testing.test_definitions (id, common_control_id, title)
+               VALUES (%s, %s, %s)""",
+            (definition_id, control.common_control_id, SNAPSHOT_DEFINITION_TITLE),
+        )
     revision = connection.execute(
         """
         INSERT INTO testing.test_definition_revisions
@@ -152,6 +165,77 @@ def _ensure_definition(connection: Connection, control: ScheduledControl) -> int
         ),
     ).fetchone()
     return revision["id"]
+
+
+def _ensure_published_definition(connection: Connection, control: ScheduledControl) -> None:
+    """Give a rule-judged control a published Test & Review definition if it has none.
+
+    Manual checklist results and retests are recorded against the published
+    (non-snapshot) definition.  A control that only now received a ledger rule
+    may never have had one in production, so a neutral manual_upload template
+    is created once; the instance's effective mode comes from the snapshot.
+    """
+
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-definition:{control.common_control_id}",))
+    existing = connection.execute(
+        """
+        SELECT definition.id, definition.title,
+               EXISTS (SELECT 1 FROM testing.test_definition_revisions AS revision
+                       WHERE revision.test_definition_id = definition.id) AS has_revision
+        FROM testing.test_definitions AS definition
+        WHERE definition.common_control_id = %s AND definition.status = 'active'
+        LIMIT 1
+        """,
+        (control.common_control_id,),
+    ).fetchone()
+    published_title = f"{control.control_key} · {control.title}"
+    if existing is not None:
+        # Only one active definition is allowed per control.  A connector-only
+        # snapshot definition becomes the published one so checklists and
+        # retests (which ignore the snapshot title) can use it.
+        if existing["title"] == SNAPSHOT_DEFINITION_TITLE:
+            connection.execute("UPDATE testing.test_definitions SET title = %s WHERE id = %s", (published_title, existing["id"]))
+        if existing["has_revision"]:
+            return
+        definition_id = existing["id"]
+    else:
+        definition_id = ids.next_id(connection, ids.TEST_DEFINITION)
+        connection.execute(
+            "INSERT INTO testing.test_definitions (id, common_control_id, title) VALUES (%s, %s, %s)",
+            (definition_id, control.common_control_id, published_title),
+        )
+    connection.execute(
+        """
+        INSERT INTO testing.test_definition_revisions
+            (test_definition_id, revision_no, description, method, sample, pass_criteria, collection_mode, manual_checklist)
+        VALUES (%s, 1, %s, %s, %s, %s, 'manual_upload', '[]'::jsonb)
+        """,
+        (
+            definition_id,
+            "관리대장·문서 판정 규칙(sheet_rules)을 적용한 기본 재시험 템플릿.",
+            "관리대장 자동 판정 + 필요 시 수동 증적 검토",
+            "현재 접근 가능한 대상 전체",
+            "항목별 PASS/FAIL 기준은 검증 기획 산출물의 상세 기준과 sheet_rules를 따른다.",
+        ),
+    )
+
+
+def effective_collection_mode(connection: Connection, instance_control_id: str, published: str | None) -> str | None:
+    """Collection mode for one instance control: its latest rule snapshot wins over the published one."""
+
+    row = connection.execute(
+        """
+        SELECT version.metadata->>'instance_collection_mode' AS mode
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
+        LIMIT 1
+        """,
+        (instance_control_id,),
+    ).fetchone()
+    mode = row["mode"] if row else None
+    return mode if mode in {"automated_collection", "hybrid_collection"} else published
 
 
 def _asset(connection: Connection, control: ScheduledControl) -> tuple[str, int]:
@@ -204,6 +288,8 @@ def materialize_control_if_due(
     *,
     collected_at: datetime,
     collect: Callable[[str], list[dict[str, Any]]] = live.collect,
+    instance_collect: InstanceCollect | None = None,
+    instance_mode: InstanceMode | None = None,
 ) -> dict[str, Any] | None:
     """Collect and persist exactly one due cycle for a control.
 
@@ -229,6 +315,8 @@ def materialize_control_if_due(
         trigger="scheduled",
         requested_by=SYSTEM_ACTOR_ID,
         collect=collect,
+        instance_collect=instance_collect,
+        instance_mode=instance_mode,
     )
 
 
@@ -239,6 +327,8 @@ def materialize_control_now(
     collected_at: datetime | None = None,
     requested_by: str | None = None,
     collect: Callable[[str], list[dict[str, Any]]] = live.collect,
+    instance_collect: InstanceCollect | None = None,
+    instance_mode: InstanceMode | None = None,
 ) -> dict[str, Any]:
     """Persist one explicit, user-requested live verification result.
 
@@ -258,6 +348,8 @@ def materialize_control_now(
         trigger="manual",
         requested_by=requested_by or SYSTEM_ACTOR_ID,
         collect=collect,
+        instance_collect=instance_collect,
+        instance_mode=instance_mode,
     )
 
 
@@ -267,6 +359,8 @@ def materialize_initial_snapshot_if_missing(
     *,
     collected_at: datetime,
     collect: Callable[[str], list[dict[str, Any]]] = live.collect,
+    instance_collect: InstanceCollect | None = None,
+    instance_mode: InstanceMode | None = None,
 ) -> dict[str, Any] | None:
     """Create exactly one automatic baseline for a newly connected control.
 
@@ -293,6 +387,8 @@ def materialize_initial_snapshot_if_missing(
         trigger="initial",
         requested_by=SYSTEM_ACTOR_ID,
         collect=collect,
+        instance_collect=instance_collect,
+        instance_mode=instance_mode,
     )
 
 
@@ -305,10 +401,21 @@ def _materialize(
     trigger: str,
     requested_by: str,
     collect: Callable[[str], list[dict[str, Any]]],
+    instance_collect: InstanceCollect | None = None,
+    instance_mode: InstanceMode | None = None,
 ) -> dict[str, Any]:
     """Write one immutable provider snapshot after the caller chose its cycle."""
 
-    observations = _safe_observations(collect(control.control_key))
+    # Control-keyed collectors apply to every instance; instance-scoped ones
+    # (Google Sheets ledger rules) only to the instance named in their rule.
+    by_instance = instance_collect if instance_collect is not None else live.collect_for_instance
+    observations = _safe_observations([*collect(control.control_key), *by_instance(control.control_key, control.instance_id)])
+    # The rules also declare how this one instance control is verified
+    # (자동/하이브리드).  It is recorded on the snapshot instead of changing the
+    # control-wide published definition, so other instances keep their mode.
+    collection_mode = (instance_mode or live.instance_collection_mode)(control.control_key, control.instance_id)
+    if collection_mode:
+        _ensure_published_definition(connection, control)
     judgment = judgment_for(observations)
     payload = {
         "schema_version": SNAPSHOT_SCHEMA,
@@ -320,6 +427,8 @@ def _materialize(
         "judgment": judgment,
         "live_observations": observations,
     }
+    if collection_mode:
+        payload["instance_collection_mode"] = collection_mode
     source = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = sha256(source).hexdigest()
     revision_id = _ensure_definition(connection, control)
@@ -347,6 +456,8 @@ def _materialize(
             "judgment": judgment,
             "observation_count": len(observations),
         }
+        if collection_mode:
+            metadata["instance_collection_mode"] = collection_mode
         connection.execute(
             """
             INSERT INTO evidence.evidence_versions
@@ -422,7 +533,7 @@ def _materialize(
     }
 
 
-def due_controls(connection: Connection) -> list[ScheduledControl]:
+def due_controls(connection: Connection, targets: set[tuple[str, str]] | None = None) -> list[ScheduledControl]:
     rows = connection.execute(
         """
         SELECT control.id, control.instance_id, control.common_control_id, common.control_key,
@@ -434,18 +545,59 @@ def due_controls(connection: Connection) -> list[ScheduledControl]:
         """,
         (list(live.COLLECTORS), sorted(VALID_FREQUENCIES)),
     ).fetchall()
-    return [ScheduledControl(**row) for row in rows]
+    selected = {row["id"]: ScheduledControl(**row) for row in rows}
+    pairs = live.instance_collector_targets() if targets is None else targets
+    if pairs:
+        # Ledger rules are collected daily unless the published cadence is an
+        # actual periodic one (ad_hoc/event_driven controls are otherwise skipped).
+        extra = connection.execute(
+            """
+            SELECT control.id, control.instance_id, control.common_control_id, common.control_key, common.title,
+                   CASE WHEN control.frequency = ANY(%s) THEN control.frequency ELSE 'daily' END AS frequency,
+                   control.created_at
+            FROM grc.instance_controls AS control
+            JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+            WHERE common.control_key = ANY(%s) AND control.instance_id = ANY(%s)
+            ORDER BY control.id
+            """,
+            (sorted(VALID_FREQUENCIES), sorted({key for key, _ in pairs}), sorted({instance for _, instance in pairs})),
+        ).fetchall()
+        for row in extra:
+            if (row["control_key"], row["instance_id"]) in pairs and row["id"] not in selected:
+                selected[row["id"]] = ScheduledControl(**row)
+    return [selected[key] for key in sorted(selected)]
 
 
-def run_due_snapshots(connection: Connection, *, collected_at: datetime | None = None) -> list[dict[str, Any]]:
-    """Create a missing initial snapshot, then run currently due cycles once."""
+def run_due_snapshots(
+    connection: Connection,
+    *,
+    collected_at: datetime | None = None,
+    only_instance_rules: bool = False,
+) -> list[dict[str, Any]]:
+    """Create a missing initial snapshot, then run currently due cycles once.
+
+    Each control runs in its own savepoint: one failing control is reported
+    (``error``) without rolling back the snapshots of every other control.
+    ``only_instance_rules`` restricts a local check to the Google Sheets rule
+    targets and skips control-keyed providers (no AWS or SaaS calls).
+    """
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     created: list[dict[str, Any]] = []
-    for control in due_controls(connection):
-        initial = materialize_initial_snapshot_if_missing(connection, control, collected_at=at)
-        if initial is not None:
-            created.append(initial)
-        elif (scheduled := materialize_control_if_due(connection, control, collected_at=at)) is not None:
-            created.append(scheduled)
+    targets = live.instance_collector_targets() if only_instance_rules else None
+    controls = due_controls(connection, targets) if targets is not None else due_controls(connection)
+    if only_instance_rules:
+        controls = [control for control in controls if (control.control_key, control.instance_id) in (targets or set())]
+    options: dict[str, Any] = {"collect": lambda key: []} if only_instance_rules else {}
+    for control in controls:
+        savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+        try:
+            with savepoint:
+                initial = materialize_initial_snapshot_if_missing(connection, control, collected_at=at, **options)
+                if initial is not None:
+                    created.append(initial)
+                elif (scheduled := materialize_control_if_due(connection, control, collected_at=at, **options)) is not None:
+                    created.append(scheduled)
+        except Exception as error:  # noqa: BLE001 - reported per control, never hides other controls
+            created.append({"instance_control_id": control.id, "control_key": control.control_key, "error": type(error).__name__, "detail": str(error)[:300]})
     return created

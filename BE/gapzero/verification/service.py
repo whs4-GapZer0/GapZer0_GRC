@@ -47,7 +47,9 @@ def control(connection: Connection, control_id: str, allowed_instances: set[str]
     row = connection.execute(
         """SELECT ic.id,ic.instance_id,ic.common_control_id,ic.frequency,ic.created_at,cc.control_key,cc.title,
                   revision.assessment_question,revision.evidence_requirements,
-                  test_revision.test_definition_revision_id,test_revision.collection_mode,test_revision.manual_checklist,
+                  test_revision.test_definition_revision_id,
+                  COALESCE(sheet_mode.collection_mode,test_revision.collection_mode) AS collection_mode,
+                  test_revision.manual_checklist,
                   test_revision.method AS test_method,test_revision.sample AS test_sample,
                   test_revision.pass_criteria AS test_pass_criteria
            FROM grc.instance_controls AS ic
@@ -68,6 +70,17 @@ def control(connection: Connection, control_id: str, allowed_instances: set[str]
                ORDER BY revision.revision_no DESC,revision.id DESC
                LIMIT 1
            ) AS test_revision ON true
+           -- Google Sheets ledger rules declare the mode per instance control and
+           -- record it on the latest snapshot; it never changes other instances.
+           LEFT JOIN LATERAL (
+               SELECT CASE WHEN version.metadata->>'instance_collection_mode' IN ('automated_collection','hybrid_collection')
+                           THEN version.metadata->>'instance_collection_mode' END AS collection_mode
+               FROM testing.live_verification_snapshots AS snapshot
+               JOIN evidence.evidence_versions AS version ON version.id=snapshot.evidence_version_id
+               WHERE snapshot.instance_control_id=ic.id
+               ORDER BY snapshot.collected_at DESC,snapshot.test_run_id DESC
+               LIMIT 1
+           ) AS sheet_mode ON true
            WHERE ic.id=%s""",
         (control_id,),
     ).fetchone()

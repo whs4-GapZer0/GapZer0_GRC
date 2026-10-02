@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { InstanceControlVerification, LiveVerificationJudgment, LiveVerificationObservation, ManualVerificationChecklistItem } from "@/lib/api-types";
 import { ManualEvidenceChecklist } from "@/components/live-test-review";
+import { ReferenceLink, isExternalReference } from "@/components/reference-link";
 import type { ReactNode } from "react";
 
 type DomainKey = "governance" | "legal" | "hr" | "asset" | "continuity" | "protection" | "supplier" | "physical" | "iam" | "configuration" | "application" | "network" | "assurance" | "event" | "vulnerability";
@@ -94,9 +95,16 @@ const frequencySchedule: Record<string, string> = {
   ad_hoc: "수동 검토",
 };
 
-export function getControlVerificationProfile(controlId: string, frequency?: string): ControlVerificationProfile {
+// Controls judged by the Google Sheets ledger rules have no hand-written profile:
+// their mode comes from GET /verification's collection_mode, which the server
+// resolves per instance control from the latest rule snapshot.
+const ledgerRuleProfile: Omit<ControlVerificationProfile, "mode"> = { schedule: "일 1회 자동 판정", sources: "관리대장·문서 판정 규칙 (Google Sheets · Drive)", cadence: "daily" };
+
+export function getControlVerificationProfile(controlId: string, frequency?: string, collectionMode?: CollectionMode): ControlVerificationProfile {
   const automatic = automaticControlProfiles[controlId];
-  if (automatic) return { mode: hybridControlIds.has(controlId) ? "hybrid" : "automatic", ...automatic };
+  if (automatic) return { mode: hybridControlIds.has(controlId) || collectionMode === "hybrid_collection" ? "hybrid" : "automatic", ...automatic };
+  if (collectionMode === "hybrid_collection") return { mode: "hybrid", ...ledgerRuleProfile };
+  if (collectionMode === "automated_collection") return { mode: "automatic", ...ledgerRuleProfile };
   return { mode: "manual", schedule: frequencySchedule[frequency ?? ""] ?? "수동 · 담당자 필요 시", sources: "담당자 업로드", cadence: "manual" };
 }
 
@@ -106,7 +114,8 @@ function VerificationBadge({ status }: { status: VerificationStatus }) {
 }
 
 // status is omitted for descriptive cells (e.g. which provider answered), which carry no judgment.
-type MatrixCell = { value: string; source: string; status?: VerificationStatus };
+type MatrixCell = { value: string; source: string; status?: VerificationStatus; href?: string };
+type CollectionMode = InstanceControlVerification["definition"]["collection_mode"];
 type MatrixRow = { label: string; cells: MatrixCell[] };
 type MatrixProblem = { rule: string; expected: string; source: string; target?: string; observed?: string };
 type DetectedProblem = { target: string; values: Array<{ column: string; cell: MatrixCell }> };
@@ -117,10 +126,10 @@ function EvidenceMatrix({ columns, issuesFirst = true, problem, rows, title }: {
     return values.length > 0 ? [{ target: row.label, values }] : [];
   });
 
-  const evidenceTable = <div className="overflow-x-auto rounded-lg border"><Table className="min-w-[46rem]"><TableHeader className="bg-muted/50"><TableRow><TableHead className="w-40">대상</TableHead>{columns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row) => <TableRow key={row.label}><TableCell className="font-medium">{row.label}</TableCell>{row.cells.map((cell, index) => <TableCell key={`${row.label}-${columns[index]}`} title={`원본: ${cell.source}`}><p className="font-medium">{cell.value}</p><p className="mt-1 text-xs text-muted-foreground">원본: {cell.source}</p>{cell.status ? <div className="mt-2"><VerificationBadge status={cell.status} /></div> : null}</TableCell>)}</TableRow>)}</TableBody></Table></div>;
-  const detectedProblemTable = <div className="overflow-x-auto rounded-lg border"><div className="flex items-center justify-between border-b bg-muted/50 px-3 py-2"><p className="text-sm font-semibold">검출된 문제</p><Badge variant={detectedProblems.length > 0 ? "destructive" : "secondary"}>{detectedProblems.length}건</Badge></div>{detectedProblems.length > 0 ? <Table className="min-w-[46rem]"><TableHeader><TableRow><TableHead className="w-40">대상</TableHead><TableHead>검출값</TableHead><TableHead>판정 기준</TableHead><TableHead>원본</TableHead></TableRow></TableHeader><TableBody>{detectedProblems.map((detected) => <TableRow key={detected.target}><TableCell className="font-medium">{detected.target}</TableCell><TableCell>{detected.values.map(({ column, cell }) => <p key={column}>{column}: {cell.value}</p>)}</TableCell><TableCell>{problem.rule}<br /><span className="text-muted-foreground">{problem.expected}</span></TableCell><TableCell>{detected.values.map(({ cell }) => cell.source).join(" · ")}</TableCell></TableRow>)}</TableBody></Table> : <p className="px-3 py-4 text-sm text-muted-foreground">현재 기준을 벗어난 대상이 없습니다.</p>}</div>;
+  const evidenceTable = <div className="w-full min-w-0 max-w-full overflow-x-auto rounded-lg border"><Table className="min-w-[46rem] table-fixed"><TableHeader className="bg-muted/50"><TableRow><TableHead className="w-40">대상</TableHead>{columns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row) => <TableRow key={row.label}><TableCell className="whitespace-normal align-top font-medium [overflow-wrap:anywhere]">{row.label}</TableCell>{row.cells.map((cell, index) => <TableCell className="whitespace-normal align-top [overflow-wrap:anywhere]" key={`${row.label}-${columns[index]}`} title={`원본: ${cell.source}`}><p className="font-medium">{cell.value}</p><p className="mt-1 text-xs text-muted-foreground">원본: {cell.href ? <ReferenceLink reference={cell.href} /> : cell.source}</p>{cell.status ? <div className="mt-2"><VerificationBadge status={cell.status} /></div> : null}</TableCell>)}</TableRow>)}</TableBody></Table></div>;
+  const detectedProblemTable = <div className="w-full min-w-0 max-w-full overflow-x-auto rounded-lg border"><div className="flex items-center justify-between border-b bg-muted/50 px-3 py-2"><p className="text-sm font-semibold">검출된 문제</p><Badge variant={detectedProblems.length > 0 ? "destructive" : "secondary"}>{detectedProblems.length}건</Badge></div>{detectedProblems.length > 0 ? <Table className="min-w-[46rem] table-fixed"><TableHeader><TableRow><TableHead className="w-40">대상</TableHead><TableHead>검출값</TableHead><TableHead>판정 기준</TableHead><TableHead>원본</TableHead></TableRow></TableHeader><TableBody>{detectedProblems.map((detected) => <TableRow key={detected.target}><TableCell className="whitespace-normal align-top font-medium [overflow-wrap:anywhere]">{detected.target}</TableCell><TableCell className="whitespace-normal align-top [overflow-wrap:anywhere]">{detected.values.map(({ column, cell }) => <p key={column}>{column}: {cell.value}</p>)}</TableCell><TableCell className="whitespace-normal align-top [overflow-wrap:anywhere]">{problem.rule}<br /><span className="text-muted-foreground">{problem.expected}</span></TableCell><TableCell className="whitespace-normal align-top [overflow-wrap:anywhere]">{detected.values.map(({ cell }) => cell.source).join(" · ")}</TableCell></TableRow>)}</TableBody></Table> : <p className="px-3 py-4 text-sm text-muted-foreground">현재 기준을 벗어난 대상이 없습니다.</p>}</div>;
 
-  return <section className="space-y-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-base font-semibold">{title}</p><p className="mt-1 text-sm text-muted-foreground">수집 원본과 판정값을 같은 행에서 대조합니다.</p></div><Badge variant="secondary">자동 수집</Badge></div>{issuesFirst ? <>{detectedProblemTable}{evidenceTable}</> : <>{evidenceTable}{detectedProblemTable}</>}</section>;
+  return <section className="min-w-0 max-w-full space-y-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-base font-semibold">{title}</p><p className="mt-1 text-sm text-muted-foreground">수집 원본과 판정값을 같은 행에서 대조합니다.</p></div><Badge variant="secondary">자동 수집</Badge></div>{issuesFirst ? <>{detectedProblemTable}{evidenceTable}</> : <>{evidenceTable}{detectedProblemTable}</>}</section>;
 }
 
 function IdentityVerificationBoard() {
@@ -273,7 +282,7 @@ function observationRows(observations: LiveVerificationObservation[]): MatrixRow
     return {
       label: count > 1 ? `${item.target} (${count})` : item.target,
       cells: [
-        { value: item.summary, source: `${item.reference}${item.finding_id ? ` · Finding ${item.finding_id}` : ""}`, status: judgmentStatus[item.judgment] ?? "평가 불가" },
+        { value: item.summary, source: `${item.reference}${item.finding_id ? ` · Finding ${item.finding_id}` : ""}`, status: judgmentStatus[item.judgment] ?? "평가 불가", href: isExternalReference(item.reference) ? item.reference : undefined },
         { value: `${item.source}${item.kind ? ` · ${item.kind}` : ""}${item.severity ? ` · ${item.severity}` : ""}${item.simulated ? " · 시뮬레이션" : ""}`, source: `수집 ${formatObservedAt(item.observed_at)}` },
       ],
     };
@@ -321,7 +330,7 @@ function AssetNetworkConfigBoard({ live }: { live?: LiveBoardData }) {
   return <LiveObservationMatrix finding="구성 대조 결과" live={live} problem={{ rule: "자산대장 등록 구성과 실제 클라우드 구성이 일치하고 관리 포트가 인터넷에 열려 있지 않아야 함", expected: "NetBox 구성 = AWS 실제 구성 · NACL SSH/RDP 차단 · VPC Flow Logs 활성", source: "AWS EC2 · VPC Flow Logs · NetBox" }} title="자산 네트워크 구성 대조 매트릭스" />;
 }
 
-function DomainContent({ controlId, domain, live }: { controlId: string; domain: DomainKey; live?: LiveBoardData }) {
+function DomainContent({ controlId, domain, live, collectionMode }: { controlId: string; domain: DomainKey; live?: LiveBoardData; collectionMode?: CollectionMode }) {
   if (LIVE_BOARD_CONTROL_IDS.has(controlId)) {
     const contracts: Record<string, MatrixProblem & { finding: string; title: string }> = {
       "AST-C-01": { finding: "하드웨어 자산 인벤토리 대조 결과", title: "하드웨어 자산 인벤토리 검증 매트릭스", rule: "자산대장 등록 자산과 실제 보유 자산의 일치", expected: "자산대장 = 실사/자동탐지 결과, 미등록·누락 자산 없음", source: "자산 실사 기록 · (연동 전) 자동 탐지 소스 미정" },
@@ -344,6 +353,9 @@ function DomainContent({ controlId, domain, live }: { controlId: string; domain:
   }
   if (controlId === "AST-E-01") return <AssetNetworkConfigBoard live={live} />;
   if (controlId === "AST-C-06") return <AssetEolScanBoard live={live} />;
+  if (collectionMode === "automated_collection" || collectionMode === "hybrid_collection") {
+    return <LiveObservationMatrix finding="관리대장·문서 판정 결과" live={live} problem={{ rule: "판정 규칙(sheet_rules)의 Fail 조건", expected: "위반 행 0건", source: "Google Sheets 관리대장 · Drive 문서" }} title="관리대장 판정 매트릭스" />;
+  }
   if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard live={live} /> : <HrLifecycleBoard live={live} />;
   if (domain === "iam") {
     if (controlId === "IAM-C-02") return <MfaVerificationBoard />;
@@ -481,10 +493,10 @@ export type ManualTestPanelData = {
   passCriteria: string;
 };
 
-export function DomainVerificationDashboard({ control, live, manual, onRecordTest, afterOverview }: { control: ControlVerificationInput; live?: LiveBoardData; manual?: ManualTestPanelData; onRecordTest?: () => void; afterOverview?: ReactNode }) {
+export function DomainVerificationDashboard({ control, live, manual, onRecordTest, afterOverview, collectionMode }: { control: ControlVerificationInput; live?: LiveBoardData; manual?: ManualTestPanelData; onRecordTest?: () => void; afterOverview?: ReactNode; collectionMode?: CollectionMode }) {
   const resolvedDomain = resolveDomain(control.domain);
   if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div>{onRecordTest ? <Button onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p><div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">문서 검토 + 표본 대조</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">제출 증적 3건 전체</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">최신성·승인·조치연결</p></div></div></CardContent></Card>;
-  const profile = getControlVerificationProfile(control.id, control.frequency);
+  const profile = getControlVerificationProfile(control.id, control.frequency, collectionMode);
   if (profile.mode === "manual") {
     // Mirrors LiveTestReview's manual-test card exactly (same title/description,
     // same ManualEvidenceChecklist, same 시험방법/표본/통과기준 grid, one Card) so a
@@ -506,11 +518,11 @@ export function DomainVerificationDashboard({ control, live, manual, onRecordTes
   }
   const isHybrid = profile.mode === "hybrid";
   const requiredSources = live?.definition?.requiredSources ?? [];
-  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div>{requiredSources.length ? <div aria-label="검증 원천" className="mt-3"><p className="text-xs font-medium text-muted-foreground">검증 원천 <span className="font-normal">· 수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다.</span></p><div className="mt-2 flex flex-wrap gap-2">{requiredSources.map((item) => <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 px-2 py-1 text-xs" key={`${item.source}:${item.reference}`} title={item.reference}><span className="font-medium">{item.source}</span><span className="truncate font-mono text-muted-foreground">원본: {item.reference}</span></span>)}</div></div> : null}</CardHeader><CardContent className="space-y-8 px-6 py-4"><DomainContent controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}<div className="grid gap-3 border-t pt-6 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">{live?.definition?.method ?? "—"}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">{live?.definition?.sample ?? "—"}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">{live?.definition?.passCriteria ?? "—"}</p></div></div></CardContent></Card>;
+  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div>{requiredSources.length ? <div aria-label="검증 원천" className="mt-3"><p className="text-xs font-medium text-muted-foreground">검증 원천 <span className="font-normal">· 수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다.</span></p><div className="mt-2 flex flex-wrap gap-2">{requiredSources.map((item) => <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 px-2 py-1 text-xs" key={`${item.source}:${item.reference}`} title={item.reference}><span className="font-medium">{item.source}</span><span className="truncate font-mono text-muted-foreground">원본: {item.reference}</span></span>)}</div></div> : null}</CardHeader><CardContent className="min-w-0 space-y-8 px-6 py-4"><DomainContent collectionMode={collectionMode} controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}<div className="grid gap-3 border-t pt-6 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">{live?.definition?.method ?? "—"}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">{live?.definition?.sample ?? "—"}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">{live?.definition?.passCriteria ?? "—"}</p></div></div></CardContent></Card>;
 }
 
 export function ControlVerificationCycle({ control, verification }: { control: ControlVerificationInput; verification?: InstanceControlVerification | null }) {
-  const profile = getControlVerificationProfile(control.id, control.frequency);
+  const profile = getControlVerificationProfile(control.id, control.frequency, verification?.definition.collection_mode);
   const cycle = verification?.cycle;
   // Same mapping as LiveTestReview's CycleSummary: "operating" covers both "no results yet" and "all passed".
   const status: VerificationStatus = !cycle ? "평가 불가" : cycle.status === "retest_due" ? "재시험 필요" : cycle.status === "improvement_required" ? "개선 필요" : "운영 중";
