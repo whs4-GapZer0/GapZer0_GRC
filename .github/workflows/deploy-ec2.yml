@@ -15,6 +15,11 @@ on:
           - bootstrap
           - migrate
           - inspect
+      run_chibbo_prowler_now:
+        description: Start one Chibbo Prowler source scan after the deployment completes.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -174,6 +179,10 @@ jobs:
           # Keep application code and its checked-in migration chain in sync on
           # ordinary push deployments. Manual dispatch remains explicit.
           DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'migrate' }}
+          # A manual dispatch may request an immediate, detached Prowler scan.
+          # The default remains the daily systemd timer, so normal deployments
+          # never add a scan or delay the application rollout.
+          RUN_CHIBBO_PROWLER_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.run_chibbo_prowler_now || 'false' }}
           SAML_METADATA_B64: ${{ secrets.GAPZERO_SAML_IDP_METADATA_B64 }}
           AUTH_ALLOWED_SUBJECTS: ${{ secrets.GAPZERO_AUTH_ALLOWED_SUBJECTS }}
           AUTH_ALLOWED_EMAIL_DOMAINS: ${{ secrets.GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS }}
@@ -294,6 +303,7 @@ jobs:
             --arg db_secret_arn "$DB_SECRET_ARN" \
             --arg db_admin_secret_arn "$DB_ADMIN_SECRET_ARN" \
             --arg database_action "$DATABASE_ACTION" \
+            --arg run_chibbo_prowler_now "$RUN_CHIBBO_PROWLER_NOW" \
             --arg certificate "$TLS_CERT_B64" \
             --arg ca_bundle "$TLS_CA_BUNDLE_B64" \
             --arg private_key "$TLS_PRIVATE_KEY_B64" \
@@ -361,8 +371,8 @@ jobs:
             "# The new containers retain their images; this releases images from the previous deployment.",
             "docker image prune --all --force",
             "docker builder prune --all --force || true",
-            "# Do not block the application deployment on the first scan.  ExecStartPost writes the marker only after a successful archive upload.",
-            "if [ ! -e /var/lib/gapzero/prowler/.initial-run-complete ]; then systemctl start --no-block gapzero-prowler-chibbo-s3.service; fi",
+            "# Do not block the application deployment on a scan. ExecStartPost writes the marker only after a successful archive upload. A manual workflow dispatch may request one immediate scan; normal deployments remain timer-only once initialized.",
+            "if [ ! -e /var/lib/gapzero/prowler/.initial-run-complete ] || [ \"\($run_chibbo_prowler_now)\" = \"true\" ]; then systemctl start --no-block gapzero-prowler-chibbo-s3.service; fi",
             "docker system df"
           ]')"
           command_id="$(aws ssm send-command \
