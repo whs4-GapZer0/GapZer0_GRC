@@ -78,7 +78,11 @@ class PostgresCatalogTest(unittest.TestCase):
 
     def failure(self,instance):
         with self.factory() as db:
-            ic=db.execute("SELECT id FROM grc.instance_controls WHERE instance_id=%s ORDER BY id LIMIT 1",(instance["id"],)).fetchone()[0]
+            # The fixture owns definition 100000000001, so pick a control that has no
+            # published active definition (migrations 0019/0024 publish some).
+            ic=db.execute("""SELECT ic.id FROM grc.instance_controls ic WHERE ic.instance_id=%s
+                AND NOT EXISTS (SELECT 1 FROM testing.test_definitions d WHERE d.common_control_id=ic.common_control_id AND d.status='active')
+                ORDER BY ic.id LIMIT 1""",(instance["id"],)).fetchone()[0]
             db.execute("INSERT INTO testing.test_definitions(id,common_control_id,title) SELECT '100000000001',common_control_id,'Test' FROM grc.instance_controls WHERE id=%s ON CONFLICT DO NOTHING",(ic,))
             revision=db.execute("INSERT INTO testing.test_definition_revisions(test_definition_id,revision_no,description,method,pass_criteria) VALUES ('100000000001',1,'Test','manual','pass') RETURNING id").fetchone()[0]
             db.execute("INSERT INTO testing.test_runs(id,instance_control_id,test_definition_revision_id,executed_by,status,completed_at) VALUES ('200000000001',%s,%s,%s,'failed',now())",(ic,revision,ACTOR))
