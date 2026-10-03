@@ -1,4 +1,4 @@
-"""Map verified SAML identities to active DB users and server-owned grants."""
+"""Link verified SAML members to business identities, without local role grants."""
 import secrets
 from flask import request, current_app
 from psycopg.rows import dict_row
@@ -14,8 +14,8 @@ class ApplicationAccountError(CatalogAccessError):
 def resolve_principal(actor):
     """Called only after the signed SAML session and application allowlist pass.
 
-    Approved members may read every Instance. Product write roles are never
-    inferred from SAML membership, email domain, or first-login registration.
+    SAML membership is the access authority. DB users identify business assignees;
+    legacy DB role assignments never grant execution rights.
     """
     from framework_repository import application_connection
     email = actor.email.strip().lower()
@@ -31,26 +31,18 @@ def resolve_principal(actor):
             if len(users) > 1:
                 raise ApplicationAccountError("Multiple application accounts match this email. Contact the administrator.")
             if users:
-                if users[0]["status"] != "active":
-                    raise ApplicationAccountError("This application account is inactive. Contact the administrator.")
                 user = users[0]["id"]
+                # A verified, allowlisted SAML login refreshes the directory mirror.
+                cur.execute("UPDATE iam.users SET status='active', display_name=%s, updated_at=now() WHERE id=%s",
+                            (actor.display_name.strip() or email, user))
             else:
                 user = "01" + f"{secrets.randbelow(10 ** 10):010d}"
                 cur.execute("""INSERT INTO iam.users(id,email,display_name,status)
                     VALUES (%s,%s,%s,'active')""", (user, email, actor.display_name.strip() or email))
-            cur.execute("""SELECT r.role_key FROM iam.global_role_assignments a
-                JOIN iam.roles r ON r.id=a.role_id WHERE a.user_id=%s""", (user,))
-            global_roles = [r["role_key"] for r in cur.fetchall()]
-            cur.execute("""SELECT a.instance_id,r.role_key FROM iam.instance_role_assignments a
-                JOIN iam.roles r ON r.id=a.role_id WHERE a.user_id=%s""", (user,))
-            grants = {}
-            for row in cur.fetchall():
-                grants.setdefault(row["instance_id"], []).append(row["role_key"])
-            # Team policy: all approved active members can read all instances.
-            # instance_roles remains the actual DB grant map for write checks.
             cur.execute("SELECT id FROM grc.instances")
             scopes = [r["id"] for r in cur.fetchall()]
-            return dict(actor_id=user, roles=global_roles, instance_ids=scopes, instance_roles=grants)
+            return dict(actor_id=user, roles=[], instance_ids=scopes, instance_roles={},
+                        authorization_source="saml", read_all=True)
 
 
 def catalog_access():

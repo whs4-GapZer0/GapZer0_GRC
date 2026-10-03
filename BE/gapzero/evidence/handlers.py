@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from flask import Response, jsonify, request
 
@@ -88,6 +89,7 @@ def upload_evidence() -> tuple[Response, int, dict[str, str]]:
     # 1) Validate the caller and every reference before any bytes are stored.
     with db.transaction() as connection:
         caller = current_user(connection)
+        service.authorize_upload(connection, form, caller)
         if idempotency_key:
             existing = service.find_idempotent_upload(connection, caller, idempotency_key)
             if existing:
@@ -111,6 +113,7 @@ def upload_evidence() -> tuple[Response, int, dict[str, str]]:
         storage_version_id = storage.put_file(key, checked.path, checked.sha256_hex, checked.media_type)
         try:
             with db.transaction() as connection:
+                plan = service.prepare_upload(connection, form, caller)
                 asset_id = service.record_upload(connection, caller, plan, checked, key, storage_version_id, form.get("title"), idempotency_key)
                 item = service.get_library_item(connection, asset_id)
         except BaseException:
@@ -173,7 +176,21 @@ def unlink_evidence(linkId: str) -> Response:  # noqa: N803
         return jsonify(service.unlink_evidence(connection, caller, linkId))
 
 
+def review_evidence_version(versionId: str) -> tuple[Response, int]:  # noqa: N803
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiProblem(400, "INVALID_JSON", "JSON 본문이 필요합니다.")
+    try:
+        key = str(UUID(request.headers.get("Idempotency-Key", "")))
+    except ValueError:
+        raise ApiProblem(422, "IDEMPOTENCY_KEY_REQUIRED", "UUID 형식 Idempotency-Key가 필요합니다.") from None
+    with db.transaction() as connection:
+        result = service.review_version(connection, current_user(connection), versionId, body, key)
+    return jsonify(result), 201
+
+
 HANDLERS = {
+    "reviewEvidenceVersion": review_evidence_version,
     "listEvidence": list_evidence,
     "getEvidence": get_evidence,
     "listInstanceControlEvidenceLinks": list_instance_control_evidence_links,

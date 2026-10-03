@@ -1,4 +1,9 @@
 -- The same relational DDL is used by PostgreSQL and the explicit local SQLite adapter.
+CREATE TABLE IF NOT EXISTS grc_assignment_events (
+ id TEXT PRIMARY KEY, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+ previous_assignee_id TEXT, assignee_id TEXT NOT NULL, changed_by TEXT NOT NULL,
+ changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS grc_actors (
  id TEXT PRIMARY KEY, display_name TEXT NOT NULL
 );

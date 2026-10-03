@@ -186,7 +186,7 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(by_key['SCF-C-01'][4], [])
         self.assertEqual(by_key['AST-C-06'][3], 'hybrid_collection')
         self.assertEqual(by_key['AST-E-01'][3], 'hybrid_collection')
-        self.assertEqual(by_key['CON-C-01'][3], 'manual_upload')
+        self.assertEqual(by_key['CON-C-01'][3], 'hybrid_collection')
         self.assertEqual(by_key['CON-C-03'][3], 'automated_collection')
         self.assertEqual(by_key['INF-C-01'][3], 'automated_collection')
         self.assertEqual(by_key['LCM-L-08'][3], 'manual_upload')
@@ -216,7 +216,7 @@ class PostgresCatalogTest(unittest.TestCase):
             db.row_factory = dict_row
             db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
             result,replayed=record_retest(
-                db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],
+                db, Caller(ACTOR,'Admin'), {'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}}, issue['id'],
                 {'test_definition_id':'100000000001','outcome':'failed',
                  'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'재시험에서도 실패',
                  'evidence_version_ids':['120000000000']},
@@ -229,7 +229,7 @@ class PostgresCatalogTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM testing.test_runs WHERE id=%s",(
                 db.execute("SELECT test_run_id FROM workflow.retests WHERE id=%s",(result['id'],)).fetchone()['test_run_id'],
             )).fetchone()['status'],'failed')
-            history = list_for_issue(db, {'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], None, 50)
+            history = list_for_issue(db, {'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], None, 50)
             validate_schema(history, 'PageRetest')
             self.assertEqual([item['id'] for item in history['data']], [result['id']])
             with self.assertRaises(ApiProblem) as forbidden:
@@ -243,18 +243,18 @@ class PostgresCatalogTest(unittest.TestCase):
             body={'test_definition_id':'100000000001','outcome':'passed',
                   'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'재시험 통과',
                   'evidence_version_ids':['120000000000']}
-            passed,replayed=record_retest(db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],body,key)
-            replay,replayed_again=record_retest(db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],body,key)
+            passed,replayed=record_retest(db, Caller(ACTOR,'Admin'), {'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}}, issue['id'],body,key)
+            replay,replayed_again=record_retest(db, Caller(ACTOR,'Admin'), {'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}}, issue['id'],body,key)
             self.assertFalse(replayed)
             self.assertTrue(replayed_again)
             self.assertEqual(replay,passed)
-            newest = list_for_issue(db, {'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], None, 1)
+            newest = list_for_issue(db, {'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], None, 1)
             self.assertEqual([item['id'] for item in newest['data']], [passed['id']])
             self.assertIsNotNone(newest['page']['next_cursor'])
-            previous = list_for_issue(db, {'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], newest['page']['next_cursor'], 1)
+            previous = list_for_issue(db, {'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}}, issue['id'], newest['page']['next_cursor'], 1)
             self.assertEqual([item['id'] for item in previous['data']], [result['id']])
             with self.assertRaises(ApiProblem) as raised:
-                record_retest(db, Caller(ACTOR,'Admin'), {'roles':['tester'],'instance_roles':{}}, issue['id'],body,str(uuid.uuid4()))
+                record_retest(db, Caller(ACTOR,'Admin'), {'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}}, issue['id'],body,str(uuid.uuid4()))
             self.assertEqual(raised.exception.code, 'PASSING_RETEST_ALREADY_RECORDED')
 
     def test_retest_context_resolves_control_definition_and_usable_evidence(self):
@@ -283,7 +283,7 @@ class PostgresCatalogTest(unittest.TestCase):
 
         with self.factory() as db:
             db.row_factory=dict_row
-            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            context=retest_context(db,{'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
             validate_schema(context,'RetestContext')
             self.assertEqual(context['control']['id'],ic)
             self.assertEqual(context['test_template']['id'],'100000000001')
@@ -292,13 +292,13 @@ class PostgresCatalogTest(unittest.TestCase):
             db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
             with self.assertRaises(ApiProblem) as missing_evidence:
                 record_retest(
-                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                     {'test_definition_id':'100000000001','outcome':'passed',
                      'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'증적 없이 기록'},str(uuid.uuid4()),
                 )
             self.assertEqual(missing_evidence.exception.code,'RETEST_EVIDENCE_REQUIRED')
             result,_=record_retest(
-                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                 {'test_definition_id':'100000000001','outcome':'passed',
                  'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'승인된 증적으로 재시험 통과',
                  'evidence_version_ids':['120000000001']},str(uuid.uuid4()),
@@ -307,7 +307,7 @@ class PostgresCatalogTest(unittest.TestCase):
             db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
             with self.assertRaises(ApiProblem) as rejected:
                 record_retest(
-                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                     {'test_definition_id':'100000000001','outcome':'failed',
                      'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'범위 밖 증적',
                      'evidence_version_ids':['129999999999']},str(uuid.uuid4()),
@@ -326,12 +326,12 @@ class PostgresCatalogTest(unittest.TestCase):
             """)
             db.execute("UPDATE workflow.issues SET status='resolved' WHERE id=%s",(issue['id'],))
 
-            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            context=retest_context(db,{'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
             self.assertEqual(context['test_template']['id'],'100000000001')
             self.assertEqual(context['test_template']['collection_mode'],'automated_collection')
             key=str(uuid.uuid4())
             result,replayed=request_automated(
-                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                 {'test_definition_id':'100000000001'},key,
             )
             self.assertFalse(replayed)
@@ -342,24 +342,24 @@ class PostgresCatalogTest(unittest.TestCase):
             self.assertEqual(run['status'],'planned')
             self.assertIsNone(run['completed_at'])
             self.assertEqual(db.execute("SELECT count(*) AS count FROM workflow.retests WHERE issue_id=%s",(issue['id'],)).fetchone()['count'],0)
-            queued=list_automated_for_issue(db,{'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
+            queued=list_automated_for_issue(db,{'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}},issue['id'])
             validate_schema(queued,'PageAutomatedRetestRequest')
             self.assertEqual([item['id'] for item in queued['data']],[result['id']])
             replay,replayed_again=request_automated(
-                db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                 {'test_definition_id':'100000000001'},key,
             )
             self.assertTrue(replayed_again)
             self.assertEqual(replay,result)
             with self.assertRaises(ApiProblem) as duplicate:
                 request_automated(
-                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                     {'test_definition_id':'100000000001'},str(uuid.uuid4()),
                 )
             self.assertEqual(duplicate.exception.code,'AUTOMATED_RETEST_ALREADY_PENDING')
             with self.assertRaises(ApiProblem) as direct_auto_result:
                 record_retest(
-                    db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue['id'],
+                    db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue['id'],
                     {'test_definition_id':'100000000001','outcome':'passed',
                      'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'임의 판정',
                      'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
@@ -379,7 +379,7 @@ class PostgresCatalogTest(unittest.TestCase):
 
     def manual(self,db,issue_id,outcome='passed'):
         return record_retest(
-            db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue_id,
+            db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue_id,
             {'test_definition_id':'100000000001','outcome':outcome,
              'executed_at':datetime.now(timezone.utc).isoformat(),'conclusion':'수동 증적 검토 '+outcome,
              'evidence_version_ids':['120000000000']},str(uuid.uuid4()),
@@ -387,7 +387,7 @@ class PostgresCatalogTest(unittest.TestCase):
 
     def automated(self,db,issue_id):
         return request_automated(
-            db,Caller(ACTOR,'Admin'),{'roles':['tester'],'instance_roles':{}},issue_id,
+            db,Caller(ACTOR,'Admin'),{'actor_id':ACTOR,'roles':['tester'],'instance_roles':{}},issue_id,
             {'test_definition_id':'100000000001'},str(uuid.uuid4()),
         )[0]
 
@@ -406,7 +406,7 @@ class PostgresCatalogTest(unittest.TestCase):
             self.assertEqual((recorded['component'],recorded['outcome'],recorded['awaiting']),('manual','passed','automated'))
             self.assertEqual(self.retests(db,issue_id),[])
             self.assertEqual(self.issue_status(db,issue_id),'resolved')
-            context=retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue_id)
+            context=retest_context(db,{'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}},issue_id)
             validate_schema(context,'RetestContext')
             self.assertEqual(context['hybrid_progress'],{'manual_passed':True,'automated_passed':False})
             with self.assertRaises(ApiProblem) as again:
@@ -425,7 +425,7 @@ class PostgresCatalogTest(unittest.TestCase):
             self.assertEqual((completed['component'],completed['outcome'],completed['awaiting']),('automated','passed','manual'))
             self.assertEqual(self.retests(db,issue_id),[])
             self.assertEqual(self.issue_status(db,issue_id),'resolved')
-            self.assertEqual(list_automated_for_issue(db,{'roles':['tenant_admin'],'instance_roles':{}},issue_id)['data'],[])
+            self.assertEqual(list_automated_for_issue(db,{'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}},issue_id)['data'],[])
             with self.assertRaises(ApiProblem) as again:
                 self.automated(db,issue_id)
             self.assertEqual(again.exception.code,'AUTOMATED_COMPONENT_ALREADY_PASSED')
@@ -502,7 +502,7 @@ class PostgresCatalogTest(unittest.TestCase):
             validate_schema(final,'Retest')
             self.assertEqual(final['outcome'],'passed')
             self.assertEqual(self.retests(db,issue_id),[{'outcome':'passed'}])
-            self.assertIsNone(retest_context(db,{'roles':['tenant_admin'],'instance_roles':{}},issue_id)['hybrid_progress'])
+            self.assertIsNone(retest_context(db,{'actor_id':ACTOR,'roles':['tenant_admin'],'instance_roles':{}},issue_id)['hybrid_progress'])
             with self.assertRaises(ApiProblem) as automated:
                 self.automated(db,issue_id)
             self.assertEqual(automated.exception.code,'MANUAL_RETEST_RESULT_REQUIRED')
@@ -599,6 +599,8 @@ class PostgresCatalogTest(unittest.TestCase):
         with self.factory() as db:
             db.execute('DELETE FROM iam.global_role_assignments WHERE user_id=%s',(ACTOR,))
             db.execute("INSERT INTO iam.instance_role_assignments(instance_id,user_id,role_id) VALUES (%s,%s,'owner'),(%s,%s,'reader')",(a['id'],ACTOR,b['id'],ACTOR))
+        with self.factory() as db:
+            db.execute('UPDATE grc.instance_controls SET owner_id=%s WHERE id=%s',(REVIEWER,ic))
         self.assertEqual(self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).status_code,403)
         # Approved active members may create/read instances; operational writes
         # still require the DB role for the target instance.
@@ -609,14 +611,14 @@ class PostgresCatalogTest(unittest.TestCase):
         expected_ids={a['id'],b['id'],created.json['id']}
         self.assertEqual({row['id'] for row in self.client.get('/api/v1/instances').json['data']},expected_ids)
         self.assertEqual(self.client.get('/api/v1/instances/'+a['id']).status_code,200)
-        self.assertEqual(self.client.get(detail_path).json['instance_control_count'], 3)
-        self.assertEqual({row['instance']['id'] for row in self.client.get(related_path).json['data']},expected_ids)
+        self.assertEqual(self.client.get(detail_path).json['instance_control_count'], 2)
+        self.assertEqual({row['instance']['id'] for row in self.client.get(related_path).json['data']},{a['id'],b['id']})
         self.assertEqual(self.post('/issues',dict(instance_control_id=ic,alert_id=alert)).status_code,403)
         with self.factory() as db:
             db.execute("UPDATE iam.users SET status='inactive' WHERE id=%s",(ACTOR,))
-        self.assertEqual(self.client.get('/api/v1/frameworks').status_code,403)
-        self.assertEqual(self.client.get(detail_path).status_code, 403)
-        self.assertEqual(self.client.get(related_path).status_code, 403)
+        self.assertEqual(self.client.get('/api/v1/frameworks').status_code,200)
+        self.assertEqual(self.client.get(detail_path).status_code, 200)
+        self.assertEqual(self.client.get(related_path).status_code, 200)
 
     def test_historical_release_and_scope_counts(self):
         self.instance()

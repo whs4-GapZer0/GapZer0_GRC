@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ActorReference, Classification, InstanceControlId } from "@/lib/api-types";
 import { listLinkableControls, type LinkableControl } from "@/lib/api-evidence-service";
 import { classificationLabel, endOfLocalDay, startOfLocalDay } from "@/lib/evidence-display";
-import { assignableActors } from "@/lib/evidence-mock-data";
+import { useAssignableActors } from "@/lib/business-permissions";
 
 const PICKER_LIMIT = 60;
 
@@ -26,7 +26,7 @@ export function useLinkableControls(enabled: boolean) {
     if (!enabled) return;
     let cancelled = false;
     listLinkableControls()
-      .then((rows) => { if (!cancelled) setControls(rows); })
+      .then((rows) => { if (!cancelled) setControls(rows.filter(row => row.can_execute !== false)); })
       .catch(() => { if (!cancelled) setError("통제 항목 목록을 불러오지 못했습니다."); });
     return () => { cancelled = true; };
   }, [enabled]);
@@ -135,6 +135,7 @@ export function CreateRequestDialog({ chooseControl = false, defaultAssignee, op
   onSubmit: (input: RequestInput) => void;
 }) {
   const { controls, error } = useLinkableControls(open && chooseControl);
+  const { actors: assignableActors } = useAssignableActors(open);
   const [controlIds, setControlIds] = useState<InstanceControlId[]>([]);
   const control = controls.find((row) => row.id === controlIds[0]);
   const ownerName = control?.owner_name ?? defaultAssignee;
@@ -146,7 +147,7 @@ export function CreateRequestDialog({ chooseControl = false, defaultAssignee, op
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
   const assignee = assignableActors.find((actor) => actor.id === assigneeId) ?? fallback;
-  const ready = Boolean(title.trim() && description.trim() && due && (!chooseControl || control));
+  const ready = Boolean(assignee && title.trim() && description.trim() && due && (!chooseControl || control));
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
@@ -156,14 +157,14 @@ export function CreateRequestDialog({ chooseControl = false, defaultAssignee, op
         <div className="grid gap-1.5"><Label htmlFor="request-title">제목 (필수)</Label><Input id="request-title" onChange={(event) => setTitle(event.target.value)} placeholder="예: 분기 권한 목록" value={title} /></div>
         <div className="grid gap-1.5"><Label htmlFor="request-description">요청 내용 (필수)</Label><Textarea id="request-description" onChange={(event) => setDescription(event.target.value)} placeholder="필수 항목, 서명 여부 등 확인 기준" rows={3} value={description} /></div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-1.5"><Label>담당자</Label><Select value={assignee.id} onValueChange={setAssigneeId}><SelectTrigger aria-label="담당자" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{assignableActors.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}{actor.display_name === ownerName ? " · 통제 담당" : ""}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-1.5"><Label>담당자</Label><Select value={assignee?.id ?? ""} onValueChange={setAssigneeId}><SelectTrigger aria-label="담당자" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{assignableActors.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}{actor.display_name === ownerName ? " · 통제 담당" : ""}</SelectItem>)}</SelectContent></Select></div>
           <div className="grid gap-1.5"><Label htmlFor="request-due">제출 기한 (필수)</Label><Input id="request-due" onChange={(event) => setDue(event.target.value)} type="date" value={due} /></div>
           <PeriodFields end={periodEnd} idPrefix="request" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
         </div>
       </div>
       <DialogFooter>
         <Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button>
-        <Button disabled={!ready} onClick={() => onSubmit({ instance_control_id: control?.id, title, acceptance_criteria: description, assignee, due_at: endOfLocalDay(due), target_period_start: periodStart ? startOfLocalDay(periodStart) : null, target_period_end: periodEnd ? endOfLocalDay(periodEnd) : null })} type="button"><Send aria-hidden="true" /> 요청 보내기</Button>
+        <Button disabled={!ready} onClick={() => onSubmit({ instance_control_id: control?.id, title, acceptance_criteria: description, assignee: assignee!, due_at: endOfLocalDay(due), target_period_start: periodStart ? startOfLocalDay(periodStart) : null, target_period_end: periodEnd ? endOfLocalDay(periodEnd) : null })} type="button"><Send aria-hidden="true" /> 요청 보내기</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

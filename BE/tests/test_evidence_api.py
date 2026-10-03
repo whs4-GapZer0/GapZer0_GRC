@@ -196,7 +196,6 @@ class EvidenceApiTest(unittest.TestCase):
         cases = [
             (self.upload(verification_result_ids="169999999999"), 404, "TEST_RUN_NOT_FOUND"),
             (self.upload(verification_result_ids="160001000002"), 422, "TEST_RUN_NOT_IN_LINKED_CONTROLS"),  # test of IAM-C-03, not linked
-            (self.upload(reviewer_id=USER_ID), 422, "SELF_REVIEWER"),
             (self.upload(additional_instance_control_ids="099999999999"), 404, "INSTANCE_CONTROL_NOT_FOUND"),
         ]
         for response, status, code in cases:

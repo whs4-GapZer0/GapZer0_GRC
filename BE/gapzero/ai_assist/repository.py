@@ -104,8 +104,7 @@ class PostgresAIReader:
                         cursor.execute("SELECT id AS instance_id FROM grc.instances WHERE id=%s", (target_id,))
                         row = cursor.fetchone()
                         instance_id = row["instance_id"] if row else None
-                    if (not instance_id or ("tenant_admin" not in principal.get("roles", [])
-                                            and instance_id not in principal.get("instance_ids", []))):
+                    if not instance_id or not principal.get("actor_id"):
                         raise ApiProblem(404, "AI_TARGET_NOT_FOUND", "조회 가능한 대상을 찾을 수 없습니다.")
                     window = windows(now)
                     params = {"instance": instance_id, "control": target_id if kind == "control" else None,

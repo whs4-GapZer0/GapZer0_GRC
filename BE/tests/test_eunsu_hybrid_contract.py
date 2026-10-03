@@ -139,7 +139,7 @@ class EunsuHybridContractTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, "MANUAL_VERIFICATION_NOT_CONFIGURED")
 
     def test_hybrid_migration_is_latest_revision_and_idempotent(self):
-        sql = (Path(__file__).parents[2] / "database/migrations/0018_eunsu_hybrid_collection_controls.sql").read_text()
+        sql = (Path(__file__).parents[2] / "database/migrations/0018_eunsu_hybrid_collection_controls.sql").read_text(encoding="utf-8")
         self.assertIn("DISTINCT ON (definition.id)", sql)
         self.assertIn("definition.status = 'active'", sql)
         self.assertIn("revision.collection_mode IS DISTINCT FROM 'hybrid_collection'", sql)

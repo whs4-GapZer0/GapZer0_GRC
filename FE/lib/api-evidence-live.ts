@@ -10,6 +10,8 @@ import { allInstances, listAllInstanceControls } from "@/lib/api-instance-servic
 import type {
   EvidenceAssetId,
   EvidenceDetail,
+  EvidenceVersionDetail,
+  EvidenceVersionId,
   EvidenceLibraryItem,
   EvidenceLibraryItemPage,
   EvidenceRequest,
@@ -146,11 +148,9 @@ export async function unlinkEvidence(linkId: string): Promise<void> {
   await call(`/evidence-links/${encodeURIComponent(linkId)}/unlink`, { method: "POST" });
 }
 
-let controlsCache: Promise<{ id: string; instance_id: string; instance_name: string; control_key: string; title: string; owner_name: string }[]> | null = null;
-
-/** Controls for the pickers, from the Instance APIs (loaded once per page). */
+/** Controls for the pickers, from the Instance APIs (refreshed for current assignments). */
 export function listLinkableControls() {
-  controlsCache ??= (async () => {
+  return (async () => {
     const scopes = await allInstances();
     const registers = await Promise.all(scopes.map((scope) => listAllInstanceControls(scope.id).then((register) => ({ scope, rows: register.data }))));
     return registers.flatMap(({ scope, rows }) => rows.map((row) => ({
@@ -160,9 +160,13 @@ export function listLinkableControls() {
       control_key: row.common_control.control_key,
       title: row.common_control.title,
       owner_name: row.owner?.display_name ?? "",
+      can_execute: row.permissions?.can_execute === true,
     })));
-  })().catch((error) => { controlsCache = null; throw error; });
-  return controlsCache;
+  })();
+}
+
+export function reviewEvidenceVersion(versionId: EvidenceVersionId, input: { decision: "accepted" | "rejected" | "needs_information"; comment?: string }): Promise<EvidenceVersionDetail> {
+  return call(`/evidence-versions/${encodeURIComponent(versionId)}/reviews`, jsonPost(input));
 }
 
 export function createEvidenceRequest(input: {

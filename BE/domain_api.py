@@ -8,6 +8,7 @@ from uuid import UUID
 
 from flask import current_app, jsonify, request
 from domain_service import DomainError, actor, control, execute, stamp
+from gapzero.authorization import can_execute
 
 IMPLEMENTED = {"listInstances", "createInstance", "getInstance", "getInstanceControlSummary",
                "listInstanceControlRegister", "getInstanceControl",
@@ -59,7 +60,7 @@ def schema_validate(value, schema, document):
 
 def principal():
     if current_app.config.get("LOCAL_DEMO"):
-        return {"actor_id": "100000000001", "roles": ["tenant_admin"], "instance_ids": []}
+        return {"actor_id": "100000000001", "roles": [], "instance_ids": []}
     value = request.environ.get("gapzero.principal")
     if not isinstance(value, dict) or not value.get("actor_id"):
         raise DomainError(401, "Authenticated principal required")
@@ -75,7 +76,6 @@ def handler(operation, document, definition):
             if is_write:
                 # Workflow authorization needs the persisted target owner, so check
                 # it inside the transaction below, before replay or mutation.
-                required = {"tenant_admin", "control_owner", "reviewer", "tester"}
                 schema = document["components"]["requestBodies"][definition["requestBody"]["$ref"].split("/")[-1]]["content"]["application/json"]["schema"]
                 schema_validate(data, schema, document)
                 try:
@@ -93,11 +93,13 @@ def handler(operation, document, definition):
                 if is_write and operation != "createInstance":
                     target = control(s, data["instance_control_id"], p)
                     scope = s.one("SELECT owner_id FROM grc_instances WHERE id=?", (target["instance_id"],))
-                    owns_target = p["actor_id"] == target.get("owner_id") or p["actor_id"] == scope["owner_id"]
-                    has_role = bool(set(p.get("roles", [])) & required or
-                                    set(p.get("instance_roles", {}).get(target["instance_id"], [])) & required)
-                    if not owns_target and not has_role:
-                        raise DomainError(403, "Write role is not granted for this Instance")
+                    assignee = target.get("owner_id") or scope["owner_id"]
+                    if data.get("existing_issue_id"):
+                        existing = s.one("SELECT owner_id FROM grc_issues WHERE id=?", (data["existing_issue_id"],))
+                        if existing:
+                            assignee = existing["owner_id"] or assignee
+                    if not can_execute(p["actor_id"], assignee):
+                        raise DomainError(403, "지정된 담당자만 이 업무를 실행할 수 있습니다.")
                 fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest() if is_write else None
                 if is_write:
                     saved = s.one("SELECT * FROM grc_idempotency WHERE actor_id=? AND operation=? AND key=?", (p["actor_id"], operation, key))

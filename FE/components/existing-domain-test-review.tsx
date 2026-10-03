@@ -76,6 +76,7 @@ export function ExistingDomainTestReview({ control, verification = null, verific
     evidenceVersions: manualEvidenceVersions,
     onSave: onSaveManualResult ?? (async () => undefined),
     saving: verificationLoading,
+    readOnly: verification?.permissions?.can_execute !== true,
     error: verificationError,
     method: verification?.definition.method ?? "—",
     sample: verification?.definition.sample ?? "—",
@@ -92,7 +93,7 @@ export function ExistingDomainTestReview({ control, verification = null, verific
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(19rem,.85fr)] xl:items-stretch">
       <DomainVerificationDashboard afterOverview={afterOverview} collectionMode={collectionMode} control={control} live={live} manual={manual} />
       <ControlVerificationCycle control={control} verification={verification} />
-      {showManualChecklist ? <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>수동 증적 시험</CardTitle><CardDescription>발행된 체크리스트와 실제 Evidence Version을 선택해 불변 시험 결과를 기록합니다.</CardDescription></CardHeader><CardContent className="p-0">{verificationError ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 수동 시험 저장 실패: {verificationError}</p> : null}<ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} onSave={onSaveManualResult ?? (async () => undefined)} saving={verificationLoading} /></CardContent></Card> : null}
+      {showManualChecklist ? <Card className="min-w-0 xl:col-span-2"><CardHeader className="border-b"><CardTitle>수동 증적 시험</CardTitle><CardDescription>발행된 체크리스트와 실제 Evidence Version을 선택해 불변 시험 결과를 기록합니다.</CardDescription></CardHeader><CardContent className="p-0">{verificationError ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 수동 시험 저장 실패: {verificationError}</p> : null}<ManualEvidenceChecklist readOnly={verification?.permissions?.can_execute !== true} checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} onSave={onSaveManualResult ?? (async () => undefined)} saving={verificationLoading} /></CardContent></Card> : null}
       <Card className="min-w-0 xl:col-span-2">
         <CardHeader className="border-b">
           <CardTitle>저장된 증적별 시험 결과</CardTitle>

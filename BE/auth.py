@@ -1,8 +1,8 @@
 """SAML authentication for the internal GapZer0 deployment.
 
 AWS IAM Identity Center is the SAML identity provider.  This module only
-establishes who signed in; product roles and per-instance grants remain a
-server-side authorization concern when the PostgreSQL integration lands.
+establishes company membership and global read access. Execution follows
+persisted business assignees; no local product roles are loaded.
 """
 
 from __future__ import annotations

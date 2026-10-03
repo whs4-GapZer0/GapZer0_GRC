@@ -40,10 +40,12 @@ from gapzero.prowler.handlers import HANDLERS as PROWLER_HANDLERS
 from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
 from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
 from gapzero.ai_assist.handlers import HANDLERS as AI_HANDLERS
+from gapzero.assignments import HANDLERS as ASSIGNMENT_HANDLERS
 
 # operationId -> view function for PostgreSQL-backed operations. Add each area's
 # handlers here; unlisted operations stay 501 (the SAML guard still applies).
 HANDLERS = {
+    **ASSIGNMENT_HANDLERS,
     **FRAMEWORK_HANDLERS,
     **EVIDENCE_HANDLERS,
     **PROWLER_HANDLERS,
@@ -352,13 +354,8 @@ def create_app(
                     return problem(error.status, "Access denied", "An active application account is required.")
                 app.logger.error("Principal lookup failed: %s", type(error).__name__)
                 return problem(503, "Authorization unavailable", "Application permissions could not be loaded.")
-            principal = request.environ["gapzero.principal"]
-            if request.method in UNSAFE_HTTP_METHODS and request.endpoint in HANDLERS and request.endpoint not in AI_HANDLERS:
-                write_roles = {"tenant_admin", "control_owner", "reviewer", "tester"}
-                granted = set(principal.get("roles", []))
-                granted.update(role for roles in principal.get("instance_roles", {}).values() for role in roles)
-                if not granted & write_roles:
-                    return problem(403, "Access denied", "A product write role is required. Read access does not grant write permission.")
+            # Writes check the persisted target assignee inside their transaction.
+            # There is no global product administrator or local role bypass.
         return None
 
     @app.after_request

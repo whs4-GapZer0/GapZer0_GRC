@@ -498,7 +498,7 @@ export async function uploadEvidence(input: UploadEvidenceInput): Promise<Eviden
   if (LIVE) return live.uploadEvidence(input);
   if (!input.title.trim()) throw new ApiProblem(422, "TITLE_REQUIRED", "증적명을 입력하세요.");
   if (!input.instance_control_id && !input.reviewer) throw new ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자를 지정해야 합니다.");
-  if (input.reviewer?.id === CURRENT_USER.id) throw new ApiProblem(422, "SELF_REVIEWER", "본인을 확인자로 지정할 수 없습니다.");
+
   if (input.file) checkFile(input.file);
   const digest = await fileDigest(input.file);
   rejectDuplicate(digest);
@@ -526,6 +526,7 @@ export async function uploadEvidence(input: UploadEvidenceInput): Promise<Eviden
 
 /** One Instance Control that evidence can be linked to (pickers in the upload, link and request forms). */
 export type LinkableControl = {
+  can_execute?: boolean;
   id: InstanceControlId;
   instance_id: InstanceId;
   instance_name: string;
@@ -562,10 +563,10 @@ export type ReviewInput = { decision: "accepted" | "rejected"; comment?: string 
 
 /** PROPOSED `POST /evidence-versions/{versionId}/reviews` — append-only; first decision wins. */
 export async function reviewEvidenceVersion(versionId: EvidenceVersionId, input: ReviewInput): Promise<EvidenceVersionDetail> {
-  if (LIVE) live.notYetAvailable("증적 확인·반려");
+  if (LIVE) return live.reviewEvidenceVersion(versionId, input);
   const version = db.versions.find((row) => row.id === versionId);
   if (!version) throw new ApiProblem(404, "NOT_FOUND", "증적 버전을 찾을 수 없습니다.");
-  if (version.submitted_by.id === CURRENT_USER.id) throw new ApiProblem(403, "SELF_REVIEW_FORBIDDEN", "본인이 제출한 증적은 확인하거나 반려할 수 없습니다.");
+  if (version.reviewer?.id !== CURRENT_USER.id) throw new ApiProblem(403, "ASSIGNEE_REQUIRED", "지정된 확인자만 검토할 수 있습니다.");
   if (version.review_status !== "pending_review") throw new ApiProblem(409, "ALREADY_REVIEWED", "이미 확인 결과가 기록된 버전입니다.");
   if (version.content_status !== "available") throw new ApiProblem(409, "CONTENT_NOT_AVAILABLE", "파일 검사가 끝나지 않은 버전은 확인할 수 없습니다.");
   const comment = input.comment?.trim() ?? "";

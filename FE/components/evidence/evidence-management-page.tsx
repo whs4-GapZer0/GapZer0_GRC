@@ -54,7 +54,8 @@ import {
   validityLabel,
   validityTone,
 } from "@/lib/evidence-display";
-import { CURRENT_USER, assignableActors } from "@/lib/evidence-mock-data";
+import { CURRENT_USER } from "@/lib/evidence-mock-data";
+import { useAssignableActors } from "@/lib/business-permissions";
 import { cn } from "@/lib/utils";
 
 type StatusFilter = "all" | "pending_review" | "accepted" | "rejected" | "expiring" | "expired";
@@ -437,8 +438,8 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
         {pending ? <section aria-label="확인 대기 버전" className="rounded-lg border p-3">
           <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">v{pending.version_no} 증적 확인</h2><EvidenceBadge label="확인 대기" tone="wait" /></div>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">요청한 대상·기간의 자료인지, 필수 항목과 서명이 있는지 확인합니다. 통제 준수 여부(Pass/Fail) 판정은 검증·재시험 탭에서 합니다.</p>
-          {pending.submitted_by.id === CURRENT_USER.id
-            ? <p className="mt-3 flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs"><ShieldCheck className="size-4" aria-hidden="true" />본인이 제출한 버전이라 확인·반려할 수 없습니다. 확인자: {pending.reviewer?.display_name ?? "미지정"}</p>
+          {(EVIDENCE_API_MODE === "live" ? pending.permissions?.can_execute !== true : pending.reviewer?.id !== CURRENT_USER.id)
+            ? <p className="mt-3 flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs"><ShieldCheck className="size-4" aria-hidden="true" />지정된 확인자만 확인·반려할 수 있습니다. 확인자: {pending.reviewer?.display_name ?? "미지정"}</p>
             : <div className="mt-3 flex flex-wrap gap-2">
               <Button onClick={() => onAccept(pending)} size="sm" type="button"><CheckCircle2 aria-hidden="true" /> 확인 완료</Button>
               <Button onClick={() => onReject(pending)} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button>
@@ -494,7 +495,7 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
   const [periodEnd, setPeriodEnd] = useState("");
   const [expires, setExpires] = useState("");
   const [sourceValue, setSourceValue] = useState<SourceValue>({ mode: "file", file: null });
-  const reviewers = EVIDENCE_API_MODE === "live" ? [] : assignableActors.filter((actor) => actor.id !== CURRENT_USER.id);
+  const { actors: reviewers } = useAssignableActors(open);
   const reviewer: ActorReference | undefined = reviewers.find((actor) => actor.id === reviewerId);
   // The managing scope defaults to the first linked control's Instance.
   const firstControl = controls.find((control) => control.id === controlIds[0]);
@@ -512,9 +513,7 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
         <EvidenceSourceFields value={sourceValue} onChange={setSourceValue} />
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={owner} onValueChange={setOwnerId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue placeholder="첫 통제 항목의 조직 범위" /></SelectTrigger><SelectContent>{ownerOptions.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent></Select></div>
-          {EVIDENCE_API_MODE === "live"
-            ? <div className="grid gap-1.5"><Label>확인자</Label><p className="flex h-10 items-center rounded-md border bg-muted/30 px-3 text-sm text-muted-foreground">미배정</p></div>
-            : <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
+          <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
           <ClassificationSelect onChange={setClassification} value={classification} />
           <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
           <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />

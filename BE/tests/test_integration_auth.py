@@ -10,7 +10,7 @@ from auth import AuthenticatedActor
 class AccountLinkTest(unittest.TestCase):
     def resolve(self, users, roles=None, grants=None, email="Member@Example.test"):
         cursor = MagicMock()
-        cursor.fetchall.side_effect = [users, roles or [], grants or [], [{"id": "030001000001"}, {"id": "030001000002"}]]
+        cursor.fetchall.side_effect = [users, [{"id": "030001000001"}, {"id": "030001000002"}]]
         db = MagicMock()
         db.__enter__.return_value = db
         db.cursor.return_value.__enter__.return_value = cursor
@@ -29,19 +29,21 @@ class AccountLinkTest(unittest.TestCase):
         self.assertIn("INSERT INTO iam.users", inserts[0].args[0])
         self.assertEqual(inserts[0].args[1][1], "member@example.test")
 
-    def test_existing_account_and_scoped_write_roles_are_preserved(self):
+    def test_existing_account_ignores_legacy_scoped_roles(self):
         principal, cursor = self.resolve([{"id":"existing","status":"active"}], grants=[{"instance_id":"030001000001","role_key":"control_owner"}])
         self.assertEqual(principal["actor_id"], "existing")
-        self.assertEqual(principal["instance_roles"], {"030001000001":["control_owner"]})
+        self.assertEqual(principal["instance_roles"], {})
+        self.assertFalse(any("role_assignments" in call.args[0] for call in cursor.execute.call_args_list))
         self.assertFalse(any("INSERT" in call.args[0] for call in cursor.execute.call_args_list))
 
-    def test_existing_admin_is_preserved(self):
+    def test_existing_admin_grant_is_not_an_execution_bypass(self):
         principal, _ = self.resolve([{"id":"admin","status":"active"}],roles=[{"role_key":"tenant_admin"}])
-        self.assertEqual(principal["roles"], ["tenant_admin"])
+        self.assertEqual(principal["roles"], [])
 
-    def test_inactive_account_is_not_reactivated(self):
-        with self.assertRaisesRegex(ApplicationAccountError, ""):
-            self.resolve([{"id":"inactive","status":"inactive"}])
+    def test_verified_saml_membership_refreshes_the_local_directory(self):
+        principal, cursor = self.resolve([{"id":"inactive","status":"inactive"}])
+        self.assertEqual(principal["actor_id"], "inactive")
+        self.assertTrue(any("status='active'" in call.args[0] for call in cursor.execute.call_args_list))
 
     def test_normalized_duplicates_fail_closed(self):
         with self.assertRaises(ApplicationAccountError):
@@ -81,10 +83,10 @@ class SignedInAccessTest(unittest.TestCase):
         self.sign_in()
         response = self.client.get("/api/v1/instances")
         self.assertEqual(response.status_code,200,response.json)
-        self.assertEqual(len(response.json["data"]),2)
+        self.assertEqual(len(response.json["data"]),4)
         for path in ("issues","exceptions","evidence-upload"):
             response = self.client.post("/api/v1/"+path,json={},headers={"Origin":"https://gapzero.test"})
-            self.assertEqual(response.status_code, 403 if path == "evidence-upload" else 422, (path,response.json))
+            self.assertEqual(response.status_code, 422, (path,response.json))
 
     def test_member_can_create_and_replay_without_admin_role(self):
         self.sign_in()

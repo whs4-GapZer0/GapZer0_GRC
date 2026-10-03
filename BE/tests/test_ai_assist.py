@@ -166,7 +166,7 @@ class AIAuthTest(unittest.TestCase):
         self.sign_in(); response = self.post()
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertEqual(self.client.post("/api/v1/evidence-upload", json={}, headers={"Origin": "https://gapzero.test"}).status_code, 403)
+        self.assertEqual(self.client.post("/api/v1/evidence-upload", json={}, headers={"Origin": "https://gapzero.test"}).status_code, 422)
     def test_disabled_or_body_or_invalid_key_do_not_call(self):
         self.sign_in(); self.app.config["AI_ENABLED"] = False
         self.assertEqual(self.post().status_code, 503)
@@ -179,10 +179,10 @@ class AIAuthTest(unittest.TestCase):
         self.assertEqual(self.post(headers=headers).status_code, 200)
         self.assertEqual(self.post(headers=headers).status_code, 409)
         self.assertEqual(len(self.provider.calls), 1)
-    def test_scoped_reader_rejects_cross_instance_before_sources(self):
+    def test_missing_membership_rejects_before_sources(self):
         factory = MagicMock(); cursor = factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [{"at": AS_OF}, {"instance_id": "030001999999"}]
-        with self.assertRaises(ApiProblem) as error: PostgresAIReader(factory).read("control", CONTROL, self.principal)
+        with self.assertRaises(ApiProblem) as error: PostgresAIReader(factory).read("control", CONTROL, {**self.principal, "actor_id": None})
         self.assertEqual(error.exception.status, 404)
         self.assertFalse(any("SAVEPOINT" in call.args[0] for call in cursor.execute.call_args_list))
 

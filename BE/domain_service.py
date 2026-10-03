@@ -2,6 +2,7 @@
 import base64
 import json
 import secrets
+from gapzero.authorization import can_read, capabilities
 from datetime import datetime, timedelta, timezone
 
 
@@ -36,7 +37,7 @@ def meta(row, at=None, actor=None):
 
 
 def permitted(p, instance_id):
-    return "tenant_admin" in p.get("roles", []) or instance_id in p.get("instance_ids", [])
+    return can_read(p)
 
 
 def actor(s, actor_id):
@@ -149,6 +150,7 @@ def issue_json(s, row, p):
     if row["workstream"] == "exception_review":
         blockers.append("exception_workstream_active")
     return {**row, **meta(row), "instance_control": reference(s, ic), "owner": actor(s, row["owner_id"]),
+            "permissions": capabilities(p["actor_id"], row["owner_id"] or ic["owner_id"]),
             "closed_at": row.get("closed_at"), "closure_eligibility": {"can_close": False, "passing_retest_id": None, "blockers": blockers}}
 
 
@@ -217,12 +219,7 @@ def sql_contains(value):
 
 
 def permitted_instance_clause(p):
-    if "tenant_admin" in p.get("roles", []):
-        return "", []
-    instance_ids = list(p.get("instance_ids", []))
-    if not instance_ids:
-        return " AND 1=0", []
-    return " AND i.id IN (" + ",".join("?" for _ in instance_ids) + ")", instance_ids
+    return ("", []) if can_read(p) else (" AND 1=0", [])
 
 
 def list_instances_page(s, p, args):
@@ -337,7 +334,7 @@ def control_compliance(s, instance_id, approved_ids, at):
     return metric(rows_for_instance(s, instance_id), approved_ids, at)
 
 
-def instance_control_register_page(s, instance_id, args, approved_ids, at):
+def instance_control_register_page(s, instance_id, args, approved_ids, at, actor_id):
     """Return one control-register page without per-row control/actor lookups."""
 
     limit, cursor = page_request(args)
@@ -359,7 +356,8 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at):
                latest.judgment AS latest_judgment, latest.tested_at AS latest_tested_at
         FROM grc_instance_controls ic
         JOIN grc_common_controls cc ON cc.id=ic.common_control_id
-        JOIN grc_actors owner ON owner.id=ic.owner_id
+        JOIN grc_instances instance ON instance.id=ic.instance_id
+        LEFT JOIN grc_actors owner ON owner.id=COALESCE(ic.owner_id,instance.owner_id)
         LEFT JOIN latest_tests latest ON latest.instance_control_id=ic.id
         WHERE ic.instance_id=?
           AND (?='' OR cc.domain=?)
@@ -384,6 +382,7 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at):
                  common_control={"id": row["common_control_id"], "control_key": row["control_key"],
                                  "title": row["title"], "domain": row["domain"]},
                  owner={"id": row["owner_id"], "display_name": row["owner_display_name"]},
+                 permissions=capabilities(actor_id, row["owner_id"]),
                  latest_judgment=row["latest_judgment"] or "untested",
                  latest_tested_at=row["latest_tested_at"], evidence_count=0) for row in rows]
     total_estimate = int(rows[0]["total_estimate"]) if rows else 0
@@ -569,7 +568,7 @@ def execute(s, operation, params, data, p, args):
         at = now()
         approved_ids = approved_exception_control_ids(s, row["id"], at)
         if operation == "listInstanceControlRegister":
-            return instance_control_register_page(s, row["id"], args, approved_ids, at)
+            return instance_control_register_page(s, row["id"], args, approved_ids, at, p["actor_id"])
         rows = rows_for_instance(s, row["id"])
         compliance = metric(rows, approved_ids, at)
         if operation == "getInstanceControlSummary":

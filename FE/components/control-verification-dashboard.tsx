@@ -476,6 +476,7 @@ function ManualEvidenceBoard({ control }: { control: ControlVerificationInput })
 }
 /** Real DB-backed data for a manual-only control's combined checklist card (see below). */
 export type ManualTestPanelData = {
+  readOnly?: boolean;
   checklist: ManualVerificationChecklistItem[];
   evidenceVersions: NonNullable<InstanceControlVerification["manual_evidence_versions"]>;
   onSave: (input: { evidenceVersionId: string; checkedQuestionIds: string[] }) => Promise<void>;
@@ -500,7 +501,7 @@ export function DomainVerificationDashboard({ control, live, manual, onRecordTes
       </CardHeader>
       <CardContent className="p-0">
         {manual?.error ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 저장 실패: {manual.error}</p> : null}
-        <ManualEvidenceChecklist checklist={manual?.checklist ?? []} evidenceVersions={manual?.evidenceVersions ?? []} onSave={manual?.onSave ?? (async () => undefined)} saving={manual?.saving ?? false} />
+        <ManualEvidenceChecklist readOnly={manual?.readOnly ?? true} checklist={manual?.checklist ?? []} evidenceVersions={manual?.evidenceVersions ?? []} onSave={manual?.onSave ?? (async () => undefined)} saving={manual?.saving ?? false} />
         <div className="grid gap-3 border-t p-6 sm:grid-cols-3">
           <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">{manual?.method ?? "—"}</p></div>
           <div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">{manual?.sample ?? "—"}</p></div>
