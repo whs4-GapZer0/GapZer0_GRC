@@ -16,7 +16,7 @@ import os
 import ssl
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -51,6 +51,7 @@ APP_E01_ARTIFACT_MAX_FILE_BYTES = 4 * 1024 * 1024
 APP_E01_REPORT_KINDS = ("trivy", "semgrep", "sbom")
 GITHUB_PULL_REQUEST_PAGE_SIZE = 100
 GITHUB_PULL_REQUEST_PAGE_LIMIT = 10
+TRIVY_REPORT_MAX_AGE = timedelta(hours=48)
 
 
 # The data payload of the read-only NetBox Config Context used as the network
@@ -1722,7 +1723,15 @@ def trivy_eol_scan() -> list[dict[str, str]]:
         (uri,) = _configured("TRIVY_REPORT_S3_URI")
         bucket, key = _s3_location(uri)
         try:
-            body = _aws_client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
+            client = _aws_client("s3")
+            head = client.head_object(Bucket=bucket, Key=key)
+            last_modified = head.get("LastModified")
+            if not isinstance(last_modified, datetime):
+                raise ConnectorError("Trivy 보고서의 수집 시각을 확인할 수 없습니다.")
+            report_age = datetime.now(timezone.utc) - last_modified.astimezone(timezone.utc)
+            if report_age > TRIVY_REPORT_MAX_AGE:
+                raise ConnectorError("Trivy 보고서가 48시간을 초과해 최신 상태를 판정할 수 없습니다.")
+            body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
         except (BotoCoreError, ClientError) as error:
             raise _aws_error(error) from error
         try:

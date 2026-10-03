@@ -10,6 +10,7 @@ import io
 import json
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch, sentinel
 from urllib.parse import parse_qs
 
@@ -28,9 +29,15 @@ def _access_denied(operation: str) -> ClientError:
 
 
 class _TrivyS3Client:
-    def __init__(self, report):
+    def __init__(self, report, *, last_modified=None):
         self.report = report
         self.requested = None
+        self.head_requested = None
+        self.last_modified = last_modified or datetime.now(timezone.utc)
+
+    def head_object(self, **kwargs):
+        self.head_requested = kwargs
+        return {"LastModified": self.last_modified}
 
     def get_object(self, **kwargs):
         self.requested = kwargs
@@ -94,6 +101,7 @@ class TrivyEolScanTest(unittest.TestCase):
         ])
 
         self.assertEqual(client.requested, {"Bucket": "fixture-reports", "Key": "trivy/latest.json"})
+        self.assertEqual(client.head_requested, {"Bucket": "fixture-reports", "Key": "trivy/latest.json"})
         self.assertEqual([item["judgment"] for item in observations], ["failed", "passed"])
         self.assertEqual(observations[0]["target"], "api:1.4")
         self.assertIn("EOSL", observations[0]["summary"])
@@ -103,6 +111,18 @@ class TrivyEolScanTest(unittest.TestCase):
         observations, _ = self.run_scan({"ArtifactName": "requirements.txt", "Metadata": {}})
 
         self.assertEqual(observations[0]["judgment"], "inconclusive")
+
+    def test_stale_report_is_inconclusive(self):
+        client = _TrivyS3Client(
+            {"ArtifactName": "api:1.4", "Metadata": {"OS": {"Family": "debian", "Name": "12"}}},
+            last_modified=datetime.now(timezone.utc) - timedelta(hours=49),
+        )
+        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_aws_client", return_value=client):
+            observations = live.trivy_eol_scan()
+
+        self.assertEqual(observations[0]["judgment"], "inconclusive")
+        self.assertIn("48시간", observations[0]["summary"])
+        self.assertIsNone(client.requested)
 
     def test_unreadable_report_and_bad_location_are_inconclusive(self):
         with patch.object(live, "_configured", return_value=("https://not-s3.invalid/report.json",)):
