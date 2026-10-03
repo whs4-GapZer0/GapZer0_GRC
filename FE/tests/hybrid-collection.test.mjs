@@ -52,6 +52,14 @@ test("노션 항목별 주기는 주간·월간·이벤트 주기를 일반 일�
   assert.equal(getControlVerificationProfile("ISA-C-01", "quarterly").schedule, "분기 1회");
 });
 
+test("HRS-C-01/02는 Frappe·Moodle이 아닌 Google Sheets 관리대장을 원천으로 표시한다", () => {
+  for (const controlId of ["HRS-C-01", "HRS-C-02"]) {
+    const profile = getControlVerificationProfile(controlId);
+    assert.match(profile.sources, /Google Sheets 관리대장 · Drive 문서/);
+    assert.doesNotMatch(profile.sources, /Frappe|Moodle|HRIS|LMS/);
+  }
+});
+
 test("AST-C-06 화면은 수동 수명주기 증적과 자동 Trivy 대조를 함께 표시한다", () => {
   const markup = renderToStaticMarkup(React.createElement(DomainVerificationDashboard, {
     control: { id: "AST-C-06", title: "소프트웨어 수명주기 관리", domain: "Asset management" },
@@ -97,8 +105,8 @@ test("hybrid 통제의 증적별 시험 결과는 저장된 불변 시험 결과
 const liveBoards = [
   ["AST-C-06", "Asset management", observation("Trivy", "api:1.4", "s3://reports/trivy.json#api:1.4", "failed", "debian 9.13은(는) 지원이 종료된(EOSL) 운영체제입니다.")],
   ["AST-E-01", "Asset management", observation("AWS EC2 Network ACL", "acl-default", "ec2:network-acl/acl-default", "failed", "인터넷 전체에서 관리 포트 22, 3389 인바운드를 허용합니다.")],
-  ["HRS-C-01", "Human resource security", observation("Frappe HR · Microsoft Graph", "김퇴사", "frappe:Employee/HR-EMP-0300", "failed", "퇴직(2026-09-01) 후에도 Entra ID 계정이 활성 상태입니다.")],
-  ["HRS-C-02", "Human resource security", observation("Moodle LMS", "이미이수", "moodle:course/7", "passed", "필수 보안교육을 이수했습니다.")],
+  ["HRS-C-01", "Human resource security", observation("Google Sheets", "퇴직자 계정·권한 회수", "https://drive.example/05_인원·권한_관리대장.xlsx#range=A4", "failed", "[규칙 31] 4행: 계정 회수일이 비어 있습니다.")],
+  ["HRS-C-02", "Human resource security", observation("Google Sheets", "필수 보안교육 이수", "https://drive.example/05_인원·권한_관리대장.xlsx#range=A7", "passed", "[규칙 32] 7행 검사, 위반 0건")],
 ];
 
 for (const [controlId, domain, item] of liveBoards) {
