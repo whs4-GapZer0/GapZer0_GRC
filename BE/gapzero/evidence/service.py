@@ -421,7 +421,8 @@ def _audit(connection: Connection, instance_id: str, caller: Caller, event_type:
     )
 
 
-def prepare_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], *, lock: bool = False) -> dict[str, Any]:
+def prepare_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], *, lock: bool = False,
+                    authorized: bool = False) -> dict[str, Any]:
     """Check who may add a version to this evidence and parse the dates, before any bytes are stored."""
     asset = connection.execute(
         "SELECT id, owner_id, owner_instance_id, source_type FROM evidence.evidence_assets WHERE id = %s" + (" FOR UPDATE" if lock else ""),
@@ -434,7 +435,7 @@ def prepare_version(connection: Connection, caller: Caller, evidence_id: str, fo
     linked = [row["instance_control_id"] for row in connection.execute(
         "SELECT instance_control_id FROM evidence.control_evidence_links WHERE evidence_asset_id = %s AND unlinked_at IS NULL", (evidence_id,)).fetchall()]
     # The person who registered the evidence, or the assignee of a control that uses it.
-    if caller.id != asset["owner_id"] and not any(control_assignee(connection, control_id) == caller.id for control_id in linked):
+    if not authorized and caller.id != asset["owner_id"] and not any(control_assignee(connection, control_id) == caller.id for control_id in linked):
         require_assignee(caller.id, asset["owner_id"])
     valid_until = kst_date(form["expires_at"], "expires_at") if form.get("expires_at") else None
     start = kst_date(form["coverage_start"], "coverage_start") if form.get("coverage_start") else None
@@ -445,9 +446,9 @@ def prepare_version(connection: Connection, caller: Caller, evidence_id: str, fo
 
 
 def record_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
-                   storage_version_id: str | None, idempotency_key: str | None) -> str:
+                   storage_version_id: str | None, idempotency_key: str | None, *, authorized: bool = False) -> str:
     """Append the next version. It starts unreviewed, so the usable version does not change until someone accepts it."""
-    plan = prepare_version(connection, caller, evidence_id, form, lock=True)
+    plan = prepare_version(connection, caller, evidence_id, form, lock=True, authorized=authorized)
     previous = connection.execute(
         "SELECT version_no, metadata FROM evidence.evidence_versions WHERE evidence_asset_id = %s ORDER BY version_no DESC LIMIT 1", (evidence_id,)).fetchone()
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
@@ -488,6 +489,53 @@ def find_idempotent_version(connection: Connection, caller: Caller, evidence_id:
 
 def version_detail(connection: Connection, evidence_id: str, version_id: str) -> dict[str, Any]:
     return next(version for version in get_evidence(connection, evidence_id, {"versions"})["versions"] if version["id"] == version_id)
+
+
+def request_submission(connection: Connection, caller: Caller, request_id: str, *, lock: bool = False) -> dict[str, Any]:
+    """Who may submit to this request now, and whether it is a first submission or a resubmission."""
+    if lock:
+        connection.execute("SELECT id FROM evidence.evidence_requests WHERE id = %s FOR UPDATE", (request_id,))
+    request = connection.execute(
+        """
+        SELECT request.*, current.evidence_version_id AS current_version_id, current.submission_no,
+               (SELECT decision FROM evidence.evidence_version_reviews
+                WHERE evidence_version_id = current.evidence_version_id
+                ORDER BY reviewed_at DESC, id DESC LIMIT 1) AS current_decision
+        FROM evidence.evidence_requests AS request
+        LEFT JOIN evidence.v_request_current_submission AS current ON current.evidence_request_id = request.id
+        WHERE request.id = %s
+        """,
+        (request_id,),
+    ).fetchone()
+    if request is None:
+        raise ApiProblem(404, "EVIDENCE_REQUEST_NOT_FOUND", "증적 요청을 찾을 수 없습니다.")
+    require_assignee(caller.id, request["assignee_id"])
+    if request["state"] == "cancelled" or request["current_decision"] == "accepted" or (request["current_version_id"] and request["current_decision"] is None):
+        raise ApiProblem(409, "REQUEST_NOT_OPEN", "확인 대기 중이거나 완료·취소된 요청에는 제출할 수 없습니다.")
+    asset_id = None
+    if request["current_version_id"]:
+        asset_id = connection.execute("SELECT evidence_asset_id FROM evidence.evidence_versions WHERE id = %s",
+                                      (request["current_version_id"],)).fetchone()["evidence_asset_id"]
+    return {"request": request, "asset_id": asset_id}
+
+
+def record_resubmission(connection: Connection, caller: Caller, request_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
+                        storage_version_id: str | None, idempotency_key: str | None) -> None:
+    """After a rejection: the next version of the same evidence, recorded as the next submission. Earlier ones stay."""
+    target = request_submission(connection, caller, request_id, lock=True)
+    if target["asset_id"] is None:
+        raise ApiProblem(409, "REQUEST_NOT_OPEN", "이 요청의 이전 제출을 찾을 수 없습니다. 다시 시도하세요.")
+    version_id = record_version(connection, caller, target["asset_id"], form, checked, key, storage_version_id, idempotency_key, authorized=True)
+    connection.execute(
+        "INSERT INTO evidence.evidence_request_submissions (request_id, evidence_version_id, submission_no, submitted_by) VALUES (%s, %s, %s, %s)",
+        (request_id, version_id, (target["request"]["submission_no"] or 0) + 1, caller.id),
+    )
+    connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request_id,))
+
+
+def request_out(connection: Connection, request_id: str) -> dict[str, Any]:
+    control_id = connection.execute("SELECT instance_control_id FROM evidence.evidence_requests WHERE id = %s", (request_id,)).fetchone()["instance_control_id"]
+    return next(row for row in _load_requests(connection, control_id) if row["id"] == request_id)
 
 
 def download_link(connection: Connection, caller: Caller, version_id: str) -> dict[str, Any]:
@@ -1013,7 +1061,9 @@ def summary(connection: Connection, *, instance_id: str | None) -> dict[str, Any
     waiting = [row for row in requests if row["display_state"] in ("not_submitted", "rejected")]
     return {
         "as_of": iso(datetime.now(timezone.utc)),
-        "pending_review": sum(1 for item in items if item["latest_version"] and item["latest_version"]["review_status"] == "pending_review"),
+        # Versions a person has to check. The collector's own versions are judged by their test run, not reviewed here.
+        "pending_review": sum(1 for item in items if item["source_type"] != "connector" and item["latest_version"]
+                              and item["latest_version"]["review_status"] == "pending_review"),
         "expiring_within_7_days": sum(1 for item in items if item["usable_version"] and item["usable_version"]["validity_status"] == "expiring"),
         "overdue_requests": sum(1 for row in waiting if row["due_state"] == "overdue"),
         # due + overdue = every request still waiting for evidence; the two never overlap.

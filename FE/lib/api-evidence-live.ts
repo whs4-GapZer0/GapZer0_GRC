@@ -216,18 +216,14 @@ export async function submitEvidenceRequest(
   input: { mode: "new"; title?: string; file?: unknown; original_url?: string; expires_at?: string | null } | { mode: "existing" },
 ): Promise<EvidenceRequest> {
   if (input.mode === "existing") notYetAvailable("기존 증적 선택 제출");
-  const requests = await allRows<EvidenceRequest>("/evidence-requests");
-  const request = requests.find((row) => row.id === requestId);
-  if (!request) throw new ApiProblem(404, "NOT_FOUND", "증적 요청을 찾을 수 없습니다.");
-  if ((request.submissions ?? []).length > 0) notYetAvailable("반려 후 재제출(새 버전 등록)");
-  await uploadEvidence({
-    ...input,
-    title: input.title?.trim() || request.title,
-    instance_control_id: request.instance_control_id,
-    evidence_request_id: requestId,
-    coverage_start: request.target_period_start ?? null,
-    coverage_end: request.target_period_end ?? null,
-  });
-  const updated = (await allRows<EvidenceRequest>("/evidence-requests", { instance_control_id: request.instance_control_id })).find((row) => row.id === requestId);
-  return updated ?? request;
+  if (!(input.file instanceof Blob)) {
+    if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.");
+    throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");
+  }
+  // First submission and resubmission after a rejection use the same call; the server keeps earlier submissions.
+  const form = new FormData();
+  form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  if (input.title?.trim()) form.set("title", input.title.trim());
+  if (input.expires_at) form.set("expires_at", input.expires_at);
+  return call(`/evidence-requests/${requestId}/submissions`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: form, signal: AbortSignal.timeout(120_000) });
 }
