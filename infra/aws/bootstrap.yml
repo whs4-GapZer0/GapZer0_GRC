@@ -412,6 +412,15 @@ Resources:
                   - backup:ListRestoreJobs
                   - backup:ListRecoveryPointsByResource
                 Resource: '*'
+              - Sid: ListOnlyProwlerSourceArtifacts
+                # TVM-C-01 picks the newest fresh Prowler OCSF artifact, which
+                # needs ListObjectsV2 on this one prefix of the evidence bucket.
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt EvidenceBucket.Arn
+                Condition:
+                  StringLike:
+                    's3:prefix': exports/prowler/chibbo/*
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'
