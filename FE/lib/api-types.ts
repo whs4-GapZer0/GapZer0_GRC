@@ -90,6 +90,7 @@ export type ManualVerificationResultRequest = {
 
 /** Response of `GET /instance-controls/{instanceControlId}/verification`. */
 export type InstanceControlVerification = {
+  permissions?: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   instance_control_id: InstanceControlId;
   definition: {
     description: string;
@@ -284,6 +285,7 @@ export type InstanceControlSummary = {
 };
 
 export type InstanceControlRegisterRow = {
+  permissions?: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   instance_control_id: InstanceControlId;
   common_control: CommonControlReference;
   owner: ActorReference;
@@ -357,6 +359,8 @@ export type EvidenceAsset = ResourceMeta & {
 
 /** OpenAPI `EvidenceVersionSummary`. */
 export type EvidenceVersionSummary = {
+  reviewer?: ActorReference | null;
+  permissions?: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   id: EvidenceVersionId;
   version_no: number;
   review_status: EvidenceReviewStatus;
@@ -368,6 +372,7 @@ export type EvidenceVersionSummary = {
 
 /** PROPOSED. Version row returned inside `GET /evidence/{evidenceId}`. */
 export type EvidenceVersionDetail = EvidenceVersionSummary & {
+  permissions?: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   evidence_asset_id: EvidenceAssetId;
   source_type: EvidenceSourceType;
   connector: EvidenceConnector | null;
@@ -509,6 +514,7 @@ export type EvidenceRequestSubmission = {
 
 /** OpenAPI `EvidenceRequest`, plus PROPOSED fields. */
 export type EvidenceRequest = ResourceMeta & {
+  permissions?: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   id: EvidenceRequestId;
   instance_control_id: InstanceControlId;
   title: string;

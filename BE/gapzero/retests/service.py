@@ -12,6 +12,7 @@ import psycopg
 
 from gapzero import ids
 from gapzero.auth import Caller
+from gapzero.authorization import can_read, capabilities, issue_assignee, require_issue_executor
 from gapzero.errors import ApiProblem
 
 Connection = psycopg.Connection[dict[str, Any]]
@@ -48,24 +49,9 @@ def _evidence_ids(body: dict[str, object]) -> list[str]:
     return identifiers
 
 
-def _has_tester_role(principal: dict[str, object], instance_id: str) -> bool:
-    if "tester" in principal.get("roles", []):
-        return True
-    instance_roles = principal.get("instance_roles", {})
-    return isinstance(instance_roles, dict) and "tester" in instance_roles.get(instance_id, [])
-
-
-def _has_history_read_role(principal: dict[str, object], instance_id: str) -> bool:
-    """Allow only the role set that may inspect an Instance's assessment history."""
-
-    roles = principal.get("roles", [])
-    if isinstance(roles, list) and "tenant_admin" in roles:
-        return True
-    instance_roles = principal.get("instance_roles", {})
-    return (
-        isinstance(instance_roles, dict)
-        and bool({"control_owner", "reviewer", "tester"} & set(instance_roles.get(instance_id, [])))
-    )
+def _can_read_history(principal: dict[str, object], instance_id: str) -> bool:
+    """Every authenticated company member can inspect every assessment."""
+    return can_read(principal)
 
 
 def _encode_cursor(row: dict[str, Any]) -> str:
@@ -352,7 +338,7 @@ def retest_context(connection: Connection, principal: dict[str, object], issue_i
     """Return server-resolved retest inputs; callers never type opaque IDs."""
 
     issue = _issue_retest_context(connection, issue_id)
-    if not _has_history_read_role(principal, issue["instance_id"]):
+    if not _can_read_history(principal, issue["instance_id"]):
         raise ApiProblem(403, "RETEST_HISTORY_FORBIDDEN", "이 Instance의 재시험 이력을 조회할 권한이 없습니다.")
 
     templates = connection.execute(
@@ -388,6 +374,7 @@ def retest_context(connection: Connection, principal: dict[str, object], issue_i
     evidence_versions = _eligible_evidence_versions(connection, issue["instance_control_id"])
     return {
         "issue_id": issue["id"],
+        "permissions": capabilities(principal.get("actor_id"), issue_assignee(connection, issue_id)),
         "control": {
             "id": issue["instance_control_id"],
             "control_key": issue["control_key"],
@@ -452,7 +439,7 @@ def list_automated_for_issue(
     """List non-terminal automatic evaluation requests for an Issue."""
 
     issue = _issue_retest_context(connection, issue_id)
-    if not _has_history_read_role(principal, issue["instance_id"]):
+    if not _can_read_history(principal, issue["instance_id"]):
         raise ApiProblem(403, "RETEST_HISTORY_FORBIDDEN", "이 Instance의 재시험 이력을 조회할 권한이 없습니다.")
 
     rows = connection.execute(
@@ -494,7 +481,7 @@ def list_for_issue(
     ).fetchone()
     if issue is None:
         raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
-    if not _has_history_read_role(principal, issue["instance_id"]):
+    if not _can_read_history(principal, issue["instance_id"]):
         raise ApiProblem(403, "RETEST_HISTORY_FORBIDDEN", "이 Instance의 재시험 이력을 조회할 권한이 없습니다.")
 
     position = _decode_cursor(cursor)
@@ -566,6 +553,7 @@ def record(
     fingerprint = hashlib.sha256(
         json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+    require_issue_executor(connection, caller.id, issue_id)
     saved = connection.execute(
         "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='createRetest' AND key=%s FOR UPDATE",
         (caller.id, idempotency_key),
@@ -588,8 +576,6 @@ def record(
     ).fetchone()
     if issue is None:
         raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
-    if not _has_tester_role(principal, issue["instance_id"]):
-        raise ApiProblem(403, "TESTER_ROLE_REQUIRED", "이 Instance에서 재시험을 기록하려면 tester 역할이 필요합니다.")
     if issue["status"] != "resolved":
         raise ApiProblem(409, "ISSUE_NOT_PENDING_RETEST", "재시험은 pending_retest 상태의 개선과제에만 기록할 수 있습니다.")
 
@@ -735,6 +721,7 @@ def request_automated(
     if unexpected:
         raise ApiProblem(422, "INVALID_AUTOMATED_RETEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
     test_definition_id = _text(body, "test_definition_id")
+    require_issue_executor(connection, caller.id, issue_id)
 
     fingerprint = hashlib.sha256(
         json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
@@ -761,8 +748,6 @@ def request_automated(
     ).fetchone()
     if issue is None:
         raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
-    if not _has_tester_role(principal, issue["instance_id"]):
-        raise ApiProblem(403, "TESTER_ROLE_REQUIRED", "이 Instance에서 자동 검증을 요청하려면 tester 역할이 필요합니다.")
     if issue["status"] != "resolved":
         raise ApiProblem(409, "ISSUE_NOT_PENDING_RETEST", "자동 검증은 pending_retest 상태의 개선과제에만 요청할 수 있습니다.")
     if connection.execute(

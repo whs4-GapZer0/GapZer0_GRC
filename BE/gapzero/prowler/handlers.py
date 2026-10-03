@@ -11,15 +11,15 @@ from typing import Any, BinaryIO, Iterator
 import uuid
 
 from botocore.exceptions import BotoCoreError, ClientError
-from flask import Response, current_app, jsonify, request
+from flask import Response, jsonify, request
 
 from gapzero import db, storage
 from gapzero.auth import Caller, current_user
+from gapzero.authorization import require_control_executor
 from gapzero.errors import ApiProblem
 from gapzero.prowler import service
 
 
-IMPORT_ROLES = {"tenant_admin", "control_owner", "tester"}
 IMPORT_OPERATION = "prowler.import_evidence_version"
 
 # These mappings constrain immutable Prowler imports to the exact Test &
@@ -194,28 +194,6 @@ def _record_idempotent_receipt(
     )
 
 
-def _allowed_write_instances() -> set[str] | None:
-    """Return only instances on which the caller holds an import-capable role."""
-
-    if current_app.config.get("LOCAL_DEMO"):
-        return None
-    principal = request.environ.get("gapzero.principal") or {}
-    global_roles = set(principal.get("roles", []))
-    if global_roles & IMPORT_ROLES:
-        return None
-    scoped_roles = principal.get("instance_roles", {})
-    allowed = {
-        instance_id
-        for instance_id, roles in scoped_roles.items()
-        if isinstance(instance_id, str)
-        and isinstance(roles, (list, tuple, set, frozenset))
-        and set(roles) & IMPORT_ROLES
-    }
-    if not allowed:
-        raise ApiProblem(403, "PROWLER_IMPORT_FORBIDDEN", "Prowler 결과 import 권한이 없습니다.")
-    return allowed
-
-
 def _require_control_scope(connection: Any, instance_control_id: str, allowed_instances: set[str] | None) -> ControlScope:
     row = connection.execute(
         """
@@ -288,12 +266,13 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
     body = _body()
     idempotency_key = _idempotency_key()
     fingerprint = _request_fingerprint(instanceControlId, body)
-    allowed_instances = _allowed_write_instances()
+    allowed_instances = None
 
     # Resolve a versioned object before opening storage.  The same scope is
     # checked again immediately before the database write below.
     with db.transaction() as connection:
         caller = current_user(connection)
+        require_control_executor(connection, caller.id, instanceControlId)
         scope = _require_control_scope(connection, instanceControlId, allowed_instances)
         _require_prowler_mapping(scope, body["mapped_check_ids"])
         previous = _idempotent_receipt(
@@ -318,6 +297,7 @@ def import_prowler_evidence(instanceControlId: str) -> tuple[Response, int]:  # 
             previous: IdempotencyReceipt | None = None
             with db.transaction() as connection:
                 caller: Caller = current_user(connection)
+                require_control_executor(connection, caller.id, instanceControlId)
                 scope = _require_control_scope(connection, instanceControlId, allowed_instances)
                 _require_prowler_mapping(scope, body["mapped_check_ids"])
                 # Serialize check-and-record by caller and retry key.  This

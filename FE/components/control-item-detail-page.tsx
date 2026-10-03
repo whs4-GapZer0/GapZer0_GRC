@@ -5,6 +5,8 @@ import type { InstanceControlVerification } from "@/lib/api-types";
 import { ControlIssuesPanel, ControlHistoryPanel } from "@/components/control-workflow-panels";
 import { ExistingDomainTestReview } from "@/components/existing-domain-test-review";
 import { LiveTestReview } from "@/components/live-test-review";
+import { AssignmentEditor } from "@/components/assignment-editor";
+import { useAssignment } from "@/lib/business-permissions";
 import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
 import { AiAssistToolbar, AiReferences, aiStamp } from "@/components/ai-assist";
 import { useAiAssist } from "@/hooks/use-ai-assist";
@@ -334,6 +336,8 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const router = useRouter();
   const searchParams = useSearchParams();
   const instanceControlId = identity.id;
+  const assignment = useAssignment("/instance-controls/" + identity.id);
+  const canExecute = assignment.data?.permissions.can_execute === true;
   const assist = useAiAssist("control", instanceControlId);
   const original = findControlItem(instanceControlId);
   const instance = { ...original.instance, id: identity.instance.id, name: identity.instance.name };
@@ -422,7 +426,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     }
   };
 
-  const prowlerImport = prowlerAllowedCheckIds
+  const prowlerImport = canExecute && prowlerAllowedCheckIds
     ? <ProwlerEvidenceImport allowedCheckIds={prowlerAllowedCheckIds} instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />
     : undefined;
 
@@ -459,6 +463,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       </div>
     </section>
 
+    <AssignmentEditor path={"/instance-controls/" + instanceControlId} onChanged={refreshVerification} />
     <Tabs className="gap-5" onValueChange={setActiveTab} value={activeTab}>
       <TabsList aria-label="통제 항목 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="overview">개요</TabsTrigger>
@@ -473,7 +478,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
-        ? <LiveTestReview afterOverview={prowlerImport} error={verificationError} loading={verificationLoading} onMaterializeFailure={materializeVerificationFailure} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
+        ? <LiveTestReview afterOverview={prowlerImport} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
         : <ExistingDomainTestReview afterOverview={prowlerImport} control={control} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 

@@ -15,11 +15,11 @@ from flask import Response, current_app, jsonify, request
 
 from gapzero import db
 from gapzero.auth import Caller, current_user
+from gapzero.authorization import capabilities, control_assignee, request_actor_id, require_control_executor
 from gapzero.errors import ApiProblem
 from gapzero.verification import live, manual, service, snapshots
 
 
-MATERIALIZE_ROLES = {"tenant_admin", "control_owner", "tester"}
 MATERIALIZE_OPERATION = "verification.materialize_live_snapshot"
 MANUAL_RESULT_OPERATION = "verification.record_manual_result"
 
@@ -31,35 +31,7 @@ class IdempotencyReceipt:
 
 
 def _allowed_instances() -> set[str] | None:
-    if current_app.config.get("LOCAL_DEMO"):
-        return None
-    principal = request.environ.get("gapzero.principal") or {}
-    if "tenant_admin" in set(principal.get("roles", [])):
-        return None
-    explicit = set(principal.get("instance_ids", []))
-    explicit.update(principal.get("instance_roles", {}).keys())
-    return explicit or set()
-
-
-def _allowed_materialize_instances() -> set[str] | None:
-    """Limit the write to a control-owner/tester scope, never just read scope."""
-
-    if current_app.config.get("LOCAL_DEMO"):
-        return None
-    principal = request.environ.get("gapzero.principal") or {}
-    if set(principal.get("roles", [])) & MATERIALIZE_ROLES:
-        return None
-    scoped_roles = principal.get("instance_roles", {})
-    allowed = {
-        instance_id
-        for instance_id, roles in scoped_roles.items()
-        if isinstance(instance_id, str)
-        and isinstance(roles, (list, tuple, set, frozenset))
-        and set(roles) & MATERIALIZE_ROLES
-    }
-    if not allowed:
-        raise ApiProblem(403, "LIVE_VERIFICATION_MATERIALIZE_FORBIDDEN", "실시간 검증 결과를 저장할 권한이 없습니다.")
-    return allowed
+    return None  # SAML members read all company instances.
 
 
 def _idempotency_key() -> str:
@@ -128,6 +100,7 @@ def _scheduled_control(selected: dict[str, Any]) -> snapshots.ScheduledControl:
 def get_instance_control_verification(instanceControlId: str) -> Response:  # noqa: N803
     with db.transaction() as connection:
         value = service.response(connection, instanceControlId, _allowed_instances())
+        value["permissions"] = capabilities(request_actor_id(), control_assignee(connection, instanceControlId))
     return jsonify(value)
 
 
@@ -136,10 +109,11 @@ def materialize_live_verification_snapshot(instanceControlId: str) -> tuple[Resp
 
     idempotency_key = _idempotency_key()
     fingerprint = _fingerprint(instanceControlId)
-    allowed_instances = _allowed_materialize_instances()
+    allowed_instances = None
     try:
         with db.transaction() as connection:
             caller = current_user(connection)
+            require_control_executor(connection, caller.id, instanceControlId)
             connection.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"live-verification-materialize:{caller.id}:{idempotency_key}",),
@@ -182,9 +156,10 @@ def record_manual_verification_result(instanceControlId: str) -> tuple[Response,
         raise ApiProblem(400, "INVALID_JSON", "Evidence Version과 체크한 질문 ID를 담은 JSON 본문이 필요합니다.")
     idempotency_key = _idempotency_key()
     fingerprint = _fingerprint(instanceControlId, body)
-    allowed_instances = _allowed_materialize_instances()
+    allowed_instances = None
     with db.transaction() as connection:
         caller = current_user(connection)
+        require_control_executor(connection, caller.id, instanceControlId)
         connection.execute(
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
             (f"manual-verification-result:{caller.id}:{idempotency_key}",),

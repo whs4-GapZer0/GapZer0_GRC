@@ -828,7 +828,7 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         def transaction():
             yield object()
 
-        with patch("gapzero.verification.handlers.db.transaction", transaction), patch("gapzero.verification.handlers.service.response", return_value=payload) as response:
+        with patch("gapzero.verification.handlers.db.transaction", transaction), patch("gapzero.verification.handlers.service.response", return_value=payload) as response, patch("gapzero.verification.handlers.control_assignee", return_value="100000000001"):
             result = self.client.get(f"/api/v1/instance-controls/{INSTANCE_CONTROL_ID}/verification")
 
         self.assertEqual(result.status_code, 200)
@@ -938,6 +938,7 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
 
         with patch("gapzero.verification.handlers.db.transaction", transaction), \
              patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
+             patch("gapzero.authorization.control_assignee", return_value="010001000001"), \
              patch("gapzero.verification.handlers.service.control", side_effect=selected), \
              patch("gapzero.verification.handlers.snapshots.materialize_control_now", side_effect=materialize_receipt) as materialize:
             for index, control in enumerate(selected, start=1):
@@ -987,6 +988,7 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
 
         with patch("gapzero.verification.handlers.db.transaction", transaction), \
              patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
+             patch("gapzero.authorization.control_assignee", return_value="010001000001"), \
              patch("gapzero.verification.handlers.service.control", return_value=selected), \
              patch("gapzero.verification.handlers.manual.record_result", return_value=receipt) as record:
             result = self.client.post(

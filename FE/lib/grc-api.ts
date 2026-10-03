@@ -24,6 +24,7 @@ export type VerificationAlert = {
   source_reference: string; detected_at: string; resolution_state: "open" | "resolved"; resolution_id: string | null;
 };
 export type IssueRecord = {
+  permissions?: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   id: string; instance_control_id: string; alert_id: string | null; title: string; description: string;
   owner_id: string; owner: { id: string; display_name: string }; due_at: string | null;
   status: string; workstream: string; created_at: string;
@@ -41,6 +42,7 @@ export type RetestRecord = {
   created_at: string; created_by: string; updated_at: string; updated_by: string; record_version: number;
 };
 export type RetestContext = {
+  permissions: { can_read: boolean; can_execute: boolean; assignee_id: string | null };
   issue_id: string;
   control: { id: string; control_key: string; title: string; instance: { id: string; name: string } };
   test_template: { id: string; title: string; revision_no: number; method: string; pass_criteria: string; collection_mode: "manual_upload" | "automated_collection" | "hybrid_collection" } | null;

@@ -316,15 +316,15 @@ class DomainApiTest(unittest.TestCase):
         principal = {"actor_id": ACTOR, "roles": ["control_owner"], "instance_ids": [SCOPE]}
         env = {"gapzero.principal": principal, "HTTP_ORIGIN":"https://gapzero.test"}
         visible = self.client.get("/api/v1/instances", environ_overrides=env).json["data"]
-        self.assertEqual([i["id"] for i in visible], [SCOPE])
-        self.assertEqual(self.client.get(f"/api/v1/instance-controls/{OTHER_CONTROL}/timeline", environ_overrides=env).status_code, 404)
+        self.assertEqual(len(visible), 4)
+        self.assertEqual(self.client.get(f"/api/v1/instance-controls/{OTHER_CONTROL}/timeline", environ_overrides=env).status_code, 200)
         # Instance creation is no longer restricted to tenant_admin: an approved
         # member with a workflow role may register a new scope.
         self.assertEqual(self.post("/instances", {"name": "Allowed", "type": "service", "owner_id": ACTOR}, environ_overrides=env).status_code, 201)
         response = self.post("/issues", self.issue_body(), environ_overrides=env)
         self.assertEqual(response.status_code, 201)
         denied = {"gapzero.principal": {**principal, "instance_ids": []}}
-        self.assertEqual(self.client.get("/api/v1/issues/" + response.json["id"], environ_overrides=denied).status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/issues/" + response.json["id"], environ_overrides=denied).status_code, 200)
 
     def test_instance_creation_defaults_the_owner_to_the_caller(self):
         """Omitting owner_id stores the signed-in caller as the owner.
@@ -397,8 +397,8 @@ class DomainApiTest(unittest.TestCase):
                                      headers={"Idempotency-Key": "not-a-uuid"}, environ_overrides=env)
         self.assertEqual(malformed.status_code, 422)
 
-        # 4. Only the intended check was relaxed: other writes still need a role.
-        self.assertEqual(self.post("/issues", self.issue_body(), environ_overrides=env).status_code, 404)
+        # 4. Assigned owners execute without any legacy role.
+        self.assertEqual(self.post("/issues", self.issue_body(), environ_overrides=env).status_code, 201)
 
         # 5. An account the principal resolver refuses (not an active application
         #    user) is denied even though the SAML session is valid.

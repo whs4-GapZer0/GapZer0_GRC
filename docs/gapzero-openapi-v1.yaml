@@ -3,9 +3,9 @@ info:
   title: GapZer0 운영 GRC API
   version: 1.0.0
   description: |
-    다중 테넌트 GRC 운영 API입니다. 매핑, 통제 상태와 점수는
-    인증, 법규 준수 또는 감사 통과의 최종 결론이 아닙니다. 모든 객체 접근은 테넌트 범위와
-    서버 측 정책으로 강제됩니다. 경로·속성명·enum은 기계 계약 호환성을 위해 영문 식별자를 유지합니다.
+    한 회사 내부용 GRC 운영 API입니다. SAML 로그인 사용자는 전역 조회가 가능하고,
+    실행은 앱에서 지정한 업무 담당자만 가능합니다. 별도 관리자 역할은 없으며 자기 승인을 허용합니다.
+    매핑, 통제 상태와 점수는 인증, 법규 준수 또는 감사 통과의 최종 결론이 아닙니다. 경로·속성명·enum은 기계 계약 호환성을 위해 영문 식별자를 유지합니다.
   contact:
     name: GapZer0 API owners
     url: https://docs.gapzero.example.com/api
@@ -30,6 +30,179 @@ tags:
 security:
   - iamIdentityCenterSession: []
 paths:
+  /users:
+    get:
+      tags:
+      - Organization
+      operationId: listAssignableUsers
+      summary: List active business identities for assignment
+      responses:
+        '200':
+          description: Assignable users
+  /instances/{instanceId}/assignment:
+    parameters:
+    - name: instanceId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    get:
+      tags:
+      - Organization
+      operationId: getAssignment_instance
+      summary: Read assignment and execution capability
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - Organization
+      operationId: setAssignment_instance
+      summary: Current assignee transfers responsibility with audit history
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - assignee_id
+              properties:
+                assignee_id:
+                  $ref: '#/components/schemas/Id'
+  /instance-controls/{instanceControlId}/assignment:
+    parameters:
+    - name: instanceControlId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    get:
+      tags:
+      - Organization
+      operationId: getAssignment_control
+      summary: Read assignment and execution capability
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - Organization
+      operationId: setAssignment_control
+      summary: Current assignee transfers responsibility with audit history
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - assignee_id
+              properties:
+                assignee_id:
+                  $ref: '#/components/schemas/Id'
+  /issues/{issueId}/assignment:
+    parameters:
+    - name: issueId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    get:
+      tags:
+      - Organization
+      operationId: getAssignment_issue
+      summary: Read assignment and execution capability
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - Organization
+      operationId: setAssignment_issue
+      summary: Current assignee transfers responsibility with audit history
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - assignee_id
+              properties:
+                assignee_id:
+                  $ref: '#/components/schemas/Id'
+  /evidence-requests/{requestId}/assignment:
+    parameters:
+    - name: requestId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    get:
+      tags:
+      - Organization
+      operationId: getAssignment_evidence_request
+      summary: Read assignment and execution capability
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags:
+      - Organization
+      operationId: setAssignment_evidence_request
+      summary: Current assignee transfers responsibility with audit history
+      responses:
+        '200':
+          description: Current assignment and caller capabilities
+        '403':
+          $ref: '#/components/responses/Unauthorized'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - assignee_id
+              properties:
+                assignee_id:
+                  $ref: '#/components/schemas/Id'
   /instance-controls/{instanceControlId}/ai-summary:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
@@ -136,7 +309,7 @@ paths:
       tags: [Organization]
       operationId: createInstance
       summary: Create an instance and synchronously provision one Instance Control for every published Common Control
-      x-required-roles: [tenant_admin]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -355,7 +528,7 @@ paths:
       description: |
         서버는 호출자가 대상 증적 자산을 열람·연결할 권한이 있는지, 같은 테넌트인지 검사한다.
         같은 통제 항목과 자산 사이에 활성 연결이 이미 있으면 409를 반환한다.
-      x-required-roles: [evidence_submitter, control_owner]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -391,7 +564,7 @@ paths:
         서버가 발행된 질문 ID와 선택 수를 검증하고, 한 Evidence Version에 대해 한 개의
         불변 Test Run을 기록한다. 모든 질문이 확인되지 않으면 failed Test Run으로 기록되어
         기존 검증 경고 흐름에서 후속 조치한다.
-      x-required-roles: [tenant_admin, control_owner, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -419,7 +592,7 @@ paths:
         Evidence Version과 Test Run으로 고정합니다. 결과가 failed이면 Test Run 실패
         트리거가 검증 경고를 생성하여 개선·예외 흐름에서 처리할 수 있게 합니다.
         설정된 제공자가 있는 통제만 허용하며, 재시도는 Idempotency-Key를 사용합니다.
-      x-required-roles: [tenant_admin, control_owner, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
@@ -450,7 +623,7 @@ paths:
         Test Run으로 materialize됩니다. 서버는 `INF-C-01`, `INF-E-01`, `TVM-C-01`과 각
         통제의 허용 check 목록만 수락하고, 이 검증은 object storage를 열기 전에 수행합니다.
         원본 Prowler finding과 계정·리소스 식별자는 오류 응답에 포함하지 않습니다.
-      x-required-roles: [tenant_admin, control_owner, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -539,7 +712,7 @@ paths:
       tags: [Evidence]
       operationId: uploadEvidence
       summary: Upload a file and create Evidence linked to the Instance Control in the request body
-      x-required-roles: [evidence_submitter, control_owner]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -569,7 +742,7 @@ paths:
     post:
       tags: [Evidence]
       operationId: createEvidenceRequest
-      x-required-roles: [control_owner]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -604,7 +777,7 @@ paths:
       description: |
         기존 파일을 덮어쓰지 않고 다음 version_no를 만든다. 새 버전은 pending_review로 시작하며,
         확인이 끝나기 전까지 rolling 연결의 usable 버전은 바뀌지 않는다.
-      x-required-roles: [evidence_submitter, control_owner]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -628,9 +801,9 @@ paths:
       operationId: reviewEvidenceVersion
       summary: Accept or reject a pending evidence version (submission requirements only, not control Pass/Fail)
       description: |
-        append-only. 제출자 본인은 403, 이미 결론이 난 버전은 409(최초 처리만 성공),
+        append-only. 지정 확인자만 실행 가능하며 자기 검토를 허용합니다. 이미 결론이 난 버전은 409,
         반려 사유 없는 반려는 422, 파일 검사가 끝나지 않은 버전은 409를 반환한다.
-      x-required-roles: [reviewer]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -670,7 +843,7 @@ paths:
       tags: [Evidence, Controls]
       operationId: unlinkEvidence
       summary: End an active Instance Control evidence link; the row is kept with unlinked_at for past audits
-      x-required-roles: [control_owner]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
@@ -693,7 +866,7 @@ paths:
         새 파일(multipart) 또는 접근 가능한 기존 자산(JSON)을 제출한다. 버전 생성, 통제 연결, 제출 기록을
         하나의 트랜잭션으로 처리하며 이전 제출과 반려 사유는 유지한다. 확인 대기·완료 요청은 409,
         대상·기간 불일치는 422를 반환한다.
-      x-required-roles: [evidence_submitter]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -729,7 +902,7 @@ paths:
       description: |
         자동 수집이 설정된 자산만 허용(그 외 409). 같은 Idempotency-Key 재시도는 기존 작업을 반환한다.
         원본 저장이 끝난 경우에만 새 Evidence Version(pending_review)을 만든다.
-      x-required-roles: [control_owner]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
@@ -762,7 +935,7 @@ paths:
       description: |
         기준 시점에 적용된 통제, 그 시점의 연결, 그 시점까지 확인 완료·유효하고 원본이 보관된 최고 버전을 선정해
         audit_package_* 테이블에 고정한다. 이후 내보내기는 이 선정 결과와 같다.
-      x-required-roles: [control_owner, auditor]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -797,7 +970,7 @@ paths:
       operationId: exportAuditPackage
       summary: Build the ZIP (files/, manifest.csv, missing.csv, bundle.json) and return a presigned URL
       description: 파일은 버전당 한 번만 포함하고, 저장된 SHA-256과 객체가 다르면 실패한다. ZIP은 임시 보관 후 정리한다.
-      x-required-roles: [control_owner, auditor]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
@@ -828,7 +1001,7 @@ paths:
       tags: [Issues]
       operationId: createIssueRecord
       summary: Create an improvement issue from a verification alert identified in the request body
-      x-required-roles: [control_owner, reviewer, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -878,7 +1051,7 @@ paths:
       tags: [Issues]
       operationId: createExceptionRecord
       summary: Create an exception from a verification alert identified in the request body
-      x-required-roles: [control_owner, reviewer, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -905,7 +1078,7 @@ paths:
       tags: [Issues, Tests, Evidence]
       operationId: getIssueRetestContext
       summary: Resolve the related control, active test definitions, and usable evidence for a retest form
-      x-required-roles: [tenant_admin, control_owner, reviewer, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       responses:
         '200':
           description: Server-resolved inputs for recording a retest without opaque identifiers
@@ -924,7 +1097,7 @@ paths:
       tags: [Issues, Tests]
       operationId: listIssueRetests
       summary: List immutable retest results for one improvement issue, newest first
-      x-required-roles: [tenant_admin, control_owner, reviewer, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -942,7 +1115,7 @@ paths:
     post:
       tags: [Issues, Tests]
       operationId: createRetest
-      x-required-roles: [tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -971,7 +1144,7 @@ paths:
       tags: [Issues, Tests]
       operationId: listAutomatedRetests
       summary: List queued automated retest requests without treating them as terminal results
-      x-required-roles: [tenant_admin, control_owner, reviewer, tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       responses:
         '200':
           description: Automated retest requests that are waiting for an evaluator
@@ -987,7 +1160,7 @@ paths:
       tags: [Issues, Tests]
       operationId: requestAutomatedRetest
       summary: Queue an automated retest through the template's external collection without fabricating an outcome
-      x-required-roles: [tester]
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -1161,6 +1334,7 @@ components:
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
               owner_instance_id: { $ref: '#/components/schemas/InstanceId' }
               reviewer_id: { $ref: '#/components/schemas/Id' }
+              retest_issue_id: { $ref: '#/components/schemas/Id' }
               expires_at: { $ref: '#/components/schemas/NullableTimestamp' }
               coverage_start: { $ref: '#/components/schemas/NullableTimestamp' }
               coverage_end: { $ref: '#/components/schemas/NullableTimestamp' }
@@ -1519,6 +1693,14 @@ components:
       description: Canonical resource or job URL
       schema: { type: string, format: uri-reference }
   schemas:
+    ExecutionPermissions:
+      type: object
+      additionalProperties: false
+      required: [can_read, can_execute, assignee_id]
+      properties:
+        can_read: { type: boolean }
+        can_execute: { type: boolean }
+        assignee_id: { type: [string, 'null'] }
     AIAssistResult:
       type: object
       additionalProperties: false
@@ -1829,6 +2011,7 @@ components:
       type: object
       required: [instance_control_id, common_control, owner, latest_judgment, latest_tested_at, evidence_count]
       properties:
+        permissions: { $ref: '#/components/schemas/ExecutionPermissions' }
         instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
         common_control: { $ref: '#/components/schemas/CommonControlReference' }
         owner: { $ref: '#/components/schemas/ActorReference' }
@@ -2201,6 +2384,7 @@ components:
       type: object
       required: [id, version_no, review_status, validity_status, expires_at, submitted_at, submitted_by]
       properties:
+        permissions: { $ref: '#/components/schemas/ExecutionPermissions' }
         id: { $ref: '#/components/schemas/Id' }
         version_no: { type: integer, minimum: 1 }
         review_status: { type: string, enum: [pending_review, accepted, rejected, needs_information] }
@@ -2266,6 +2450,7 @@ components:
         - type: object
           required: [evidence_asset_id, source_type, content_status, storage_state]
           properties:
+            permissions: { $ref: '#/components/schemas/ExecutionPermissions' }
             evidence_asset_id: { $ref: '#/components/schemas/Id' }
             source_type: { type: string, enum: [manual_upload, link, connector] }
             connector:
@@ -2432,6 +2617,7 @@ components:
         - type: object
           required: [instance_control_id, title, acceptance_criteria, requested_from_ids, due_at, classification, status]
           properties:
+            permissions: { $ref: '#/components/schemas/ExecutionPermissions' }
             instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
             title: { type: string }
             acceptance_criteria: { type: string }
@@ -2579,6 +2765,7 @@ components:
       type: object
       required: [issue_id, control, test_template, evidence_versions]
       properties:
+        permissions: { $ref: '#/components/schemas/ExecutionPermissions' }
         issue_id: { $ref: '#/components/schemas/Id' }
         control:
           type: object

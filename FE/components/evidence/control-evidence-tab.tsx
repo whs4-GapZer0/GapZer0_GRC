@@ -38,7 +38,9 @@ import {
   validityLabel,
   validityTone,
 } from "@/lib/evidence-display";
-import { CURRENT_USER, assignableActors } from "@/lib/evidence-mock-data";
+import { CURRENT_USER } from "@/lib/evidence-mock-data";
+import { AssignmentEditor } from "@/components/assignment-editor";
+import { useAssignableActors, useAssignment } from "@/lib/business-permissions";
 
 type ControlEvidenceTabProps = {
   instanceControlId: InstanceControlId;
@@ -52,10 +54,13 @@ type ControlEvidenceTabProps = {
  * linked. Reuse of an existing asset is a first-class action so no file is uploaded twice.
  */
 export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }: ControlEvidenceTabProps) {
+  const assignment = useAssignment("/instance-controls/" + instanceControlId);
+  const canExecute = EVIDENCE_API_MODE === "live" ? assignment.data?.permissions.can_execute === true : true;
   const [requests, setRequests] = useState<EvidenceRequest[]>([]);
   const [links, setLinks] = useState<InstanceControlEvidenceLinkItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<Notice>(null);
+  const [assignmentTarget, setAssignmentTarget] = useState<EvidenceRequest | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -110,7 +115,7 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
       <CardHeader className="gap-3 border-b">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div><CardTitle className="flex items-center gap-2"><ClipboardList className="size-4" aria-hidden="true" /> 필요 증적</CardTitle><CardDescription className="mt-1">이 통제 항목에 제출이 필요한 자료입니다. 반려 후 재제출해도 이전 제출과 반려 사유는 남습니다.</CardDescription></div>
-          <Button onClick={() => setRequestOpen(true)} size="sm" type="button" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button>
+          <Button disabled={!canExecute} onClick={() => setRequestOpen(true)} size="sm" type="button" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button>
         </div>
       </CardHeader>
       <CardContent className="overflow-x-auto p-0">
@@ -128,12 +133,12 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
                   {request.target_period_start || request.target_period_end ? <p className="mt-1 text-xs text-muted-foreground">대상 기간 {formatDate(request.target_period_start)} ~ {formatDate(request.target_period_end)}</p> : null}
                   {history.length > 0 ? <ol className="mt-2 space-y-1 text-xs text-muted-foreground">{history.map((submission) => <li key={submission.id}>{submission.submission_no}회차 · v{submission.version_no} · {formatDate(submission.submitted_at)} {submission.submitted_by.display_name}{submission.review_status === "rejected" ? <span className="text-destructive"> · 반려: {submission.review_comment}</span> : submission.review_status === "accepted" ? " · 확인 완료" : " · 확인 대기"}</li>)}</ol> : null}
                 </TableCell>
-                <TableCell className="align-top text-sm">{request.assignee?.display_name}</TableCell>
+                <TableCell className="align-top text-sm">{request.assignee?.display_name}{EVIDENCE_API_MODE === "live" && <Button variant="ghost" size="sm" onClick={() => setAssignmentTarget(request)}>담당자 관리</Button>}</TableCell>
                 <TableCell className="align-top text-sm"><span className={overdue ? "font-semibold text-destructive" : state === "completed" ? "text-muted-foreground" : "font-medium"}>{state === "completed" ? "완료" : dueLabel(request.due_at)}</span><span className="block text-xs text-muted-foreground">{formatDate(request.due_at)}</span></TableCell>
                 <TableCell className="align-top"><EvidenceBadge label={lastRejected ? `반려 · ${lastRejected.length > 12 ? `${lastRejected.slice(0, 12)}…` : lastRejected}` : requestStateLabel[state]} tone={requestStateTone[state]} /></TableCell>
                 <TableCell className="px-4 text-right align-top">
-                  {state === "not_submitted" ? <Button onClick={() => setSubmitTarget(request)} size="sm" type="button"><FileUp aria-hidden="true" /> 제출</Button> : null}
-                  {state === "rejected" ? <Button onClick={() => setSubmitTarget(request)} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 재제출</Button> : null}
+                  {state === "not_submitted" && (EVIDENCE_API_MODE !== "live" || request.permissions?.can_execute) ? <Button onClick={() => setSubmitTarget(request)} size="sm" type="button"><FileUp aria-hidden="true" /> 제출</Button> : null}
+                  {state === "rejected" && (EVIDENCE_API_MODE !== "live" || request.permissions?.can_execute) ? <Button onClick={() => setSubmitTarget(request)} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 재제출</Button> : null}
                   {state === "submitted" ? <span className="text-xs text-muted-foreground">확인자 확인 중</span> : null}
                 </TableCell>
               </TableRow>;
@@ -149,7 +154,7 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
       <CardHeader className="gap-3 border-b">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div><CardTitle className="flex items-center gap-2"><Link2 className="size-4" aria-hidden="true" /> 연결된 증적 {links.length}건</CardTitle><CardDescription className="mt-1">다른 통제에서 이미 제출된 증적은 파일을 다시 올리지 않고 연결합니다. 새 버전은 연결된 모든 통제에 함께 반영됩니다.</CardDescription></div>
-          <div className="flex flex-wrap gap-2"><Button onClick={() => setLinkOpen(true)} size="sm" type="button"><Link2 aria-hidden="true" /> 기존 증적 연결</Button><Button onClick={() => setUploadOpen(true)} size="sm" type="button" variant="outline"><FileUp aria-hidden="true" /> 새 증적 업로드</Button></div>
+          <div className="flex flex-wrap gap-2"><Button disabled={!canExecute} onClick={() => setLinkOpen(true)} size="sm" type="button"><Link2 aria-hidden="true" /> 기존 증적 연결</Button><Button disabled={!canExecute} onClick={() => setUploadOpen(true)} size="sm" type="button" variant="outline"><FileUp aria-hidden="true" /> 새 증적 업로드</Button></div>
         </div>
       </CardHeader>
       <CardContent className="divide-y p-0">
@@ -157,7 +162,7 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
           const latest = item.latest_version;
           const usable = item.usable_version;
           const status = latestStatusLabel(latest, usable);
-          const canReview = latest?.review_status === "pending_review" && latest.submitted_by.id !== CURRENT_USER.id;
+          const canReview = latest?.review_status === "pending_review" && (EVIDENCE_API_MODE === "live" ? latest.permissions?.can_execute === true : latest.reviewer?.id === CURRENT_USER.id);
           return <article className="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center" key={item.evidence_link.id}>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2"><p className="font-semibold">{item.evidence_asset.title}</p><EvidenceBadge {...status} /></div>
@@ -170,7 +175,7 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
             <div className="flex flex-wrap gap-2 lg:justify-end">
               {canReview ? <><Button onClick={() => reviewLatest(item, "accepted")} size="sm" type="button"><CheckCircle2 aria-hidden="true" /> v{latest.version_no} 확인</Button><Button onClick={() => setRejectTarget({ id: latest.id, version_no: latest.version_no })} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button></> : null}
               <a className={buttonVariants({ size: "sm", variant: "ghost" })} href="/evidence">증적 관리 <ArrowRight aria-hidden="true" /></a>
-              <Button aria-label={`${item.evidence_asset.title} 연결 해제`} onClick={() => run(async () => { await unlinkEvidence(item.evidence_link.id); return `연결 해제: ${item.evidence_asset.title}. 과거 감사 기준 시점의 연결 이력은 유지됩니다.`; })} size="sm" type="button" variant="ghost"><Unlink aria-hidden="true" /> 해제</Button>
+              <Button disabled={!canExecute} aria-label={`${item.evidence_asset.title} 연결 해제`} onClick={() => run(async () => { await unlinkEvidence(item.evidence_link.id); return `연결 해제: ${item.evidence_asset.title}. 과거 감사 기준 시점의 연결 이력은 유지됩니다.`; })} size="sm" type="button" variant="ghost"><Unlink aria-hidden="true" /> 해제</Button>
             </div>
           </article>;
         })}
@@ -185,6 +190,7 @@ export function ControlEvidenceTab({ instanceControlId, instanceId, ownerName }:
       </CardContent>
     </Card>
 
+    <Dialog open={assignmentTarget !== null} onOpenChange={open => { if (!open) setAssignmentTarget(null); }}><DialogContent><DialogHeader><DialogTitle>증적 요청 담당자</DialogTitle><DialogDescription>요청 자료를 제출할 담당자를 지정합니다.</DialogDescription></DialogHeader>{assignmentTarget && <AssignmentEditor path={"/evidence-requests/" + assignmentTarget.id} onChanged={() => { setAssignmentTarget(null); void load().catch(error => setNotice(problemNotice(error))); }} />}</DialogContent></Dialog>
     {requestOpen ? <CreateRequestDialog defaultAssignee={ownerName} open={requestOpen} onOpenChange={setRequestOpen} onSubmit={(input) => run(async () => {
       const created = await createEvidenceRequest({ ...input, instance_control_id: instanceControlId });
       setRequestOpen(false);
@@ -238,7 +244,7 @@ function UploadToControlDialog({ instanceControlId, open, onOpenChange, onSubmit
   const [reviewerId, setReviewerId] = useState("default");
   const [otherControls, setOtherControls] = useState<InstanceControlId[]>([]);
   const [sourceValue, setSourceValue] = useState<SourceValue>({ mode: "file", file: null });
-  const reviewers = assignableActors.filter((actor) => actor.id !== CURRENT_USER.id);
+  const { actors: reviewers } = useAssignableActors(open);
   const source = sourcePayload(sourceValue);
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">

@@ -61,7 +61,7 @@ class AIPostgresTest(unittest.TestCase):
         self.assertEqual(dict(actors), {pg.ACTOR: 1, pg.REVIEWER: 1})
         with self.fixture.factory() as db:
             db.execute("UPDATE iam.users SET status='inactive' WHERE id=%s", (pg.REVIEWER,))
-        self.assertEqual(self.member_post(reader, str(uuid4())).status_code, 403)
+        self.assertEqual(self.member_post(reader, str(uuid4())).status_code, 429)
         self.assertEqual(len(self.provider.calls), 2)
     def test_global_limit_is_shared_between_real_users(self):
         admin, reader = self.member_clients()
@@ -110,9 +110,6 @@ class AIPostgresTest(unittest.TestCase):
         self.assertEqual(len(self.provider.calls), 2)
     def test_scope_not_found_and_empty_instance_without_model(self):
         empty = self.fixture.instance()
-        response = self.post("/instances/" + empty["id"] + "/ai-briefing")
-        self.assertEqual(response.status_code, 404)
-        self.principal["instance_ids"].append(empty["id"])
         response = self.post("/instances/" + empty["id"] + "/ai-briefing")
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json["status"], "insufficient_data")

@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-html-link-for-pages -- Use document navigation for the return link so it works independently of the client router. */
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { AssignmentEditor } from "@/components/assignment-editor";
 import { InstanceControlRegister } from "@/components/instance-control-register";
 import { getInstance } from "@/lib/api-instance-service";
 import { allPages } from "@/lib/grc-api";
@@ -19,6 +20,7 @@ export default async function InstancePage({ params }: { params: Promise<{ insta
   return <AppShell current="instances" title={instance.name}>
     <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<a className="underline" href="/instances">목록으로</a>} />
     {instance.instance_summary && <p className="rounded border bg-card p-4">준수율 {compliancePercent(instance.instance_summary.compliance)}% · 통제 {instance.instance_summary.provisioned_instance_controls}개 · Fail {instance.instance_summary.compliance.failed}개</p>}
+    <AssignmentEditor path={"/instances/" + instanceId} />
     <InstanceControlRegister rows={rows} />
   </AppShell>;
 }
