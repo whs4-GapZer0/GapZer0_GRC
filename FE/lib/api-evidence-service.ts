@@ -553,7 +553,7 @@ export async function listLinkableControls(): Promise<LinkableControl[]> {
 
 /** PROPOSED `POST /evidence/{evidenceId}/versions` — never overwrites; always a new version. */
 export async function createEvidenceVersion(evidenceId: EvidenceAssetId, input: VersionInput): Promise<EvidenceVersionDetail> {
-  if (LIVE) live.notYetAvailable("새 버전 등록");
+  if (LIVE) return live.createEvidenceVersion(evidenceId, input);
   const asset = db.assets.find((row) => row.id === evidenceId);
   if (!asset) throw new ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.");
   return clone(toVersionDetail(insertVersion(asset, input)));

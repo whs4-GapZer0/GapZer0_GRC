@@ -327,8 +327,35 @@ class EvidenceApiTest(unittest.TestCase):
         response = self.client.get(f"/api/v1/evidence-versions/{version_id}/download")
         self.assertEqual((response.status_code, response.get_json()["code"]), (409, "CONTENT_NOT_AVAILABLE"))
 
+    def new_version(self, evidence_id: str, data: bytes | None = None, **fields):
+        form = {"file": (io.BytesIO(unique_pdf() if data is None else data), "evidence-v2.pdf"), **fields}
+        return self.client.post(f"/api/v1/evidence/{evidence_id}/versions", headers=USER, data=form, content_type="multipart/form-data")
+
+    def test_new_version_waits_for_review_and_keeps_the_usable_version(self) -> None:
+        asset = self.upload().get_json()
+        response = self.new_version(asset["id"], expires_at="2027-03-31T14:59:59Z")
+        self.assertEqual(response.status_code, 201, response.get_json())
+        created = response.get_json()
+        self.assertEqual((created["version_no"], created["review_status"], created["storage_state"]), (2, "pending_review", "stored"))
+        detail = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions").get_json()
+        self.assertEqual([version["version_no"] for version in detail["versions"]], [2, 1])
+        self.assertEqual(detail["latest_version"]["id"], created["id"])
+        self.assertIsNone(detail["usable_version"])  # neither version has been accepted yet
+
+    def test_new_version_rejections(self) -> None:
+        pdf = unique_pdf()
+        asset = self.upload(data=pdf).get_json()
+        self.assertEqual(self.new_version("119999999999").status_code, 404)
+        self.assertEqual(self.new_version(asset["id"], data=pdf).get_json()["code"], "DUPLICATE_EVIDENCE_FILE")
+        missing = self.client.post(f"/api/v1/evidence/{asset['id']}/versions", headers=USER, data={}, content_type="multipart/form-data")
+        self.assertEqual(missing.get_json()["code"], "FILE_REQUIRED")
+        with self.db.transaction() as connection:
+            connection.execute("UPDATE evidence.evidence_assets SET source_type = 'connector' WHERE id = %s", (asset["id"],))
+        self.assertEqual(self.new_version(asset["id"]).get_json()["code"], "AUTOMATIC_EVIDENCE")
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_versions WHERE evidence_asset_id = %s", asset["id"]), 1)
+
     def test_unimplemented_operations_stay_501(self) -> None:
-        self.assertEqual(self.client.post(f"/api/v1/evidence/{'110001000001'}/versions", headers=USER).status_code, 501)
+        self.assertEqual(self.client.post("/api/v1/audit-packages", headers=USER, json={}).status_code, 501)
 
 
 @unittest.skipUnless(LOCAL_STACK, "set GAPZERO_LOCAL_STACK=1 after docker compose up and BE/dev_setup.py")

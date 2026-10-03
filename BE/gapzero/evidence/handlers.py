@@ -189,6 +189,47 @@ def review_evidence_version(versionId: str) -> tuple[Response, int]:  # noqa: N8
     return jsonify(result), 201
 
 
+def create_evidence_version(evidenceId: str) -> tuple[Response, int]:  # noqa: N803
+    form: dict[str, Any] = {key: request.form.get(key) for key in request.form}
+    upload = request.files.get("file")
+    if upload is None:
+        if form.get("original_url"):
+            raise ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.")
+        raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
+    idempotency_key = (request.headers.get("Idempotency-Key") or "").strip() or None
+
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        service.prepare_version(connection, caller, evidenceId, form)
+        if idempotency_key:
+            existing = service.find_idempotent_version(connection, caller, evidenceId, idempotency_key)
+            if existing:
+                return jsonify(service.version_detail(connection, evidenceId, existing)), 200
+
+    checked = file_check.receive(upload.stream, upload.filename or "")
+    key = service.object_key()
+    try:
+        with db.transaction() as connection:
+            duplicate = service.find_duplicate_file(connection, checked.digest)
+        if duplicate:
+            raise ApiProblem(
+                409, "DUPLICATE_EVIDENCE_FILE",
+                f"이미 등록된 증적 {duplicate['asset_key']} '{duplicate['title']}' v{duplicate['version_no']}과 같은 파일입니다. 내용이 바뀐 파일을 올리세요.",
+                extra={"existing_evidence_id": duplicate["id"], "existing_asset_key": duplicate["asset_key"]},
+            )
+        storage_version_id = storage.put_file(key, checked.path, checked.sha256_hex, checked.media_type)
+        try:
+            with db.transaction() as connection:
+                version_id = service.record_version(connection, caller, evidenceId, form, checked, key, storage_version_id, idempotency_key)
+                created = service.version_detail(connection, evidenceId, version_id)
+        except BaseException:
+            service.delete_object_quietly(key)
+            raise
+    finally:
+        checked.discard()
+    return jsonify(created), 201
+
+
 def get_evidence_download(versionId: str) -> Response:  # noqa: N803
     with db.transaction() as connection:
         return jsonify(service.download_link(connection, current_user(connection), versionId))
@@ -197,6 +238,7 @@ def get_evidence_download(versionId: str) -> Response:  # noqa: N803
 HANDLERS = {
     "reviewEvidenceVersion": review_evidence_version,
     "getEvidenceDownload": get_evidence_download,
+    "createEvidenceVersion": create_evidence_version,
     "listEvidence": list_evidence,
     "getEvidence": get_evidence,
     "listInstanceControlEvidenceLinks": list_instance_control_evidence_links,
