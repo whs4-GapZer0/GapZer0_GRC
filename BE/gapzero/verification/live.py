@@ -30,6 +30,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from gapzero.verification.connectors import (
     continuity_physical,
+    greenbone,
     google_sheets,
     information_event,
     prowler,
@@ -355,11 +356,11 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "TVM-C-01": ControlProfile(
-        method="Greenbone 완료 report·Dependency-Track 읽기 + private S3 Prowler OCSF report",
+        method="Greenbone CLI 완료 report·Dependency-Track 읽기 + private S3 Prowler OCSF report",
         sample="구성된 Greenbone completed report와 Dependency-Track project",
         pass_criteria="High·Critical 취약점이 없거나 모두 승인된 처리·재시험과 연결되어야 합니다.",
         required_sources=(
-            RequiredSource("Greenbone", "GREENBONE_COMPLETED_REPORT_URL"),
+            RequiredSource("Greenbone", "GREENBONE_REPORT_MANIFEST_S3_URI 또는 EVIDENCE_BUCKET/exports/greenbone/latest.json"),
             RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
             RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),
         ),
@@ -2851,7 +2852,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
     "IEM-C-07": (information_event.collect_event_source_freshness,),
     "PHY-C-01": (continuity_physical.collect_phy_c_01,),
-    "TVM-C-01": (partial(vulnerability_supplier.collect, "TVM-C-01"), prowler.collect_tvm_c_01),
+    "TVM-C-01": (greenbone.collect_completed_report, vulnerability_supplier.dependency_track, prowler.collect_tvm_c_01),
     "SUP-C-02": (partial(vulnerability_supplier.collect, "SUP-C-02"),),
     "SUP-C-06": (partial(vulnerability_supplier.collect, "SUP-C-06"),),
     "SUP-E-04": (partial(vulnerability_supplier.collect, "SUP-E-04"),),

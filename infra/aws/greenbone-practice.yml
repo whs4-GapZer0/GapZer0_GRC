@@ -12,15 +12,33 @@ Parameters:
     Description: Private/NAT-enabled subnet used for feed and container image downloads.
   InstanceType:
     Type: String
-    Default: t3.medium
+    Default: t3.large
     AllowedValues:
       - t3.medium
       - t3.large
-    Description: t3.medium meets Greenbone's minimum 2 core/4 GB lab requirement.
+    Description: t3.large provides Greenbone's recommended 2 core/8 GB capacity for initial VT imports.
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    # Pinned on purpose. A {{resolve:ssm:...current/ami-id}} reference is
+    # re-resolved on every stack update and, once Canonical publishes a new
+    # image, CloudFormation replaces the instance and deletes its EBS volume
+    # with every Greenbone scan, report and account on it.
+    Default: ami-0d222b26b6fb4eeed
+    Description: >-
+      Ubuntu 24.04 amd64 AMI for the Greenbone host. For a new lab, look up
+      /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id.
+      Changing it replaces the instance and its data.
   ComposeUrl:
     Type: String
     Default: https://greenbone.github.io/docs/latest/_static/compose.yaml
     Description: Official Greenbone Community Containers Compose source.
+  EvidenceBucketName:
+    Type: String
+    MinLength: 3
+    MaxLength: 63
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]*[a-z0-9]$'
+    ConstraintDescription: Must be the existing private GapZer0 evidence bucket name.
+    Description: Existing private evidence bucket that receives completed Greenbone GMP XML reports.
 
 Resources:
   GreenboneSecurityGroup:
@@ -65,6 +83,24 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ExportCompletedGreenboneReport
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlyGreenboneConnectorSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                # The secret is independently managed by the GapZer0 runtime;
+                # this temporary practice stack must never create or rotate it.
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+              - Sid: WriteOnlyGreenboneEvidenceExports
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${EvidenceBucketName}/exports/greenbone/*'
       Tags:
         - Key: Project
           Value: GapZer0
@@ -81,7 +117,7 @@ Resources:
   GreenboneInstance:
     Type: AWS::EC2::Instance
     Properties:
-      ImageId: '{{resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id}}'
+      ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       IamInstanceProfile: !Ref GreenboneInstanceProfile
       SubnetId: !Ref SubnetId
@@ -116,7 +152,12 @@ Resources:
           # encrypted transport before the first refresh.
           sed -i 's|http://|https://|g' /etc/apt/sources.list.d/ubuntu.sources
           apt-get update
-          apt-get install -y ca-certificates curl docker.io docker-compose-v2
+          apt-get install -y ca-certificates curl docker.io docker-compose-v2 python3 unzip
+          # Ubuntu 24.04 ships no awscli package; the exporter needs the official AWS CLI v2.
+          curl --fail --silent --show-error --location https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip --output /tmp/awscliv2.zip
+          unzip -q /tmp/awscliv2.zip -d /tmp/awscliv2
+          /tmp/awscliv2/aws/install --update
+          rm -rf /tmp/awscliv2 /tmp/awscliv2.zip
           systemctl enable --now docker
           install -d -m 700 /opt/greenbone
           curl --fail --silent --show-error --location '${ComposeUrl}' --output /opt/greenbone/compose.yaml
@@ -124,6 +165,61 @@ Resources:
           cd /opt/greenbone
           docker compose -f compose.yaml pull
           docker compose -f compose.yaml up -d
+
+          # Keep the reviewed exporter as a source-controlled file in this
+          # repository.  The compressed payload prevents CloudFormation
+          # substitution from parsing shell or Python variable expressions in
+          # the exporter body.
+          # Regenerate with: gzip -9c infra/aws/export-greenbone-completed-report.sh | base64 | tr -d '\\n'
+          base64 --decode <<'GREENBONE_EXPORTER_GZIP' | gzip --decompress > /opt/greenbone/export-completed-report.sh
+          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
+          GREENBONE_EXPORTER_GZIP
+          chmod 700 /opt/greenbone/export-completed-report.sh
+
+          cat > /etc/systemd/system/greenbone-completed-report-export.service <<'EOF'
+          [Unit]
+          Description=Export completed Greenbone GMP XML report to GapZer0 evidence
+          After=docker.service network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=oneshot
+          User=root
+          UMask=0077
+          TimeoutStartSec=10min
+          StateDirectory=greenbone-export
+          Environment=AWS_REGION=${AWS::Region}
+          Environment=EVIDENCE_BUCKET=${EvidenceBucketName}
+          Environment=CONNECTOR_SECRET_ID=gapzero/security-connectors
+          Environment=GREENBONE_COMPOSE_FILE=/opt/greenbone/compose.yaml
+          Environment=STATE_DIRECTORY=/var/lib/greenbone-export
+          ExecStart=/opt/greenbone/export-completed-report.sh
+          NoNewPrivileges=true
+          PrivateTmp=true
+          ProtectHome=true
+          ProtectSystem=full
+          ReadWritePaths=/var/lib/greenbone-export
+          StandardOutput=journal
+          StandardError=journal
+          SyslogIdentifier=gapzero-greenbone-exporter
+          EOF
+
+          cat > /etc/systemd/system/greenbone-completed-report-export.timer <<'EOF'
+          [Unit]
+          Description=Periodically export completed Greenbone report evidence
+
+          [Timer]
+          OnBootSec=10min
+          OnUnitActiveSec=15min
+          RandomizedDelaySec=2min
+          Persistent=true
+          Unit=greenbone-completed-report-export.service
+
+          [Install]
+          WantedBy=timers.target
+          EOF
+          systemctl daemon-reload
+          systemctl enable --now greenbone-completed-report-export.timer
 
 Outputs:
   InstanceId:

@@ -37,9 +37,9 @@ PROWLER_IMPORT_CHECKS: dict[str, frozenset[str]] = {
         "aws_cloudfront_distributions_uses_https",
     }),
     "TVM-C-01": frozenset({
-        "aws_ec2_instance_older_than_specific_days",
-        "aws_ec2_instance_uses_approved_ami",
-        "aws_rds_instance_public_access",
+        "ec2_instance_older_than_specific_days",
+        "ec2_instance_with_outdated_ami",
+        "rds_instance_no_public_access",
     }),
 }
 
