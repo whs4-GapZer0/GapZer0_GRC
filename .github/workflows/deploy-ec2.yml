@@ -31,6 +31,10 @@ env:
   RDS_IDENTIFIER: gapzero-rds
   DB_NAME: gapzero
   PUBLIC_DOMAIN: whs4-gapzer0.kro.kr
+  # This ARN identifies the one deployment-configuration secret; it is not a
+  # credential.  Use the ARN rather than the friendly name so Secrets Manager
+  # evaluates it against the GitHub deploy role's resource-scoped policy.
+  RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ARN: arn:aws:secretsmanager:ap-northeast-2:992764023398:secret:gapzero/runtime-deployment-configuration-3p5BLf
 
 jobs:
   deploy:
@@ -202,7 +206,7 @@ jobs:
             allowed_domains_b64: env.allowed_domains_b64
           }' > "$runtime_deployment_config_file"
           aws secretsmanager put-secret-value \
-            --secret-id gapzero/runtime-deployment-configuration \
+            --secret-id "$RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ARN" \
             --secret-string "file://$runtime_deployment_config_file" >/dev/null
           rm -f "$runtime_deployment_config_file"
           trap - EXIT
