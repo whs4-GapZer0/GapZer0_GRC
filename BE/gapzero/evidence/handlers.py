@@ -189,8 +189,14 @@ def review_evidence_version(versionId: str) -> tuple[Response, int]:  # noqa: N8
     return jsonify(result), 201
 
 
+def get_evidence_download(versionId: str) -> Response:  # noqa: N803
+    with db.transaction() as connection:
+        return jsonify(service.download_link(connection, current_user(connection), versionId))
+
+
 HANDLERS = {
     "reviewEvidenceVersion": review_evidence_version,
+    "getEvidenceDownload": get_evidence_download,
     "listEvidence": list_evidence,
     "getEvidence": get_evidence,
     "listInstanceControlEvidenceLinks": list_instance_control_evidence_links,

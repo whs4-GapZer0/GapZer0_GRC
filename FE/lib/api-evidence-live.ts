@@ -144,6 +144,11 @@ export async function linkEvidence(instanceControlId: InstanceControlId, evidenc
 }
 
 /** `POST /evidence-links/{linkId}/unlink`: the link row is kept with its end time for past audits. */
+/** `GET /evidence-versions/{versionId}/download` — presigned URL valid for five minutes. */
+export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise<{ url: string; expires_at: string; file_name: string }> {
+  return call(`/evidence-versions/${versionId}/download`);
+}
+
 export async function unlinkEvidence(linkId: string): Promise<void> {
   await call(`/evidence-links/${encodeURIComponent(linkId)}/unlink`, { method: "POST" });
 }

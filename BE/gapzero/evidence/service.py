@@ -421,6 +421,32 @@ def _audit(connection: Connection, instance_id: str, caller: Caller, event_type:
     )
 
 
+def download_link(connection: Connection, caller: Caller, version_id: str) -> dict[str, Any]:
+    """Issue a short-lived link to one stored version and record who asked for it."""
+    row = connection.execute(
+        """
+        SELECT version.storage_reference, version.content_status, version.version_no, version.metadata,
+               asset.id AS asset_id, asset.title, asset.owner_instance_id
+        FROM evidence.evidence_versions AS version
+        JOIN evidence.evidence_assets AS asset ON asset.id = version.evidence_asset_id
+        WHERE version.id = %s
+        """,
+        (version_id,),
+    ).fetchone()
+    if row is None:
+        raise ApiProblem(404, "EVIDENCE_VERSION_NOT_FOUND", "증적 버전을 찾을 수 없습니다.")
+    if not row["storage_reference"]:
+        raise ApiProblem(409, "ORIGINAL_NOT_STORED", "원본이 보관되지 않은 링크 증적입니다. 원본 URL로 확인하세요.")
+    if row["content_status"] != "available":
+        raise ApiProblem(409, "CONTENT_NOT_AVAILABLE", "파일 검사가 끝나지 않아 다운로드할 수 없습니다.")
+    file_name = (row["metadata"] or {}).get("original_filename") or f"{row['title']}-v{row['version_no']}"
+    url = storage.presigned_get(row["storage_reference"], file_name)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=storage.PRESIGNED_URL_SECONDS)
+    _audit(connection, row["owner_instance_id"], caller, "evidence.version.downloaded", "evidence_version", version_id,
+           {"evidence_asset_id": row["asset_id"], "file_name": file_name})
+    return {"url": url, "expires_at": iso(expires_at), "file_name": file_name}
+
+
 def find_idempotent_upload(connection: Connection, caller: Caller, idempotency_key: str) -> str | None:
     row = connection.execute(
         """

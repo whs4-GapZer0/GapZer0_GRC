@@ -580,7 +580,7 @@ export async function reviewEvidenceVersion(versionId: EvidenceVersionId, input:
 
 /** PROPOSED `GET /evidence-versions/{versionId}/download` — short-lived presigned S3 URL. */
 export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise<{ url: string; expires_at: Timestamp; file_name: string }> {
-  if (LIVE) live.notYetAvailable("다운로드");
+  if (LIVE) return live.getEvidenceDownload(versionId);
   const version = db.versions.find((row) => row.id === versionId);
   if (!version) throw new ApiProblem(404, "NOT_FOUND", "증적 버전을 찾을 수 없습니다.");
   if (!version.storage_reference) throw new ApiProblem(409, "ORIGINAL_NOT_STORED", "원본이 보관되지 않은 링크 증적입니다. 원본 URL로 확인하세요.");

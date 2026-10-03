@@ -282,7 +282,9 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
           })}
           onDownload={(version) => run(async () => {
             const link = await getEvidenceDownload(version.id);
-            return `${link.file_name} 다운로드 링크를 발급했습니다 (5분 유효, 권한 확인 후 발급).`;
+            // The link answers with Content-Disposition: attachment, so the page stays put. The sample link is not real.
+            if (EVIDENCE_API_MODE === "live") window.location.assign(link.url);
+            return EVIDENCE_API_MODE === "live" ? `${link.file_name} 다운로드를 시작했습니다.` : `${link.file_name} 다운로드 링크를 발급했습니다 (5분 유효, 권한 확인 후 발급).`;
           })}
           onNewVersion={() => setVersionOpen(true)}
           onLinkControls={() => setLinkOpen(true)}

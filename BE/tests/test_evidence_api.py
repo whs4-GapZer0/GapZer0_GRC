@@ -55,6 +55,9 @@ class EvidenceApiTest(unittest.TestCase):
             "PRINCIPAL_RESOLVER": lambda actor: {"actor_id": USER_ID, "roles": ["control_owner"], "instance_ids": [], "instance_roles": {}},
         }, authenticator=object())
         cls.actor = AuthenticatedActor("member@gapzero.internal", "member@gapzero.internal", "재윤 이")
+        # Writes are allowed only for the control's business assignee, so the signed-in test user owns the seeded controls.
+        with db.transaction() as connection:
+            connection.execute("UPDATE grc.instance_controls SET owner_id = %s WHERE instance_id = (SELECT instance_id FROM grc.instance_controls WHERE id = %s)", (USER_ID, CONTROL))
 
     def setUp(self) -> None:
         self.client = self.app.test_client()
@@ -171,7 +174,7 @@ class EvidenceApiTest(unittest.TestCase):
     def test_upload_to_request_records_submission_once(self) -> None:
         created = self.client.post("/api/v1/evidence-requests", headers=USER, json={
             "instance_control_id": CONTROL, "title": "업로드 연동 요청", "acceptance_criteria": "서명 포함",
-            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+            "requested_from_ids": [USER_ID], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
         }).get_json()
         self.assertEqual(self.upload(evidence_request_id=created["id"]).status_code, 201)
         self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_request_submissions WHERE request_id = %s", created["id"]), 1)
@@ -300,8 +303,32 @@ class EvidenceApiTest(unittest.TestCase):
         row = next(row for row in listed if row["id"] == created["id"])
         self.assertEqual((row["display_state"], row["assignee"]["id"], row["due_state"]), ("not_submitted", "010001000001", "on_time"))
 
+    def test_download_link_returns_the_stored_bytes_and_is_audited(self) -> None:
+        pdf = unique_pdf()
+        asset = self.upload(data=pdf, name="정책서 v1.pdf").get_json()
+        version = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions").get_json()["versions"][0]
+        before = self.count("SELECT count(*) FROM audit.audit_events WHERE event_type = 'evidence.version.downloaded' AND subject_id = %s", version["id"])
+        response = self.client.get(f"/api/v1/evidence-versions/{version['id']}/download")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        link = response.get_json()
+        self.assertEqual(link["file_name"], "정책서 v1.pdf")
+        import urllib.request
+        with urllib.request.urlopen(link["url"]) as stored:  # the presigned URL needs no session
+            self.assertEqual(stored.read(), pdf)
+        after = self.count("SELECT count(*) FROM audit.audit_events WHERE event_type = 'evidence.version.downloaded' AND subject_id = %s", version["id"])
+        self.assertEqual(after, before + 1)
+
+    def test_download_rejections(self) -> None:
+        self.assertEqual(self.client.get("/api/v1/evidence-versions/129999999999/download").status_code, 404)
+        asset = self.upload().get_json()
+        version_id = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions").get_json()["versions"][0]["id"]
+        with self.db.transaction() as connection:
+            connection.execute("UPDATE evidence.evidence_versions SET content_status = 'pending' WHERE id = %s", (version_id,))
+        response = self.client.get(f"/api/v1/evidence-versions/{version_id}/download")
+        self.assertEqual((response.status_code, response.get_json()["code"]), (409, "CONTENT_NOT_AVAILABLE"))
+
     def test_unimplemented_operations_stay_501(self) -> None:
-        self.assertEqual(self.client.get("/api/v1/evidence-versions/120001000001/download").status_code, 501)
+        self.assertEqual(self.client.post(f"/api/v1/evidence/{'110001000001'}/versions", headers=USER).status_code, 501)
 
 
 @unittest.skipUnless(LOCAL_STACK, "set GAPZERO_LOCAL_STACK=1 after docker compose up and BE/dev_setup.py")
