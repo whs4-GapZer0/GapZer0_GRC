@@ -17,6 +17,15 @@ COPY BE /app/BE
 COPY database /app/database
 COPY docs/gapzero-openapi-v1.yaml /app/docs/gapzero-openapi-v1.yaml
 
+# This external-account file contains no private key or access token.  It pins
+# the WIF token-exchange destinations before the non-root application can read
+# EC2 instance metadata, so only the collector group may read it at runtime.
+RUN install -d -m 755 /etc/gapzero \
+    && install -o root -g gapzero -m 0440 \
+       /app/BE/gapzero/verification/connectors/google-wif-credentials.json \
+       /etc/gapzero/google-wif-credentials.json \
+    && rm /app/BE/gapzero/verification/connectors/google-wif-credentials.json
+
 WORKDIR /app/BE
 USER gapzero
 

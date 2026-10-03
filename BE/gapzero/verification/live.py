@@ -2063,23 +2063,19 @@ def collect(control_key: str) -> list[dict[str, Any]]:
 
 
 # Instance-scoped collectors.  COLLECTORS above are keyed by control only and
-# therefore apply to every instance that owns the control.  The Google Sheets
-# ledger rules instead name the instance they judge (sheet_rules '인스턴스'),
-# so they are resolved per (control_key, instance_id) and never fan out to
-# other instances.  Without configured instance IDs nothing is read.
+# therefore apply to every instance that owns the control.  The explicit Drive
+# checks name the instance they judge, so they are resolved per
+# (control_key, instance_id) and never fan out to other instances.  Without
+# configured instance IDs nothing is read.
 
 
 def instance_collector_targets() -> set[tuple[str, str]]:
-    """(control_key, instance_id) pairs that have instance-scoped rules."""
+    """(control_key, instance_id) pairs with an active instance-scoped collector."""
 
     try:
-        targets = google_sheets.configured_targets()
+        return google_sheets.document_presence_targets() | google_sheets.configured_targets()
     except google_sheets.SheetsError:
-        targets = set()
-    try:
-        return targets | google_sheets.document_presence_targets()
-    except google_sheets.SheetsError:
-        return targets
+        return set()
 
 
 def has_instance_collector(control_key: str, instance_id: str, targets: set[tuple[str, str]] | None = None) -> bool:
@@ -2087,18 +2083,20 @@ def has_instance_collector(control_key: str, instance_id: str, targets: set[tupl
 
 
 def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
-    """Return instance-scoped Google Sheets or Drive observations."""
+    """Return an active instance-scoped Drive observation, if configured."""
 
     try:
         if google_sheets.has_document_presence_target(control_key, instance_id):
             return google_sheets.collect_document_presence_for_instance(control_key, instance_id)
+        if (control_key, instance_id) in google_sheets.configured_targets():
+            return google_sheets.collect_for_instance(control_key, instance_id)
     except google_sheets.SheetsError:
         return []
-    return google_sheets.collect_for_instance(control_key, instance_id)
+    return []
 
 
 def instance_collection_mode(control_key: str, instance_id: str) -> str | None:
-    """Collection mode the instance-scoped rules declare for this instance control (None = none)."""
+    """Collection mode for the active instance-scoped Drive control, if any."""
 
     try:
         return google_sheets.instance_collection_mode(control_key, instance_id)

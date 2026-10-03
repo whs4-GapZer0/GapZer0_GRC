@@ -1,9 +1,9 @@
 """Read-only Google Sheets / Drive ledger collector for the 치뽀 PoC.
 
-치뽀컴퍼니의 관리대장(구글 시트)과 문서(docx)를 읽어, 증적목록 스프레드시트의
-``sheet_rules`` 탭에 적힌 판정 규칙으로 위반 행을 찾고
-``connector_contract`` 형식의 observation을 만든다.  규칙은 코드가 아니라
-시트에 있으므로, 규칙을 늘릴 때 코드를 고치지 않는다.
+치뽀컴퍼니의 Drive 문서와 대장을 읽어 GRC Evidence Version으로 보관한다.
+기존 ``sheet_rules`` 탭은 원본 자료로 보존하지만, 현재 GRC 통제 판정에는 사용하지
+않는다. 자동 판정 대상은 ``document_presence_checks``로 명시한 Drive 문서뿐이며,
+수동 검토용 보조 증적은 ``control_links`` 탭에서 인스턴스 통제에 연결한다.
 
 설계 원칙
 
@@ -11,16 +11,14 @@
 * 수식이 계산한 칸('상태', '기한 준수' 등)은 화면에 보이는 값(FORMATTED_VALUE)으로,
   날짜 비교는 원본 값(UNFORMATTED_VALUE, SERIAL_NUMBER)으로 판정한다.
 * docx는 문서 안의 표를 "표: 머리글1, 머리글2" 로 찾는다 (적은 머리글을 모두 가진 표 1개).
-* 규칙의 인스턴스 이름은 ``google_sheets_targets.json``의 ``instances``로 instance_id에 매핑한다.
-  ID가 비어 있는 인스턴스의 규칙은 **어느 인스턴스에도 적용하지 않는다**.
-* 시트·문서를 못 읽거나 머리글이 없으면 Fail이 아니라 ``inconclusive``다.
+* Drive 판정 대상은 ``google_sheets_targets.json``의 ``instances``와
+  ``document_presence_checks``로 명시적으로 instance_id에 매핑한다.
+* Drive 문서를 못 읽으면 Fail이 아니라 ``inconclusive``다.
 
 서버 설정(환경변수 또는 ``gapzero/security-connectors`` secret)
 
-* ``GOOGLE_WIF_CREDENTIAL_CONFIG_JSON``: ``gcloud iam workload-identity-pools
-  create-cred-config --aws``가 생성한 external-account credential config. 개인 키는
-  넣지 않으며, EC2 instance profile의 단기 AWS 자격증명으로 Google service account를
-  impersonate한다. Drive 폴더는 그 Google service account에 '뷰어'로만 공유한다.
+* Google 인증은 AWS Workload Identity Federation 구성으로 처리한다. 장기 서비스
+  계정 키를 저장하거나 읽지 않는다.
 * ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 Sheet targets 파일 대신 쓸 JSON.
   제품에 고정된 Drive 존재 확인 대상은 이 override로 제거되지 않는다.
 * ``GOOGLE_SHEETS_LOCAL_DIR`` (로컬 개발 전용): 구글 대신 이 폴더의 xlsx·docx를 읽는다.
@@ -50,22 +48,17 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from google.auth import load_credentials_from_dict
-from google.auth.transport.requests import Request as GoogleAuthRequest
-
 from gapzero.verification.connector_contract import normalize_observations
-from gapzero.verification.connectors import runtime_settings
+from gapzero.verification.connectors import google_identity, runtime_settings
 
 
 SOURCE = "Google Sheets"
 SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
-SCOPES = "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly"
-GOOGLE_STS_TOKEN_URL = "https://sts.googleapis.com/v1/token"
-AWS_IMDS_REGION_URL = "http://169.254.169.254/latest/meta-data/placement/availability-zone"
-AWS_IMDS_CREDENTIALS_URL = "http://169.254.169.254/latest/meta-data/iam/security-credentials"
-AWS_IMDSV2_TOKEN_URL = "http://169.254.169.254/latest/api/token"
-AWS_REGIONAL_STS_URL = "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"
+SCOPES = (
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+)
 TIMEOUT_SECONDS = 15
 MAX_BYTES = 20_000_000
 MAX_XLSX_UNCOMPRESSED_BYTES = 100_000_000
@@ -301,6 +294,7 @@ class Targets:
     instances: dict[str, str]
     aliases: dict[str, str]
     document_presence_checks: tuple["DocumentPresenceCheck", ...] = ()
+    ledger_due_date_checks: tuple["LedgerDueDateCheck", ...] = ()
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -332,6 +326,17 @@ class DocumentPresenceCheck:
     file: str
 
 
+@dataclass(frozen=True)
+class LedgerDueDateCheck:
+    """An instance-scoped ledger check for dates that must not be overdue."""
+
+    control_key: str
+    instance_id: str
+    file: str
+    tab: str
+    date_column: str
+
+
 def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     """targets 설정. secret/환경변수의 GOOGLE_SHEETS_TARGETS_JSON이 있으면 우선한다."""
 
@@ -345,16 +350,19 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     except (OSError, json.JSONDecodeError) as error:
         raise SheetsError("구글 시트 수집 설정(targets)을 읽지 못했습니다.") from error
     if override and isinstance(payload, dict) and isinstance(bundled, dict):
-        # A runtime Sheet rule override must not silently disable the
-        # product-owned policy-document check.  Its exact Drive file mapping
-        # remains version-controlled with the mandatory check definition.
+        # Runtime target overrides must not silently disable product-owned
+        # Drive checks or replace their reviewed Drive file mappings.
         bundled_checks = bundled.get("document_presence_checks", [])
+        bundled_due_checks = bundled.get("ledger_due_date_checks", [])
         bundled_files = bundled.get("files", {})
         configured_checks = payload.get("document_presence_checks", [])
+        configured_due_checks = payload.get("ledger_due_date_checks", [])
         configured_files = payload.get("files", {})
         if (isinstance(bundled_checks, list) and isinstance(bundled_files, dict)
-                and isinstance(configured_checks, list) and isinstance(configured_files, dict)):
+                and isinstance(bundled_due_checks, list) and isinstance(configured_checks, list)
+                and isinstance(configured_due_checks, list) and isinstance(configured_files, dict)):
             merged_checks = list(configured_checks)
+            merged_due_checks = list(configured_due_checks)
             merged_files = dict(configured_files)
             configured_keys = {
                 (item.get("control_key"), item.get("instance_id"), item.get("file"))
@@ -369,10 +377,27 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                 file = check.get("file")
                 if isinstance(file, str) and file in bundled_files:
                     merged_files[file] = bundled_files[file]
+            configured_due_keys = {
+                (item.get("control_key"), item.get("instance_id"), item.get("file"), item.get("tab"), item.get("date_column"))
+                for item in configured_due_checks if isinstance(item, dict)
+            }
+            for check in bundled_due_checks:
+                if not isinstance(check, dict):
+                    continue
+                check_key = (
+                    check.get("control_key"), check.get("instance_id"), check.get("file"),
+                    check.get("tab"), check.get("date_column"),
+                )
+                if check_key not in configured_due_keys:
+                    merged_due_checks.append(check)
+                file = check.get("file")
+                if isinstance(file, str) and file in bundled_files:
+                    merged_files[file] = bundled_files[file]
             payload = {
                 **payload,
                 "files": merged_files,
                 "document_presence_checks": merged_checks,
+                "ledger_due_date_checks": merged_due_checks,
             }
     if not isinstance(payload, dict):
         raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
@@ -409,6 +434,29 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         if file not in files:
             raise SheetsError(f"document_presence_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
         checks.append(DocumentPresenceCheck(control_key, instance_id, file))
+    due_checks: list[LedgerDueDateCheck] = []
+    raw_due_checks = payload.get("ledger_due_date_checks", [])
+    if not isinstance(raw_due_checks, list):
+        raise SheetsError("ledger_due_date_checks 형식이 올바르지 않습니다.")
+    for item in raw_due_checks:
+        if not isinstance(item, dict):
+            raise SheetsError("ledger_due_date_checks 항목 형식이 올바르지 않습니다.")
+        control_key = _header(item.get("control_key")).upper()
+        instance_id = str(item.get("instance_id") or "").strip()
+        file = _header(item.get("file"))
+        tab = _header(item.get("tab"))
+        date_column = _header(item.get("date_column"))
+        if (
+            not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key)
+            or not re.match(r"^\d{12}$", instance_id)
+            or not file
+            or not tab
+            or not date_column
+        ):
+            raise SheetsError("ledger_due_date_checks 항목의 control_key, instance_id, file, tab, date_column 값이 올바르지 않습니다.")
+        if file not in files:
+            raise SheetsError(f"ledger_due_date_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
+        due_checks.append(LedgerDueDateCheck(control_key, instance_id, file, tab, date_column))
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
@@ -417,6 +465,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         instances={_header(key): str(value or "") for key, value in raw_instances.items()},
         aliases={_header(key): _header(value) for key, value in raw_aliases.items()},
         document_presence_checks=tuple(checks),
+        ledger_due_date_checks=tuple(due_checks),
     )
 
 
@@ -840,92 +889,23 @@ def _a1_range(tab: str) -> str:
 
 
 class GoogleDriveSource(Source):
-    """Sheets API v4 + Drive API v3를 AWS WIF 읽기 전용 자격증명으로 읽는다."""
+    """Sheets API v4 + Drive API v3를 AWS WIF의 단기 토큰으로 읽는다."""
 
     def __init__(self, targets: Targets, settings: Mapping[str, str] | None = None):
         self.targets = targets
         self.settings = runtime_settings.values(settings)
+        self._identity_environment = self.settings
         self._token: tuple[str, float] | None = None
 
     # -- 인증 --------------------------------------------------------------
-    def _wif_config(self) -> dict[str, Any]:
-        # Refuse a legacy JSON key even if a WIF config is also supplied.  This
-        # keeps a copied production secret from silently retaining a long-lived
-        # authentication path that this collector never needs.
-        if self.settings.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip():
-            raise SheetsError("서비스 계정 JSON 키는 지원되지 않습니다. AWS WIF 설정만 사용하세요.")
-        raw = self.settings.get("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON", "").strip()
-        if not raw:
-            raise SheetsError("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON이 구성되지 않았습니다.")
-        try:
-            config = json.loads(raw)
-        except json.JSONDecodeError as error:
-            raise SheetsError("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON 형식이 올바르지 않습니다.") from error
-        credential_source = config.get("credential_source") if isinstance(config, dict) else None
-        valid_impersonation_url = (
-            isinstance(config, dict)
-            and isinstance(config.get("service_account_impersonation_url"), str)
-            and re.fullmatch(
-                r"https://iamcredentials\.googleapis\.com/v1/projects/-/serviceAccounts/"
-                r"[^/?#:]+@[^/?#:]+\.iam\.gserviceaccount\.com:generateAccessToken",
-                config["service_account_impersonation_url"],
-            ) is not None
-        )
-        valid_audience = (
-            isinstance(config, dict)
-            and isinstance(config.get("audience"), str)
-            and re.fullmatch(
-                r"//iam\.googleapis\.com/projects/\d+/locations/global/"
-                r"workloadIdentityPools/[A-Za-z0-9._-]+/providers/[A-Za-z0-9._-]+",
-                config["audience"],
-            ) is not None
-        )
-        # google-auth follows the endpoint values in an external-account file.
-        # Pin the generated AWS-WIF endpoints so a poisoned connector secret
-        # cannot redirect AWS metadata or exchanged credentials to another host.
-        valid_source = (
-            isinstance(credential_source, dict)
-            and set(credential_source) == {
-                "environment_id", "region_url", "url",
-                "regional_cred_verification_url", "imdsv2_session_token_url",
-            }
-            and credential_source.get("environment_id") == "aws1"
-            and credential_source.get("region_url") == AWS_IMDS_REGION_URL
-            and credential_source.get("url") == AWS_IMDS_CREDENTIALS_URL
-            and credential_source.get("regional_cred_verification_url") == AWS_REGIONAL_STS_URL
-            and credential_source.get("imdsv2_session_token_url") == AWS_IMDSV2_TOKEN_URL
-        )
-        if (
-            not isinstance(config, dict)
-            or config.get("type") != "external_account"
-            or config.get("subject_token_type") != "urn:ietf:params:aws:token-type:aws4_request"
-            or config.get("token_url") != GOOGLE_STS_TOKEN_URL
-            or not valid_audience
-            or not valid_impersonation_url
-            or not valid_source
-            or "private_key" in config
-        ):
-            raise SheetsError("AWS WIF credential config 형식이 올바르지 않습니다.")
-        return config
-
     def _access_token(self) -> str:
         if self._token and self._token[1] - 60 > time.time():
             return self._token[0]
-        config = self._wif_config()
         try:
-            credentials, _ = load_credentials_from_dict(config, scopes=SCOPES.split())
-            credentials.refresh(GoogleAuthRequest())
-        except Exception as error:  # AWS/Google 응답이나 자격증명은 절대 화면에 노출하지 않는다
-            raise SheetsError("AWS WIF로 Google 액세스 토큰을 받지 못했습니다.") from error
-        token = getattr(credentials, "token", None)
-        if not isinstance(token, str) or not token.strip():
-            raise SheetsError("AWS WIF로 Google 액세스 토큰을 받지 못했습니다.")
-        expires_at = getattr(credentials, "expiry", None)
-        try:
-            expires = expires_at.timestamp() if isinstance(expires_at, datetime) else time.time() + 300
-        except (OSError, OverflowError, ValueError):
-            expires = time.time() + 300
-        self._token = (token, expires)
+            token, expires_at = google_identity.access_token(SCOPES, environment=self._identity_environment)
+        except google_identity.GoogleIdentityError as error:
+            raise SheetsError(str(error)) from None
+        self._token = (token, expires_at)
         return token
 
     # -- HTTP --------------------------------------------------------------
@@ -1106,9 +1086,25 @@ class GoogleDriveSource(Source):
     def _document_bytes(self, target: FileTarget, quoted: str) -> bytes:
         return _cached(("doc", target.drive_id), lambda: self._get(f"{DRIVE_API}/{quoted}", [("alt", "media"), ("supportsAllDrives", "true")]))
 
+    def _document_target(self, file: str) -> tuple[FileTarget, Mapping[str, Any]]:
+        """Resolve the exact Drive object that will be copied as evidence.
+
+        A document-presence control may follow a replacement upload by exact
+        filename within its configured folder.  The copy must use that same
+        resolved object, not the original bootstrap ``drive_id``; otherwise a
+        passing observation could be linked to stale evidence.
+        """
+
+        target = self.targets.file(file)
+        if not target.drive_folder_id:
+            return target, self._drive_meta(file)
+        meta = self._presence_meta(file)
+        return FileTarget(target.key, str(meta["id"]), target.local_file), meta
+
     def document(self, file: str) -> DocumentRef:
-        target, quoted = self._drive_id(file)
-        mime_type = self._drive_meta(file)["mimeType"]
+        target, meta = self._document_target(file)
+        quoted = quote(target.drive_id, safe="")
+        mime_type = meta["mimeType"]
         if mime_type in (DOCX_MIME, XLSX_MIME):
             data = self._document_bytes(target, quoted)
             extension = ".docx" if mime_type == DOCX_MIME else ".xlsx"
@@ -1184,6 +1180,7 @@ class DocumentLink:
     file: str
     instance_id: str
     control_keys: tuple[str, ...]
+    role: str
 
 
 def default_source(targets: Targets, settings: Mapping[str, str] | None = None) -> Source:
@@ -1203,13 +1200,20 @@ def load_rules(source: Source, targets: Targets) -> list[SheetRule]:
 
 
 def configured_targets(settings: Mapping[str, str] | None = None, source: Source | None = None) -> set[tuple[str, str]]:
-    """규칙이 붙은 (통제 코드, instance_id) 조합. ID가 설정된 인스턴스가 없으면 아무것도 읽지 않는다."""
+    """Configured Drive-ledger checks, never legacy ``sheet_rules``.
 
+    The workbook remains available for a human's reference, but GRC's current
+    controls and these explicit checks are the source of truth.
+    """
+
+    del source
     targets = load_targets(settings)
-    if not targets.configured_instance_ids():
-        return set()
-    rules = load_rules(source or default_source(targets, settings), targets)
-    return {(rule.control_key, instance_id) for rule in rules if (instance_id := targets.instance_id(rule.instance))}
+    configured_instances = targets.configured_instance_ids()
+    return {
+        (check.control_key, check.instance_id)
+        for check in targets.ledger_due_date_checks
+        if check.instance_id in configured_instances
+    }
 
 
 def document_presence_targets(settings: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
@@ -1229,24 +1233,21 @@ def has_document_presence_target(control_key: str, instance_id: str,
 
 def instance_collection_mode(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
                              source: Source | None = None) -> str | None:
-    """이 인스턴스의 이 통제에 규칙이 있으면 검증 방식을 돌려준다 (하나라도 하이브리드면 hybrid).
+    """Return a mode only for explicitly configured Drive checks."""
 
-    규칙이 없거나 instance_id가 설정되지 않았으면 None (통제의 발행된 검증 방식을 그대로 쓴다).
-    """
-
+    del source
     targets = load_targets(settings)
     if any(
         check.control_key == control_key and check.instance_id == instance_id
         for check in targets.document_presence_checks
     ):
         return "automated_collection"
-    if instance_id not in targets.configured_instance_ids():
-        return None
-    rules = [rule for rule in load_rules(source or default_source(targets, settings), targets)
-             if rule.control_key == control_key and targets.instance_id(rule.instance) == instance_id]
-    if not rules:
-        return None
-    return "hybrid_collection" if any(rule.mode == "hybrid_collection" for rule in rules) else "automated_collection"
+    if any(
+        check.control_key == control_key and check.instance_id == instance_id
+        for check in targets.ledger_due_date_checks
+    ):
+        return "automated_collection"
+    return None
 
 
 def run_rules(source: Source, rules: Sequence[SheetRule], *, today: date | None = None) -> dict[int, list[dict[str, Any]]]:
@@ -1268,26 +1269,62 @@ def run_rules(source: Source, rules: Sequence[SheetRule], *, today: date | None 
 
 def collect_for_instance(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
                          source: Source | None = None, today: date | None = None) -> list[dict[str, Any]]:
-    """한 인스턴스의 한 통제에 연결된 규칙만 판정한다.
-
-    instance_id가 targets의 instances에 없으면 아무것도 읽지 않고 빈 목록을 돌려준다.
-    """
+    """Collect explicit ledger due-date checks for one instance control."""
 
     try:
         targets = load_targets(settings)
     except SheetsError:
         return []
-    if instance_id not in targets.configured_instance_ids():
+    checks = [
+        check for check in targets.ledger_due_date_checks
+        if check.control_key == control_key and check.instance_id == instance_id
+    ]
+    if not checks:
         return []
     active = source or default_source(targets, settings)
-    try:
-        rules = load_rules(active, targets)
-    except SheetsError as error:
-        return normalize_observations([observation(targets.rules_file or "sheet_rules", targets.rules_file or "-", "inconclusive",
-                                                   f"판정 규칙을 읽지 못했습니다: {error}", kind="sheet_rule")])
-    selected = [rule for rule in rules if rule.control_key == control_key and targets.instance_id(rule.instance) == instance_id]
-    results = run_rules(active, selected, today=today)
-    return [item for index in range(len(selected)) for item in results.get(index, [])]
+    day = today or datetime.now(KST).date()
+    observations: list[dict[str, str]] = []
+    for check in checks:
+        label = f"{check.file} · {check.tab}"
+        try:
+            ledger = active.table(check.file, check.tab)
+        except SheetsError as error:
+            observations.append(observation(
+                label, check.file, "inconclusive", f"반납일을 확인하지 못했습니다: {error}",
+                source="Google Drive", kind="drive_ledger_due_date", finding_id=check.control_key,
+            ))
+            continue
+        if missing := ledger.missing((check.date_column,)):
+            observations.append(observation(
+                label, ledger.link(None), "inconclusive", f"반납일 머리글 {', '.join(missing)}이(가) 없습니다.",
+                source="Google Drive", kind="drive_ledger_due_date", finding_id=check.control_key,
+            ))
+            continue
+        check_observations: list[dict[str, str]] = []
+        for row_number, row in ledger.rows:
+            cell = row[check.date_column]
+            if not cell.text.strip() and (cell.value is None or (isinstance(cell.value, str) and not cell.value.strip())):
+                continue
+            due_date = as_date(cell)
+            if due_date is None:
+                check_observations.append(observation(
+                    f"{label} · {row_number}행", ledger.link(row_number), "inconclusive",
+                    f"{row_number}행의 반납일 형식을 해석하지 못했습니다.",
+                    source="Google Drive", kind="drive_ledger_due_date", finding_id=f"{check.control_key}:{row_number}",
+                ))
+            elif due_date < day:
+                check_observations.append(observation(
+                    f"{label} · {row_number}행", ledger.link(row_number), "failed",
+                    f"{row_number}행의 반납일 {due_date.isoformat()}이(가) 기준일 {day.isoformat()}보다 지났습니다.",
+                    source="Google Drive", kind="drive_ledger_due_date", finding_id=f"{check.control_key}:{row_number}",
+                ))
+        if not check_observations:
+            check_observations.append(observation(
+                label, ledger.link(None), "passed", f"반납일이 기준일 {day.isoformat()}보다 지난 항목이 없습니다.",
+                source="Google Drive", kind="drive_ledger_due_date", finding_id=check.control_key,
+            ))
+        observations.extend(check_observations)
+    return normalize_observations(observations)
 
 
 def collect_document_presence_for_instance(
@@ -1363,7 +1400,13 @@ def collect_document_presence_for_instance(
 
 def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None,
                    *, instance_id: str | None = None) -> list[DocumentLink]:
-    """GRC 증적으로 보관할 파일과 연결할 통제 (규칙 + control_links 기준, ID가 있는 인스턴스만)."""
+    """Return instance-scoped Drive evidence links.
+
+    ``document_presence_checks`` are automatic judgment evidence.  Optional
+    ``control_links`` rows are supporting evidence for the named GRC instance;
+    the manual Test & Review flow attaches the selected version to its own
+    Test Run.  Legacy ``sheet_rules`` rows are deliberately ignored.
+    """
 
     targets = load_targets(settings)
     if not targets.configured_instance_ids():
@@ -1371,10 +1414,9 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
     if instance_id is not None and instance_id not in targets.configured_instance_ids():
         return []
     active = source or default_source(targets, settings)
-    links: dict[tuple[str, str], set[str]] = {}
+    links: dict[tuple[str, str, str], set[str]] = {}
 
-    def add(file: str, instance: str, control_key: str, *, require_known_file: bool = False) -> None:
-        mapped_instance_id = targets.instance_id(instance)
+    def add(file: str, mapped_instance_id: str, control_key: str, role: str, *, require_known_file: bool = False) -> None:
         if not mapped_instance_id or not file or (instance_id is not None and mapped_instance_id != instance_id):
             return
         try:
@@ -1383,10 +1425,23 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
             if require_known_file:
                 raise SheetsError(f"control_links 탭의 파일 '{file}'이(가) targets files 설정에 없습니다.") from error
             return
-        links.setdefault((key, mapped_instance_id), set()).add(control_key)
+        links.setdefault((key, mapped_instance_id, role), set()).add(control_key)
 
-    for rule in load_rules(active, targets):
-        add(rule.file, rule.instance, rule.control_key)
+    for check in targets.document_presence_checks:
+        if check.instance_id in targets.configured_instance_ids():
+            add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
+    for check in targets.ledger_due_date_checks:
+        if check.instance_id in targets.configured_instance_ids():
+            add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
+
+    try:
+        rules_target = targets.file(targets.rules_file)
+    except SheetsError:
+        rules_target = None
+    read_links = rules_target is not None and (bool(rules_target.drive_id) or source is not None or isinstance(active, LocalSource))
+    if not read_links:
+        return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role)
+                for (file, scoped_instance_id, role), keys in sorted(links.items())]
     try:
         table = active.table(targets.rules_file, targets.links_tab)
         required = ["파일", "통제 코드", "연결 인스턴스"]
@@ -1401,14 +1456,15 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
             missing_values = [header for header, value in (("파일", file), ("통제 코드", control_key), ("연결 인스턴스", instance)) if not value]
             if missing_values:
                 raise SheetsError(f"control_links 탭 {row_number}행의 값 {', '.join(missing_values)}이(가) 비어 있습니다.")
-            add(file, instance, control_key, require_known_file=True)
+            add(file, targets.instance_id(instance), control_key, "supporting", require_known_file=True)
     except SheetsError as error:
         message = str(error)
         absent = (f"/{targets.links_tab} 없음" in message or
                   (f"탭 '{targets.links_tab}'" in message and "찾지 못했습니다" in message))
         if not absent:
             raise
-    return [DocumentLink(file, instance_id, tuple(sorted(keys))) for (file, instance_id), keys in sorted(links.items())]
+    return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role)
+            for (file, scoped_instance_id, role), keys in sorted(links.items())]
 
 
 # ---------------------------------------------------------------------------
@@ -1417,7 +1473,9 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="sheet_rules 판정 규칙을 로컬 증적 폴더(xlsx·docx)로 시험합니다.")
+    parser = argparse.ArgumentParser(
+        description="원본 sheet_rules를 로컬에서 진단합니다. 이 결과는 현재 GRC 판정에 사용되지 않습니다."
+    )
     parser.add_argument("--local-dir", required=True, help="증적목록·관리대장·문서가 있는 폴더")
     parser.add_argument("--today", help="판정 기준일 YYYY-MM-DD (기본: 오늘, KST)")
     parser.add_argument("--priority", help="이 우선순위 규칙만 실행 (예: 1)")

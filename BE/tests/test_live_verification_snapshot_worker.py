@@ -9,6 +9,7 @@ from contextlib import nullcontext, redirect_stdout
 from unittest.mock import ANY, patch
 
 import live_verification_snapshot_worker as worker
+from gapzero.verification import sheet_documents
 
 
 class SnapshotWorkerTests(unittest.TestCase):
@@ -40,6 +41,8 @@ class SnapshotWorkerTests(unittest.TestCase):
             collected_at=None,
             only_instance_rules=True,
             instance_id=self.instance_id,
+            source_evidence_versions={},
+            source_evidence_errors={},
         )
         sync.assert_called_once_with(ANY, collected_at=None, instance_id=self.instance_id)
         retests.assert_not_called()
@@ -90,6 +93,37 @@ class SnapshotWorkerTests(unittest.TestCase):
             [{"source": "documents", "status": "unavailable", "file": None, "instance_id": self.instance_id, "error": "control_links 탭 형식 오류"}],
         )
         self.assertEqual(result["count"], 1)
+
+    def test_judgment_basis_evidence_never_crosses_the_instance_boundary(self):
+        versions, errors = sheet_documents.source_evidence_context([
+            {
+                "instance_id": self.instance_id,
+                "linked_controls": ["GOV-C-02"],
+                "link_role": "judgment_basis",
+                "evidence_version_id": "120001000001",
+                "status": "stored",
+            },
+            {
+                "instance_id": self.other_instance_id,
+                "linked_controls": ["GOV-C-02"],
+                "link_role": "judgment_basis",
+                "evidence_version_id": "120001000002",
+                "status": "stored",
+            },
+            {
+                "instance_id": self.other_instance_id,
+                "linked_controls": ["GOV-C-02"],
+                "link_role": "supporting",
+                "evidence_version_id": "120001000003",
+                "status": "stored",
+            },
+        ])
+
+        self.assertEqual(versions, {
+            ("GOV-C-02", self.instance_id): ("120001000001",),
+            ("GOV-C-02", self.other_instance_id): ("120001000002",),
+        })
+        self.assertEqual(errors, {})
 
     def test_instance_id_requires_google_sheets_only_mode(self):
         with self.assertRaises(SystemExit) as raised:

@@ -1174,10 +1174,12 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         def transaction():
             yield connection
 
+        selections = [control for control in selected for _ in range(2)]
         with patch("gapzero.verification.handlers.db.transaction", transaction), \
              patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
              patch("gapzero.authorization.control_assignee", return_value="010001000001"), \
-             patch("gapzero.verification.handlers.service.control", side_effect=selected), \
+             patch("gapzero.verification.handlers.service.control", side_effect=selections), \
+             patch("gapzero.verification.handlers.live.has_instance_collector", return_value=False), \
              patch("gapzero.verification.handlers.snapshots.materialize_control_now", side_effect=materialize_receipt) as materialize:
             for index, control in enumerate(selected, start=1):
                 result = self.client.post(
@@ -1189,6 +1191,127 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
 
         self.assertEqual([call.args[1].control_key for call in materialize.call_args_list], controls)
         self.assertTrue(any("workflow.idempotency" in statement for statement, _ in connection.executed))
+
+    def test_user_triggered_drive_check_forwards_only_its_exact_source_evidence_version(self) -> None:
+        class Connection:
+            def __init__(self):
+                self.executed = []
+
+            def execute(self, statement, params=None):
+                self.executed.append((str(statement), params))
+                return _SnapshotQuery()
+
+        connection = Connection()
+        selected = {
+            "id": INSTANCE_CONTROL_ID,
+            "instance_id": "031662278927",
+            "common_control_id": "080001000004",
+            "control_key": "GOV-C-02",
+            "title": "정책서",
+            "frequency": "monthly",
+            "created_at": datetime(2026, 9, 1, tzinfo=timezone.utc),
+        }
+        receipt = {
+            "instance_control_id": INSTANCE_CONTROL_ID,
+            "test_run_id": "160001000001",
+            "evidence_asset_id": "110001000001",
+            "evidence_version_id": "120001000001",
+            "judgment": "passed",
+            "scheduled_for": "2026-10-03T00:00:00Z",
+            "collected_at": "2026-10-03T00:00:00Z",
+            "next_test_at": "2026-11-03T00:00:00Z",
+        }
+        documents = [
+            {
+                "instance_id": selected["instance_id"],
+                "linked_controls": ["GOV-C-02"],
+                "link_role": "judgment_basis",
+                "evidence_version_id": "120001000099",
+                "status": "unchanged",
+            },
+            {
+                "instance_id": selected["instance_id"],
+                "linked_controls": ["GOV-C-02"],
+                "link_role": "supporting",
+                "evidence_version_id": "120001000100",
+                "status": "unchanged",
+            },
+        ]
+
+        @contextmanager
+        def transaction():
+            yield connection
+
+        with patch("gapzero.verification.handlers.db.transaction", transaction), \
+             patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
+             patch("gapzero.authorization.control_assignee", return_value="010001000001"), \
+             patch("gapzero.verification.handlers.service.control", return_value=selected), \
+             patch("gapzero.verification.handlers.live.has_instance_collector", return_value=True), \
+             patch("gapzero.verification.handlers.sheet_documents.sync_documents", return_value=documents) as sync, \
+             patch("gapzero.verification.handlers.snapshots.materialize_control_now", return_value=receipt) as materialize:
+            result = self.client.post(
+                f"/api/v1/instance-controls/{INSTANCE_CONTROL_ID}/verification-snapshots",
+                headers={"Idempotency-Key": "11111111-1111-4111-8111-999999999999"},
+            )
+
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json, receipt)
+        self.assertEqual(sync.call_args.kwargs["instance_id"], selected["instance_id"])
+        self.assertEqual(materialize.call_args.kwargs["source_evidence_versions"], {("GOV-C-02", selected["instance_id"]): ("120001000099",)})
+        self.assertEqual(materialize.call_args.kwargs["source_evidence_errors"], {})
+
+    def test_user_triggered_snapshot_failure_does_not_rollback_committed_source_evidence(self) -> None:
+        class Connection:
+            def execute(self, _statement, _params=None):
+                return _SnapshotQuery()
+
+        transactions: list[Connection] = []
+        committed: list[Connection] = []
+
+        @contextmanager
+        def transaction():
+            connection = Connection()
+            transactions.append(connection)
+            try:
+                yield connection
+            except BaseException:
+                raise
+            else:
+                committed.append(connection)
+
+        selected = {
+            "id": INSTANCE_CONTROL_ID,
+            "instance_id": "031662278927",
+            "common_control_id": "080001000004",
+            "control_key": "GOV-C-02",
+            "title": "정책서",
+            "frequency": "monthly",
+            "created_at": datetime(2026, 9, 1, tzinfo=timezone.utc),
+        }
+        documents = [{
+            "instance_id": selected["instance_id"],
+            "linked_controls": ["GOV-C-02"],
+            "link_role": "judgment_basis",
+            "evidence_version_id": "120001000099",
+            "status": "stored",
+        }]
+
+        with patch("gapzero.verification.handlers.db.transaction", transaction), \
+             patch("gapzero.verification.handlers.current_user", return_value=Caller(id="010001000001", display_name="fixture")), \
+             patch("gapzero.authorization.control_assignee", return_value="010001000001"), \
+             patch("gapzero.verification.handlers.service.control", return_value=selected), \
+             patch("gapzero.verification.handlers.live.has_instance_collector", return_value=True), \
+             patch("gapzero.verification.handlers.sheet_documents.sync_documents", return_value=documents) as sync, \
+             patch("gapzero.verification.handlers.snapshots.materialize_control_now", side_effect=OSError("fixture storage write failure")):
+            result = self.client.post(
+                f"/api/v1/instance-controls/{INSTANCE_CONTROL_ID}/verification-snapshots",
+                headers={"Idempotency-Key": "11111111-1111-4111-8111-888888888888"},
+            )
+
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(len(transactions), 2)
+        self.assertEqual(committed, [transactions[0]])
+        self.assertIs(sync.call_args.args[0], transactions[0])
 
     def test_manual_checklist_write_records_the_selected_evidence_version_and_checked_count(self) -> None:
         class Connection:

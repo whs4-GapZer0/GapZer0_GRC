@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Sequence
 
 import psycopg
 
@@ -25,6 +25,8 @@ from gapzero.verification import live
 Connection = psycopg.Connection[dict[str, Any]]
 InstanceCollect = Callable[[str, str], list[dict[str, Any]]]
 InstanceMode = Callable[[str, str], str | None]
+SourceEvidenceVersions = Mapping[tuple[str, str], Sequence[str]]
+SourceEvidenceErrors = Mapping[tuple[str, str], str]
 SYSTEM_ACTOR_ID = "010000000000"
 SNAPSHOT_DEFINITION_TITLE = "자동 Test & Review 스냅샷"
 SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v2"
@@ -291,6 +293,8 @@ def materialize_control_if_due(
     collect: Callable[[str], list[dict[str, Any]]] = live.collect,
     instance_collect: InstanceCollect | None = None,
     instance_mode: InstanceMode | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
 ) -> dict[str, Any] | None:
     """Collect and persist exactly one due cycle for a control.
 
@@ -318,6 +322,8 @@ def materialize_control_if_due(
         collect=collect,
         instance_collect=instance_collect,
         instance_mode=instance_mode,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
     )
 
 
@@ -330,6 +336,8 @@ def materialize_control_now(
     collect: Callable[[str], list[dict[str, Any]]] = live.collect,
     instance_collect: InstanceCollect | None = None,
     instance_mode: InstanceMode | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
 ) -> dict[str, Any]:
     """Persist one explicit, user-requested live verification result.
 
@@ -351,6 +359,8 @@ def materialize_control_now(
         collect=collect,
         instance_collect=instance_collect,
         instance_mode=instance_mode,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
     )
 
 
@@ -362,6 +372,8 @@ def materialize_initial_snapshot_if_missing(
     collect: Callable[[str], list[dict[str, Any]]] = live.collect,
     instance_collect: InstanceCollect | None = None,
     instance_mode: InstanceMode | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
 ) -> dict[str, Any] | None:
     """Create exactly one automatic baseline for a newly connected control.
 
@@ -390,6 +402,8 @@ def materialize_initial_snapshot_if_missing(
         collect=collect,
         instance_collect=instance_collect,
         instance_mode=instance_mode,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
     )
 
 
@@ -404,13 +418,29 @@ def _materialize(
     collect: Callable[[str], list[dict[str, Any]]],
     instance_collect: InstanceCollect | None = None,
     instance_mode: InstanceMode | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
 ) -> dict[str, Any]:
     """Write one immutable provider snapshot after the caller chose its cycle."""
 
-    # Control-keyed collectors apply to every instance; instance-scoped ones
-    # (Google Sheets ledger rules) only to the instance named in their rule.
+    # Control-keyed collectors apply to every instance; instance-scoped Drive
+    # collectors apply only to their configured instance.
     by_instance = instance_collect if instance_collect is not None else live.collect_for_instance
+    source_key = (control.control_key, control.instance_id)
+    source_version_ids = tuple(sorted({value for value in (source_evidence_versions or {}).get(source_key, ()) if isinstance(value, str) and value}))
     observations = _safe_observations([*collect(control.control_key), *by_instance(control.control_key, control.instance_id)])
+    if source_error := (source_evidence_errors or {}).get(source_key):
+        observations = _safe_observations([
+            *observations,
+            {
+                "source": "Google Drive",
+                "target": "원본 증적",
+                "reference": "evidence-sync",
+                "observed_at": iso(collected_at),
+                "judgment": "inconclusive",
+                "summary": "판정 원본을 GRC Evidence Version으로 보관하지 못했습니다.",
+            },
+        ])
     # The rules also declare how this one instance control is verified
     # (자동/하이브리드).  It is recorded on the snapshot instead of changing the
     # control-wide published definition, so other instances keep their mode.
@@ -428,6 +458,8 @@ def _materialize(
         "judgment": judgment,
         "live_observations": observations,
     }
+    if source_version_ids:
+        payload["source_evidence_version_ids"] = list(source_version_ids)
     if collection_mode:
         payload["instance_collection_mode"] = collection_mode
     source = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -487,6 +519,12 @@ def _materialize(
                VALUES (%s, %s, 'live_verification_snapshot')""",
             (test_run_id, version_id),
         )
+        for source_version_id in source_version_ids:
+            connection.execute(
+                """INSERT INTO testing.test_run_evidence (test_run_id, evidence_version_id, purpose)
+                   VALUES (%s, %s, 'source_document')""",
+                (test_run_id, source_version_id),
+            )
         connection.execute(
             """
             INSERT INTO testing.live_verification_snapshots
@@ -510,6 +548,7 @@ def _materialize(
                     "judgment": judgment,
                     "scheduled_for": iso(scheduled_for),
                     "collection_trigger": trigger,
+                    "source_evidence_version_ids": list(source_version_ids),
                 }),
                 control.instance_id,
             ),
@@ -528,6 +567,7 @@ def _materialize(
         "evidence_asset_id": asset_id,
         "evidence_version_id": version_id,
         "judgment": judgment,
+        "source_evidence_version_ids": list(source_version_ids),
         "scheduled_for": iso(scheduled_for),
         "collected_at": iso(collected_at),
         "next_test_at": iso(next_scheduled_at(control.frequency, collected_at)),
@@ -575,14 +615,16 @@ def run_due_snapshots(
     collected_at: datetime | None = None,
     only_instance_rules: bool = False,
     instance_id: str | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
 ) -> list[dict[str, Any]]:
     """Create a missing initial snapshot, then run currently due cycles once.
 
     Each control runs in its own savepoint: one failing control is reported
     (``error``) without rolling back the snapshots of every other control.
-    ``only_instance_rules`` restricts a local check to the Google Sheets rule
+    ``only_instance_rules`` restricts a local check to the configured Drive
     targets and skips control-keyed providers (no AWS or SaaS calls).
-    Supplying ``instance_id`` narrows that mode to the matching rule targets
+    Supplying ``instance_id`` narrows that mode to the matching Drive targets
     and also skips control-keyed providers.
     """
 
@@ -595,7 +637,13 @@ def run_due_snapshots(
     controls = due_controls(connection, targets) if targets is not None else due_controls(connection)
     if canary:
         controls = [control for control in controls if (control.control_key, control.instance_id) in (targets or set())]
-    options: dict[str, Any] = {"collect": lambda key: []} if canary else {}
+    options: dict[str, Any] = {}
+    if source_evidence_versions is not None:
+        options["source_evidence_versions"] = source_evidence_versions
+    if source_evidence_errors is not None:
+        options["source_evidence_errors"] = source_evidence_errors
+    if canary:
+        options["collect"] = lambda key: []
     for control in controls:
         savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
         try:
