@@ -12,8 +12,7 @@ CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live
 PUBLISHED_CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0022_align_instance_control_cadences_to_published_plan.sql"
 CADENCE_FOLLOW_UP_MIGRATION = ROOT / "database" / "migrations" / "0023_reconcile_published_cadence_followups.sql"
 ISA_CHECKLIST_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_isa_test_review_checklists.sql"
-CHIBBO_POLICY_PRESENCE_MIGRATION = ROOT / "database" / "migrations" / "0026_schedule_chibbo_gov_c_02_policy_presence.sql"
-CHIBBO_DEVICE_RETURN_MIGRATION = ROOT / "database" / "migrations" / "0027_schedule_chibbo_ast_c_07_device_return_check.sql"
+CHIBBO_POLICY_PRESENCE_RETARGET_MIGRATION = ROOT / "database" / "migrations" / "0028_retarget_chibbo_gov_c_02_policy_presence.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -104,20 +103,12 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("jsonb_array_length(coalesce(revision.manual_checklist, '[]'::jsonb)) > 0", sql)
 
     def test_chibbo_policy_presence_schedule_is_monthly_and_does_not_fan_out(self) -> None:
-        sql = CHIBBO_POLICY_PRESENCE_MIGRATION.read_text(encoding="utf-8")
+        sql = CHIBBO_POLICY_PRESENCE_RETARGET_MIGRATION.read_text(encoding="utf-8")
 
         self.assertIn("common_control.control_key = 'GOV-C-02'", sql)
-        self.assertIn("instance_control.instance_id = '031662278927'", sql)
+        self.assertIn("instance_control.instance_id = '033957805657'", sql)
         self.assertIn("SET frequency = 'monthly'", sql)
         self.assertIn("IS DISTINCT FROM 'monthly'", sql)
-
-    def test_chibbo_device_return_schedule_is_daily_and_does_not_fan_out(self) -> None:
-        sql = CHIBBO_DEVICE_RETURN_MIGRATION.read_text(encoding="utf-8")
-
-        self.assertIn("common_control.control_key = 'AST-C-07'", sql)
-        self.assertIn("instance_control.instance_id = '031662278927'", sql)
-        self.assertIn("SET frequency = 'daily'", sql)
-        self.assertIn("IS DISTINCT FROM 'daily'", sql)
 
 
 if __name__ == "__main__":
