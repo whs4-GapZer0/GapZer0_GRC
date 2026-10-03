@@ -51,6 +51,12 @@ export type LiveVerificationObservation = {
   kind?: string;
   finding_id?: string;
   severity?: string;
+  /** Git branch when the observation is scoped to one CI/CD branch. */
+  branch?: string;
+  /** Immutable commit SHA evaluated by the CI/CD run. */
+  commit_sha?: string;
+  /** GitHub Actions workflow run identifier. */
+  workflow_run_id?: string;
   simulated?: boolean;
 };
 

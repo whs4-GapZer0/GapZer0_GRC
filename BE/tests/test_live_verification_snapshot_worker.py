@@ -1,0 +1,101 @@
+"""Worker boundary tests for the Google Sheets single-instance canary."""
+
+from __future__ import annotations
+
+import io
+import json
+import unittest
+from contextlib import nullcontext, redirect_stdout
+from unittest.mock import ANY, patch
+
+import live_verification_snapshot_worker as worker
+
+
+class SnapshotWorkerTests(unittest.TestCase):
+    instance_id = "030001000001"
+    other_instance_id = "030001000002"
+
+    def run_worker(self, argv, *, snapshots=None, documents=None):
+        stream = io.StringIO()
+        with patch.object(worker.db, "is_configured", return_value=True), \
+             patch.object(worker.db, "transaction", side_effect=lambda: nullcontext(object())), \
+             patch.object(worker, "run_due_snapshots", return_value=snapshots or []) as run_due, \
+             patch.object(worker, "sync_documents", return_value=documents or []) as sync, \
+             patch.object(worker, "run_pending_automated_retests", return_value=[]) as retests, \
+             redirect_stdout(stream):
+            status = worker.main(argv)
+        return status, json.loads(stream.getvalue()), run_due, sync, retests
+
+    def test_canary_passes_exact_instance_to_snapshots_and_document_sync(self):
+        status, result, run_due, sync, retests = self.run_worker(
+            ["--only-instance-rules", "--instance-id", self.instance_id],
+            snapshots=[{"instance_id": self.instance_id, "test_run_id": "run-1"}],
+            documents=[{"instance_id": self.instance_id, "file": "ledger.xlsx", "status": "stored"}],
+        )
+
+        self.assertEqual(status, 0)
+        self.assertEqual(result["errors"], [])
+        run_due.assert_called_once_with(
+            ANY,
+            collected_at=None,
+            only_instance_rules=True,
+            instance_id=self.instance_id,
+        )
+        sync.assert_called_once_with(ANY, collected_at=None, instance_id=self.instance_id)
+        retests.assert_not_called()
+
+    def test_canary_leaves_other_instance_snapshot_test_evidence_and_link_state_unchanged(self):
+        state = {
+            self.instance_id: {"snapshots": 0, "test_runs": 0, "evidence_versions": 0, "control_links": 0},
+            self.other_instance_id: {"snapshots": 7, "test_runs": 7, "evidence_versions": 11, "control_links": 13},
+        }
+        before_other = state[self.other_instance_id].copy()
+
+        def collect_snapshots(_connection, *, instance_id, **_kwargs):
+            state[instance_id]["snapshots"] += 1
+            state[instance_id]["test_runs"] += 1
+            return [{"instance_id": instance_id, "test_run_id": "run-canary"}]
+
+        def collect_documents(_connection, *, instance_id, **_kwargs):
+            state[instance_id]["evidence_versions"] += 1
+            state[instance_id]["control_links"] += 1
+            return [{"instance_id": instance_id, "file": "ledger.xlsx", "status": "stored"}]
+
+        stream = io.StringIO()
+        with patch.object(worker.db, "is_configured", return_value=True), \
+             patch.object(worker.db, "transaction", side_effect=lambda: nullcontext(object())), \
+             patch.object(worker, "run_due_snapshots", side_effect=collect_snapshots), \
+             patch.object(worker, "sync_documents", side_effect=collect_documents), \
+             patch.object(worker, "run_pending_automated_retests", return_value=[]), \
+             redirect_stdout(stream):
+            status = worker.main(["--only-instance-rules", "--instance-id", self.instance_id])
+
+        self.assertEqual(status, 0)
+        self.assertEqual(before_other, state[self.other_instance_id])
+        self.assertEqual(
+            state[self.instance_id],
+            {"snapshots": 1, "test_runs": 1, "evidence_versions": 1, "control_links": 1},
+        )
+
+    def test_canary_document_failure_is_observable_and_nonzero(self):
+        status, result, _run_due, _sync, _retests = self.run_worker(
+            ["--only-instance-rules", "--instance-id", self.instance_id],
+            snapshots=[{"instance_id": self.instance_id, "test_run_id": "run-1"}],
+            documents=[{"instance_id": self.instance_id, "status": "unavailable", "error": "control_links 탭 형식 오류"}],
+        )
+
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            result["errors"],
+            [{"source": "documents", "status": "unavailable", "file": None, "instance_id": self.instance_id, "error": "control_links 탭 형식 오류"}],
+        )
+        self.assertEqual(result["count"], 1)
+
+    def test_instance_id_requires_google_sheets_only_mode(self):
+        with self.assertRaises(SystemExit) as raised:
+            worker.main(["--instance-id", self.instance_id])
+        self.assertEqual(raised.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

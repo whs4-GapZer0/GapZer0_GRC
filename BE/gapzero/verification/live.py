@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import base64
 import csv
+from hashlib import sha256
 import io
 import json
 import os
 import ssl
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import boto3
 from botocore.config import Config
@@ -36,6 +38,21 @@ AWS_CONFIG = Config(
 )
 
 
+# APP-E-01 consumes a deliberately small, run-scoped evidence bundle.  The
+# bundle is produced by CI for the exact commit that the collector observes;
+# its manifest prevents an artifact name alone from being mistaken for scan
+# evidence from that commit.
+APP_E01_ARTIFACT_NAME = "app-e-01-evidence"
+APP_E01_MANIFEST_NAME = "app-e-01-manifest.json"
+APP_E01_MANIFEST_SCHEMA = "gapzero.app-e-01/v1"
+APP_E01_ARTIFACT_MAX_BYTES = 10 * 1024 * 1024
+APP_E01_ARTIFACT_MAX_FILES = 8
+APP_E01_ARTIFACT_MAX_FILE_BYTES = 4 * 1024 * 1024
+APP_E01_REPORT_KINDS = ("trivy", "semgrep", "sbom")
+GITHUB_PULL_REQUEST_PAGE_SIZE = 100
+GITHUB_PULL_REQUEST_PAGE_LIMIT = 10
+
+
 # The data payload of the read-only NetBox Config Context used as the network
 # source of truth.  A context, rather than an application-side allowlist,
 # keeps approved public exposure and log requirements with the network asset
@@ -47,6 +64,10 @@ NETBOX_NETWORK_BASELINE_FIELDS = {
     "allowed_public_udp_ports",
     "require_vpc_flow_logs",
 }
+
+# AST-E-01 has an explicit tenant boundary.  The fixed AWS tag key prevents a
+# missing or arbitrary filter from silently widening the Chibbo PoC inventory.
+AWS_ASSET_SCOPE_TAG_KEY = "gapzero:asset-scope"
 
 
 @dataclass(frozen=True)
@@ -152,12 +173,13 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     ),
     "APP-E-01": ControlProfile(
         method="GitHub 보안 게이트·CI 보안 산출물 대조",
-        sample="기본 브랜치와 최근 릴리스 전체",
+        sample="기본 브랜치와 현재 열린 같은 저장소 PR head 브랜치 전체",
         pass_criteria="브랜치 보호와 필수 검사가 설정되고, 보안 검사·SBOM 결과가 있으며 미해결 Critical 경보가 없어야 합니다.",
         required_sources=(
             RequiredSource("GitHub REST API", "/repos/{owner}/{repo}"),
+            RequiredSource("GitHub Pull Requests", "/repos/{owner}/{repo}/pulls?state=open"),
             RequiredSource("GitHub Actions", "/repos/{owner}/{repo}/actions/runs"),
-            RequiredSource("CI security artifacts", "github-actions:trivy-semgrep-syft"),
+            RequiredSource("CI security artifacts", "github-actions:app-e-01-evidence"),
         ),
     ),
     "AST-C-06": ControlProfile(
@@ -170,7 +192,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     ),
     "AST-E-01": ControlProfile(
         method="AWS 네트워크 구성·NetBox 자산대장 대조 + 승인된 구성도 수동 검토",
-        sample="NACL·VPC·EC2 인스턴스 전체",
+        sample="승인된 AWS 자산 범위의 NACL·VPC·EC2 인스턴스 전체",
         pass_criteria="자산대장 등록 구성과 실제 구성이 일치하고, NACL이 인터넷 전체의 SSH/RDP를 허용하지 않으며 VPC Flow Logs가 활성이어야 합니다.",
         required_sources=(
             RequiredSource("AWS EC2 Network ACL", "ec2:DescribeNetworkAcls"),
@@ -178,20 +200,28 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
             RequiredSource("AWS EC2 · NetBox", "/api/virtualization/virtual-machines/"),
         ),
     ),
-    "HRS-C-01": ControlProfile(
-        method="Frappe HR 퇴직자·Entra ID 계정 상태 대조",
-        sample="Frappe HR에서 퇴직 처리된 직원 전체",
-        pass_criteria="퇴직 처리된 모든 직원의 Entra ID 계정이 비활성화되었거나 삭제되어야 합니다.",
+    "GOV-C-02": ControlProfile(
+        method="Google Drive 정책서 존재 확인",
+        sample="치뽀컴퍼니 주식회사의 지정된 정보보호·개인정보보호 정책서 1건",
+        pass_criteria="지정된 Drive 파일 ID가 활성 상태이고 파일명이 '01_정보보호및개인정보보호_정책서.docx'와 일치해야 합니다.",
         required_sources=(
-            RequiredSource("Frappe HR · Microsoft Graph", "/api/resource/Employee"),
+            RequiredSource("Google Drive", "01_정보보호및개인정보보호_정책서.docx"),
+        ),
+    ),
+    "HRS-C-01": ControlProfile(
+        method="Google Sheets 인사·권한 관리대장 규칙 판정",
+        sample="해당 인스턴스에 연결된 인사 lifecycle 관리대장 행 전체",
+        pass_criteria="승인된 sheet_rules의 계정·권한 회수 조건에 위반 행이 없어야 합니다.",
+        required_sources=(
+            RequiredSource("Google Sheets", "sheet_rules"),
         ),
     ),
     "HRS-C-02": ControlProfile(
-        method="Moodle LMS 필수 보안교육 이수현황 조회",
-        sample="필수 교육 과정에 수강 등록된 사용자 전체",
-        pass_criteria="수강 등록된 모든 사용자가 필수 보안교육을 이수해야 합니다.",
+        method="Google Sheets 교육 운영대장 규칙 판정",
+        sample="해당 인스턴스에 연결된 교육 이수 관리대장 행 전체",
+        pass_criteria="승인된 sheet_rules의 필수 보안교육 이수 조건에 위반 행이 없어야 합니다.",
         required_sources=(
-            RequiredSource("Moodle LMS", "/webservice/rest/server.php"),
+            RequiredSource("Google Sheets", "sheet_rules"),
         ),
     ),
     "CON-C-01": ControlProfile(
@@ -321,7 +351,7 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def observation(source: str, target: str, reference: str, judgment: str, summary: str) -> dict[str, str]:
+def observation(source: str, target: str, reference: str, judgment: str, summary: str, **context: str) -> dict[str, str]:
     return {
         "source": source,
         "target": target,
@@ -329,6 +359,7 @@ def observation(source: str, target: str, reference: str, judgment: str, summary
         "observed_at": now(),
         "judgment": judgment,
         "summary": summary,
+        **{key: value for key, value in context.items() if isinstance(value, str) and value},
     }
 
 
@@ -386,6 +417,37 @@ def _optional_configured(name: str) -> str:
     """
 
     return _connector_value(name)
+
+
+def _github_open_pull_request_heads(base: str, headers: dict[str, str], repository_name: str) -> tuple[tuple[str, str], ...]:
+    """Return current same-repository PR heads, with bounded complete pagination.
+
+    Historic branches and fork heads are deliberately excluded. They are not
+    branches of the managed repository; only an open PR created from a branch
+    in this repository becomes an APP-E-01 CI/CD target.
+    """
+
+    heads: list[tuple[str, str]] = []
+    for page in range(1, GITHUB_PULL_REQUEST_PAGE_LIMIT + 1):
+        payload = _json_request(
+            f"{base}/pulls?state=open&per_page={GITHUB_PULL_REQUEST_PAGE_SIZE}&page={page}", headers=headers,
+        )
+        if not isinstance(payload, list) or any(not isinstance(item, dict) for item in payload):
+            raise ConnectorError("GitHub 열린 Pull Request 목록 응답이 올바르지 않습니다.")
+        for pull_request in payload:
+            head = pull_request.get("head")
+            if not isinstance(head, dict):
+                raise ConnectorError("GitHub 열린 Pull Request head 정보가 올바르지 않습니다.")
+            head_repository = head.get("repo")
+            if not isinstance(head_repository, dict) or head_repository.get("full_name") != repository_name:
+                continue
+            branch, commit_sha = head.get("ref"), head.get("sha")
+            if not isinstance(branch, str) or not branch or not isinstance(commit_sha, str) or not commit_sha:
+                raise ConnectorError("GitHub 열린 Pull Request head 정보가 올바르지 않습니다.")
+            heads.append((branch, commit_sha))
+        if len(payload) < GITHUB_PULL_REQUEST_PAGE_SIZE:
+            return tuple(dict.fromkeys(heads))
+    raise ConnectorError("GitHub 열린 Pull Request가 너무 많아 전체 CI/CD 범위를 확인하지 못했습니다.")
 
 
 def _direct_aws_client(service: str):
@@ -563,11 +625,10 @@ def _netbox_network_baseline() -> tuple[dict[str, dict[str, Any]], str]:
     if not context_id.isdecimal() or int(context_id) <= 0:
         raise ConnectorError("NetBox network baseline context ID가 올바르지 않습니다.")
 
-    authorization_scheme = "Bearer" if token.startswith("nbt_") else "Token"
     context = _netbox_context()
     response = _json_request(
         f"{base_url.rstrip('/')}/api/extras/config-contexts/{quote(context_id, safe='')}/",
-        headers={"Accept": "application/json", "Authorization": f"{authorization_scheme} {token}"},
+        headers=_netbox_headers(token),
         context=context,
     )
     if not isinstance(response, dict) or response.get("is_active") is not True:
@@ -615,6 +676,13 @@ def _netbox_context() -> ssl.SSLContext:
         return ssl.create_default_context(cafile=bundle)
     except (OSError, ssl.SSLError) as error:
         raise ConnectorError("NetBox CA 번들을 검증할 수 없습니다.") from error
+
+
+def _netbox_headers(token: str) -> dict[str, str]:
+    """Use NetBox's token-prefix contract consistently for every read path."""
+
+    scheme = "Bearer" if token.startswith("nbt_") else "Token"
+    return {"Accept": "application/json", "Authorization": f"{scheme} {token}"}
 
 
 def _vpc_coverage_observations(client: Any, baseline: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
@@ -931,6 +999,34 @@ def _json_request(url: str, *, headers: dict[str, str] | None = None, data: byte
         raise ConnectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
 
 
+class _ArtifactRedirectHandler(HTTPRedirectHandler):
+    """Follow GitHub's signed artifact redirect without forwarding its token."""
+
+    def redirect_request(self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Request | None:
+        if not newurl.startswith("https://"):
+            return None
+        # The redirected URL is signed by GitHub; it must never receive the
+        # GitHub App/PAT Authorization header from the API request.
+        return Request(newurl, headers={"Accept": "application/octet-stream"}, method="GET")
+
+
+def _bytes_request(url: str, *, headers: dict[str, str] | None = None) -> bytes:
+    """Read a bounded GitHub Actions artifact without persisting its contents."""
+
+    request = Request(url, headers=headers or {}, method="GET")
+    try:
+        opener = build_opener(_ArtifactRedirectHandler())
+        with opener.open(request, timeout=15) as response:
+            body = response.read(APP_E01_ARTIFACT_MAX_BYTES + 1)
+        if len(body) > APP_E01_ARTIFACT_MAX_BYTES:
+            raise ConnectorError("GitHub Actions 보안 산출물 크기가 허용 범위를 초과했습니다.")
+        return body
+    except HTTPError as error:
+        raise ConnectorHTTPError(error.code) from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ConnectorError("GitHub Actions 보안 산출물을 읽지 못했습니다.") from error
+
+
 def _wazuh_context() -> ssl.SSLContext:
     bundle = os.environ.get("WAZUH_CA_BUNDLE", "").strip()
     return ssl.create_default_context(cafile=bundle or None)
@@ -1217,6 +1313,283 @@ def _github_alert_severity(alert: dict[str, Any]) -> str:
     return ""
 
 
+def _github_action_run(payload: Any, *, branch: str, commit_sha: str) -> dict[str, Any] | None:
+    """Return the newest completed run for one branch and immutable SHA."""
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+        raise ConnectorError("GitHub Actions 실행 목록 응답이 올바르지 않습니다.")
+    candidates = [
+        item for item in payload["workflow_runs"]
+        if isinstance(item, dict)
+        and item.get("head_sha") == commit_sha
+        and item.get("head_branch") == branch
+        and item.get("status") == "completed"
+        and isinstance(item.get("id"), int)
+    ]
+    return max(candidates, key=lambda item: str(item.get("created_at") or ""), default=None)
+
+
+def _github_ci_context(branch: str, commit_sha: str | None, run: dict[str, Any] | None = None) -> dict[str, str]:
+    """Return display-safe provenance that survives the immutable snapshot."""
+
+    context = {"branch": branch}
+    if commit_sha:
+        context["commit_sha"] = commit_sha
+    if run is not None and isinstance(run.get("id"), int):
+        context["workflow_run_id"] = str(run["id"])
+    return context
+
+
+def _app_e01_archive_members(body: bytes) -> dict[str, bytes]:
+    """Read the small, fixed-shape CI evidence archive without extracting it."""
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+            if not 1 <= len(entries) <= APP_E01_ARTIFACT_MAX_FILES:
+                raise ConnectorError("GitHub Actions 보안 산출물 파일 구성이 올바르지 않습니다.")
+            files: dict[str, bytes] = {}
+            total_size = 0
+            for entry in entries:
+                name = entry.filename
+                if (
+                    not name
+                    or name.startswith("/")
+                    or "\\" in name
+                    or "\x00" in name
+                    or any(part in {"", ".", ".."} for part in name.split("/"))
+                    or entry.file_size > APP_E01_ARTIFACT_MAX_FILE_BYTES
+                ):
+                    raise ConnectorError("GitHub Actions 보안 산출물 파일 구성이 올바르지 않습니다.")
+                with archive.open(entry) as item:
+                    content = item.read(APP_E01_ARTIFACT_MAX_FILE_BYTES + 1)
+                if len(content) > APP_E01_ARTIFACT_MAX_FILE_BYTES:
+                    raise ConnectorError("GitHub Actions 보안 산출물 파일 크기가 허용 범위를 초과했습니다.")
+                total_size += len(content)
+                if total_size > APP_E01_ARTIFACT_MAX_BYTES or name in files:
+                    raise ConnectorError("GitHub Actions 보안 산출물 파일 구성이 올바르지 않습니다.")
+                files[name] = content
+            return files
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        raise ConnectorError("GitHub Actions 보안 산출물이 올바른 ZIP 형식이 아닙니다.") from error
+
+
+def _app_e01_json(body: bytes, label: str) -> Any:
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ConnectorError(f"{label} 형식이 올바른 JSON이 아닙니다.") from error
+
+
+def _app_e01_report_payloads(body: bytes, commit_sha: str) -> dict[str, Any]:
+    """Validate the SHA-bound manifest and return the three verified reports."""
+
+    files = _app_e01_archive_members(body)
+    manifest_body = files.get(APP_E01_MANIFEST_NAME)
+    if manifest_body is None:
+        raise ConnectorError("GitHub Actions 보안 산출물 manifest가 없습니다.")
+    manifest = _app_e01_json(manifest_body, "GitHub Actions 보안 산출물 manifest")
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("schema") != APP_E01_MANIFEST_SCHEMA
+        or manifest.get("commit_sha") != commit_sha
+        or not isinstance(manifest.get("reports"), dict)
+    ):
+        raise ConnectorError("GitHub Actions 보안 산출물 manifest가 대상 커밋과 일치하지 않습니다.")
+
+    reports: dict[str, Any] = {}
+    for kind in APP_E01_REPORT_KINDS:
+        item = manifest["reports"].get(kind)
+        if not isinstance(item, dict):
+            raise ConnectorError("GitHub Actions 보안 산출물 manifest가 올바르지 않습니다.")
+        path, digest = item.get("path"), item.get("sha256")
+        if (
+            not isinstance(path, str)
+            or path not in files
+            or "/" in path
+            or not isinstance(digest, str)
+            or len(digest) != 64
+            or any(character not in "0123456789abcdef" for character in digest.lower())
+        ):
+            raise ConnectorError("GitHub Actions 보안 산출물 manifest가 올바르지 않습니다.")
+        report_body = files[path]
+        if sha256(report_body).hexdigest() != digest.lower():
+            raise ConnectorError("GitHub Actions 보안 산출물 무결성 검증에 실패했습니다.")
+        reports[kind] = _app_e01_json(report_body, f"GitHub Actions {kind} 산출물")
+    return reports
+
+
+def _trivy_critical_findings(report: Any) -> int:
+    if not isinstance(report, dict) or not isinstance(report.get("Results"), list):
+        raise ConnectorError("GitHub Actions Trivy 산출물 형식이 올바르지 않습니다.")
+    findings = 0
+    for result in report["Results"]:
+        if not isinstance(result, dict):
+            raise ConnectorError("GitHub Actions Trivy 산출물 형식이 올바르지 않습니다.")
+        for field in ("Vulnerabilities", "Misconfigurations", "Secrets"):
+            items = result.get(field, [])
+            if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+                raise ConnectorError("GitHub Actions Trivy 산출물 형식이 올바르지 않습니다.")
+            findings += sum(str(item.get("Severity", "")).upper() == "CRITICAL" for item in items)
+    return findings
+
+
+def _semgrep_findings(report: Any) -> int:
+    if (
+        not isinstance(report, dict)
+        or not isinstance(report.get("version"), str)
+        or not isinstance(report.get("results"), list)
+        or any(not isinstance(item, dict) for item in report["results"])
+    ):
+        raise ConnectorError("GitHub Actions Semgrep 산출물 형식이 올바르지 않습니다.")
+    return len(report["results"])
+
+
+def _valid_sbom(report: Any) -> bool:
+    if not isinstance(report, dict):
+        return False
+    if isinstance(report.get("spdxVersion"), str) and report["spdxVersion"].startswith("SPDX-"):
+        return isinstance(report.get("packages"), list)
+    return report.get("bomFormat") == "CycloneDX" and isinstance(report.get("components"), list)
+
+
+def _ci_security_artifact_observations(
+    *,
+    base: str,
+    headers: dict[str, str],
+    target: str,
+    branch: str,
+    run: dict[str, Any] | None,
+    commit_sha: str | None,
+) -> list[dict[str, str]]:
+    """Return one privacy-safe observation for every required CI report type."""
+
+    sources = {
+        "trivy": "GitHub Actions Trivy",
+        "semgrep": "GitHub Actions Semgrep",
+        "sbom": "GitHub Actions SBOM",
+    }
+    if run is None:
+        context = _github_ci_context(branch, commit_sha)
+        return [
+            observation(source, target, f"{base}/actions/runs", "inconclusive", "대상 브랜치 커밋의 완료된 GitHub Actions 실행을 찾지 못했습니다.", **context)
+            for source in sources.values()
+        ]
+
+    run_id = run["id"]
+    reference = str(run.get("html_url") or f"{base}/actions/runs/{run_id}")
+    context = _github_ci_context(branch, commit_sha, run)
+    try:
+        payload = _json_request(f"{base}/actions/runs/{run_id}/artifacts?per_page=100", headers=headers)
+        artifacts = payload.get("artifacts") if isinstance(payload, dict) else None
+        if not isinstance(artifacts, list):
+            raise ConnectorError("GitHub Actions 산출물 목록 응답이 올바르지 않습니다.")
+        artifact = next(
+            (
+                item for item in artifacts
+                if isinstance(item, dict)
+                and item.get("name") == APP_E01_ARTIFACT_NAME
+                and item.get("expired") is False
+                and isinstance(item.get("id"), int)
+                and isinstance(item.get("size_in_bytes"), int)
+                and 0 < item["size_in_bytes"] <= APP_E01_ARTIFACT_MAX_BYTES
+            ),
+            None,
+        )
+        if artifact is None:
+            raise ConnectorError("대상 커밋의 필수 GitHub Actions 보안 산출물을 찾지 못했습니다.")
+        reports = _app_e01_report_payloads(
+            _bytes_request(f"{base}/actions/artifacts/{artifact['id']}/zip", headers=headers),
+            commit_sha or "",
+        )
+    except ConnectorError as error:
+        return [observation(source, target, reference, "inconclusive", str(error), **context) for source in sources.values()]
+
+    results: list[dict[str, str]] = []
+    try:
+        trivy_findings = _trivy_critical_findings(reports["trivy"])
+    except ConnectorError as error:
+        results.append(observation(sources["trivy"], target, reference, "inconclusive", str(error), **context))
+    else:
+        results.append(observation(
+            sources["trivy"],
+            target,
+            reference,
+            "failed" if trivy_findings else "passed",
+            f"대상 커밋의 Trivy 보고서에 Critical finding {trivy_findings}건이 있습니다." if trivy_findings else "대상 커밋과 연결된 Trivy 보고서를 검증했습니다.",
+            **context,
+        ))
+    try:
+        semgrep_findings = _semgrep_findings(reports["semgrep"])
+    except ConnectorError as error:
+        results.append(observation(sources["semgrep"], target, reference, "inconclusive", str(error), **context))
+    else:
+        results.append(observation(
+            sources["semgrep"],
+            target,
+            reference,
+            "failed" if semgrep_findings else "passed",
+            f"대상 커밋의 Semgrep 보고서에 finding {semgrep_findings}건이 있습니다." if semgrep_findings else "대상 커밋과 연결된 Semgrep 보고서를 검증했습니다.",
+            **context,
+        ))
+    sbom_is_valid = _valid_sbom(reports["sbom"])
+    results.append(observation(
+        sources["sbom"],
+        target,
+        reference,
+        "passed" if sbom_is_valid else "inconclusive",
+        "대상 커밋과 연결된 SBOM을 검증했습니다." if sbom_is_valid else "GitHub Actions SBOM 산출물 형식이 올바르지 않습니다.",
+        **context,
+    ))
+    return results
+
+
+def _github_branch_ci_observations(
+    *,
+    base: str,
+    headers: dict[str, str],
+    owner: str,
+    repository: str,
+    branch: str,
+    commit_sha: str,
+) -> list[dict[str, str]]:
+    """Collect one managed branch without allowing it to hide another's result."""
+
+    target = f"{owner}/{repository}:{branch}"
+    try:
+        runs = _json_request(f"{base}/actions/runs?head_sha={quote(commit_sha, safe='')}&per_page=100", headers=headers)
+        latest = _github_action_run(runs, branch=branch, commit_sha=commit_sha)
+    except ConnectorError as error:
+        context = _github_ci_context(branch, commit_sha)
+        return [
+            observation("GitHub Actions", target, f"{base}/actions/runs", "inconclusive", str(error), **context),
+            *_ci_security_artifact_observations(
+                base=base, headers=headers, target=target, branch=branch, run=None, commit_sha=commit_sha,
+            ),
+        ]
+
+    context = _github_ci_context(branch, commit_sha, latest)
+    if latest is None:
+        results = [observation(
+            "GitHub Actions", target, f"{base}/actions/runs", "inconclusive",
+            "대상 브랜치 커밋의 완료된 GitHub Actions 실행을 찾지 못했습니다.", **context,
+        )]
+    else:
+        passed = latest.get("conclusion") == "success"
+        results = [observation(
+            "GitHub Actions",
+            target,
+            str(latest.get("html_url") or f"{base}/actions/runs/{latest['id']}"),
+            "passed" if passed else "failed",
+            "대상 브랜치 커밋의 워크플로가 성공했습니다." if passed else f"대상 브랜치 커밋의 워크플로 상태: {latest.get('conclusion') or 'unknown'}",
+            **context,
+        )]
+    results.extend(_ci_security_artifact_observations(
+        base=base, headers=headers, target=target, branch=branch, run=latest, commit_sha=commit_sha,
+    ))
+    return results
+
+
 def github_release_gate() -> list[dict[str, str]]:
     try:
         owner, repository, token = _configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN")
@@ -1224,57 +1597,63 @@ def github_release_gate() -> list[dict[str, str]]:
         base = f"https://api.github.com/repos/{owner}/{repository}"
         repo = _json_request(base, headers=headers)
         branch = repo.get("default_branch")
-        if not branch:
+        if not isinstance(branch, str) or not branch:
             raise ConnectorError("GitHub 저장소의 기본 브랜치를 확인하지 못했습니다.")
+        commit = _json_request(f"{base}/commits/{quote(branch, safe='')}", headers=headers)
+        commit_sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(commit_sha, str) or not commit_sha:
+            raise ConnectorError("GitHub 기본 브랜치의 커밋 SHA를 확인하지 못했습니다.")
         try:
-            protection = _json_request(f"{base}/branches/{branch}/protection", headers=headers)
+            protection = _json_request(f"{base}/branches/{quote(branch, safe='')}/protection", headers=headers)
         except ConnectorHTTPError as error:
             if error.status_code != 404:
                 protection_observation = observation(
-                    "GitHub REST API",
-                    f"{owner}/{repository}:{branch}",
-                    f"{base}/branches/{branch}/protection",
-                    "inconclusive",
-                    "기본 브랜치 보호 상태를 조회하지 못했습니다.",
+                    "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
+                    "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch,
                 )
             else:
-                protection = None
                 protection_observation = observation(
-                    "GitHub REST API",
-                    f"{owner}/{repository}:{branch}",
-                    f"{base}/branches/{branch}/protection",
-                    "failed",
-                    "기본 브랜치 보호가 설정되지 않았습니다.",
+                    "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
+                    "failed", "기본 브랜치 보호가 설정되지 않았습니다.", branch=branch,
                 )
         except ConnectorError:
-            protection = None
             protection_observation = observation(
-                "GitHub REST API",
-                f"{owner}/{repository}:{branch}",
-                f"{base}/branches/{branch}/protection",
-                "inconclusive",
-                "기본 브랜치 보호 상태를 조회하지 못했습니다.",
+                "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
+                "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch,
             )
         else:
             protected = bool(protection.get("required_status_checks") or protection.get("required_pull_request_reviews"))
             protection_observation = observation(
-                "GitHub REST API",
-                f"{owner}/{repository}:{branch}",
-                f"{base}/branches/{branch}/protection",
+                "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
                 "passed" if protected else "failed",
                 "기본 브랜치 보호가 적용되어 있습니다." if protected else "기본 브랜치 보호가 설정되지 않았습니다.",
+                branch=branch,
             )
-        runs = _json_request(f"{base}/actions/runs?per_page=1", headers=headers).get("workflow_runs", [])
-        latest = runs[0] if runs else None
         results = [protection_observation]
-        if latest:
-            completed = latest.get("status") == "completed"
-            passed = completed and latest.get("conclusion") == "success"
-            judgment = "passed" if passed else "failed" if completed else "inconclusive"
-            summary = "최근 워크플로가 성공했습니다." if passed else "최근 워크플로가 아직 완료되지 않았습니다." if not completed else f"최근 워크플로 상태: {latest.get('conclusion') or 'unknown'}"
-            results.append(observation("GitHub Actions", latest.get("name", "latest workflow"), latest.get("html_url", f"{base}/actions/runs/{latest.get('id', '')}"), judgment, summary))
+        results.extend(_github_branch_ci_observations(
+            base=base, headers=headers, owner=owner, repository=repository, branch=branch, commit_sha=commit_sha,
+        ))
+        pull_request_reference = f"{base}/pulls?state=open"
+        try:
+            pull_request_heads = _github_open_pull_request_heads(base, headers, f"{owner}/{repository}")
+        except ConnectorError as error:
+            results.append(observation(
+                "GitHub Pull Requests", f"{owner}/{repository}", pull_request_reference, "inconclusive", str(error),
+            ))
         else:
-            results.append(observation("GitHub Actions", f"{owner}/{repository}", f"{base}/actions/runs", "inconclusive", "최근 GitHub Actions 실행을 찾지 못했습니다."))
+            results.append(observation(
+                "GitHub Pull Requests",
+                f"{owner}/{repository}",
+                pull_request_reference,
+                "passed",
+                f"열린 동일 저장소 Pull Request {len(pull_request_heads)}개의 head 브랜치를 CI/CD 대상으로 관리합니다.",
+            ))
+            for ci_branch, ci_commit_sha in pull_request_heads:
+                if ci_branch == branch and ci_commit_sha == commit_sha:
+                    continue
+                results.extend(_github_branch_ci_observations(
+                    base=base, headers=headers, owner=owner, repository=repository, branch=ci_branch, commit_sha=ci_commit_sha,
+                ))
         target = f"{owner}/{repository}"
         results.extend((
             _github_security_alert_observation(
@@ -1422,22 +1801,82 @@ def _aws_network_observations(client: Any) -> list[dict[str, str]]:
     return results
 
 
-def _netbox_virtual_machines(base_url: str, token: str) -> list[dict[str, Any]]:
-    headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
-    url: str | None = f"{base_url}/api/virtualization/virtual-machines/?limit=1000"
+def _netbox_virtual_machines(
+    base_url: str,
+    token: str,
+    *,
+    tenant_slug: str,
+    context: ssl.SSLContext,
+) -> list[dict[str, Any]]:
+    """Read only the configured tenant's VM register with verified TLS."""
+
+    headers = _netbox_headers(token)
+    query = urlencode({"limit": 1000, "tenant": tenant_slug})
+    url: str | None = f"{base_url}/api/virtualization/virtual-machines/?{query}"
     machines: list[dict[str, Any]] = []
     while url:
-        page = _json_request(url, headers=headers)
-        machines.extend(page.get("results", []))
-        url = page.get("next")
-        if url and not url.startswith(base_url + "/"):
+        page = _json_request(url, headers=headers, context=context)
+        if not isinstance(page, dict):
+            raise ConnectorError("NetBox VM 목록 응답 형식이 올바르지 않습니다.")
+        results = page.get("results")
+        if not isinstance(results, list) or any(not isinstance(machine, dict) for machine in results):
+            raise ConnectorError("NetBox VM 목록 항목 형식이 올바르지 않습니다.")
+        # Preserve the server-side tenant filter in the URL, but apply the
+        # boundary locally as well if a server ignores an over-broad filter.
+        machines.extend(
+            machine
+            for machine in results
+            if isinstance(machine.get("tenant"), dict)
+            and machine["tenant"].get("slug") == tenant_slug
+        )
+        next_url = page.get("next")
+        if next_url is not None and not isinstance(next_url, str):
+            raise ConnectorError("NetBox VM 다음 페이지 주소 형식이 올바르지 않습니다.")
+        if next_url and not next_url.startswith(base_url + "/"):
             raise ConnectorError("NetBox가 다른 호스트의 다음 페이지 주소를 반환했습니다.")
+        url = next_url
     return machines
 
 
-def _security_group_ids(value: Any) -> frozenset[str]:
-    items = value if isinstance(value, list) else str(value or "").split(",")
-    return frozenset(str(item).strip() for item in items if str(item).strip())
+def _security_group_ids(value: Any) -> frozenset[str] | None:
+    """Validate the JSON-array custom-field contract for EC2 security groups."""
+
+    if not isinstance(value, list) or not value:
+        return None
+    if any(not isinstance(item, str) or not item.startswith("sg-") for item in value):
+        return None
+    groups = frozenset(value)
+    return groups if len(groups) == len(value) else None
+
+
+def _netbox_asset_scope() -> tuple[str, str]:
+    """Return the reviewed AWS tag value and NetBox tenant slug for AST-E-01."""
+
+    aws_scope = _optional_configured("AWS_ASSET_SCOPE")
+    tenant_slug = _optional_configured("NETBOX_VM_TENANT_SLUG")
+    if not aws_scope or not tenant_slug:
+        raise ConnectorError("AST-E-01 자산 범위(AWS_ASSET_SCOPE 및 NETBOX_VM_TENANT_SLUG)가 구성되지 않았습니다.")
+    return aws_scope, tenant_slug
+
+
+def _netbox_vm_record(machine: dict[str, Any]) -> tuple[str, str, frozenset[str]] | None:
+    """Return the required VM identity fields, or ``None`` for bad registry data."""
+
+    fields = machine.get("custom_fields")
+    if not isinstance(fields, dict):
+        return None
+    instance_id = fields.get("aws_instance_id")
+    vpc_id = fields.get("aws_vpc_id")
+    groups = _security_group_ids(fields.get("aws_security_group_ids"))
+    if (
+        not isinstance(instance_id, str)
+        or not instance_id.startswith("i-")
+        or not isinstance(vpc_id, str)
+        or not vpc_id.startswith("vpc-")
+        or groups is None
+    ):
+        return None
+    return instance_id, vpc_id, groups
 
 
 def _netbox_register_observations(client: Any) -> list[dict[str, str]]:
@@ -1449,40 +1888,86 @@ def _netbox_register_observations(client: Any) -> list[dict[str, str]]:
 
     base_url, token = _configured("NETBOX_API_URL", "NETBOX_API_TOKEN")
     base_url = _https_base(base_url, "NetBox")
-    registered = {}
-    for machine in _netbox_virtual_machines(base_url, token):
-        fields = machine.get("custom_fields") or {}
-        if fields.get("aws_instance_id"):
-            registered[fields["aws_instance_id"]] = fields
-    results = []
-    running = set()
-    for reservation in _paginate(client, "describe_instances", "Reservations"):
-        for instance in reservation.get("Instances", []):
-            if instance.get("State", {}).get("Name") == "terminated":
-                continue
-            instance_id = instance["InstanceId"]
-            running.add(instance_id)
-            target = _tag_name(instance) or instance_id
-            reference = f"ec2:instance/{instance_id}"
-            actual_groups = frozenset(group["GroupId"] for group in instance.get("SecurityGroups", []))
-            actual = f"{instance.get('VpcId', '-')} · {', '.join(sorted(actual_groups)) or '-'}"
-            record = registered.get(instance_id)
-            if record is None:
-                results.append(observation("AWS EC2 · NetBox", target, reference, "failed", f"자산대장(NetBox)에 등록되지 않은 인스턴스입니다. 실제 구성: {actual}"))
-                continue
-            expected_groups = _security_group_ids(record.get("aws_security_group_ids"))
-            expected = f"{record.get('aws_vpc_id') or '-'} · {', '.join(sorted(expected_groups)) or '-'}"
-            matches = record.get("aws_vpc_id") == instance.get("VpcId") and expected_groups == actual_groups
+    aws_scope, tenant_slug = _netbox_asset_scope()
+    registered: dict[str, list[tuple[str, frozenset[str]]]] = {}
+    results: list[dict[str, str]] = []
+    for machine in _netbox_virtual_machines(
+        base_url,
+        token,
+        tenant_slug=tenant_slug,
+        context=_netbox_context(),
+    ):
+        record = _netbox_vm_record(machine)
+        reference = f"netbox:virtual-machine/{machine.get('id', 'unknown')}"
+        target = str(machine.get("name") or machine.get("display") or "NetBox VM")
+        if record is None:
             results.append(observation(
                 "AWS EC2 · NetBox",
                 target,
                 reference,
-                "passed" if matches else "failed",
-                f"자산대장과 실제 구성이 일치합니다: {actual}" if matches else f"자산대장 구성({expected})과 실제 구성({actual})이 다릅니다.",
+                "failed",
+                "NetBox VM의 필수 AWS custom field 형식이 올바르지 않습니다.",
             ))
-    for instance_id in sorted(set(registered) - running):
+            continue
+        instance_id, vpc_id, group_ids = record
+        registered.setdefault(instance_id, []).append((vpc_id, group_ids))
+
+    duplicates = {instance_id for instance_id, records in registered.items() if len(records) > 1}
+    for instance_id in sorted(duplicates):
+        results.append(observation(
+            "AWS EC2 · NetBox",
+            instance_id,
+            f"netbox:virtual-machine/aws-instance/{instance_id}",
+            "failed",
+            "같은 aws_instance_id를 가진 NetBox VM이 둘 이상 있습니다.",
+        ))
+
+    running = set()
+    paginator = client.get_paginator("describe_instances")
+    filters = [{"Name": f"tag:{AWS_ASSET_SCOPE_TAG_KEY}", "Values": [aws_scope]}]
+    for page in paginator.paginate(Filters=filters):
+        for reservation in page.get("Reservations", []):
+            for instance in reservation.get("Instances", []):
+                if instance.get("State", {}).get("Name") == "terminated":
+                    continue
+                instance_id = instance["InstanceId"]
+                running.add(instance_id)
+                target = _tag_name(instance) or instance_id
+                reference = f"ec2:instance/{instance_id}"
+                actual_groups = frozenset(
+                    group["GroupId"]
+                    for interface in instance.get("NetworkInterfaces", [])
+                    for group in interface.get("Groups", [])
+                    if isinstance(group.get("GroupId"), str)
+                )
+                if not actual_groups:
+                    actual_groups = frozenset(
+                        group["GroupId"]
+                        for group in instance.get("SecurityGroups", [])
+                        if isinstance(group.get("GroupId"), str)
+                    )
+                actual = f"{instance.get('VpcId', '-')} · {', '.join(sorted(actual_groups)) or '-'}"
+                records = registered.get(instance_id)
+                if records is None:
+                    results.append(observation("AWS EC2 · NetBox", target, reference, "failed", f"자산대장(NetBox)에 등록되지 않은 인스턴스입니다. 실제 구성: {actual}"))
+                    continue
+                if instance_id in duplicates:
+                    continue
+                expected_vpc, expected_groups = records[0]
+                expected = f"{expected_vpc} · {', '.join(sorted(expected_groups))}"
+                matches = expected_vpc == instance.get("VpcId") and expected_groups == actual_groups
+                results.append(observation(
+                    "AWS EC2 · NetBox",
+                    target,
+                    reference,
+                    "passed" if matches else "failed",
+                    f"자산대장과 실제 구성이 일치합니다: {actual}" if matches else f"자산대장 구성({expected})과 실제 구성({actual})이 다릅니다.",
+                ))
+    for instance_id in sorted(set(registered) - running - duplicates):
         results.append(observation("AWS EC2 · NetBox", instance_id, f"ec2:instance/{instance_id}", "failed", "자산대장에는 있으나 AWS에서 찾을 수 없는 인스턴스입니다."))
-    return results or [observation("AWS EC2 · NetBox", "AWS account", "ec2:DescribeInstances", "passed", "대조할 EC2 인스턴스와 자산대장 항목이 없습니다.")]
+    if not results and not running and not registered:
+        return [observation("AWS EC2 · NetBox", "Asset scope", "ec2:DescribeInstances", "inconclusive", "승인된 자산 범위에서 대조할 EC2와 NetBox VM을 찾지 못했습니다.")]
+    return results
 
 
 def aws_network_config_check() -> list[dict[str, str]]:
@@ -1507,101 +1992,6 @@ def aws_network_config_check() -> list[dict[str, str]]:
     except ConnectorError as error:
         results.append(observation("AWS EC2 · NetBox", "Asset register", "/api/virtualization/virtual-machines/", "inconclusive", str(error)))
     return results
-
-
-def frappe_hr_offboarding() -> list[dict[str, str]]:
-    """HRS-C-01: every employee Frappe HR marks as Left must have no enabled Entra ID account."""
-
-    try:
-        base_url, api_key, api_secret = _configured("FRAPPE_HR_URL", "FRAPPE_HR_API_KEY", "FRAPPE_HR_API_SECRET")
-        base_url = _https_base(base_url, "Frappe HR")
-        query = urlencode({
-            "filters": json.dumps([["status", "=", "Left"]]),
-            "fields": json.dumps(["name", "employee_name", "user_id", "company_email", "relieving_date"]),
-            "limit_page_length": "0",
-        })
-        employees = _json_request(
-            f"{base_url}/api/resource/Employee?{query}",
-            headers={"Authorization": f"token {api_key}:{api_secret}", "Accept": "application/json"},
-        ).get("data", [])
-        if not employees:
-            return [observation("Frappe HR · Microsoft Graph", "Frappe HR", "/api/resource/Employee", "passed", "퇴직 처리된 직원이 없습니다.")]
-        token, endpoint = _graph_token()
-        results = []
-        for employee in employees:
-            target = employee.get("employee_name") or employee.get("name", "unknown")
-            reference = f"frappe:Employee/{employee.get('name', 'unknown')}"
-            principal = employee.get("user_id") or employee.get("company_email")
-            if not principal:
-                results.append(observation("Frappe HR · Microsoft Graph", target, reference, "inconclusive", "퇴직자에게 대조할 계정(이메일)이 기록되지 않았습니다."))
-                continue
-            try:
-                user = _json_request(
-                    f"{endpoint}/users/{quote(principal, safe='@')}?$select=userPrincipalName,accountEnabled",
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-            except ConnectorHTTPError as error:
-                if error.status_code == 404:
-                    results.append(observation("Frappe HR · Microsoft Graph", target, reference, "passed", "퇴직자의 Entra ID 계정이 삭제되었습니다."))
-                else:
-                    results.append(observation("Frappe HR · Microsoft Graph", target, reference, "inconclusive", str(error)))
-                continue
-            enabled = user.get("accountEnabled") is not False
-            relieved = employee.get("relieving_date") or "퇴직일 미기재"
-            results.append(observation(
-                "Frappe HR · Microsoft Graph",
-                target,
-                reference,
-                "failed" if enabled else "passed",
-                f"퇴직({relieved}) 후에도 Entra ID 계정이 활성 상태입니다." if enabled else f"퇴직({relieved}) 후 Entra ID 계정이 비활성화되었습니다.",
-            ))
-        return results
-    except ConnectorError as error:
-        return [observation("Frappe HR · Microsoft Graph", "Frappe HR", "/api/resource/Employee", "inconclusive", str(error))]
-
-
-def _moodle_call(base_url: str, token: str, function: str, **params: str) -> Any:
-    # The token goes in the POST body so it never appears in a URL or access log.
-    body = urlencode({"wstoken": token, "wsfunction": function, "moodlewsrestformat": "json", **params}).encode()
-    response = _json_request(
-        f"{base_url}/webservice/rest/server.php",
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-        data=body,
-    )
-    if isinstance(response, dict) and response.get("exception"):
-        raise ConnectorError(f"Moodle API가 {response.get('errorcode', 'error')} 오류를 반환했습니다.")
-    return response
-
-
-def moodle_completion_rate() -> list[dict[str, str]]:
-    """HRS-C-02: completion status of the required security course for every enrolled user."""
-
-    try:
-        base_url, token, course_id = _configured("MOODLE_URL", "MOODLE_TOKEN", "MOODLE_COURSE_ID")
-        base_url = _https_base(base_url, "Moodle")
-        reference = f"moodle:course/{course_id}"
-        users = _moodle_call(base_url, token, "core_enrol_get_enrolled_users", courseid=course_id)
-        if not isinstance(users, list) or not users:
-            return [observation("Moodle LMS", f"course {course_id}", reference, "inconclusive", "필수 교육 과정에 수강 등록된 사용자가 없습니다.")]
-        results = []
-        for user in users:
-            target = user.get("fullname") or user.get("email") or str(user.get("id", "unknown"))
-            try:
-                status = _moodle_call(base_url, token, "core_completion_get_course_completion_status", courseid=course_id, userid=str(user.get("id", "")))
-            except ConnectorError as error:
-                results.append(observation("Moodle LMS", target, reference, "inconclusive", str(error)))
-                continue
-            completed = (status.get("completionstatus") or {}).get("completed") is True
-            results.append(observation(
-                "Moodle LMS",
-                target,
-                reference,
-                "passed" if completed else "failed",
-                "필수 보안교육을 이수했습니다." if completed else "필수 보안교육을 아직 이수하지 않았습니다.",
-            ))
-        return results
-    except ConnectorError as error:
-        return [observation("Moodle LMS", "Moodle", "/webservice/rest/server.php", "inconclusive", str(error))]
 
 
 def github_organization_members() -> list[dict[str, str]]:
@@ -1640,8 +2030,6 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "APP-E-01": (github_release_gate,),
     "AST-C-06": (trivy_eol_scan,),
     "AST-E-01": (aws_network_config_check,),
-    "HRS-C-01": (frappe_hr_offboarding,),
-    "HRS-C-02": (moodle_completion_rate,),
     "CON-C-01": (continuity_physical.collect_con_c_01,),
     "INF-C-01": (information_event.collect_trivy_secret_report,),
     "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
@@ -1676,9 +2064,13 @@ def instance_collector_targets() -> set[tuple[str, str]]:
     """(control_key, instance_id) pairs that have instance-scoped rules."""
 
     try:
-        return google_sheets.configured_targets()
+        targets = google_sheets.configured_targets()
     except google_sheets.SheetsError:
-        return set()
+        targets = set()
+    try:
+        return targets | google_sheets.document_presence_targets()
+    except google_sheets.SheetsError:
+        return targets
 
 
 def has_instance_collector(control_key: str, instance_id: str, targets: set[tuple[str, str]] | None = None) -> bool:
@@ -1686,8 +2078,13 @@ def has_instance_collector(control_key: str, instance_id: str, targets: set[tupl
 
 
 def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
-    """Return instance-scoped observations (Google Sheets ledger rules)."""
+    """Return instance-scoped Google Sheets or Drive observations."""
 
+    try:
+        if google_sheets.has_document_presence_target(control_key, instance_id):
+            return google_sheets.collect_document_presence_for_instance(control_key, instance_id)
+    except google_sheets.SheetsError:
+        return []
     return google_sheets.collect_for_instance(control_key, instance_id)
 
 

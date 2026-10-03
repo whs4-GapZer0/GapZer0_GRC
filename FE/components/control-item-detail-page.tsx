@@ -349,13 +349,14 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   // Manual-only controls (collection_mode is decided server-side) must read it too,
   // otherwise their checklist card never gets real data or a save action — see
   // ExistingDomainTestReview's showManualChecklist gate below.
-  const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id) || getControlVerificationProfile(control.id, control.frequency).mode === "manual";
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
   const [verification, setVerification] = useState<InstanceControlVerification | null>(null);
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [verificationLoading, setVerificationLoading] = useState(true);
   const [verificationRefresh, setVerificationRefresh] = useState(0);
+  const verificationProfile = getControlVerificationProfile(control.id, control.frequency, verification?.definition.collection_mode);
+  const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id) || verificationProfile.mode === "manual";
   const materializeRetry = useRef<{ controlId: string; key: string } | null>(null);
   const manualResultRetry = useRef<{ controlId: string; evidenceVersionId: string; checkedQuestionIds: string[]; key: string } | null>(null);
 
@@ -475,7 +476,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
 
       <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} verification={verification} assist={assist} /></TabsContent>
 
-      <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
+      <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab automatedCollection={verificationProfile.mode === "automatic"} instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
         ? <LiveTestReview afterOverview={prowlerImport} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />

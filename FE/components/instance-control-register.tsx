@@ -3,7 +3,6 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
 import type { InstanceControlRegisterRow, LatestJudgment } from "@/lib/api-types";
 
 const labels: Record<LatestJudgment, string> = {
@@ -23,7 +22,7 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
   return <section className="mt-6 overflow-hidden rounded-lg border bg-card" aria-labelledby="control-table-title">
     <div className="space-y-3 border-b p-4">
       <h2 id="control-table-title" className="font-semibold">Common Control · {filtered.length} / {rows.length}건</h2>
-      <p className="text-sm text-muted-foreground">통제명을 선택하면 해당 Instance의 통제 상세로 이동합니다. Fail 또는 발견한 Gap에서 개선과제를 생성할 수 있습니다.</p>
+      <p className="text-sm text-muted-foreground">통제명을 선택하면 해당 Instance의 통제 상세로 이동합니다. 실패 시험은 상세 화면의 개선·예외 탭에서 후속 조치합니다.</p>
       <div className="flex flex-wrap gap-2">
         <Input className="sm:max-w-xs" aria-label="통제 ID 또는 제목 검색" placeholder="통제 ID 또는 제목 검색" value={query} onChange={event => setQuery(event.target.value)} />
         <select className="rounded-md border bg-background px-3 text-sm" aria-label="보안 도메인 필터" value={domain} onChange={event => setDomain(event.target.value)}><option value="">전체 도메인</option>{domains.map(value => <option key={value}>{value}</option>)}</select>
@@ -31,12 +30,12 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
       </div>
     </div>
     <div className="overflow-x-auto"><table className="w-full text-left text-sm">
-      <thead><tr className="border-b"><th className="p-4">Common Control</th><th className="p-4">도메인</th><th className="p-4">최신 시험</th><th className="p-4">담당자</th><th className="p-4">조치</th></tr></thead>
+      <thead><tr className="border-b"><th className="p-4">Common Control</th><th className="p-4">도메인</th><th className="p-4">최신 시험</th><th className="p-4">담당자</th></tr></thead>
       <tbody>{filtered.map(row => <tr className="border-b" key={row.instance_control_id}>
         <td className="p-4"><a className="underline" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></td>
         <td className="p-4">{row.common_control.domain}</td><td className="p-4">{labels[row.latest_judgment]}<p className="mt-1 text-xs">{row.latest_tested_at?.slice(0, 10) ?? "시험 이력 없음"}</p><p className="text-xs">증적 {row.evidence_count}건</p></td>
-        <td className="p-4">{row.owner.display_name}</td><td className="p-4"><Button asChild variant="outline" size="sm"><a href={`/improvements?control=${row.instance_control_id}`}>{row.latest_judgment === "failed" ? "Fail 개선과제" : "Gap 등록"}</a></Button></td>
-      </tr>)}{!filtered.length && <tr><td className="p-8 text-center" colSpan={5}>조건에 맞는 통제가 없습니다.</td></tr>}</tbody>
+        <td className="p-4">{row.owner.display_name}</td>
+      </tr>)}{!filtered.length && <tr><td className="p-8 text-center" colSpan={4}>조건에 맞는 통제가 없습니다.</td></tr>}</tbody>
     </table></div>
   </section>;
 }

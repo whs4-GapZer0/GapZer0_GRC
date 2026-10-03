@@ -10,7 +10,7 @@ import io
 import json
 import os
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, sentinel
 from urllib.parse import parse_qs
 
 from botocore.exceptions import ClientError, EndpointConnectionError
@@ -40,8 +40,10 @@ class _TrivyS3Client:
 class _Paginator:
     def __init__(self, pages):
         self.pages = pages
+        self.kwargs = None
 
-    def paginate(self):
+    def paginate(self, **kwargs):
+        self.kwargs = kwargs
         return self.pages
 
 
@@ -64,14 +66,19 @@ class _NetworkEc2Client:
         "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-a"}, {"VpcId": "vpc-b", "Tags": [{"Key": "Name", "Value": "batch"}]}]}],
         "describe_instances": [{"Reservations": [{"Instances": [
             {"InstanceId": "i-db", "VpcId": "vpc-a", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-db"}],
-             "Tags": [{"Key": "Name", "Value": "rds-proxy"}]},
-            {"InstanceId": "i-batch", "VpcId": "vpc-b", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-public"}]},
-            {"InstanceId": "i-old", "VpcId": "vpc-a", "State": {"Name": "terminated"}, "SecurityGroups": []},
+             "Tags": [{"Key": "Name", "Value": "rds-proxy"}, {"Key": "gapzero:asset-scope", "Value": "chibbo"}]},
+            {"InstanceId": "i-batch", "VpcId": "vpc-b", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-public"}],
+             "Tags": [{"Key": "gapzero:asset-scope", "Value": "chibbo"}]},
+            {"InstanceId": "i-old", "VpcId": "vpc-a", "State": {"Name": "terminated"}, "SecurityGroups": [],
+             "Tags": [{"Key": "gapzero:asset-scope", "Value": "chibbo"}]},
         ]}]}],
     }
 
+    def __init__(self):
+        self.paginators = {}
+
     def get_paginator(self, name):
-        return _Paginator(self.PAGES[name])
+        return self.paginators.setdefault(name, _Paginator(self.PAGES[name]))
 
 
 class TrivyEolScanTest(unittest.TestCase):
@@ -107,9 +114,11 @@ class TrivyEolScanTest(unittest.TestCase):
 
 
 class AwsNetworkConfigCheckTest(unittest.TestCase):
-    def run_check(self, machines):
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
-                patch.object(live, "_configured", return_value=NETBOX), \
+    def run_check(self, machines, *, token="fixture-token", context=sentinel.netbox_context):
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=(NETBOX[0], token)), \
+                patch.object(live, "_netbox_context", return_value=context), \
                 patch.object(live, "_json_request", return_value={"results": machines, "next": None}) as request:
             return live.aws_network_config_check(), request
 
@@ -118,14 +127,16 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
 
     def test_nacl_flow_logs_and_register_comparison(self):
         observations, request = self.run_check([
-            {"custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": "sg-db"}},
-            {"custom_fields": {"aws_instance_id": "i-batch", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-internal"]}},
-            {"custom_fields": {"aws_instance_id": "i-gone", "aws_vpc_id": "vpc-a", "aws_security_group_ids": "sg-db"}},
-            {"custom_fields": {}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-batch", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-internal"]}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-gone", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"name": "invalid-vm", "tenant": {"slug": "chibbo"}, "custom_fields": {}},
         ])
         result = self.by_target(observations)
 
         self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Token fixture-token")
+        self.assertIs(request.call_args.kwargs["context"], sentinel.netbox_context)
+        self.assertEqual(parse_qs(request.call_args.args[0].split("?", 1)[1])["tenant"], ["chibbo"])
         # NACLs are evaluated in rule order, so a lower-numbered deny wins over the broad allow.
         self.assertEqual(result["acl-default"]["judgment"], "failed")
         self.assertEqual(result["acl-guarded"]["judgment"], "passed")
@@ -144,6 +155,84 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertEqual(self.by_target(observations)["rds-proxy"]["judgment"], "failed")
         self.assertIn("등록되지 않은", self.by_target(observations)["rds-proxy"]["summary"])
 
+    def test_nbt_token_uses_bearer_and_the_ca_aware_context(self):
+        observations, request = self.run_check([], token="nbt_fixture", context=sentinel.private_ca)
+
+        self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer nbt_fixture")
+        self.assertIs(request.call_args.kwargs["context"], sentinel.private_ca)
+        self.assertEqual(self.by_target(observations)["rds-proxy"]["judgment"], "failed")
+
+    def test_register_requests_only_the_approved_asset_scope(self):
+        client = _NetworkEc2Client()
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=client), \
+                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
+                patch.object(live, "_json_request", return_value={"results": [], "next": None}):
+            live.aws_network_config_check()
+
+        self.assertEqual(client.paginators["describe_instances"].kwargs, {
+            "Filters": [{"Name": "tag:gapzero:asset-scope", "Values": ["chibbo"]}],
+        })
+
+    def test_duplicate_or_invalid_netbox_records_are_failed(self):
+        observations, _ = self.run_check([
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"name": "invalid-vm", "tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-x", "aws_vpc_id": "vpc-a", "aws_security_group_ids": "sg-db"}},
+        ])
+        result = self.by_target(observations)
+        self.assertEqual(result["i-db"]["judgment"], "failed")
+        self.assertEqual(result["invalid-vm"]["judgment"], "failed")
+
+    def test_missing_scope_is_inconclusive(self):
+        with patch.dict(os.environ, {"NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=NETBOX):
+            observations = live.aws_network_config_check()
+        register = [item for item in observations if item["source"] == "AWS EC2 · NetBox"]
+        self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+
+    def test_malformed_vm_pages_are_inconclusive_not_uncaught(self):
+        malformed_pages = (
+            [],
+            {"results": {}, "next": None},
+            {"results": ["not-a-machine"], "next": None},
+            {"results": [], "next": 7},
+        )
+        for page in malformed_pages:
+            with self.subTest(page=page), \
+                    patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                    patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                    patch.object(live, "_configured", return_value=NETBOX), \
+                    patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
+                    patch.object(live, "_json_request", return_value=page):
+                register = [item for item in live.aws_network_config_check() if item["source"] == "AWS EC2 · NetBox"]
+            self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+
+    def test_ca_error_is_inconclusive_while_aws_results_remain(self):
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", side_effect=live.ConnectorError("NetBox CA 번들을 검증할 수 없습니다.")):
+            observations = live.aws_network_config_check()
+
+        register = [item for item in observations if item["source"] == "AWS EC2 · NetBox"]
+        self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+        self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
+
+    def test_transport_error_is_inconclusive_while_aws_results_remain(self):
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
+                patch.object(live, "_json_request", side_effect=live.ConnectorHTTPError(401)):
+            observations = live.aws_network_config_check()
+
+        register = [item for item in observations if item["source"] == "AWS EC2 · NetBox"]
+        self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+        self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
+
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
     def test_unconfigured_netbox_keeps_aws_observations_and_adds_inconclusive(self):
         with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()):
@@ -155,108 +244,20 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
 
     def test_netbox_must_use_https_and_same_host_pagination(self):
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=("http://netbox.fixture.invalid", "fixture-token")):
             register = [item for item in live.aws_network_config_check() if item["source"] == "AWS EC2 · NetBox"]
         self.assertEqual(register[0]["judgment"], "inconclusive")
         self.assertIn("HTTPS", register[0]["summary"])
 
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
                 patch.object(live, "_json_request", return_value={"results": [], "next": "https://evil.invalid/api/"}):
             register = [item for item in live.aws_network_config_check() if item["source"] == "AWS EC2 · NetBox"]
         self.assertEqual(register[0]["judgment"], "inconclusive")
-
-
-class FrappeHrOffboardingTest(unittest.TestCase):
-    def run_check(self, employees, graph_responses):
-        def request(url, **kwargs):
-            if "/api/resource/Employee" in url:
-                request.frappe = (url, kwargs)
-                return {"data": employees}
-            response = graph_responses[url.split("/users/", 1)[1].split("?", 1)[0]]
-            if isinstance(response, Exception):
-                raise response
-            return response
-
-        with patch.object(live, "_configured", return_value=("https://hr.fixture.invalid", "fixture-key", "fixture-secret")), \
-                patch.object(live, "_graph_token", return_value=("fixture-graph-token", "https://graph.fixture.invalid/v1.0")), \
-                patch.object(live, "_json_request", side_effect=request):
-            return live.frappe_hr_offboarding(), request
-
-    def test_left_employee_accounts_are_compared_with_entra(self):
-        observations, request = self.run_check(
-            [
-                {"name": "HR-EMP-0142", "employee_name": "김퇴사", "user_id": "left@corp.test", "relieving_date": "2026-09-01"},
-                {"name": "HR-EMP-0150", "employee_name": "이비활", "company_email": "off@corp.test", "relieving_date": "2026-08-01"},
-                {"name": "HR-EMP-0151", "employee_name": "박삭제", "user_id": "gone@corp.test"},
-                {"name": "HR-EMP-0152", "employee_name": "최미기재"},
-            ],
-            {
-                "left@corp.test": {"userPrincipalName": "left@corp.test", "accountEnabled": True},
-                "off@corp.test": {"userPrincipalName": "off@corp.test", "accountEnabled": False},
-                "gone@corp.test": live.ConnectorHTTPError(404),
-            },
-        )
-
-        url, kwargs = request.frappe
-        self.assertEqual(json.loads(parse_qs(url.split("?", 1)[1])["filters"][0]), [["status", "=", "Left"]])
-        self.assertEqual(kwargs["headers"]["Authorization"], "token fixture-key:fixture-secret")
-        self.assertEqual([item["judgment"] for item in observations], ["failed", "passed", "passed", "inconclusive"])
-        self.assertIn("2026-09-01", observations[0]["summary"])
-        self.assertEqual(observations[0]["reference"], "frappe:Employee/HR-EMP-0142")
-
-    def test_no_left_employee_is_passed(self):
-        observations, _ = self.run_check([], {})
-
-        self.assertEqual(observations[0]["judgment"], "passed")
-
-    def test_graph_denial_for_one_employee_is_inconclusive(self):
-        observations, _ = self.run_check(
-            [{"name": "HR-EMP-0142", "employee_name": "김퇴사", "user_id": "left@corp.test"}],
-            {"left@corp.test": live.ConnectorHTTPError(403)},
-        )
-
-        self.assertEqual(observations[0]["judgment"], "inconclusive")
-
-
-class MoodleCompletionRateTest(unittest.TestCase):
-    def run_check(self, users, statuses):
-        calls = []
-
-        def request(url, **kwargs):
-            body = {key: values[0] for key, values in parse_qs(kwargs["data"].decode()).items()}
-            calls.append((url, body))
-            if body["wsfunction"] == "core_enrol_get_enrolled_users":
-                return users
-            return statuses[body["userid"]]
-
-        with patch.object(live, "_configured", return_value=("https://lms.fixture.invalid", "fixture-token", "7")), \
-                patch.object(live, "_json_request", side_effect=request):
-            return live.moodle_completion_rate(), calls
-
-    def test_each_enrolled_user_is_judged_by_course_completion(self):
-        observations, calls = self.run_check(
-            [{"id": 11, "fullname": "김이수"}, {"id": 12, "fullname": "이미이수"}, {"id": 13, "fullname": "박오류"}],
-            {
-                "11": {"completionstatus": {"completed": True}},
-                "12": {"completionstatus": {"completed": False}},
-                "13": {"exception": "moodle_exception", "errorcode": "nocriteriaset"},
-            },
-        )
-
-        self.assertEqual([item["judgment"] for item in observations], ["passed", "failed", "inconclusive"])
-        self.assertIn("nocriteriaset", observations[2]["summary"])
-        url, body = calls[0]
-        # The token travels in the POST body, never in the URL.
-        self.assertNotIn("fixture-token", url)
-        self.assertEqual(body["wstoken"], "fixture-token")
-        self.assertEqual(body["courseid"], "7")
-
-    def test_course_without_enrolments_is_inconclusive(self):
-        observations, _ = self.run_check([], {})
-
-        self.assertEqual(observations[0]["judgment"], "inconclusive")
 
 
 class AssetHrFailureRegressionTest(unittest.TestCase):
@@ -268,7 +269,7 @@ class AssetHrFailureRegressionTest(unittest.TestCase):
 
     @patch.dict(os.environ, {}, clear=True)
     def test_unconfigured_collectors_never_look_like_a_pass(self):
-        for collector in (live.trivy_eol_scan, live.frappe_hr_offboarding, live.moodle_completion_rate):
+        for collector in (live.trivy_eol_scan,):
             with self.subTest(collector=collector.__name__):
                 self.assert_inconclusive(collector())
         with self.subTest(collector="aws_network_config_check"):
@@ -288,27 +289,24 @@ class AssetHrFailureRegressionTest(unittest.TestCase):
         with patch.object(live, "_configured", return_value=NETBOX), patch.object(live, "_aws_client", return_value=client):
             self.assert_inconclusive(live.aws_network_config_check())
 
-    def test_provider_http_failures_are_never_passed(self):
-        failure = live.ConnectorError("fixture-only connection failure")
-        with patch.object(live, "_configured", return_value=("https://fixture.invalid", "key", "secret")), \
-                patch.object(live, "_json_request", side_effect=failure):
-            self.assert_inconclusive(live.frappe_hr_offboarding())
-        with patch.object(live, "_configured", return_value=("https://fixture.invalid", "token", "7")), \
-                patch.object(live, "_json_request", side_effect=failure):
-            self.assert_inconclusive(live.moodle_completion_rate())
-        with patch.object(live, "_configured", return_value=("https://fixture.invalid", "key", "secret")), \
-                patch.object(live, "_json_request", return_value={"data": [{"name": "HR-EMP-1", "user_id": "a@corp.test"}]}), \
-                patch.object(live, "_graph_token", side_effect=failure):
-            self.assert_inconclusive(live.frappe_hr_offboarding())
-
-    def test_collectors_are_registered_for_asset_and_hr_controls(self):
+    def test_collectors_are_registered_for_asset_controls_only(self):
         expected = {
             "AST-C-06": (live.trivy_eol_scan,),
             "AST-E-01": (live.aws_network_config_check,),
-            "HRS-C-01": (live.frappe_hr_offboarding,),
-            "HRS-C-02": (live.moodle_completion_rate,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
+        self.assertNotIn("HRS-C-01", live.COLLECTORS)
+        self.assertNotIn("HRS-C-02", live.COLLECTORS)
+
+
+class HrsGoogleSheetContractTest(unittest.TestCase):
+    def test_hrs_profiles_advertise_only_the_google_sheet_rule_source(self):
+        for control_key in ("HRS-C-01", "HRS-C-02"):
+            with self.subTest(control_key=control_key):
+                profile = live.control_profile(control_key)
+                self.assertIsNotNone(profile)
+                self.assertEqual(profile.required_sources[0].source, "Google Sheets")
+                self.assertEqual(profile.required_sources[0].reference, "sheet_rules")
 
 
 if __name__ == "__main__":  # pragma: no cover

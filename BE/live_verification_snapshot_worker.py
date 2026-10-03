@@ -34,24 +34,49 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Local check: run only Google Sheets rule targets; skip AWS/SaaS providers and queued retests",
     )
+    parser.add_argument(
+        "--instance-id",
+        help="Canary scope: run Google Sheets snapshots and Drive document sync for exactly one GRC instance",
+    )
     args = parser.parse_args(argv)
+    if args.instance_id and not args.only_instance_rules:
+        parser.error("--instance-id requires --only-instance-rules")
     try:
         at = parse_time(args.at)
     except ValueError as error:
         parser.error(str(error))
+    if args.instance_id and not args.only_instance_rules:
+        parser.error("--instance-id requires --only-instance-rules")
     if not db.is_configured():
         parser.error("DATABASE_URL or DB_HOST is required")
     with db.transaction() as connection:
-        created = run_due_snapshots(connection, collected_at=at, only_instance_rules=args.only_instance_rules)
+        created = run_due_snapshots(
+            connection,
+            collected_at=at,
+            only_instance_rules=args.only_instance_rules,
+            instance_id=args.instance_id,
+        )
         retests = [] if args.only_instance_rules else run_pending_automated_retests(connection, completed_at=at)
     # Drive files are copied in their own transaction so a storage or Google
     # outage never rolls back the snapshots and retests above.
     with db.transaction() as connection:
-        documents = sync_documents(connection, collected_at=at)
-    errors = [item for item in created if "error" in item]
+        documents = sync_documents(connection, collected_at=at, instance_id=args.instance_id)
+    snapshot_errors = [item for item in created if "error" in item]
+    document_errors = [
+        {
+            "source": "documents",
+            "status": item.get("status"),
+            "file": item.get("file"),
+            "instance_id": item.get("instance_id"),
+            "error": item.get("error") or item.get("status"),
+        }
+        for item in documents
+        if item.get("status") in {"error", "unavailable"} or "error" in item
+    ]
+    errors = [*snapshot_errors, *document_errors]
     snapshots = [item for item in created if "error" not in item]
     print(json.dumps({"created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests, "documents": documents}, ensure_ascii=False))
-    return 0
+    return 1 if args.instance_id and errors else 0
 
 
 if __name__ == "__main__":  # pragma: no cover - executable entrypoint

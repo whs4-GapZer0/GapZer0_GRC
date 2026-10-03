@@ -27,7 +27,7 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
     <p className="text-sm">{issue.instanceName} · {statusLabel(issue, now)}</p>
     <dl className="grid grid-cols-2 gap-2 text-sm">
       <dt>담당자</dt><dd>{issue.owner}</dd><dt>기한</dt><dd>{issue.dueOn}</dd>
-      <dt>출처</dt><dd>{issue.source === "failed" ? "실패 시험" : "Gap"}</dd>
+      <dt>출처</dt><dd>실패 시험</dd>
       <dt>출처 근거</dt><dd className="break-words">{issue.sourceReference}</dd>
     </dl>
     <p className="text-sm whitespace-pre-wrap">{issue.rationale}</p>
@@ -73,9 +73,9 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
 export function ImprovementExceptionPage({ controls, initialControlId, initialNow }: { controls: ControlOption[]; initialControlId: string; initialNow: string }) {
   const searchParams = useSearchParams();
   const { records, ready, error, save } = useLocalWorkflow();
-  const initialControl = controls.find(control => control.controlId === initialControlId) ?? controls.find(control => control.judgment === "failed") ?? controls[0];
+  const failedControls = controls.filter(control => control.judgment === "failed");
+  const initialControl = failedControls.find(control => control.controlId === initialControlId) ?? failedControls[0];
   const [controlId, setControlId] = useState(initialControl?.controlId ?? "");
-  const [source, setSource] = useState<"failed" | "gap">(initialControl?.judgment === "failed" ? "failed" : "gap");
   const [owner, setOwner] = useState(initialControl?.owner ?? "");
   const [dueOn, setDueOn] = useState("");
   const [rationale, setRationale] = useState("");
@@ -107,7 +107,7 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
       if (!control) throw new Error("통제를 선택하세요.");
       let id = "";
       save(current => {
-        const issue = createIssue(control, { source, owner, dueOn, rationale, sourceReference: reference }, current, new Date());
+        const issue = createIssue(control, { owner, dueOn, rationale, sourceReference: reference }, current, new Date());
         id = issue.id;
         return [...current, issue];
       });
@@ -125,7 +125,7 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
     }));
   }
   return <>
-    <PageHeader eyebrow="REMEDIATION & EXCEPTIONS" title="개선과제·예외 관리" description="Instance 통제의 Fail/Gap을 개선과제로 등록하고 예외 재검토와 재시험을 관리합니다." />
+    <PageHeader eyebrow="REMEDIATION & EXCEPTIONS" title="개선과제·예외 관리" description="실패 시험 결과를 개선과제로 연결하고 예외 재검토와 재시험을 관리합니다." />
     <p className="mb-4 rounded border bg-muted p-3 text-sm">로컬 데모 · 과제는 이 브라우저에 저장됩니다. 승인자 권한 검증, 실제 시험 실행, 서버 저장 및 이메일 발송은 연결되지 않았습니다. 날짜 기준은 한국 시간이며 만료일 당일까지 유효합니다.</p>
     {error && <p role="alert" className="mb-4 text-destructive">{error}</p>}
     {failure && <p role="alert" className="mb-4 text-destructive">{failure}</p>}
@@ -137,19 +137,18 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
       </li>)}</ul> : <p className="mt-1 text-sm">재검토 대상 예외가 없습니다.</p>}
     </section>
     <details className="mb-4 rounded-lg border bg-card p-4" open={records.length === 0 || undefined}>
-      <summary className="cursor-pointer font-semibold">Fail/Gap에서 개선과제 생성</summary>
+      <summary className="cursor-pointer font-semibold">실패 시험에서 개선과제 생성</summary>
       <form onSubmit={create}><fieldset disabled={!ready || !!error} className="mt-4 grid min-w-0 gap-3 md:grid-cols-2">
         <Field label="Instance · Common Control"><select required className={selectClass} value={controlId} onChange={event => {
           setControlId(event.target.value);
           const control = controls.find(item => item.controlId === event.target.value);
-          setOwner(control?.owner ?? ""); setSource(control?.judgment === "failed" ? "failed" : "gap");
-        }}>{controls.map(control => <option key={control.controlId} value={control.controlId}>{control.instanceName} · {control.controlTitle} ({control.judgment})</option>)}</select></Field>
-        <Field label="발견 경로"><select className={selectClass} value={source} onChange={event => setSource(event.target.value as typeof source)}><option value="failed" disabled={controls.find(control => control.controlId === controlId)?.judgment !== "failed"}>실패 시험 (Fail)</option><option value="gap">Gap</option></select></Field>
+          setOwner(control?.owner ?? "");
+        }}>{failedControls.map(control => <option key={control.controlId} value={control.controlId}>{control.instanceName} · {control.controlTitle} (실패)</option>)}</select></Field>
         <Field label="담당자"><Input required value={owner} onChange={event => setOwner(event.target.value)} /></Field>
         <Field label="개선 기한"><Input required type="date" min={todayInSeoul(now)} value={dueOn} onChange={event => setDueOn(event.target.value)} /></Field>
         <Field label="개선 사유"><Textarea required value={rationale} onChange={event => setRationale(event.target.value)} /></Field>
-        <Field label="Gap/실패 시험 근거 (시험 ID·문서 참조)"><Textarea required value={reference} onChange={event => setReference(event.target.value)} /></Field>
-        <Button disabled={!ready || !!error || !controls.length} type="submit">개선과제 생성</Button>
+        <Field label="실패 시험 근거 (시험 결과 요약·문서 참조)"><Textarea required value={reference} onChange={event => setReference(event.target.value)} /></Field>
+        <Button disabled={!ready || !!error || !failedControls.length} type="submit">개선과제 생성</Button>
       </fieldset></form>
     </details>
     <div className="mb-4 flex flex-wrap gap-3">

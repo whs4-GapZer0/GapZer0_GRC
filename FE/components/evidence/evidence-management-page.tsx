@@ -502,7 +502,7 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
   const ownerOptions = [...new Map([...instances.map((instance) => [instance.id, instance.name] as const), ...controls.map((control) => [control.instance_id, control.instance_name] as const)]).entries()];
   const owner = ownerId || firstControl?.instance_id || "";
   const source = sourcePayload(sourceValue);
-  const ready = Boolean(title.trim() && controlIds.length > 0 && reviewer && (source.file || source.original_url));
+  const ready = Boolean(title.trim() && controlIds.length > 0 && (EVIDENCE_API_MODE === "live" || reviewer) && (source.file || source.original_url));
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
@@ -513,7 +513,9 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
         <EvidenceSourceFields value={sourceValue} onChange={setSourceValue} />
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={owner} onValueChange={setOwnerId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue placeholder="첫 통제 항목의 조직 범위" /></SelectTrigger><SelectContent>{ownerOptions.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent></Select></div>
-          <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
+          {EVIDENCE_API_MODE === "live"
+            ? <div className="grid gap-1.5"><Label>확인자</Label><p className="flex h-10 items-center rounded-md border bg-muted/30 px-3 text-sm text-muted-foreground">미배정</p></div>
+            : <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
           <ClassificationSelect onChange={setClassification} value={classification} />
           <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
           <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />

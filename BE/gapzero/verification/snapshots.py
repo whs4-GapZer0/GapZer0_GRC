@@ -102,17 +102,18 @@ def observations_from_snapshot(payload: object) -> list[dict[str, Any]]:
 def _latest_completed_at(connection: Connection, control_id: str) -> datetime | None:
     row = connection.execute(
         """
-        SELECT completed_at
-        FROM testing.test_runs
-        WHERE instance_control_id = %s
-          AND status IN ('passed', 'failed', 'inconclusive')
-          AND completed_at IS NOT NULL
-        ORDER BY completed_at DESC, id DESC
+        SELECT snapshot.collected_at
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN evidence.evidence_versions AS evidence
+          ON evidence.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+          AND evidence.metadata ->> 'collection_trigger' IN ('initial', 'scheduled')
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
         LIMIT 1
         """,
         (control_id,),
     ).fetchone()
-    return row["completed_at"] if row else None
+    return row["collected_at"] if row else None
 
 
 def _ensure_definition(connection: Connection, control: ScheduledControl) -> int:
@@ -573,6 +574,7 @@ def run_due_snapshots(
     *,
     collected_at: datetime | None = None,
     only_instance_rules: bool = False,
+    instance_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Create a missing initial snapshot, then run currently due cycles once.
 
@@ -580,15 +582,20 @@ def run_due_snapshots(
     (``error``) without rolling back the snapshots of every other control.
     ``only_instance_rules`` restricts a local check to the Google Sheets rule
     targets and skips control-keyed providers (no AWS or SaaS calls).
+    Supplying ``instance_id`` narrows that mode to the matching rule targets
+    and also skips control-keyed providers.
     """
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     created: list[dict[str, Any]] = []
-    targets = live.instance_collector_targets() if only_instance_rules else None
+    canary = only_instance_rules or bool(instance_id)
+    targets = live.instance_collector_targets() if canary else None
+    if instance_id:
+        targets = {pair for pair in (targets or set()) if pair[1] == instance_id}
     controls = due_controls(connection, targets) if targets is not None else due_controls(connection)
-    if only_instance_rules:
+    if canary:
         controls = [control for control in controls if (control.control_key, control.instance_id) in (targets or set())]
-    options: dict[str, Any] = {"collect": lambda key: []} if only_instance_rules else {}
+    options: dict[str, Any] = {"collect": lambda key: []} if canary else {}
     for control in controls:
         savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
         try:

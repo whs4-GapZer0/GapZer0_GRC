@@ -5,7 +5,7 @@
 ## 동작 흐름
 
 ```
-담당자 ──(편집)──> 구글 드라이브 (관리대장 시트 · docx 문서)
+담당자 ──(편집)──> 구글 드라이브 (native Sheet 또는 raw xlsx · docx 문서)
                          │
           수집 워커(15분마다) ─┼─ ① 00 증적목록의 sheet_rules 탭에서 판정 규칙을 읽음
                          ├─ ② 규칙마다 해당 시트 탭 / 문서 표를 읽어 위반 행을 찾음 → 통제별 스냅샷(Pass/Fail)
@@ -31,16 +31,15 @@
 
 ## 운영 설정 순서
 
-1. **구글 시트로 변환**: 관리대장 xlsx와 00 증적목록을 드라이브에 올린 뒤 "Google 스프레드시트로 열기"로 변환한다. xlsx 그대로는 Sheets API로 읽을 수 없다. 문서는 docx 그대로 둔다(PDF는 표를 읽을 수 없음).
-2. **서비스 계정**: Google Cloud에서 서비스 계정을 만들고 Sheets API·Drive API를 켠 뒤 JSON 키를 발급한다. 키는 저장소에 넣지 않고 Secrets Manager `gapzero/security-connectors`에 `GOOGLE_SERVICE_ACCOUNT_JSON`(JSON 문자열)으로 넣는다.
-3. **공유**: 각 파일(또는 폴더)을 서비스 계정 이메일에 **뷰어**로 공유한다.
-4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`(시트 URL의 `/d/`와 `/edit` 사이 값, docx는 파일 ID)와 `instances`의 instance_id를 채운다. 저장소를 고치지 않으려면 같은 JSON을 secret의 `GOOGLE_SHEETS_TARGETS_JSON`에 넣어도 된다.
+1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽는다. raw XLSX는 Google Sheet로 변환할 필요가 없다. PDF는 표 판정 입력이 아니다.
+2. **AWS WIF**: Google Cloud에 Workload Identity Pool과 AWS provider를 만들고, 전용 Google 서비스 계정에 해당 provider principal의 `roles/iam.workloadIdentityUser`만 부여한다. `gcloud iam workload-identity-pools create-cred-config --aws --enable-imdsv2 --service-account=<서비스 계정>`으로 만든 external-account config를 Secrets Manager `gapzero/security-connectors`의 `GOOGLE_WIF_CREDENTIAL_CONFIG_JSON`에 넣는다. 서비스 계정 JSON 키·access token은 만들거나 저장하지 않는다.
+3. **공유**: 증적 폴더를 WIF가 impersonate하는 Google 서비스 계정 이메일에 **뷰어**로 공유한다. EC2는 IMDSv2를 요구하며, Docker에서 metadata를 읽으려면 IMDS hop limit이 2 이상이어야 한다.
+4. **targets 설정**: 일반 Sheet/XLSX는 `google_sheets_targets.json`의 `files.*.drive_id`(native Google Sheet URL의 `/d/`와 `/edit` 사이 값 또는 raw `.xlsx` Drive 파일 ID)와 `instances`의 instance_id를 채운다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. 저장소를 고치지 않으려면 같은 JSON을 secret의 `GOOGLE_SHEETS_TARGETS_JSON`에 넣어도 된다.
 
 ## 로컬 확인
 
 ```bash
 cd BE
-.venv\Scripts\pip install openpyxl          # 로컬 시험에만 필요
 .venv\Scripts\python -m gapzero.verification.connectors.google_sheets --local-dir "<증적 폴더>" --today 2026-10-03
 .venv\Scripts\python -m unittest tests.test_google_sheets_connector -v
 ```
@@ -64,12 +63,12 @@ python -m gapzero.verification.connectors.google_sheets \
 1. BE 환경변수 (저장소 파일은 고치지 않고 환경변수로만 설정)
    - `GOOGLE_SHEETS_LOCAL_DIR=<증적 폴더 복사본>`: 구글 드라이브 대신 로컬 파일을 읽는다.
    - `GOOGLE_SHEETS_TARGETS_JSON=<targets JSON>`: `instances`에 **로컬 DB의** 인스턴스 ID를 넣는다. 저장소 targets 파일의 ID는 운영 서버용이다.
-2. 워커 실행: 시트 규칙 통제만 수집하고 AWS·SaaS 연동과 재시험은 건너뛴다.
+2. 워커 canary 실행: `--instance-id`는 반드시 `--only-instance-rules`와 함께 쓴다. 이 조합은 지정한 인스턴스의 sheet rule snapshot과 Drive 문서 동기화만 수행하고 AWS·SaaS 연동 및 queued retest를 건너뛴다.
    ```bash
    cd BE
-   python live_verification_snapshot_worker.py --only-instance-rules --at 2026-10-03T00:00:00Z
+   python live_verification_snapshot_worker.py --only-instance-rules --instance-id "<GRC_INSTANCE_ID>" --at 2026-10-03T00:00:00Z
    ```
-   출력의 `errors`가 비어 있어야 한다. 통제 하나가 실패해도 나머지 통제는 저장되고, 실패한 통제만 `errors`에 남는다.
+   출력의 `errors`가 비어 있고 종료 상태가 0이어야 한다. 통제·문서 하나가 실패해도 이미 성공한 통제·문서는 보존되며, 실패는 구조화된 `errors`에 남는다. canary에서 `errors`가 있으면 worker는 비정상 종료하므로 성공으로 간주하지 않는다.
 3. FE는 **`NEXT_PUBLIC_EVIDENCE_API=live`** 를 넣고 띄운다. 이 값이 없으면 증적 탭이 목업 데이터를 보여 줘서 Drive 문서 증적이 0건으로 보인다.
 4. 로컬 폴더 모드에서는 원본 참조가 `파일명 · 탭!A4` 텍스트라서 링크가 생기지 않는다. 클릭할 수 있는 링크는 구글 드라이브에 연결했을 때(https 주소)만 나온다.
 
@@ -79,3 +78,15 @@ python -m gapzero.verification.connectors.google_sheets \
 - **규칙을 지운 경우**: 그 통제는 더 이상 수집 대상이 아니어서 마지막 스냅샷의 검증 방식이 남는다. 필요하면 "지금 수집"을 한 번 실행하거나 통제를 다시 확인한다.
 - **수집 주기**: 규칙이 붙은 통제는 공식 주기가 `ad_hoc`이어도 매일 수집한다. 화면의 "검증 주기" 표시는 공식 주기를 그대로 보여 준다.
 - 서명 진위, 근거의 적절성은 규칙으로 판단할 수 없으므로 하이브리드 통제의 체크리스트로 사람이 확인한다.
+
+## 운영 Canary·중단·복구
+
+운영 systemd worker를 무옵션으로 실행해 canary를 대신하지 않는다. 배포 전후 외부 설정·권한·시크릿을 이 절차로 바꾸지 않는다.
+
+1. **배포 확인**: 실행 이미지/커밋 SHA와 targets 설정 버전을 기록한다. 대상 instance ID가 승인된 치뽀 인스턴스인지 확인한다.
+2. **사전 기준선**: 그 인스턴스의 snapshot, Test Run, Evidence Version, control evidence link의 건수와 최신 ID를 기록한다. 다른 인스턴스의 같은 수치도 기록해 불변성을 비교한다.
+3. **한 번만 실행**: 위의 `--only-instance-rules --instance-id` 명령을 허용 명령 SSM 문서로 1회 실행한다. 전체 scheduler/timer는 이 단계에서 시작·재시작하지 않는다.
+4. **성공 기준**: `errors`가 비어 있고, 규칙 수·기대 Fail·각 source file/tab/cell·Test & Review의 원본 링크와 자동/하이브리드 모드가 예상과 일치해야 한다. 같은 입력으로 한 번 더 실행해 새 Evidence Version이 생기지 않고(내용 fingerprint 동일), 중복 링크·snapshot이 없는지 확인한다.
+5. **부분 실패 시험**: 비운영 또는 승인된 전용 자료에서 파일 하나의 읽기 실패를 재현한다. 이미 성공한 파일의 증적은 남고 실패는 `errors`에 관측되어야 한다. 401/403/timeout은 Pass가 아니라 inconclusive 또는 worker 오류다.
+6. **중단 기준**: 대상 외 인스턴스에 쓰기, 예상 밖의 규칙/Fail, `errors` 존재, 중복 버전, 원본 링크 누락, non-zero 종료가 있으면 즉시 확장을 중단한다.
+7. **복구**: 새 worker 실행을 중단하고 이전 검증 이미지/설정으로 되돌린 뒤 scheduler/timer 상태를 원래대로 복원한다. 생성된 Evidence Version, Test Run, snapshot은 immutable 감사 기록이므로 삭제·수정하지 않는다. 복구 실행과 사전/사후 건수를 별도 증적으로 남긴다.

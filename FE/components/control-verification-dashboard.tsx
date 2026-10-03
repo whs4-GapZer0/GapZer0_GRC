@@ -39,8 +39,8 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "IEM-C-06": { schedule: "일일", sources: "Wazuh API · Wazuh Indexer", cadence: "daily" },
   "IEM-C-07": { schedule: "일일", sources: "Microsoft Graph · Wazuh", cadence: "daily" },
   "TVM-C-01": { schedule: "CI/이미지 빌드마다 + Prowler 일일 + Greenbone 주간", sources: "Trivy · Prowler · Greenbone · Dependency-Track", cadence: "daily" },
-  "HRS-C-01": { schedule: "월 1회 + 인사 이벤트 발생 시", sources: "HRIS · Microsoft Entra ID", cadence: "monthly" },
-  "HRS-C-02": { schedule: "연 1회 + 신규 입사 시", sources: "학습관리시스템(LMS) · HRIS", cadence: "annual" },
+  "HRS-C-01": { schedule: "월 1회 + 인사 이벤트 발생 시", sources: "Google Sheets 관리대장 · Drive 문서", cadence: "monthly" },
+  "HRS-C-02": { schedule: "연 1회 + 신규 입사 시", sources: "Google Sheets 관리대장 · Drive 문서", cadence: "annual" },
   "CON-C-01": { schedule: "일 1회 + 월 1회 정책 준수 점검", sources: "AWS Backup · Azure Backup", cadence: "daily" },
   "INF-C-01": { schedule: "커밋·배포 시마다(CI 연동) + 주 1회 전체 스캔", sources: "Trivy secret report · Prowler import", cadence: "weekly" },
   "INF-E-01": { schedule: "일 1회", sources: "Prowler immutable evidence import", cadence: "daily" },
@@ -283,7 +283,7 @@ function observationRows(observations: LiveVerificationObservation[]): MatrixRow
       label: count > 1 ? `${item.target} (${count})` : item.target,
       cells: [
         { value: item.summary, source: `${item.reference}${item.finding_id ? ` · Finding ${item.finding_id}` : ""}`, status: judgmentStatus[item.judgment] ?? "평가 불가", href: isExternalReference(item.reference) ? item.reference : undefined },
-        { value: `${item.source}${item.kind ? ` · ${item.kind}` : ""}${item.severity ? ` · ${item.severity}` : ""}${item.simulated ? " · 시뮬레이션" : ""}`, source: `수집 ${formatObservedAt(item.observed_at)}` },
+        { value: `${item.source}${item.kind ? ` · ${item.kind}` : ""}${item.severity ? ` · ${item.severity}` : ""}${item.branch ? ` · ${item.branch}` : ""}${item.commit_sha ? ` · ${item.commit_sha.slice(0, 12)}` : ""}${item.simulated ? " · 시뮬레이션" : ""}`, source: `수집 ${formatObservedAt(item.observed_at)}` },
       ],
     };
   });
@@ -314,14 +314,6 @@ function LiveObservationMatrix({ finding, live, problem, title }: { finding: str
   return <EvidenceMatrix columns={[finding, "수집 원천"]} issuesFirst problem={problem} rows={observationRows(observations)} title={title} />;
 }
 
-function HrLifecycleBoard({ live }: { live?: LiveBoardData }) {
-  return <LiveObservationMatrix finding="퇴직자 Entra ID 계정 상태" live={live} problem={{ rule: "퇴직자 계정·권한 회수", expected: "퇴직 처리된 직원의 Entra ID 계정 비활성화 또는 삭제", source: "Frappe HR · Microsoft Graph Users" }} title="퇴직자 계정 회수 대조" />;
-}
-
-function TrainingCompletionBoard({ live }: { live?: LiveBoardData }) {
-  return <LiveObservationMatrix finding="필수 보안교육 이수 상태" live={live} problem={{ rule: "전 인력의 필수 보안교육 이수", expected: "수강 등록된 모든 사용자가 과정 이수 완료", source: "Moodle LMS 과정 이수현황" }} title="필수 보안교육 이수 현황" />;
-}
-
 function AssetEolScanBoard({ live }: { live?: LiveBoardData }) {
   return <LiveObservationMatrix finding="운영체제 지원 상태" live={live} problem={{ rule: "지원 종료(EOSL) 운영체제는 패치·교체 또는 승인된 예외가 있어야 함", expected: "Trivy 검사 대상 전체가 지원 중인 운영체제", source: "Trivy JSON 보고서" }} title="자산 EOL 스캔 검증 매트릭스" />;
 }
@@ -335,6 +327,8 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
     const contracts: Record<string, MatrixProblem & { finding: string; title: string }> = {
       "AST-C-01": { finding: "하드웨어 자산 인벤토리 대조 결과", title: "하드웨어 자산 인벤토리 검증 매트릭스", rule: "자산대장 등록 자산과 실제 보유 자산의 일치", expected: "자산대장 = 실사/자동탐지 결과, 미등록·누락 자산 없음", source: "자산 실사 기록 · (연동 전) 자동 탐지 소스 미정" },
       "AST-C-02": { finding: "소프트웨어·서비스 인벤토리 대조 결과", title: "소프트웨어·서비스 인벤토리 검증 매트릭스", rule: "인벤토리 등록 소프트웨어·서비스와 실제 사용 현황의 일치", expected: "인벤토리 = 실사용 현황, 미승인 SaaS·서비스 없음", source: "소프트웨어 자산관리 기록 · (연동 전) 자동 탐지 소스 미정" },
+      "HRS-C-01": { finding: "인사·권한 관리대장 판정 결과", title: "인사 lifecycle 관리대장 판정 매트릭스", rule: "승인된 sheet_rules의 계정·권한 회수 조건", expected: "위반 행 0건", source: "Google Sheets 관리대장 · Drive 문서" },
+      "HRS-C-02": { finding: "교육 운영대장 판정 결과", title: "필수 보안교육 관리대장 판정 매트릭스", rule: "승인된 sheet_rules의 교육 이수 조건", expected: "위반 행 0건", source: "Google Sheets 관리대장 · Drive 문서" },
       "CON-C-01": { finding: "백업·복구 관측 결과", title: "백업·복구 가능성 검증 매트릭스", rule: "백업 성공 및 RPO 충족", expected: "최근 백업 성공 및 정의된 RPO 이내", source: "AWS Backup · Azure Backup" },
       "INF-C-01": { finding: "비밀정보 노출 검사 결과", title: "비밀정보 보호 검증 매트릭스", rule: "Trivy secret finding과 허용 Prowler finding 검토", expected: "secret finding 없음 및 Prowler 실패 finding 처리", source: "Trivy secret scan · Prowler import" },
       "INF-E-01": { finding: "전송 구간 보호 검사 결과", title: "전송 구간 암호화 검증 매트릭스", rule: "외부 통신 구간의 TLS 최소 버전", expected: "TLS 1.2 이상", source: "Prowler TLS 검사 결과" },
@@ -356,7 +350,6 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
   if (collectionMode === "automated_collection" || collectionMode === "hybrid_collection") {
     return <LiveObservationMatrix finding="관리대장·문서 판정 결과" live={live} problem={{ rule: "판정 규칙(sheet_rules)의 Fail 조건", expected: "위반 행 0건", source: "Google Sheets 관리대장 · Drive 문서" }} title="관리대장 판정 매트릭스" />;
   }
-  if (domain === "hr") return controlId === "HRS-C-02" ? <TrainingCompletionBoard live={live} /> : <HrLifecycleBoard live={live} />;
   if (domain === "iam") {
     if (controlId === "IAM-C-02") return <MfaVerificationBoard />;
     if (controlId === "IAM-E-01") return <IdentityBindingBoard />;

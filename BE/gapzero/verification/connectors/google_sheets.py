@@ -17,12 +17,16 @@
 
 서버 설정(환경변수 또는 ``gapzero/security-connectors`` secret)
 
-* ``GOOGLE_SERVICE_ACCOUNT_JSON``: 읽기 전용 서비스 계정 키 JSON 문자열
-  (spreadsheets.readonly + drive.readonly).  파일은 이 계정에 '뷰어'로만 공유한다.
-* ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 targets 파일 대신 쓸 JSON.
+* ``GOOGLE_WIF_CREDENTIAL_CONFIG_JSON``: ``gcloud iam workload-identity-pools
+  create-cred-config --aws``가 생성한 external-account credential config. 개인 키는
+  넣지 않으며, EC2 instance profile의 단기 AWS 자격증명으로 Google service account를
+  impersonate한다. Drive 폴더는 그 Google service account에 '뷰어'로만 공유한다.
+* ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 Sheet targets 파일 대신 쓸 JSON.
+  제품에 고정된 Drive 존재 확인 대상은 이 override로 제거되지 않는다.
 * ``GOOGLE_SHEETS_LOCAL_DIR`` (로컬 개발 전용): 구글 대신 이 폴더의 xlsx·docx를 읽는다.
+  Drive에 업로드된 raw xlsx도 같은 in-memory parser로 읽는다.
 
-로컬 확인 (증적 폴더의 xlsx·docx로 시험, openpyxl 필요)::
+로컬 확인 (증적 폴더의 xlsx·docx로 시험)::
 
     cd BE
     python -m gapzero.verification.connectors.google_sheets --local-dir "<증적 폴더>"
@@ -31,7 +35,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
 import re
@@ -47,6 +50,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from google.auth import load_credentials_from_dict
+from google.auth.transport.requests import Request as GoogleAuthRequest
+
 from gapzero.verification.connector_contract import normalize_observations
 from gapzero.verification.connectors import runtime_settings
 
@@ -55,9 +61,14 @@ SOURCE = "Google Sheets"
 SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
 SCOPES = "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly"
-DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+GOOGLE_STS_TOKEN_URL = "https://sts.googleapis.com/v1/token"
+AWS_IMDS_REGION_URL = "http://169.254.169.254/latest/meta-data/placement/availability-zone"
+AWS_IMDS_CREDENTIALS_URL = "http://169.254.169.254/latest/meta-data/iam/security-credentials"
+AWS_IMDSV2_TOKEN_URL = "http://169.254.169.254/latest/api/token"
+AWS_REGIONAL_STS_URL = "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"
 TIMEOUT_SECONDS = 15
 MAX_BYTES = 20_000_000
+MAX_XLSX_UNCOMPRESSED_BYTES = 100_000_000
 CACHE_SECONDS = 300
 KST = timezone(timedelta(hours=9))
 TARGETS_FILE = Path(__file__).with_name("google_sheets_targets.json")
@@ -65,6 +76,7 @@ SERIAL_EPOCH = date(1899, 12, 30)
 DATE_FORMATS = ("%Y-%m-%d", "%Y. %m. %d", "%Y. %m. %d.", "%Y.%m.%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S")
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet"
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 RULE_KINDS = ("필수칸", "값", "값아님", "값포함", "비교", "최근갱신", "행없음", "두열같음", "행에값필요", "다른탭대조")
 RULE_HEADERS = ("통제 코드", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열")
@@ -80,6 +92,10 @@ CHIBBO_FAILED_CONTROL_KEYS = frozenset({"CON-C-05", "GOV-C-06", "GOV-C-09", "HRS
 
 class SheetsError(Exception):
     """화면에 그대로 보여도 되는(비밀값 없는) 수집 실패."""
+
+
+class DocumentMissingError(SheetsError):
+    """Drive reached the configured file, but it is not the required evidence."""
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +237,44 @@ def docx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
     return build_table(title, tab, hits[0], hits[0], link)
 
 
+def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], str]) -> Table:
+    """Parse one raw XLSX worksheet without writing the evidence file to disk.
+
+    openpyxl does not calculate formulas.  A missing cached formula value is
+    therefore a source-read failure, rather than evidence of a rule failure.
+    """
+
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise SheetsError(f"xlsx 압축 해제 크기가 허용치({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)를 초과했습니다.")
+    except zipfile.BadZipFile as error:
+        raise SheetsError("xlsx 파일을 읽지 못했습니다.") from error
+    try:
+        import openpyxl
+    except ImportError as error:
+        raise SheetsError("xlsx 수집에는 openpyxl이 필요합니다.") from error
+    try:
+        cached = openpyxl.load_workbook(BytesIO(data), data_only=True, read_only=True)
+        formulas = openpyxl.load_workbook(BytesIO(data), data_only=False, read_only=True)
+    except Exception as error:
+        raise SheetsError("xlsx 파일을 읽지 못했습니다.") from error
+    try:
+        if tab not in cached.sheetnames or tab not in formulas.sheetnames:
+            raise SheetsError(f"'{title}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
+        cached_sheet, formula_sheet = cached[tab], formulas[tab]
+        raw = [list(row) for row in cached_sheet.iter_rows(values_only=True)]
+        for cached_row, formula_row in zip(raw, formula_sheet.iter_rows()):
+            for cached_value, formula_cell in zip(cached_row, formula_row):
+                if formula_cell.data_type == "f" and cached_value is None:
+                    raise SheetsError(f"'{title}'의 {tab}!{formula_cell.coordinate} 수식 결과가 계산되어 저장되지 않았습니다.")
+    finally:
+        cached.close()
+        formulas.close()
+    text = [[text_of(value) for value in row] for row in raw]
+    return build_table(title, tab, text, raw, link)
+
+
 # ---------------------------------------------------------------------------
 # 설정 (어느 파일을 읽고, 결과를 어느 인스턴스에 붙일지)
 # ---------------------------------------------------------------------------
@@ -229,8 +283,9 @@ def docx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
 @dataclass(frozen=True)
 class FileTarget:
     key: str  # 규칙의 '파일' 칸과 같은 이름 (예: 02_통제운영대장, 08_...절차서.docx)
-    drive_id: str  # 구글 시트 ID 또는 드라이브 파일 ID
+    drive_id: str  # 구글 시트/Drive 파일 ID (drive_folder_id 존재 확인에는 선택)
     local_file: str  # 로컬 시험용 파일 이름
+    drive_folder_id: str = ""  # 존재 확인 때만 사용할 Drive 부모 폴더 ID
 
     @property
     def is_document(self) -> bool:
@@ -245,6 +300,7 @@ class Targets:
     links_tab: str
     instances: dict[str, str]
     aliases: dict[str, str]
+    document_presence_checks: tuple["DocumentPresenceCheck", ...] = ()
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -267,6 +323,15 @@ def file_stem(name: str) -> str:
     return re.sub(r"\.(xlsx|docx|pdf)$", "", _header(name), flags=re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class DocumentPresenceCheck:
+    """An instance-scoped control whose evidence is one active Drive file."""
+
+    control_key: str
+    instance_id: str
+    file: str
+
+
 def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     """targets 설정. secret/환경변수의 GOOGLE_SHEETS_TARGETS_JSON이 있으면 우선한다."""
 
@@ -275,21 +340,83 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     except runtime_settings.RuntimeSettingsError:
         override = ""
     try:
-        payload = json.loads(override) if override else json.loads(TARGETS_FILE.read_text(encoding="utf-8"))
+        bundled = json.loads(TARGETS_FILE.read_text(encoding="utf-8"))
+        payload = json.loads(override) if override else bundled
     except (OSError, json.JSONDecodeError) as error:
         raise SheetsError("구글 시트 수집 설정(targets)을 읽지 못했습니다.") from error
+    if override and isinstance(payload, dict) and isinstance(bundled, dict):
+        # A runtime Sheet rule override must not silently disable the
+        # product-owned policy-document check.  Its exact Drive file mapping
+        # remains version-controlled with the mandatory check definition.
+        bundled_checks = bundled.get("document_presence_checks", [])
+        bundled_files = bundled.get("files", {})
+        configured_checks = payload.get("document_presence_checks", [])
+        configured_files = payload.get("files", {})
+        if (isinstance(bundled_checks, list) and isinstance(bundled_files, dict)
+                and isinstance(configured_checks, list) and isinstance(configured_files, dict)):
+            merged_checks = list(configured_checks)
+            merged_files = dict(configured_files)
+            configured_keys = {
+                (item.get("control_key"), item.get("instance_id"), item.get("file"))
+                for item in configured_checks if isinstance(item, dict)
+            }
+            for check in bundled_checks:
+                if not isinstance(check, dict):
+                    continue
+                check_key = (check.get("control_key"), check.get("instance_id"), check.get("file"))
+                if check_key not in configured_keys:
+                    merged_checks.append(check)
+                file = check.get("file")
+                if isinstance(file, str) and file in bundled_files:
+                    merged_files[file] = bundled_files[file]
+            payload = {
+                **payload,
+                "files": merged_files,
+                "document_presence_checks": merged_checks,
+            }
+    if not isinstance(payload, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
     rules = payload.get("rules", {})
-    files = {
-        key: FileTarget(key, str(value.get("drive_id") or "").strip(), str(value.get("local_file") or key))
-        for key, value in payload.get("files", {}).items()
-    }
+    raw_files = payload.get("files", {})
+    if not isinstance(rules, dict) or not isinstance(raw_files, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 rules 또는 files 형식이 올바르지 않습니다.")
+    files: dict[str, FileTarget] = {}
+    for key, value in raw_files.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
+            raise SheetsError("구글 시트 수집 설정(targets)의 files 형식이 올바르지 않습니다.")
+        files[key] = FileTarget(
+            key,
+            str(value.get("drive_id") or "").strip(),
+            str(value.get("local_file") or key),
+            str(value.get("drive_folder_id") or "").strip(),
+        )
+    raw_instances = payload.get("instances", {})
+    raw_aliases = payload.get("instance_aliases", {})
+    if not isinstance(raw_instances, dict) or not isinstance(raw_aliases, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 인스턴스 형식이 올바르지 않습니다.")
+    checks: list[DocumentPresenceCheck] = []
+    raw_checks = payload.get("document_presence_checks", [])
+    if not isinstance(raw_checks, list):
+        raise SheetsError("document_presence_checks 형식이 올바르지 않습니다.")
+    for item in raw_checks:
+        if not isinstance(item, dict):
+            raise SheetsError("document_presence_checks 항목 형식이 올바르지 않습니다.")
+        control_key = _header(item.get("control_key")).upper()
+        instance_id = str(item.get("instance_id") or "").strip()
+        file = _header(item.get("file"))
+        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key) or not re.match(r"^\d{12}$", instance_id) or not file:
+            raise SheetsError("document_presence_checks 항목의 control_key, instance_id, file 값이 올바르지 않습니다.")
+        if file not in files:
+            raise SheetsError(f"document_presence_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
+        checks.append(DocumentPresenceCheck(control_key, instance_id, file))
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
         rules_tab=str(rules.get("tab") or "sheet_rules"),
         links_tab=str(rules.get("links_tab") or "control_links"),
-        instances={_header(key): str(value or "") for key, value in payload.get("instances", {}).items()},
-        aliases={_header(key): _header(value) for key, value in payload.get("instance_aliases", {}).items()},
+        instances={_header(key): str(value or "") for key, value in raw_instances.items()},
+        aliases={_header(key): _header(value) for key, value in raw_aliases.items()},
+        document_presence_checks=tuple(checks),
     )
 
 
@@ -609,9 +736,10 @@ def _violations(rule: SheetRule, table: Table, today: date, lookup: Lookup | Non
     return found, len(rows)
 
 
-def observation(target: str, reference: str, judgment: str, summary: str, **extra: str) -> dict[str, str]:
+def observation(target: str, reference: str, judgment: str, summary: str, *, source: str = SOURCE,
+                **extra: str) -> dict[str, str]:
     item = {
-        "source": SOURCE,
+        "source": source,
         "target": target,
         "reference": reference,
         "observed_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -664,11 +792,29 @@ class DocumentRef:
     fetch: Callable[[], bytes] = field(repr=False)
 
 
+@dataclass(frozen=True)
+class FilePresence:
+    """The metadata needed to attest an active Drive evidence file exists.
+
+    This intentionally does not fetch or parse document bytes: GOV-C-02 only
+    asserts the configured policy file is present, irrespective of its native
+    Drive MIME type.
+    """
+
+    key: str
+    filename: str
+    media_type: str
+    link: str
+
+
 class Source:
     def table(self, file: str, tab: str) -> Table:
         raise NotImplementedError
 
     def document(self, file: str) -> DocumentRef:
+        raise NotImplementedError
+
+    def presence(self, file: str) -> FilePresence:
         raise NotImplementedError
 
 
@@ -694,7 +840,7 @@ def _a1_range(tab: str) -> str:
 
 
 class GoogleDriveSource(Source):
-    """Sheets API v4 + Drive API v3를 서비스 계정(읽기 전용)으로 읽는다."""
+    """Sheets API v4 + Drive API v3를 AWS WIF 읽기 전용 자격증명으로 읽는다."""
 
     def __init__(self, targets: Targets, settings: Mapping[str, str] | None = None):
         self.targets = targets
@@ -702,45 +848,84 @@ class GoogleDriveSource(Source):
         self._token: tuple[str, float] | None = None
 
     # -- 인증 --------------------------------------------------------------
-    def _service_account(self) -> dict[str, str]:
-        raw = self.settings.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    def _wif_config(self) -> dict[str, Any]:
+        # Refuse a legacy JSON key even if a WIF config is also supplied.  This
+        # keeps a copied production secret from silently retaining a long-lived
+        # authentication path that this collector never needs.
+        if self.settings.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip():
+            raise SheetsError("서비스 계정 JSON 키는 지원되지 않습니다. AWS WIF 설정만 사용하세요.")
+        raw = self.settings.get("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON", "").strip()
         if not raw:
-            raise SheetsError("GOOGLE_SERVICE_ACCOUNT_JSON이 구성되지 않았습니다.")
+            raise SheetsError("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON이 구성되지 않았습니다.")
         try:
-            account = json.loads(raw)
+            config = json.loads(raw)
         except json.JSONDecodeError as error:
-            raise SheetsError("GOOGLE_SERVICE_ACCOUNT_JSON 형식이 올바르지 않습니다.") from error
-        if not isinstance(account, dict) or not account.get("client_email") or not account.get("private_key"):
-            raise SheetsError("서비스 계정 키에 client_email 또는 private_key가 없습니다.")
-        return account
+            raise SheetsError("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON 형식이 올바르지 않습니다.") from error
+        credential_source = config.get("credential_source") if isinstance(config, dict) else None
+        valid_impersonation_url = (
+            isinstance(config, dict)
+            and isinstance(config.get("service_account_impersonation_url"), str)
+            and re.fullmatch(
+                r"https://iamcredentials\.googleapis\.com/v1/projects/-/serviceAccounts/"
+                r"[^/?#:]+@[^/?#:]+\.iam\.gserviceaccount\.com:generateAccessToken",
+                config["service_account_impersonation_url"],
+            ) is not None
+        )
+        valid_audience = (
+            isinstance(config, dict)
+            and isinstance(config.get("audience"), str)
+            and re.fullmatch(
+                r"//iam\.googleapis\.com/projects/\d+/locations/global/"
+                r"workloadIdentityPools/[A-Za-z0-9._-]+/providers/[A-Za-z0-9._-]+",
+                config["audience"],
+            ) is not None
+        )
+        # google-auth follows the endpoint values in an external-account file.
+        # Pin the generated AWS-WIF endpoints so a poisoned connector secret
+        # cannot redirect AWS metadata or exchanged credentials to another host.
+        valid_source = (
+            isinstance(credential_source, dict)
+            and set(credential_source) == {
+                "environment_id", "region_url", "url",
+                "regional_cred_verification_url", "imdsv2_session_token_url",
+            }
+            and credential_source.get("environment_id") == "aws1"
+            and credential_source.get("region_url") == AWS_IMDS_REGION_URL
+            and credential_source.get("url") == AWS_IMDS_CREDENTIALS_URL
+            and credential_source.get("regional_cred_verification_url") == AWS_REGIONAL_STS_URL
+            and credential_source.get("imdsv2_session_token_url") == AWS_IMDSV2_TOKEN_URL
+        )
+        if (
+            not isinstance(config, dict)
+            or config.get("type") != "external_account"
+            or config.get("subject_token_type") != "urn:ietf:params:aws:token-type:aws4_request"
+            or config.get("token_url") != GOOGLE_STS_TOKEN_URL
+            or not valid_audience
+            or not valid_impersonation_url
+            or not valid_source
+            or "private_key" in config
+        ):
+            raise SheetsError("AWS WIF credential config 형식이 올바르지 않습니다.")
+        return config
 
     def _access_token(self) -> str:
         if self._token and self._token[1] - 60 > time.time():
             return self._token[0]
-        account = self._service_account()
-        token_uri = account.get("token_uri") or DEFAULT_TOKEN_URI
-        now = int(time.time())
-
-        def b64(data: bytes) -> str:
-            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-        header = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-        claims = b64(json.dumps({"iss": account["client_email"], "scope": SCOPES, "aud": token_uri, "iat": now, "exp": now + 3600}).encode())
-        signing_input = f"{header}.{claims}".encode()
+        config = self._wif_config()
         try:
-            from cryptography.hazmat.primitives import hashes, serialization
-            from cryptography.hazmat.primitives.asymmetric import padding
-
-            key = serialization.load_pem_private_key(account["private_key"].encode(), password=None)
-            signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-        except Exception as error:  # 키 내용은 메시지에 넣지 않는다
-            raise SheetsError("서비스 계정 키로 인증 토큰을 서명하지 못했습니다.") from error
-        body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": f"{header}.{claims}.{b64(signature)}"}).encode()
-        payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
-        token = payload.get("access_token") if isinstance(payload, dict) else None
-        if not token:
-            raise SheetsError("Google 인증 토큰을 받지 못했습니다.")
-        self._token = (token, time.time() + float(payload.get("expires_in", 3600)))
+            credentials, _ = load_credentials_from_dict(config, scopes=SCOPES.split())
+            credentials.refresh(GoogleAuthRequest())
+        except Exception as error:  # AWS/Google 응답이나 자격증명은 절대 화면에 노출하지 않는다
+            raise SheetsError("AWS WIF로 Google 액세스 토큰을 받지 못했습니다.") from error
+        token = getattr(credentials, "token", None)
+        if not isinstance(token, str) or not token.strip():
+            raise SheetsError("AWS WIF로 Google 액세스 토큰을 받지 못했습니다.")
+        expires_at = getattr(credentials, "expiry", None)
+        try:
+            expires = expires_at.timestamp() if isinstance(expires_at, datetime) else time.time() + 300
+        except (OSError, OverflowError, ValueError):
+            expires = time.time() + 300
+        self._token = (token, expires)
         return token
 
     # -- HTTP --------------------------------------------------------------
@@ -748,10 +933,13 @@ class GoogleDriveSource(Source):
         request = Request(url, data=data, headers=dict(headers or {}), method="POST" if data is not None else "GET")
         try:
             with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-                return response.read(MAX_BYTES)
+                payload = response.read(MAX_BYTES + 1)
+                if len(payload) > MAX_BYTES:
+                    raise SheetsError(f"Google Drive 파일이 허용 크기({MAX_BYTES} bytes)를 초과했습니다.")
+                return payload
         except HTTPError as error:
-            hint = {403: "서비스 계정에 파일이 '뷰어'로 공유됐는지 확인하세요.", 404: "파일 ID를 확인하세요.",
-                    400: "구글 시트로 변환된 파일인지(xlsx 그대로가 아닌지) 확인하세요."}.get(error.code, "")
+            hint = {403: "WIF가 impersonate한 서비스 계정에 폴더가 '뷰어'로 공유됐는지 확인하세요.", 404: "파일 ID 또는 폴더 범위를 확인하세요.",
+                    400: "파일 ID와 요청 형식을 확인하세요."}.get(error.code, "")
             raise SheetsError(f"Google API가 HTTP {error.code}을(를) 반환했습니다. {hint}".strip()) from error
         except (URLError, TimeoutError, OSError) as error:
             raise SheetsError("Google API에 연결하지 못했습니다.") from error
@@ -771,6 +959,105 @@ class GoogleDriveSource(Source):
         if not target.drive_id:
             raise SheetsError(f"'{target.key}'의 드라이브 ID가 설정되지 않았습니다.")
         return target, quote(target.drive_id, safe="")
+
+    def _drive_meta(self, file: str, *, enforce_download_size: bool = True) -> Mapping[str, Any]:
+        target, quoted = self._drive_id(file)
+
+        def load() -> Mapping[str, Any]:
+            meta = self._json(
+                f"{DRIVE_API}/{quoted}",
+                [("fields", "id,name,mimeType,size,trashed"), ("supportsAllDrives", "true")],
+            )
+            if (
+                not isinstance(meta, dict)
+                or meta.get("id") != target.drive_id
+                or not isinstance(meta.get("name"), str) or not meta["name"].strip()
+                or not isinstance(meta.get("mimeType"), str) or not meta["mimeType"].strip()
+                or not isinstance(meta.get("trashed"), bool)
+            ):
+                raise SheetsError("Google Drive 파일 메타데이터 형식이 올바르지 않습니다.")
+            return meta
+
+        meta = _cached(("drive-meta", target.drive_id), load)
+        if enforce_download_size:
+            size = meta.get("size")
+            try:
+                if size is not None and int(size) > MAX_BYTES:
+                    raise SheetsError(f"Google Drive 파일이 허용 크기({MAX_BYTES} bytes)를 초과했습니다.")
+            except (TypeError, ValueError) as error:
+                raise SheetsError("Google Drive 파일 크기 메타데이터 형식이 올바르지 않습니다.") from error
+        return meta
+
+    @staticmethod
+    def _drive_query_literal(value: str) -> str:
+        """Escape a literal for the Google Drive v3 ``q`` parameter."""
+
+        return value.replace("\\", "\\\\").replace("'", "\\'")
+
+    def _presence_meta(self, file: str) -> Mapping[str, Any]:
+        """Find the newest active exact-name file within its configured folder.
+
+        Uploading a replacement through the Drive UI creates a new ID.  A
+        presence control is intentionally bound to the evidence folder and
+        exact filename instead of a stale previous upload ID.  The direct-ID
+        lookup remains the safe legacy path for targets without a folder.
+        """
+
+        target = self.targets.file(file)
+        if not target.drive_folder_id:
+            return self._drive_meta(file, enforce_download_size=False)
+
+        folder = quote(target.drive_folder_id, safe="")
+        query = " and ".join((
+            f"name = '{self._drive_query_literal(target.local_file)}'",
+            "trashed = false",
+            f"'{self._drive_query_literal(target.drive_folder_id)}' in parents",
+        ))
+
+        def load() -> Mapping[str, Any]:
+            payload = self._json(
+                DRIVE_API,
+                (
+                    ("q", query),
+                    ("orderBy", "modifiedTime desc"),
+                    ("pageSize", "100"),
+                    ("fields", "files(id,name,mimeType,trashed,modifiedTime,parents)"),
+                    ("supportsAllDrives", "true"),
+                    ("includeItemsFromAllDrives", "true"),
+                ),
+            )
+            candidates = payload.get("files") if isinstance(payload, dict) else None
+            if not isinstance(candidates, list):
+                raise SheetsError("Google Drive 파일 검색 응답 형식이 올바르지 않습니다.")
+            if not candidates:
+                raise DocumentMissingError(f"증적 폴더에서 필수 파일명 '{target.local_file}'을(를) 찾지 못했습니다.")
+            validated: list[tuple[datetime, Mapping[str, Any]]] = []
+            for item in candidates:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("id"), str) or not item["id"].strip()
+                    or item.get("name") != target.local_file
+                    or not isinstance(item.get("mimeType"), str) or not item["mimeType"].strip()
+                    or item.get("trashed") is not False
+                    or not isinstance(item.get("modifiedTime"), str) or not item["modifiedTime"].strip()
+                    or not isinstance(item.get("parents"), list)
+                    or target.drive_folder_id not in item["parents"]
+                ):
+                    raise SheetsError("Google Drive 파일 검색 응답 형식이 올바르지 않습니다.")
+                try:
+                    modified = datetime.fromisoformat(item["modifiedTime"].replace("Z", "+00:00"))
+                except (TypeError, ValueError) as error:
+                    raise SheetsError("Google Drive 파일 수정 시간 형식이 올바르지 않습니다.") from error
+                if modified.tzinfo is None:
+                    raise SheetsError("Google Drive 파일 수정 시간 형식이 올바르지 않습니다.")
+                validated.append((modified, item))
+            newest = max(modified for modified, _ in validated)
+            matches = [item for modified, item in validated if modified == newest]
+            if len(matches) != 1:
+                raise SheetsError("동일한 최신 수정 시간의 정책서가 여러 개여서 선택할 수 없습니다.")
+            return matches[0]
+
+        return _cached(("drive-presence", folder, target.local_file), load)
 
     # -- 시트 --------------------------------------------------------------
     def _sheet_meta(self, file: str) -> tuple[str, dict[str, int]]:
@@ -793,10 +1080,17 @@ class GoogleDriveSource(Source):
 
     def table(self, file: str, tab: str) -> Table:
         target, quoted = self._drive_id(file)
-        if target.is_document:
+        mime_type = self._drive_meta(file)["mimeType"]
+        if mime_type == DOCX_MIME:
             data = self._document_bytes(target, quoted)
             view = f"https://drive.google.com/file/d/{target.drive_id}/view"
             return docx_table(data, target.key, tab, lambda row: view)
+        if mime_type == XLSX_MIME:
+            data = self._document_bytes(target, quoted)
+            view = f"https://drive.google.com/file/d/{target.drive_id}/view"
+            return xlsx_table(data, target.key, tab, lambda row: view)
+        if mime_type != GOOGLE_SHEETS_MIME:
+            raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 지원하지 않습니다.")
 
         def load() -> Table:
             title, gids = self._sheet_meta(file)
@@ -814,10 +1108,15 @@ class GoogleDriveSource(Source):
 
     def document(self, file: str) -> DocumentRef:
         target, quoted = self._drive_id(file)
-        if target.is_document:
+        mime_type = self._drive_meta(file)["mimeType"]
+        if mime_type in (DOCX_MIME, XLSX_MIME):
             data = self._document_bytes(target, quoted)
-            return DocumentRef(target.key, target.key, DOCX_MIME, hashlib.sha256(data).hexdigest(),
+            extension = ".docx" if mime_type == DOCX_MIME else ".xlsx"
+            filename = target.key if target.key.lower().endswith(extension) else f"{target.key}{extension}"
+            return DocumentRef(target.key, filename, mime_type, hashlib.sha256(data).hexdigest(),
                                f"https://drive.google.com/file/d/{target.drive_id}/view", lambda: data)
+        if mime_type != GOOGLE_SHEETS_MIME:
+            raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 증적으로 지원하지 않습니다.")
         title, gids = self._sheet_meta(file)
         tabs = list(gids)
         values = self._sheet_values(file, tabs)
@@ -825,6 +1124,20 @@ class GoogleDriveSource(Source):
         export = lambda: self._get(f"{DRIVE_API}/{quoted}/export", [("mimeType", XLSX_MIME)])
         return DocumentRef(target.key, f"{target.key}.xlsx", XLSX_MIME, fingerprint,
                            f"https://docs.google.com/spreadsheets/d/{target.drive_id}/edit", export)
+
+    def presence(self, file: str) -> FilePresence:
+        target = self.targets.file(file)
+        meta = self._presence_meta(file)
+        if meta["trashed"]:
+            raise DocumentMissingError(f"'{target.key}' 파일이 휴지통에 있습니다.")
+        if meta["name"] != target.local_file:
+            raise DocumentMissingError(f"필수 파일명 '{target.local_file}'과(와) Drive 파일명이 일치하지 않습니다.")
+        return FilePresence(
+            target.key,
+            meta["name"],
+            meta["mimeType"],
+            f"https://drive.google.com/file/d/{meta['id']}/view",
+        )
 
 
 class LocalSource(Source):
@@ -844,25 +1157,21 @@ class LocalSource(Source):
         target, path = self._path(file)
         if target.is_document:
             return docx_table(path.read_bytes(), target.key, tab, lambda row: target.local_file)
-        try:
-            import openpyxl
-        except ImportError as error:  # 운영 이미지에는 없다
-            raise SheetsError("로컬 xlsx 시험에는 openpyxl이 필요합니다 (pip install openpyxl).") from error
-        workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
-        try:
-            if tab not in workbook.sheetnames:
-                raise SheetsError(f"'{target.local_file}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
-            raw = [list(row) for row in workbook[tab].iter_rows(values_only=True)]
-        finally:
-            workbook.close()
-        text = [[text_of(value) for value in row] for row in raw]
-        return build_table(target.key, tab, text, raw, lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}"))
+        return xlsx_table(
+            path.read_bytes(), target.key, tab,
+            lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}"),
+        )
 
     def document(self, file: str) -> DocumentRef:
         target, path = self._path(file)
         data = path.read_bytes()
         media = DOCX_MIME if target.is_document else XLSX_MIME
         return DocumentRef(target.key, path.name, media, hashlib.sha256(data).hexdigest(), path.name, lambda: data)
+
+    def presence(self, file: str) -> FilePresence:
+        target, path = self._path(file)
+        media = DOCX_MIME if target.is_document else XLSX_MIME
+        return FilePresence(target.key, path.name, media, path.name)
 
 
 # ---------------------------------------------------------------------------
@@ -903,6 +1212,21 @@ def configured_targets(settings: Mapping[str, str] | None = None, source: Source
     return {(rule.control_key, instance_id) for rule in rules if (instance_id := targets.instance_id(rule.instance))}
 
 
+def document_presence_targets(settings: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
+    """Configured Drive-presence controls, independent of the sheet rule tab."""
+
+    targets = load_targets(settings)
+    return {
+        (check.control_key, check.instance_id)
+        for check in targets.document_presence_checks
+    }
+
+
+def has_document_presence_target(control_key: str, instance_id: str,
+                                 *, settings: Mapping[str, str] | None = None) -> bool:
+    return (control_key, instance_id) in document_presence_targets(settings)
+
+
 def instance_collection_mode(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
                              source: Source | None = None) -> str | None:
     """이 인스턴스의 이 통제에 규칙이 있으면 검증 방식을 돌려준다 (하나라도 하이브리드면 hybrid).
@@ -911,6 +1235,11 @@ def instance_collection_mode(control_key: str, instance_id: str, *, settings: Ma
     """
 
     targets = load_targets(settings)
+    if any(
+        check.control_key == control_key and check.instance_id == instance_id
+        for check in targets.document_presence_checks
+    ):
+        return "automated_collection"
     if instance_id not in targets.configured_instance_ids():
         return None
     rules = [rule for rule in load_rules(source or default_source(targets, settings), targets)
@@ -961,34 +1290,124 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
     return [item for index in range(len(selected)) for item in results.get(index, [])]
 
 
-def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None) -> list[DocumentLink]:
+def collect_document_presence_for_instance(
+    control_key: str,
+    instance_id: str,
+    *,
+    settings: Mapping[str, str] | None = None,
+    source: Source | None = None,
+) -> list[dict[str, str]]:
+    """Collect metadata-only policy-document presence observations.
+
+    This collector never reads ``sheet_rules`` and never downloads document
+    bytes.  A reachable but trashed/renamed evidence file is a control
+    failure; credential, network and metadata-shape failures stay
+    inconclusive so they cannot masquerade as an absence.
+    """
+
+    try:
+        targets = load_targets(settings)
+    except SheetsError:
+        return []
+    checks = [
+        check for check in targets.document_presence_checks
+        if check.control_key == control_key and check.instance_id == instance_id
+    ]
+    if not checks:
+        return []
+    active = source or default_source(targets, settings)
+    results: list[dict[str, str]] = []
+    for check in checks:
+        try:
+            file = targets.file(check.file)
+            present = active.presence(file.key)
+        except DocumentMissingError as error:
+            target = targets.file(check.file)
+            reference = (
+                f"https://drive.google.com/drive/folders/{target.drive_folder_id}"
+                if target.drive_folder_id else
+                f"https://drive.google.com/file/d/{target.drive_id}/view"
+                if target.drive_id else check.file
+            )
+            results.append(observation(
+                check.file,
+                reference,
+                "failed",
+                f"필수 정책서가 존재하지 않습니다: {error}",
+                source="Google Drive",
+                kind="drive_document_presence",
+                finding_id=check.control_key,
+            ))
+        except SheetsError as error:
+            results.append(observation(
+                check.file,
+                check.file,
+                "inconclusive",
+                f"정책서 존재 여부를 확인하지 못했습니다: {error}",
+                source="Google Drive",
+                kind="drive_document_presence",
+                finding_id=check.control_key,
+            ))
+        else:
+            results.append(observation(
+                present.filename,
+                present.link,
+                "passed",
+                "필수 정책서 파일이 활성 상태로 존재합니다.",
+                source="Google Drive",
+                kind="drive_document_presence",
+                finding_id=check.control_key,
+            ))
+    return normalize_observations(results)
+
+
+def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None,
+                   *, instance_id: str | None = None) -> list[DocumentLink]:
     """GRC 증적으로 보관할 파일과 연결할 통제 (규칙 + control_links 기준, ID가 있는 인스턴스만)."""
 
     targets = load_targets(settings)
     if not targets.configured_instance_ids():
         return []
+    if instance_id is not None and instance_id not in targets.configured_instance_ids():
+        return []
     active = source or default_source(targets, settings)
     links: dict[tuple[str, str], set[str]] = {}
 
-    def add(file: str, instance: str, control_key: str) -> None:
-        instance_id = targets.instance_id(instance)
-        if not instance_id or not file:
+    def add(file: str, instance: str, control_key: str, *, require_known_file: bool = False) -> None:
+        mapped_instance_id = targets.instance_id(instance)
+        if not mapped_instance_id or not file or (instance_id is not None and mapped_instance_id != instance_id):
             return
         try:
             key = targets.file(file).key
-        except SheetsError:
+        except SheetsError as error:
+            if require_known_file:
+                raise SheetsError(f"control_links 탭의 파일 '{file}'이(가) targets files 설정에 없습니다.") from error
             return
-        links.setdefault((key, instance_id), set()).add(control_key)
+        links.setdefault((key, mapped_instance_id), set()).add(control_key)
 
     for rule in load_rules(active, targets):
         add(rule.file, rule.instance, rule.control_key)
     try:
         table = active.table(targets.rules_file, targets.links_tab)
-        if not table.missing(["파일", "통제 코드", "연결 인스턴스"]):
-            for _, row in table.rows:
-                add(_cell_text(row, "파일"), _cell_text(row, "연결 인스턴스"), _cell_text(row, "통제 코드").upper())
-    except SheetsError:
-        pass  # control_links 탭은 선택 사항
+        required = ["파일", "통제 코드", "연결 인스턴스"]
+        if missing := table.missing(required):
+            raise SheetsError(f"control_links 탭에 머리글 {', '.join(missing)}이(가) 없습니다.")
+        for row_number, row in table.rows:
+            file = _cell_text(row, "파일")
+            instance = _cell_text(row, "연결 인스턴스")
+            control_key = _cell_text(row, "통제 코드").upper()
+            if not any((file, instance, control_key)):
+                continue
+            missing_values = [header for header, value in (("파일", file), ("통제 코드", control_key), ("연결 인스턴스", instance)) if not value]
+            if missing_values:
+                raise SheetsError(f"control_links 탭 {row_number}행의 값 {', '.join(missing_values)}이(가) 비어 있습니다.")
+            add(file, instance, control_key, require_known_file=True)
+    except SheetsError as error:
+        message = str(error)
+        absent = (f"/{targets.links_tab} 없음" in message or
+                  (f"탭 '{targets.links_tab}'" in message and "찾지 못했습니다" in message))
+        if not absent:
+            raise
     return [DocumentLink(file, instance_id, tuple(sorted(keys))) for (file, instance_id), keys in sorted(links.items())]
 
 
