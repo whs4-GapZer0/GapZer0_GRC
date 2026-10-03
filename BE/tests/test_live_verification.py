@@ -988,7 +988,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             "IAM-E-02": (live.graph_applications,),
             "IAM-L-01": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "APP-E-01": (live.github_release_gate,),
-            "IEM-C-04": (live.aws_iem_c_04_flow_log_insights, live.information_event.collect_azure_iem_c_04_flow_logs),
+            "IEM-C-04": (live.aws_iem_c_04_flow_log_insights,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
         self.assertEqual(live.COLLECTORS["CON-C-07"], (live.continuity_physical.collect_con_c_07,))
@@ -1030,34 +1030,98 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIsNotNone(network_event_profile)
         self.assertEqual(
             [(source.source, source.reference) for source in network_event_profile.required_sources],
-            [
-                ("CloudWatch Logs Insights", "logs:StartQuery"),
-                ("Azure Flow Logs", "/v1/workspaces/{workspaceId}/query"),
-            ],
+            [("CloudWatch Logs Insights", "logs:StartQuery")],
         )
 
-    def test_iem_c_04_cloudwatch_collector_turns_threshold_breach_into_a_failed_observation(self) -> None:
+    IEM_C04_SETTINGS = {
+        "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/chibbo/dev/flow", "/aws/vpc/other"]',
+        "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
+        "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
+    }
+
+    def _iem_c_04(self, client: Mock, settings: dict[str, str] | None = None) -> list[dict[str, str]]:
+        values = self.IEM_C04_SETTINGS if settings is None else settings
+        with patch.object(live, "_connector_value", side_effect=lambda name: values.get(name, "")), \
+             patch.object(live, "_aws_client", return_value=client), \
+             patch.object(live.time, "sleep") as sleep:
+            result = live.aws_iem_c_04_flow_log_insights()
+        self.sleep_calls = sleep.call_count
+        return result
+
+    def test_iem_c_04_judges_each_flow_log_group_for_freshness_and_rejected_flows(self) -> None:
+        current = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.000")
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Complete", "results": [
+                [{"field": "@log", "value": "992764023398:/chibbo/dev/flow"}, {"field": "latest", "value": current}],
+            ]},
+            {"status": "Complete", "results": [
+                [{"field": "@log", "value": "992764023398:/chibbo/dev/flow"}, {"field": "rejected", "value": "2"}],
+            ]},
+        ]
+
+        result = self._iem_c_04(client)
+
+        self.assertEqual([item["target"] for item in result], ["/chibbo/dev/flow", "/aws/vpc/other"])
+        self.assertEqual([item["judgment"] for item in result], ["failed", "failed"])
+        self.assertIn("임계값 1건을 초과", result[0]["summary"])
+        self.assertIn("Flow Log 기록이 없습니다", result[1]["summary"])
+        self.assertEqual(client.start_query.call_count, 2)
+        queries = [call.kwargs["queryString"] for call in client.start_query.call_args_list]
+        self.assertTrue(all("by @log" in query for query in queries))
+        self.assertEqual(client.start_query.call_args_list[0].kwargs["logGroupNames"], ["/chibbo/dev/flow", "/aws/vpc/other"])
+
+    def test_iem_c_04_passes_a_fresh_group_within_the_threshold_and_accepts_epoch_timestamps(self) -> None:
+        current_ms = str(int(datetime.now(timezone.utc).timestamp() * 1000))
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Complete", "results": [[{"field": "@log", "value": "992764023398:/chibbo/dev/flow"}, {"field": "latest", "value": current_ms}]]},
+            {"status": "Complete", "results": []},
+        ]
+
+        result = self._iem_c_04(client, {**self.IEM_C04_SETTINGS, "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/chibbo/dev/flow"]'})
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertIn("거부 흐름 0건", result[0]["summary"])
+
+    def test_iem_c_04_waits_for_running_logs_insights_queries(self) -> None:
         current = datetime.now(timezone.utc).isoformat()
         client = Mock()
         client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
         client.get_query_results.side_effect = [
-            {"status": "Complete", "results": [[{"field": "@timestamp", "value": current}]]},
-            {"status": "Complete", "results": [[{"field": "rejected", "value": "2"}]]},
+            {"status": "Running", "results": []},
+            {"status": "Scheduled", "results": []},
+            {"status": "Complete", "results": [[{"field": "@log", "value": "1:/chibbo/dev/flow"}, {"field": "latest", "value": current}]]},
+            {"status": "Complete", "results": [[{"field": "@log", "value": "1:/chibbo/dev/flow"}, {"field": "rejected", "value": "0"}]]},
         ]
-        settings = {
-            "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/aws/vpc/flow"]',
-            "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
-            "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
-        }
 
-        with patch.object(live, "_connector_value", side_effect=lambda name: settings.get(name, "")), \
-             patch.object(live, "_aws_client", return_value=client):
-            result = live.aws_iem_c_04_flow_log_insights()
+        result = self._iem_c_04(client, {**self.IEM_C04_SETTINGS, "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/chibbo/dev/flow"]'})
 
-        self.assertEqual(result[0]["judgment"], "failed")
-        self.assertIn("임계값 1건을 초과", result[0]["summary"])
-        self.assertEqual(client.start_query.call_count, 2)
-        self.assertEqual(client.get_query_results.call_count, 2)
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertEqual(self.sleep_calls, 1)
+
+    def test_iem_c_04_stops_queries_that_do_not_finish_in_time(self) -> None:
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.return_value = {"status": "Running", "results": []}
+        clock = iter([0.0] + [float(second) for second in range(1, 100)])
+
+        with patch.object(live.time, "monotonic", side_effect=lambda: next(clock)):
+            result = self._iem_c_04(client)
+
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("제한 시간", result[0]["summary"])
+        self.assertEqual(client.stop_query.call_count, 2)
+
+    def test_iem_c_04_unset_flow_log_groups_are_reported_as_unconnected(self) -> None:
+        result = self._iem_c_04(Mock(), {})
+
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertEqual(result[0]["connection_state"], "unconnected")
+        self.assertIn("IEM_C04_AWS_FLOW_LOG_GROUPS가 설정되지 않았습니다", result[0]["summary"])
 
     def test_wazuh_endpoint_collection_reads_complete_inventory_and_a_recent_fim_scan(self) -> None:
         completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

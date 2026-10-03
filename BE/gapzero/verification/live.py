@@ -62,6 +62,8 @@ GITHUB_PULL_REQUEST_PAGE_SIZE = 100
 GITHUB_PULL_REQUEST_PAGE_LIMIT = 10
 TRIVY_REPORT_MAX_AGE = timedelta(hours=48)
 IEM_C04_MAX_RESULT_ROWS = 500
+IEM_C04_QUERY_TIMEOUT_SECONDS = 40.0
+IEM_C04_QUERY_POLL_SECONDS = 1.0
 WAZUH_PAGE_SIZE = 500
 WAZUH_MAX_PACKAGE_ITEMS = 5_000
 WAZUH_SCF_C02_POLICY_KEY = "WAZUH_SCF_C_02_POLICY_JSON"
@@ -317,13 +319,10 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "IEM-C-04": ControlProfile(
-        method="CloudWatch Logs Insights와 Azure Flow Log의 최신성·차단 흐름 수 대조",
-        sample="구성된 AWS Flow Log group과 Azure Log Analytics workspace의 최근 수집 시간창",
-        pass_criteria="두 Flow Log source가 구성된 최신성 기준 안에 있고, 차단 또는 거부 흐름 수가 승인된 임계값을 넘지 않아야 합니다.",
-        required_sources=(
-            RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),
-            RequiredSource("Azure Flow Logs", "/v1/workspaces/{workspaceId}/query"),
-        ),
+        method="CloudWatch Logs Insights로 AWS VPC Flow Log의 최신성·거부 흐름 수 대조",
+        sample="구성된 AWS VPC Flow Log group별 최근 수집 시간창",
+        pass_criteria="구성된 모든 Flow Log group에 최신성 기준 안의 기록이 있고, group별 거부 흐름 수가 승인된 임계값을 넘지 않아야 합니다.",
+        required_sources=(RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),),
     ),
     "IEM-C-05": ControlProfile(
         method="Microsoft Graph sign-in·directory activity 읽기",
@@ -1081,10 +1080,12 @@ def _iem_c_04_integer(name: str, *, minimum: int, maximum: int) -> int:
 
 def _iem_c_04_log_groups() -> list[str]:
     raw = _connector_value("IEM_C04_AWS_FLOW_LOG_GROUPS")
+    if not raw:
+        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS가 설정되지 않았습니다. 검증할 VPC Flow Log group을 JSON 배열로 설정하세요.")
     try:
         groups = json.loads(raw)
     except json.JSONDecodeError as error:
-        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS는 JSON 배열이어야 합니다.") from error
+        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS는 JSON 배열로 설정해야 합니다.") from error
     allowed = set("._-/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
     if (
         not isinstance(groups, list)
@@ -1095,45 +1096,78 @@ def _iem_c_04_log_groups() -> list[str]:
     return list(dict.fromkeys(groups))
 
 
-def _cloudwatch_insights_result(client: Any, *, groups: list[str], query: str, start: datetime, end: datetime) -> list[list[dict[str, str]]]:
-    started = client.start_query(
-        logGroupNames=groups,
-        startTime=int(start.timestamp()),
-        endTime=int(end.timestamp()),
-        queryString=query,
-    )
-    query_id = started.get("queryId") if isinstance(started, dict) else None
-    if not isinstance(query_id, str) or not query_id:
-        raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
-    result: Any = None
-    for attempt in range(5):
-        result = client.get_query_results(queryId=query_id)
-        if not isinstance(result, dict):
-            raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
-        status = result.get("status")
-        if status == "Complete":
-            rows = result.get("results")
-            if (
-                not isinstance(rows, list)
-                or len(rows) > IEM_C04_MAX_RESULT_ROWS
-                or any(
-                    not isinstance(row, list)
-                    or any(
-                        not isinstance(cell, dict)
-                        or not isinstance(cell.get("field"), str)
-                        or not isinstance(cell.get("value"), str)
-                        for cell in row
-                    )
-                    for row in rows
-                )
-            ):
-                raise ConnectorError("CloudWatch Logs Insights 결과 형식 또는 항목 제한이 올바르지 않습니다.")
-            return rows
-        if status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
-            raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
-        if attempt < 4:
-            time.sleep(0.25)
-    raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
+def _cloudwatch_insights_rows(rows: Any) -> list[list[dict[str, str]]]:
+    if (
+        not isinstance(rows, list)
+        or len(rows) > IEM_C04_MAX_RESULT_ROWS
+        or any(
+            not isinstance(row, list)
+            or any(
+                not isinstance(cell, dict)
+                or not isinstance(cell.get("field"), str)
+                or not isinstance(cell.get("value"), str)
+                for cell in row
+            )
+            for row in rows
+        )
+    ):
+        raise ConnectorError("CloudWatch Logs Insights 결과 형식 또는 항목 제한이 올바르지 않습니다.")
+    return rows
+
+
+def _cloudwatch_insights_results(
+    client: Any,
+    *,
+    groups: list[str],
+    queries: dict[str, str],
+    start: datetime,
+    end: datetime,
+) -> dict[str, list[list[dict[str, str]]]]:
+    """Run bounded Logs Insights queries together and wait for all of them.
+
+    Logs Insights is asynchronous and routinely needs several seconds; the
+    queries are started together so the request stays inside the API timeout.
+    Unfinished queries are stopped before reporting a timeout.
+    """
+
+    query_ids: dict[str, str] = {}
+    for name, query in queries.items():
+        started = client.start_query(
+            logGroupNames=groups,
+            startTime=int(start.timestamp()),
+            endTime=int(end.timestamp()),
+            queryString=query,
+        )
+        query_id = started.get("queryId") if isinstance(started, dict) else None
+        if not isinstance(query_id, str) or not query_id:
+            raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
+        query_ids[name] = query_id
+
+    results: dict[str, list[list[dict[str, str]]]] = {}
+    deadline = time.monotonic() + IEM_C04_QUERY_TIMEOUT_SECONDS
+    while True:
+        for name, query_id in query_ids.items():
+            if name in results:
+                continue
+            result = client.get_query_results(queryId=query_id)
+            if not isinstance(result, dict):
+                raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
+            status = result.get("status")
+            if status == "Complete":
+                results[name] = _cloudwatch_insights_rows(result.get("results"))
+            elif status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
+                raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
+        if len(results) == len(query_ids):
+            return results
+        if time.monotonic() >= deadline:
+            for name, query_id in query_ids.items():
+                if name not in results:
+                    try:
+                        client.stop_query(queryId=query_id)
+                    except Exception:
+                        pass
+            raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
+        time.sleep(IEM_C04_QUERY_POLL_SECONDS)
 
 
 def _cloudwatch_field(row: list[dict[str, str]], field: str) -> str | None:
@@ -1141,6 +1175,11 @@ def _cloudwatch_field(row: list[dict[str, str]], field: str) -> str | None:
 
 
 def _cloudwatch_timestamp(value: str) -> datetime | None:
+    if value.isdigit():
+        try:
+            return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
@@ -1148,11 +1187,29 @@ def _cloudwatch_timestamp(value: str) -> datetime | None:
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
-def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
-    """IEM-C-04: keep bounded CloudWatch Flow Log checks on the alertable path.
+def _cloudwatch_rows_by_group(rows: list[list[dict[str, str]]], field: str) -> dict[str, str]:
+    """Key ``stats ... by @log`` rows by log group name.
 
-    The collector records counts and timestamps only.  It never snapshots raw
-    flow records, source/destination addresses, or query IDs into GRC evidence.
+    Logs Insights reports ``@log`` as ``<account-id>:<log-group-name>``.
+    """
+
+    values: dict[str, str] = {}
+    for row in rows:
+        log = _cloudwatch_field(row, "@log")
+        value = _cloudwatch_field(row, field)
+        if log is None or value is None:
+            continue
+        values[log.split(":", 1)[1] if ":" in log else log] = value
+    return values
+
+
+def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
+    """IEM-C-04: judge each configured AWS VPC Flow Log group.
+
+    Each group must have a record inside the freshness window and no more
+    rejected flows than the approved threshold in that window.  The collector
+    records counts and timestamps only.  It never snapshots raw flow records,
+    source/destination addresses, or query IDs into GRC evidence.
     """
 
     reference = "logs:StartQuery"
@@ -1162,42 +1219,44 @@ def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
         rejected_threshold = _iem_c_04_integer("IEM_C04_REJECT_FLOW_THRESHOLD", minimum=0, maximum=500_000)
         observed_at = datetime.now(timezone.utc)
         client = _aws_client("logs")
-        latest_rows = _cloudwatch_insights_result(
+        results = _cloudwatch_insights_results(
             client,
             groups=groups,
-            query="fields @timestamp | sort @timestamp desc | limit 1",
+            queries={
+                "latest": "stats max(@timestamp) as latest by @log",
+                "rejected": "filter @message like /REJECT/ | stats count(*) as rejected by @log",
+            },
             start=observed_at - timedelta(minutes=max_age_minutes),
             end=observed_at,
         )
-        rejected_rows = _cloudwatch_insights_result(
-            client,
-            groups=groups,
-            query="filter @message like /REJECT/ | stats count() as rejected",
-            start=observed_at - timedelta(minutes=max_age_minutes),
-            end=observed_at,
-        )
-        latest_value = _cloudwatch_field(latest_rows[0], "@timestamp") if latest_rows else None
-        latest = _cloudwatch_timestamp(latest_value) if latest_value else None
-        rejected_value = _cloudwatch_field(rejected_rows[0], "rejected") if rejected_rows else None
-        try:
-            rejected = int(rejected_value or "0")
-        except ValueError as error:
-            raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.") from error
-        if rejected < 0:
-            raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.")
-        if latest is None:
-            judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 CloudWatch Flow Log를 찾지 못했습니다."
-        elif observed_at - latest > timedelta(minutes=max_age_minutes):
-            judgment, summary = "failed", f"최신 CloudWatch Flow Log가 {max_age_minutes}분 최신성 기준을 초과했습니다."
-        elif rejected > rejected_threshold:
-            judgment, summary = "failed", f"거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
-        else:
-            judgment, summary = "passed", f"CloudWatch Flow Log 최신성과 거부 흐름 {rejected}건이 승인 기준 안에 있습니다."
-        return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, judgment, summary, kind="flow_log")]
+        latest_by_group = _cloudwatch_rows_by_group(results["latest"], "latest")
+        rejected_by_group = _cloudwatch_rows_by_group(results["rejected"], "rejected")
+        observations = []
+        for group in groups:
+            latest_value = latest_by_group.get(group)
+            latest = _cloudwatch_timestamp(latest_value) if latest_value else None
+            if latest_value and latest is None:
+                raise ConnectorError("CloudWatch Logs Insights 최신 기록 시각 형식이 올바르지 않습니다.")
+            try:
+                rejected = int(rejected_by_group.get(group, "0"))
+            except ValueError as error:
+                raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.") from error
+            if rejected < 0:
+                raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.")
+            if latest is None:
+                judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 Flow Log 기록이 없습니다."
+            elif observed_at - latest > timedelta(minutes=max_age_minutes):
+                judgment, summary = "failed", f"최신 Flow Log 기록이 {max_age_minutes}분 최신성 기준을 초과했습니다."
+            elif rejected > rejected_threshold:
+                judgment, summary = "failed", f"최근 {max_age_minutes}분 거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
+            else:
+                judgment, summary = "passed", f"최근 {max_age_minutes}분 안에 Flow Log가 수집되었고 거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건 이내입니다."
+            observations.append(observation("CloudWatch Logs Insights", group, reference, judgment, summary, kind="flow_log"))
+        return observations
     except ConnectorError as error:
         return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(error), connection_state="unconnected")]
     except Exception as error:
-        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        safe = _aws_error(error)
         return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(safe), connection_state="unavailable")]
 
 
@@ -2847,7 +2906,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "INF-C-01": (information_event.collect_trivy_secret_report,),
     "INF-E-02": (information_event.collect_inf_e_02,),
     "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
-    "IEM-C-04": (aws_iem_c_04_flow_log_insights, information_event.collect_azure_iem_c_04_flow_logs),
+    "IEM-C-04": (aws_iem_c_04_flow_log_insights,),
     "IEM-C-05": (information_event.collect_graph_directory_activity,),
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
     "IEM-C-07": (information_event.collect_event_source_freshness,),

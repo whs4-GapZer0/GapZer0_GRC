@@ -157,6 +157,28 @@ alert를 조회한다. alert가 있으면 `개선 필요`, 빈 결과면 `통과
 판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
 사용하지 않는다.
 
+### IEM-C-04 AWS VPC Flow Log 판정
+
+`IEM-C-04`는 AWS VPC Flow Log만으로 판정한다. 치뽀 환경에는 Azure 네트워크 Flow Log
+수집원이 없으므로 Azure 수집기는 제거했다. `gapzero/security-connectors`에 아래 키를 둔다.
+
+```json
+{
+  "IEM_C04_AWS_FLOW_LOG_GROUPS": "[\"/chibbo/dev/flow\"]",
+  "IEM_C04_MAX_LOG_AGE_MINUTES": "60",
+  "IEM_C04_REJECT_FLOW_THRESHOLD": "<승인된 group별 거부 흐름 상한>"
+}
+```
+
+수집기는 Logs Insights 쿼리 두 개(`stats max(@timestamp) by @log`,
+`filter @message like /REJECT/ | stats count(*) by @log`)를 함께 시작하고 최대 40초까지
+완료를 기다린다. 끝나지 않은 쿼리는 `StopQuery`로 멈추고 `평가 불가`로 남긴다.
+group마다 최신성 시간창 안에 기록이 없거나 거부 흐름이 임계값을 넘으면 `개선 필요`,
+모든 group이 기준 안이면 `통과`다. 증적에는 group 이름·건수·시각만 남고 IP나 원본
+flow record는 남지 않는다. AWS 호출은 다른 AWS 통제와 같이 `AWS_TARGET_ROLE_ARN`의
+`GapZeroReadOnlyRole`(치뽀 Foundation 스택, `logs:StartQuery`·`GetQueryResults`·`StopQuery`
+포함)을 쓴다.
+
 ## 3. APP-E-01 Actions 증적 계약
 
 APP-E-01은 기본 브랜치와 **현재 열린 동일 저장소 Pull Request의 head 브랜치**만

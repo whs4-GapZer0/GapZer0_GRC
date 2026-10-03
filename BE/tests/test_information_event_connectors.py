@@ -5,17 +5,10 @@ from datetime import UTC, datetime
 import os
 from unittest.mock import call, patch
 
-from gapzero.verification.connectors.information_event import HttpResponse, collect_azure_iem_c_04_flow_logs, collect_event_source_freshness, collect_graph_wazuh_correlation, collect_inf_e_02, collect_trivy_secret_report, collect_wazuh_endpoint_alerts
+from gapzero.verification.connectors.information_event import HttpResponse, collect_event_source_freshness, collect_graph_wazuh_correlation, collect_inf_e_02, collect_trivy_secret_report, collect_wazuh_endpoint_alerts
 
 
 CONFIG = {"TRIVY_SECRET_REPORT_URL": "https://reports.example/trivy.json", "ENTRA_TENANT_ID": "tenant", "ENTRA_CLIENT_ID": "id", "ENTRA_CLIENT_SECRET": "secret", "GRAPH_API_URL": "https://graph.example/v1.0", "WAZUH_API_URL": "https://wazuh.example", "WAZUH_API_USERNAME": "user", "WAZUH_API_PASSWORD": "pass", "WAZUH_INDEXER_URL": "https://wazuh-indexer.example", "WAZUH_INDEXER_USERNAME": "reader", "WAZUH_INDEXER_PASSWORD": "indexer-pass"}
-IEM_C04_CONFIG = {
-    "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
-    "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
-    "IEM_C04_AZURE_WORKSPACE_ID": "workspace-123",
-    "IEM_C04_AZURE_ACCESS_TOKEN": "test-token",
-    "IEM_C04_AZURE_FLOW_LOG_QUERY": "FlowLogs | summarize latest=max(TimeGenerated), rejected=countif(Action == 'REJECT')",
-}
 
 
 class Transport:
@@ -246,27 +239,6 @@ class InformationEventConnectorTest(unittest.TestCase):
         ])
         result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual(result[0]["judgment"], "inconclusive")
-
-    def test_azure_flow_log_aggregate_is_failed_when_rejected_count_exceeds_threshold(self):
-        transport = Transport([response({
-            "tables": [{
-                "columns": [{"name": "latest"}, {"name": "rejected"}],
-                "rows": [["2026-01-01T00:00:00Z", 2]],
-            }],
-        }, "https://api.loganalytics.io/v1/workspaces/workspace-123/query")])
-
-        result = collect_azure_iem_c_04_flow_logs(IEM_C04_CONFIG, transport=transport, now=datetime(2026, 1, 1, 0, 5, tzinfo=UTC))
-
-        self.assertEqual(result[0]["judgment"], "failed")
-        self.assertIn("임계값 1건을 초과", result[0]["summary"])
-        self.assertEqual(transport.requests[0].method, "POST")
-        self.assertNotIn("test-token", str(result))
-        self.assertNotIn(IEM_C04_CONFIG["IEM_C04_AZURE_FLOW_LOG_QUERY"], str(result))
-
-    def test_azure_flow_log_missing_configuration_is_inconclusive(self):
-        result = collect_azure_iem_c_04_flow_logs({}, transport=Transport([]))
-        self.assertEqual(result[0]["judgment"], "inconclusive")
-        self.assertEqual(result[0]["connection_state"], "unconnected")
 
 
 class DefaultTransportTest(unittest.TestCase):
