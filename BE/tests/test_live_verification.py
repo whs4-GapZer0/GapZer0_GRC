@@ -1646,7 +1646,8 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         statement = connection.executed[-1][0]
         self.assertIn("FROM testing.live_verification_snapshots", statement)
         self.assertNotIn("FROM testing.test_runs", statement)
-        self.assertIn("collection_trigger' IN ('initial', 'scheduled')", statement)
+        self.assertIn("collection_trigger' IN ('initial', 'scheduled', 'setup_retry')", statement)
+        self.assertIn(f"'{snapshots.SETUP_RETRY_TRIGGER}'", statement)
 
     def test_later_manual_snapshot_does_not_move_monthly_schedule_baseline(self) -> None:
         automatic = datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc)
@@ -2303,6 +2304,200 @@ class RunDueSnapshotsIsolationTest(unittest.TestCase):
         self.assertEqual(actual[0]["error"], "RuntimeError")
         self.assertEqual(actual[0]["control_key"], "CON-C-01")
         self.assertEqual([item["instance_control_id"] for item in actual[1:]], ["090001000002", "090001000003"])
+
+
+
+def _continuity_observation(source: str, judgment: str, summary: str, connection_state: str) -> dict[str, str]:
+    return {
+        "source": source,
+        "target": "AWS account" if source == "AWS Backup" else "Azure vault",
+        "reference": "backup:ListProtectedResources" if source == "AWS Backup" else "Microsoft.RecoveryServices/vaults/backupProtectedItems",
+        "observed_at": "2026-10-03T05:15:26Z",
+        "judgment": judgment,
+        "summary": summary,
+        "connection_state": connection_state,
+    }
+
+
+class SetupRetrySnapshotTest(unittest.TestCase):
+    """CON-C-01 kept its "설정이 없습니다" snapshot for a full day after the
+    connector settings were added; a setup-only result is now re-collected."""
+
+    control = snapshots.ScheduledControl(
+        id="090001000001", instance_id="030001000001", common_control_id="080001000001",
+        control_key="CON-C-01", title="continuity", frequency="daily",
+        created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    )
+    at = datetime(2026, 10, 3, 21, 0, tzinfo=timezone.utc)
+
+    def stored(self) -> list[dict[str, str]]:
+        return normalize_observations([
+            _continuity_observation("AWS Backup", "inconclusive", "CONTINUITY_EXPECTED_ASSETS 설정이 없습니다.", "unconnected"),
+            _continuity_observation("Azure Backup", "inconclusive", "CONTINUITY_EXPECTED_AZURE_ASSETS 설정이 없습니다.", "unconnected"),
+        ])
+
+    def passed(self) -> list[dict[str, str]]:
+        return [
+            _continuity_observation("AWS Backup", "passed", "최신 recovery point가 구성된 RPO 26시간 이내입니다.", "connected"),
+            _continuity_observation("Azure Backup", "passed", "최신 backup/recovery point가 구성된 RPO 26시간 이내입니다.", "connected"),
+        ]
+
+    def test_worker_retries_a_not_due_control_whose_settings_were_missing(self) -> None:
+        stored = self.stored()
+        receipt = {"instance_control_id": self.control.id, "judgment": "passed"}
+        with patch.object(snapshots, "due_controls", return_value=[self.control]), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations", return_value=stored) as pending, \
+             patch.object(snapshots, "materialize_setup_retry", return_value=receipt) as retry:
+            actual = snapshots.run_due_snapshots(object(), collected_at=self.at)
+
+        self.assertEqual(actual, [receipt])
+        pending.assert_called_once_with(unittest.mock.ANY, self.control)
+        retry.assert_called_once_with(unittest.mock.ANY, self.control, stored, collected_at=self.at)
+
+    def test_due_and_complete_controls_are_not_retried(self) -> None:
+        scheduled = {"instance_control_id": self.control.id, "judgment": "inconclusive"}
+        with patch.object(snapshots, "due_controls", return_value=[self.control, self.control]), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", side_effect=[scheduled, None]), \
+             patch.object(snapshots, "pending_setup_observations", return_value=None) as pending, \
+             patch.object(snapshots, "materialize_setup_retry") as retry:
+            actual = snapshots.run_due_snapshots(object(), collected_at=self.at)
+
+        self.assertEqual(actual, [scheduled])
+        pending.assert_called_once()
+        retry.assert_not_called()
+
+    def test_canary_never_retries_control_keyed_providers(self) -> None:
+        with patch.object(snapshots, "due_controls", return_value=[self.control]), \
+             patch.object(snapshots.live, "instance_collector_targets", return_value={("CON-C-01", self.control.instance_id)}), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations") as pending:
+            self.assertEqual(snapshots.run_due_snapshots(object(), collected_at=self.at, only_instance_rules=True), [])
+
+        pending.assert_not_called()
+
+    def test_retries_per_run_are_bounded(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(**{**self.control.__dict__, "id": f"09000100000{number}"})
+            for number in (1, 2, 3)
+        ]
+        with patch.object(snapshots, "MAX_SETUP_RETRIES_PER_RUN", 2), \
+             patch.object(snapshots, "due_controls", return_value=controls), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations", return_value=self.stored()) as pending, \
+             patch.object(snapshots, "materialize_setup_retry", return_value=None) as retry:
+            snapshots.run_due_snapshots(object(), collected_at=self.at)
+
+        self.assertEqual([item.args[1].id for item in retry.call_args_list], ["090001000001", "090001000002"])
+        self.assertEqual(pending.call_count, 2)
+
+    def test_unchanged_setup_result_writes_nothing(self) -> None:
+        still_missing = [{**item, "observed_at": "2026-10-03T21:00:00Z"} for item in self.stored()]
+        with patch.object(snapshots, "_materialize") as write:
+            actual = snapshots.materialize_setup_retry(
+                object(), self.control, self.stored(), collected_at=self.at,
+                collect=lambda _key: still_missing, instance_collect=lambda _key, _instance: [],
+            )
+
+        self.assertIsNone(actual)
+        write.assert_not_called()
+
+    def test_a_different_missing_setting_is_a_new_outcome(self) -> None:
+        other = [
+            _continuity_observation("AWS Backup", "inconclusive", "양수 CONTINUITY_RPO_HOURS를 구성해야 합니다.", "unconnected"),
+            self.stored()[1],
+        ]
+        with patch.object(snapshots, "_materialize", return_value=sentinel.receipt) as write:
+            actual = snapshots.materialize_setup_retry(
+                object(), self.control, self.stored(), collected_at=self.at,
+                collect=lambda _key: other, instance_collect=lambda _key, _instance: [],
+            )
+
+        self.assertIs(actual, sentinel.receipt)
+        write.assert_called_once()
+
+    def test_connected_summaries_alone_do_not_create_snapshots(self) -> None:
+        first = self.passed()
+        later = [{**item, "summary": item["summary"] + " (재확인)"} for item in first]
+        self.assertEqual(snapshots._outcome_signature(first), snapshots._outcome_signature(later))
+        self.assertNotEqual(snapshots._outcome_signature(self.stored()), snapshots._outcome_signature(first))
+
+    def test_settings_added_after_the_cycle_write_a_setup_retry_snapshot(self) -> None:
+        connection = _SnapshotConnection(datetime(2026, 10, 3, 5, 14, tzinfo=timezone.utc))
+        observations = self.passed()
+        allocated = {
+            snapshots.ids.TEST_DEFINITION: "150001000901",
+            snapshots.ids.EVIDENCE_ASSET: "110001000901",
+            snapshots.ids.EVIDENCE_VERSION: "120001000901",
+            snapshots.ids.EVIDENCE_LINK: "140001000901",
+            snapshots.ids.TEST_RUN: "160001000901",
+        }
+        with patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
+             patch.object(snapshots.storage, "put_bytes", return_value="fixture-s3-version") as put_bytes:
+            created = snapshots.materialize_setup_retry(
+                connection, self.control, self.stored(), collected_at=self.at,
+                collect=lambda _key: observations, instance_collect=lambda _key, _instance: [],
+                instance_mode=lambda _key, _instance: None,
+            )
+
+        self.assertEqual(created["judgment"], "passed")
+        self.assertEqual(created["scheduled_for"], "2026-10-03T21:00:00Z")
+        self.assertEqual(created["next_test_at"], "2026-10-04T21:00:00Z")
+        payload = json.loads(put_bytes.call_args.args[1])
+        self.assertEqual(payload["collection_trigger"], snapshots.SETUP_RETRY_TRIGGER)
+        self.assertEqual(payload["live_observations"], normalize_observations(observations))
+        version = next(params for statement, params in connection.executed if "INSERT INTO evidence.evidence_versions" in statement)
+        self.assertEqual(json.loads(version[-1])["collection_trigger"], "setup_retry")
+        run = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
+        self.assertIn("자동 수집 Test & Review 스냅샷: 2건 (passed)", run)
+
+    def pending_connection(self, status: str | None, observations: list[dict[str, str]]):
+        body = json.dumps({"schema_version": snapshots.SNAPSHOT_SCHEMA, "live_observations": observations}).encode()
+
+        class Connection:
+            def __init__(self):
+                self.executed: list[str] = []
+
+            def execute(self, statement, params=None):
+                text = str(statement)
+                self.executed.append(text)
+                if "JOIN testing.test_runs" in text:
+                    return _SnapshotQuery({"status": status} if status else None)
+                if "version.storage_reference" in text:
+                    return _SnapshotQuery({"storage_reference": "evidence/live.json", "storage_version_id": "v1", "sha256": "sha256:" + sha256(body).hexdigest()})
+                return _SnapshotQuery()
+
+        return Connection(), body
+
+    def test_pending_setup_reads_only_an_incomplete_latest_snapshot(self) -> None:
+        connection, body = self.pending_connection("inconclusive", self.stored())
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
+            self.assertEqual(snapshots.pending_setup_observations(connection, self.control), self.stored())
+        self.assertIn("pg_advisory_xact_lock", connection.executed[0])
+
+        connection, body = self.pending_connection("passed", self.passed())
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+        get_bytes.assert_not_called()
+
+        connection, body = self.pending_connection(None, [])
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+        get_bytes.assert_not_called()
+
+    def test_provider_failures_wait_for_the_regular_cycle(self) -> None:
+        unavailable = [_continuity_observation("Azure Backup", "inconclusive", "외부 API에 연결하거나 응답을 읽지 못했습니다.", "unavailable")]
+        connection, body = self.pending_connection("inconclusive", unavailable)
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+
+        connection, body = self.pending_connection("inconclusive", self.stored())
+        with patch.object(snapshots.storage, "get_bytes", return_value=body + b"tampered"):
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
 
 
 if __name__ == "__main__":  # pragma: no cover
