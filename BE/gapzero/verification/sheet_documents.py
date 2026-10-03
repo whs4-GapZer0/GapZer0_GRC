@@ -246,11 +246,14 @@ def sync_documents(
     settings: Mapping[str, str] | None = None,
     source: google_sheets.Source | None = None,
     instance_id: str | None = None,
+    control_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Store changed Drive files as Evidence Versions and link them; return one entry per file.
 
     ``instance_id`` is the worker canary boundary: source links and database
-    writes are limited to that configured GRC instance.
+    writes are limited to that configured GRC instance.  ``control_key``
+    limits an interactive save to the files that judge or support that one
+    control; the scheduled worker syncs every link.
     """
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -259,6 +262,7 @@ def sync_documents(
         if (
             not targets.configured_instance_ids()
             and not targets.global_supporting_documents
+            and not targets.ledger_rule_checks
             and not google_sheets.all_active_instance_collector_controls(settings)
         ):
             return []
@@ -272,12 +276,18 @@ def sync_documents(
             bool(targets.global_supporting_documents)
             or bool(google_sheets.all_active_instance_collector_controls(settings))
         )
-        if instance_id not in targets.configured_instance_ids() and not has_global_scope:
+        if (
+            instance_id not in targets.configured_instance_ids()
+            and instance_id not in targets.rule_instance_ids()
+            and not has_global_scope
+        ):
             return [{"status": "error", "error": "unknown_instance_id", "instance_id": instance_id}]
         links = [
             link for link in links
             if link.scope in {"all_active_instances", "all_matching_instances"} or link.instance_id == instance_id
         ]
+    if control_key is not None:
+        links = [link for link in links if control_key in link.control_keys]
 
     results: list[dict[str, Any]] = []
     for link in links:

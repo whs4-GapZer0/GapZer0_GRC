@@ -2109,6 +2109,8 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         self.assertEqual(result.status_code, 201)
         self.assertEqual(result.json, receipt)
         self.assertEqual(sync.call_args.kwargs["instance_id"], selected["instance_id"])
+        # An interactive save copies only this control's Drive files.
+        self.assertEqual(sync.call_args.kwargs["control_key"], selected["control_key"])
         self.assertEqual(materialize.call_args.kwargs["source_evidence_versions"], {("GOV-C-02", selected["instance_id"]): ("120001000099",)})
         self.assertEqual(materialize.call_args.kwargs["source_evidence_errors"], {})
 
