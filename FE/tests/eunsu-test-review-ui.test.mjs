@@ -80,8 +80,8 @@ test("사이클은 API 저장값을 사용하고 미구성 상태를 명시한�
 });
 
 test("hybrid 수동 결과 저장 콜백과 삽입 영역을 수용한다", () => {
-  const markup = renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control: { id: "AST-C-06", title: "수명주기", domain: "Asset management" }, onSaveManualResult: () => {}, afterOverview: React.createElement("p", null, "Prowler import slot") }));
-  assert.match(markup, /Prowler import slot/);
+  const markup = renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control: { id: "AST-C-06", title: "수명주기", domain: "Asset management" }, onSaveManualResult: () => {}, afterOverview: React.createElement("p", null, "Control configuration slot") }));
+  assert.match(markup, /Control configuration slot/);
   assert.match(markup, /수동 증적 \+ 자동 대조/);
   assert.doesNotMatch(markup, /시험 결과 기록/);
 });

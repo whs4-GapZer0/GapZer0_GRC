@@ -1,5 +1,10 @@
 # Prowler result-file import contract addendum
 
+> 2026-10-04: 통제 상세 화면의 Prowler 가져오기 창은 모든 통제에서 제거됐다. 정기 판정은
+> scanner가 private S3 `exports/prowler/chibbo/`에 쓴 OCSF를 수집기가 직접 읽는다
+> ([실제 보안 수집기 보강](live-security-connectors-test-review-addendum.md) 참고).
+> 아래 API 계약은 예외적인 수동 보정용으로만 유지한다.
+
 ## Boundary and purpose
 
 Prowler is an offline result producer, not a GapZer0 live connector. This import

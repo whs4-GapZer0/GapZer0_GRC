@@ -32,9 +32,9 @@ PROWLER_IMPORT_CHECKS: dict[str, frozenset[str]] = {
         "s3_bucket_secure_transport_policy",
     }),
     "INF-E-01": frozenset({
-        "aws_elbv2_listeners_uses_https",
-        "aws_elbv2_listeners_uses_secure_ssl_cipher",
-        "aws_cloudfront_distributions_uses_https",
+        "elbv2_ssl_listeners",
+        "elbv2_insecure_ssl_ciphers",
+        "cloudfront_distributions_https_enabled",
     }),
     "TVM-C-01": frozenset({
         "ec2_instance_older_than_specific_days",

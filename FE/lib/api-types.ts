@@ -456,48 +456,6 @@ export type EvidenceDetail = EvidenceLibraryItem & {
   usages: EvidenceUsage[];
 };
 
-/** Request body for importing an already-stored Prowler JSON/OCSF Evidence Version. */
-export type ProwlerEvidenceImportRequest = {
-  source_evidence_version_id: EvidenceVersionId;
-  test_definition_revision_id: number;
-  mapped_check_ids: string[];
-};
-
-/** Safe, aggregate-only outcome returned by the Prowler Evidence Version import API. */
-export type ProwlerImportSummary = {
-  source_format: "prowler_json" | "ocsf_json";
-  finding_count: number;
-  materialized_finding_count: number;
-  passed_count: number;
-  failed_count: number;
-  inconclusive_count: number;
-};
-
-export type ProwlerMaterializedTestRun = {
-  test_run_id: Id;
-  check_id: string;
-  judgment: LiveVerificationJudgment;
-};
-
-/** Import receipt. It deliberately excludes source findings, account IDs, and resource IDs. */
-export type ProwlerImportReceipt = {
-  id: string;
-  status: "completed";
-  source_evidence_version_id: EvidenceVersionId;
-  instance_id: InstanceId;
-  instance_control_id: InstanceControlId;
-  summary: ProwlerImportSummary;
-  materialized_test_runs: ProwlerMaterializedTestRun[];
-};
-
-/** A stored JSON Evidence Version already linked to the current Instance Control. */
-export type ProwlerEvidenceVersionOption = {
-  id: EvidenceVersionId;
-  evidence_title: string;
-  version_no: number;
-  submitted_at: Timestamp;
-};
-
 /**
  * OpenAPI `EvidenceRequest.status` has draft/open/submitted/in_review/accepted/rejected/cancelled/superseded.
  * PROPOSED: the screens only need these four states, computed from the current submission.

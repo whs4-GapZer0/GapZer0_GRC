@@ -1001,8 +1001,19 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIn("INF-E-02", live.CONTROL_PROFILES)
         self.assertIn("IEM-C-04", live.CONTROL_PROFILES)
         self.assertIn("IAM-C-03", live.CONTROL_PROFILES)
-        self.assertNotIn("INF-E-01", live.COLLECTORS)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
+
+    def test_prowler_controls_read_scanner_exports_instead_of_a_manual_import(self) -> None:
+        self.assertEqual(
+            live.COLLECTORS["INF-C-01"],
+            (live.information_event.collect_trivy_secret_report, live.prowler.collect_inf_c_01),
+        )
+        self.assertEqual(live.COLLECTORS["INF-E-01"], (live.prowler.collect_inf_e_01,))
+        self.assertIn(live.prowler.collect_tvm_c_01, live.COLLECTORS["TVM-C-01"])
+        for key in ("INF-C-01", "INF-E-01", "TVM-C-01"):
+            with self.subTest(control=key):
+                references = {source.reference for source in live.CONTROL_PROFILES[key].required_sources if source.source == "Prowler OSS"}
+                self.assertEqual(references, {"PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"})
 
         identity_profile = live.control_profile("IAM-C-01")
         self.assertIsNotNone(identity_profile)
