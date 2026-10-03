@@ -256,9 +256,7 @@ function UploadToControlDialog({ instanceControlId, open, onOpenChange, onSubmit
         <EvidenceSourceFields value={sourceValue} onChange={setSourceValue} />
         <div className="grid gap-4 sm:grid-cols-2">
           <ClassificationSelect onChange={setClassification} value={classification} />
-          {EVIDENCE_API_MODE === "live"
-            ? <div className="grid gap-1.5"><Label>확인자</Label><p className="flex h-10 items-center rounded-md border bg-muted/30 px-3 text-sm text-muted-foreground">미배정</p></div>
-            : <div className="grid gap-1.5"><Label>확인자</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="default">통제 기본 확인자</SelectItem>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
+          <div className="grid gap-1.5"><Label>확인자</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="default">제출자 본인</SelectItem>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
           <PeriodFields end={periodEnd} idPrefix="upload" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
           <div className="grid gap-1.5"><Label htmlFor="upload-expires">유효기한 (선택)</Label><Input id="upload-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
         </div>
