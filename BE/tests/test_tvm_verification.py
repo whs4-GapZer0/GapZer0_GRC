@@ -384,6 +384,27 @@ class TVMHybridGateTests(unittest.TestCase):
             observations = tvm.collect_saved(connection, "TVM-C-06", INSTANCE, ("120001000002",), NOW)
             self.assertEqual({item["judgment"] for item in observations}, {"inconclusive"})
 
+    def test_saved_haansoft_and_pdf_versions_never_use_the_xlsx_parser(self):
+        from gapzero import storage
+
+        content = b"saved-original-bytes"
+        for media_type, docx_calls in ((sheets.HAANSOFT_DOCX_MIME, True), (sheets.PDF_MIME, False), (None, False)):
+            with self.subTest(media_type=media_type):
+                version = {"asset_key": f"GDRIVE-{INSTANCE}-{sha1(b'tvm').hexdigest()[:16]}",
+                           "storage_reference": "saved-original", "sha256": f"sha256:{sha256(content).hexdigest()}",
+                           "original_url": "https://drive.example/tvm", "storage_version_id": "s3-version:1",
+                           "media_type": media_type}
+                connection = unittest.mock.Mock()
+                connection.execute.return_value = Query([version])
+                with patch.object(sheets.runtime_settings, "values", return_value=settings("TVM-C-06")), \
+                     patch.object(storage, "get_bytes", return_value=content), \
+                     patch.object(sheets, "docx_table", wraps=sheets.docx_table) as docx_parser, \
+                     patch.object(sheets, "xlsx_table", wraps=sheets.xlsx_table) as xlsx_parser:
+                    observations = tvm.collect_saved(connection, "TVM-C-06", INSTANCE, ("120001000002",), NOW)
+                self.assertEqual({item["judgment"] for item in observations}, {"inconclusive"})
+                xlsx_parser.assert_not_called()
+                self.assertEqual(docx_parser.called, docx_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

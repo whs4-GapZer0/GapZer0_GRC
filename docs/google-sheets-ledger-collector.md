@@ -5,7 +5,7 @@
 ## 동작 흐름
 
 ```
-담당자 ──(편집)──> 구글 드라이브 (raw xlsx · docx 문서)
+담당자 ──(편집)──> 구글 드라이브 (raw xlsx · DOCX/HaanDocX · PDF 증적)
                          │
           수집 워커(15분마다) ─┼─ ① 주기가 도래한 Drive 문서·대장 검증을 실행
                          ├─ ② 원본 파일을 GRC Evidence Version으로 보관
@@ -33,7 +33,10 @@
 
 ## 운영 설정 순서
 
-1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽는다. raw XLSX를 Google Sheet로 변환할 필요가 없다.
+1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`·HaanDocX·`.pdf`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽고, DOCX/HaanDocX/PDF는 원본 바이트를 Evidence Version으로 보관한다. raw XLSX를 Google Sheet로 변환할 필요가 없다.
+   - 파서는 파일명이 아니라 Drive/Evidence Version에 기록된 MIME으로 고른다. HaanDocX(`application/haansoftdocx`)는 저장본 재판정(TVM 등)에서도 항상 DOCX 파서로 읽고 XLSX 파서로 넘어가지 않는다.
+   - DOCX·HaanDocX·XLSX는 압축 해제 전에 항목 수(2,000개)와 선언된 압축 해제 크기(100MB)를 제한한다. 암호화·미지원 압축·손상 XML·비 OOXML 페이로드는 모두 원본 읽기 실패(`inconclusive`)로 정규화한다.
+   - PDF는 **보조 증적 전용**이다. 원본은 Evidence Version으로 보관·연결하지만 표 규칙 검사에 쓰지 않고, 존재 확인 대상이 PDF로 해석되면 `passed`가 아니라 `inconclusive`로 남긴다. 자동 판정 항목이 PDF를 가리켜도 Test Run의 판정 원본(`judgment_basis`)으로 고정하지 않고 `supporting`으로 내린다.
 2. **인증**: AWS runtime role과 Google Workload Identity Federation(WIF)을 사용한다. Google 서비스 계정 개인 키와 access token은 만들거나 저장하지 않는다.
 3. **공유**: 증적 폴더를 WIF가 impersonate하는 Google 서비스 계정 이메일에 **Viewer**로 공유한다. EC2는 IMDSv2를 요구하며, Docker에서 metadata를 읽으려면 IMDS hop limit이 2 이상이어야 한다.
 4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`와 자동 항목의 `scope: all_active_instances`를 채운다. IAM-C-03은 `personnel_iam_lifecycle_checks`에 실제 `personnel` 머리글과 IAM 태그 키를 명시한다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. `instances`와 `control_links`는 수동 검토용 보조 증적을 특정 인스턴스에 연결할 때만 쓴다.

@@ -12,6 +12,8 @@ matching instance controls.
   SHA-256 of the bytes, Google Sheets: SHA-256 of all tab values), so the
   15-minute worker does not create a version per run.
 * One asset per (instance, file); every linked control shares it.
+* A PDF is retained as supporting evidence only.  Even when an automatic check
+  names it, it is never pinned as the judgment source of a Test Run.
 * Named links require a configured instance_id; global links resolve only to
   active controls that actually own the configured item.
 """
@@ -33,7 +35,7 @@ from gapzero.verification.connectors import google_sheets
 
 Connection = psycopg.Connection[dict[str, Any]]
 SYSTEM_ACTOR_ID = "010000000000"
-EXTENSIONS = {google_sheets.DOCX_MIME: ".docx", google_sheets.XLSX_MIME: ".xlsx"}
+EXTENSIONS = dict(google_sheets.DOCUMENT_MIME_EXTENSIONS)
 SourceEvidenceVersions = dict[tuple[str, str], tuple[str, ...]]
 SourceEvidenceErrors = dict[tuple[str, str], str]
 
@@ -107,6 +109,7 @@ def _sync_one(
             "status": "unchanged",
             "evidence_asset_id": asset_id,
             "evidence_version_id": latest["id"],
+            "media_type": ref.media_type,
             "new_links": new_links,
         }
     try:
@@ -158,7 +161,8 @@ def _sync_one(
             except Exception:
                 pass
         raise
-    return {"status": "stored", "evidence_asset_id": asset_id, "evidence_version_id": version_id, "new_links": new_links}
+    return {"status": "stored", "evidence_asset_id": asset_id, "evidence_version_id": version_id,
+            "media_type": ref.media_type, "new_links": new_links}
 
 
 def _controls_for_link(
@@ -302,7 +306,11 @@ def sync_documents(
             savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
             try:
                 with savepoint:
-                    results.append({**entry, **_sync_one(connection, scoped_link, controls, active, at)})
+                    result = {**entry, **_sync_one(connection, scoped_link, controls, active, at)}
+                if result.get("media_type") == google_sheets.PDF_MIME and result["link_role"] == "judgment_basis":
+                    result["link_role"] = "supporting"
+                    result["judgment_excluded"] = "pdf_supporting_only"
+                results.append(result)
             except (BotoCoreError, ClientError, OSError, psycopg.Error) as error:
                 results.append({**entry, "status": "error", "error": type(error).__name__})
     return results
@@ -321,6 +329,8 @@ def source_evidence_context(documents: list[Mapping[str, Any]]) -> tuple[SourceE
     errors: SourceEvidenceErrors = {}
     for document in documents:
         if document.get("link_role") != "judgment_basis":
+            continue
+        if document.get("media_type") == google_sheets.PDF_MIME:
             continue
         instance_id = document.get("instance_id")
         controls = document.get("linked_controls")
