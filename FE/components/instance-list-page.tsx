@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, post } from "@/lib/grc-api";
 import type { Instance, InstanceControlSummary, InstanceType } from "@/lib/api-types";
-import { compliancePercent, instanceTypeLabels } from "@/lib/instance-display";
+import { compliancePercent, instanceTypeLabels, selectableInstanceTypes } from "@/lib/instance-display";
 import { useApiList } from "@/hooks/use-api-list";
 
 export function InstanceListPage() {
@@ -54,14 +54,14 @@ export function InstanceListPage() {
     <details className="mb-4 rounded-lg border bg-card p-4"><summary className="cursor-pointer font-semibold">새 Instance 생성</summary>
       <form onSubmit={create} className="mt-4"><fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
         <label>Instance 이름<Input required maxLength={200} value={name} onChange={event => { setName(event.target.value); setNonce(""); }} /></label>
-        <label>유형<select className="h-10 w-full rounded border bg-background px-3" value={type} onChange={event => { setType(event.target.value as InstanceType); setNonce(""); }}>{Object.entries(instanceTypeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+        <label>유형<select className="h-10 w-full rounded border bg-background px-3" value={type} onChange={event => { setType(event.target.value as InstanceType); setNonce(""); }}>{selectableInstanceTypes.map(key => <option key={key} value={key}>{instanceTypeLabels[key]}</option>)}</select></label>
         <p className="text-sm text-muted-foreground">담당자는 로그인한 사용자로 지정됩니다. published 상태의 Common Control마다 Instance Control을 함께 생성합니다.</p>
         <Button type="submit">{busy ? "생성 중…" : "Instance 생성"}</Button>
       </fieldset></form>
     </details>
     <div className="mb-4"><Input aria-label="Instance 검색" placeholder="Instance 이름 검색" value={query} onChange={event => setQuery(event.target.value)} /></div>
     <section className="overflow-x-auto rounded-lg border bg-card"><table className="w-full text-left text-sm">
-      <thead><tr className="border-b"><th className="p-4">Instance</th><th className="p-4"><label className="sr-only" htmlFor="instance-type">유형 필터</label><select id="instance-type" className="rounded border bg-background p-2" value={kind} onChange={event => setKind(event.target.value)}><option value="">유형 전체</option>{Object.entries(instanceTypeLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></th><th className="p-4">통제 수</th><th className="p-4">준수율</th></tr></thead>
+      <thead><tr className="border-b"><th className="p-4">Instance</th><th className="p-4"><label className="sr-only" htmlFor="instance-type">유형 필터</label><select id="instance-type" className="rounded border bg-background p-2" value={kind} onChange={event => setKind(event.target.value)}><option value="">유형 전체</option>{selectableInstanceTypes.map(key => <option value={key} key={key}>{instanceTypeLabels[key]}</option>)}</select></th><th className="p-4">통제 수</th><th className="p-4">준수율</th></tr></thead>
       {filtered.map(instance => <tbody key={instance.id}>
         <tr className="cursor-pointer border-b hover:bg-muted/30" onClick={event => {
           // Preserve native link behavior and keep the summary button independent.
