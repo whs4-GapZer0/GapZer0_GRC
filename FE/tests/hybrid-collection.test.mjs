@@ -60,6 +60,27 @@ test("HRS-C-01/02는 외부 HR·LMS가 아닌 Google Sheets 관리대장을 원�
   }
 });
 
+test("IAM-E-01은 Entra 관측과 승인된 신원 기록만 표시하고 퇴역 HRIS를 노출하지 않는다", () => {
+  const profile = getControlVerificationProfile("IAM-E-01");
+  assert.match(profile.sources, /Microsoft Entra ID · 승인된 신원 확인 대장/);
+  assert.doesNotMatch(profile.sources, /HRIS/);
+
+  const item = observation(
+    "Microsoft Graph Users",
+    "user@example.test",
+    "/users?$select=id,userPrincipalName,employeeId,accountEnabled",
+    "passed",
+    "활성 계정에 고유 UPN이 있고 승인된 신원 기록으로 연결을 추적할 수 있습니다.",
+  );
+  const verification = verificationWith([item]);
+  verification.definition = { ...verification.definition, collection_mode: "automated_collection" };
+  const markup = reviewMarkup("IAM-E-01", "신원·자격증명 연결", "Identity and access", { verification });
+
+  assert.match(markup, /신원·자격증명 연결 검증 매트릭스/);
+  assert.ok(markup.includes(item.source), "Microsoft Graph 관측이 표시되어야 합니다.");
+  assert.doesNotMatch(markup, /HRIS|EMP-0142|EMP-0211/);
+});
+
 test("AST-C-06 화면은 수동 수명주기 증적과 자동 Trivy 대조를 함께 표시한다", () => {
   const markup = renderToStaticMarkup(React.createElement(DomainVerificationDashboard, {
     control: { id: "AST-C-06", title: "소프트웨어 수명주기 관리", domain: "Asset management" },

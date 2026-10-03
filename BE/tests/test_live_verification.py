@@ -1420,6 +1420,41 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
             {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},
         ])
 
+    def test_response_excludes_a_retired_connector_from_a_retained_snapshot(self) -> None:
+        selected = {
+            "id": INSTANCE_CONTROL_ID,
+            "control_key": "IAM-E-01",
+            "title": "Identity binding",
+            "assessment_question": "계정과 신원을 연결하는가?",
+            "evidence_requirements": "fixture",
+            "collection_mode": "automated_collection",
+            "manual_checklist": None,
+            "test_method": None,
+            "test_sample": None,
+            "test_pass_criteria": None,
+            "frequency": "daily",
+        }
+        legacy = {
+            "source": "Fr" "appe HR",
+            "target": "legacy",
+            "reference": "legacy",
+            "observed_at": "2026-10-01T00:00:00Z",
+            "judgment": "inconclusive", "summary": "retired connector",
+        }
+        current = {
+            "source": "Microsoft Graph Users",
+            "target": "current",
+            "reference": "/users",
+            "observed_at": "2026-10-03T00:00:00Z",
+            "judgment": "passed", "summary": "current connector",
+        }
+        with patch.object(service, "control", return_value=selected), \
+             patch.object(service, "evidence_results", return_value=[]), \
+             patch.object(service, "latest_live_observations", return_value=([legacy, current], "available")):
+            result = service.response(object(), INSTANCE_CONTROL_ID)
+
+        self.assertEqual(result["live_observations"], [current])
+
     def test_worker_collects_a_missing_initial_snapshot_before_waiting_for_the_next_cycle(self) -> None:
         controls = [
             snapshots.ScheduledControl(

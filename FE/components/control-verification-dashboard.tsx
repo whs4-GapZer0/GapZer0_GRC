@@ -147,11 +147,17 @@ function MfaVerificationBoard() {
   ]} problem={{ rule: "특권·원격 계정의 추가 인증", target: "breakglass@demo.example · aws-prod-admin", observed: "MFA 미등록", expected: "MFA 등록 및 활성 정책 적용", source: "Microsoft Graph · AWS IAM Credential Report" }} title="특권 계정 추가 인증 검증 매트릭스" />;
 }
 
-function IdentityBindingBoard() {
-  return <EvidenceMatrix columns={["HRIS 직원 ID", "Entra employeeId", "Entra 계정 상태"]} rows={[
-    { label: "EMP-0142", cells: [{ value: "EMP-0142", source: "HRIS.employee_id", status: "통과" }, { value: "EMP-0142", source: "Graph.employeeId", status: "통과" }, { value: "사용 중", source: "Graph.accountEnabled", status: "통과" }] },
-    { label: "EMP-0211", cells: [{ value: "EMP-0211", source: "HRIS.employee_id", status: "통과" }, { value: "없음", source: "Graph.employeeId", status: "개선 필요" }, { value: "사용 중", source: "Graph.accountEnabled", status: "개선 필요" }] },
-  ]} problem={{ rule: "직원 ID와 Entra 신원 일대일 연결", target: "EMP-0211", observed: "employeeId 없음", expected: "HRIS 직원 ID와 Entra employeeId 일치", source: "HRIS · Microsoft Graph Users" }} title="신원·자격증명 연결 검증 매트릭스" />;
+function IdentityBindingBoard({ live }: { live?: LiveBoardData }) {
+  return <LiveObservationMatrix
+    finding="신원·자격증명 연결 관측 결과"
+    live={live}
+    problem={{
+      rule: "활성 Entra 계정의 고유 UPN·신원 연결과 승인된 예외 기록 확인",
+      expected: "모든 활성 계정에 고유 UPN이 있고 승인된 대장 또는 예외 기록으로 연결을 추적",
+      source: "Microsoft Graph Users · 승인된 신원 확인 대장 또는 예외 기록",
+    }}
+    title="신원·자격증명 연결 검증 매트릭스"
+  />;
 }
 
 function AssertionProtectionBoard() {
@@ -339,6 +345,7 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
     const contract = contracts[controlId];
     if (contract) return <LiveObservationMatrix finding={contract.finding} live={live} problem={contract} title={contract.title} />;
   }
+  if (controlId === "IAM-E-01") return <IdentityBindingBoard live={live} />;
   if (controlId === "AST-E-01") return <AssetNetworkConfigBoard live={live} />;
   if (controlId === "AST-C-06") return <AssetEolScanBoard live={live} />;
   if (collectionMode === "automated_collection" || collectionMode === "hybrid_collection") {
@@ -346,7 +353,6 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
   }
   if (domain === "iam") {
     if (controlId === "IAM-C-02") return <MfaVerificationBoard />;
-    if (controlId === "IAM-E-01") return <IdentityBindingBoard />;
     if (controlId === "IAM-E-02") return <AssertionProtectionBoard />;
     return <IdentityVerificationBoard />;
   }
