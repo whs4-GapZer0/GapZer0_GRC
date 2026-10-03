@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertCircle, RotateCcw, Save } from "lucide-react";
+import { AlertCircle, CheckCircle2, RotateCcw, Save } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -99,6 +99,15 @@ export function IamComparisonRules() {
     }
   };
 
+  const applyRecommendedRules = () => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(defaultRules));
+      setState({ rules: defaultRules, storageState: "saved" });
+    } catch {
+      setState({ rules: defaultRules, storageState: "unavailable" });
+    }
+  };
+
   const resetRules = () => {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -125,21 +134,40 @@ export function IamComparisonRules() {
       </div>
     </CardHeader>
     <CardContent className="space-y-6 pt-6">
-      <Alert>
-        <AlertCircle aria-hidden="true" />
-        <AlertTitle>평가 불가가 남는 이유</AlertTitle>
-        <AlertDescription>각 제공자는 계정 목록만 반환합니다. 계정 식별자·서비스 계정 소유자·예외 만료 규칙이 없으면 서로 다른 목록을 통과 또는 실패로 판정할 수 없습니다.</AlertDescription>
-      </Alert>
+      <section aria-labelledby="recommended-rule-title" className="rounded-lg border bg-muted/20 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="font-semibold" id="recommended-rule-title">권장 규칙을 한 번에 적용</h3>
+            <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">UPN 로컬 파트로 사람 계정을 연결하고, 비활성 계정의 접근은 차단하며, 서비스 계정에는 소유자·90일 검토일·예외 만료일을 요구합니다.</p>
+          </div>
+          <Button onClick={applyRecommendedRules} type="button"><CheckCircle2 /> {storageState === "saved" ? "권장 규칙 다시 적용" : "권장 규칙 한 번에 적용"}</Button>
+        </div>
+        <p aria-live="polite" className="mt-4 text-sm text-muted-foreground">{storageState === "saved" ? "권장 규칙이 이 브라우저에 저장되어 있습니다. 세부 설정은 필요할 때만 열어 변경하세요." : "기본 환경이라면 별도 입력 없이 이 버튼 한 번으로 시작할 수 있습니다."}</p>
+      </section>
 
-      <div className="grid gap-3 lg:grid-cols-3">
-        {blockers.map((blocker) => <section className="rounded-lg border p-4" key={blocker.source}>
-          <p className="text-sm font-semibold">{blocker.source}</p>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">{blocker.reason}</p>
-          <p className="mt-3 text-sm leading-6"><span className="font-medium">해결:</span> {blocker.action}</p>
-        </section>)}
-      </div>
+      <details className="rounded-lg border">
+        <summary className="cursor-pointer px-4 py-3 font-medium">왜 아직 평가 불가인가요?</summary>
+        <div className="space-y-4 border-t p-4">
+          <Alert>
+            <AlertCircle aria-hidden="true" />
+            <AlertTitle>평가 불가가 남는 이유</AlertTitle>
+            <AlertDescription>각 제공자는 계정 목록만 반환합니다. 계정 식별자·서비스 계정 소유자·예외 만료 규칙이 없으면 서로 다른 목록을 통과 또는 실패로 판정할 수 없습니다.</AlertDescription>
+          </Alert>
+          <div className="grid gap-3 lg:grid-cols-3">
+            {blockers.map((blocker) => <section className="rounded-lg border p-4" key={blocker.source}>
+              <p className="text-sm font-semibold">{blocker.source}</p>
+              <p className="mt-2 text-sm leading-6 text-muted-foreground">{blocker.reason}</p>
+              <p className="mt-3 text-sm leading-6"><span className="font-medium">해결:</span> {blocker.action}</p>
+            </section>)}
+          </div>
+        </div>
+      </details>
 
       <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); saveRules(); }}>
+        <details className="rounded-lg border">
+          <summary className="cursor-pointer px-4 py-3 font-medium">세부 규칙 직접 조정</summary>
+          <div className="space-y-5 border-t p-4">
+            <p className="text-sm leading-6 text-muted-foreground">별칭이 있거나 서비스 계정 정책이 다를 때만 변경하세요. 변경 후에는 아래 저장 버튼을 누릅니다.</p>
         <section aria-labelledby="person-account-rule-title" className="rounded-lg border">
           <div className="border-b bg-muted/30 px-4 py-3"><h3 className="font-semibold" id="person-account-rule-title">사람 계정 연결</h3><p className="mt-1 text-sm text-muted-foreground">Entra ID를 기준으로 AWS IAM과 GitHub의 사람 계정을 찾습니다.</p></div>
           <div className="grid gap-4 p-4 md:grid-cols-2">
@@ -198,6 +226,8 @@ export function IamComparisonRules() {
             </div>
           </div>
         </section>
+          </div>
+        </details>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-5">
           <p className="max-w-3xl text-xs leading-5 text-muted-foreground">이 규칙은 현재 브라우저에만 저장됩니다. 실제 통과·실패 판정에는 다음 수집 주기에서 전체 GitHub 페이지, AWS IAM 소유자·검토 정보, 그리고 이 규칙을 서버 판정기에 연결해야 합니다.</p>
