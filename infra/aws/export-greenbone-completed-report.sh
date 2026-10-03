@@ -15,6 +15,7 @@ readonly EVIDENCE_BUCKET="${EVIDENCE_BUCKET:?EVIDENCE_BUCKET is required}"
 readonly CONNECTOR_SECRET_ID="${CONNECTOR_SECRET_ID:-gapzero/security-connectors}"
 readonly GREENBONE_COMPOSE_FILE="${GREENBONE_COMPOSE_FILE:-/opt/greenbone/compose.yaml}"
 readonly STATE_DIRECTORY="${STATE_DIRECTORY:-/var/lib/greenbone-export}"
+readonly REPUBLISH_AFTER_MINUTES="${REPUBLISH_AFTER_MINUTES:-360}"
 
 fail() {
   printf '%s: %s\n' "$EXPORTER_NAME" "$*" >&2
@@ -76,10 +77,14 @@ for key, value in values.items():
     if "\n" in value or "\r" in value:
         raise SystemExit(f"{key} must not contain a newline")
 
+# Plain variables: this program is inside a single-quoted shell string, and a
+# backslash-escaped quote is not valid inside an f-string expression.
+username = values["GREENBONE_GMP_USERNAME"]
+password = values["GREENBONE_GMP_PASSWORD"]
 config_path.write_text(
     "[gmp]\n"
-    f"username={values[\"GREENBONE_GMP_USERNAME\"]}\n"
-    f"password={values[\"GREENBONE_GMP_PASSWORD\"]}\n\n"
+    f"username={username}\n"
+    f"password={password}\n\n"
     "[unixsocket]\n"
     "socketpath=/run/gvmd/gvmd.sock\n",
     encoding="utf-8",
@@ -97,7 +102,14 @@ report_id="$(<"$report_id_file")"
 # gvm-tools is supplied by the official Greenbone Docker Compose stack.  GMP
 # returns XML; the canonical built-in XML report format avoids lossy PDF/CSV
 # conversion and is the format consumed by the evidence collector.
-report_request="<get_reports report_id=\"$report_id\" format_id=\"$XML_REPORT_FORMAT_ID\"/>"
+#
+# Without details="1" GMP returns only the report summary (no <result>
+# elements), and without ignore_pagination="1" it applies the default
+# rows=10 page.  The explicit filter pins Greenbone's default reporting
+# threshold (QoD >= 70, no overrides) so the evidence does not change when a
+# user edits their GSA default filter.
+readonly REPORT_FILTER='apply_overrides=0 min_qod=70 sort-reverse=severity'
+report_request="<get_reports report_id=\"$report_id\" format_id=\"$XML_REPORT_FORMAT_ID\" details=\"1\" ignore_pagination=\"1\" filter=\"$REPORT_FILTER\"/>"
 docker compose -f "$GREENBONE_COMPOSE_FILE" run --rm -T --no-deps \
   --volume "$config_file:/run/secrets/gvm-tools.conf:ro" \
   gvm-tools \
@@ -105,6 +117,15 @@ docker compose -f "$GREENBONE_COMPOSE_FILE" run --rm -T --no-deps \
   > "$report_response_file"
 
 report_sha256="$(sha256sum "$report_response_file" | awk '{print $1}')"
+# The evidence bucket expires every exports/ object after one day.  Skip
+# identical uploads, but re-publish an unchanged report periodically so the
+# latest.json pointer and its report never age out of the bucket.
+last_export_file="$STATE_DIRECTORY/last-exported-sha256"
+if [[ -r "$last_export_file" && "$(<"$last_export_file")" == "$report_id:$report_sha256" ]] \
+  && [[ -n "$(find "$last_export_file" -mmin "-$REPUBLISH_AFTER_MINUTES" -print -quit)" ]]; then
+  printf '%s: report %s unchanged and recently published; nothing to do\n' "$EXPORTER_NAME" "$report_id"
+  exit 0
+fi
 report_bytes="$(wc -c < "$report_response_file" | tr -d '[:space:]')"
 exported_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 object_timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -137,9 +158,17 @@ if root.tag != "get_reports_response" or root.get("status") != "200":
 report = root.find("report")
 if report is None or report.get("id") != report_id:
     raise SystemExit("GMP response does not contain the requested report")
-completed_at = (report.findtext("scan_end") or "").strip()
+# GMP nests the report body: <get_reports_response><report id><report id>.
+details = report.find("report")
+if details is None:
+    raise SystemExit("GMP response has no report body")
+if (details.findtext("scan_run_status") or "").strip() != "Done":
+    raise SystemExit("Greenbone report scan_run_status is not Done; it is not completed")
+completed_at = (details.findtext("scan_end") or "").strip()
 if not completed_at:
     raise SystemExit("Greenbone report has no scan_end; it is not completed")
+if details.find("results") is None:
+    raise SystemExit("GMP response has no result details; request details=1")
 
 manifest = {
     "schema_version": 1,
@@ -170,5 +199,6 @@ aws s3 cp "$manifest_file" "s3://$EVIDENCE_BUCKET/exports/greenbone/latest.json"
   --content-type application/json \
   --cache-control no-store
 
+printf '%s:%s\n' "$report_id" "$report_sha256" > "$last_export_file"
 printf '%s: exported completed report %s to s3://%s/%s\n' \
   "$EXPORTER_NAME" "$report_id" "$EVIDENCE_BUCKET" "$object_key"
