@@ -44,7 +44,7 @@
   ```bash
   gcloud iam workload-identity-pools create-cred-config \
     projects/314667826377/locations/global/workloadIdentityPools/gapzero-aws-prod/providers/gapzer0-aws-ec2 \
-    --service-account=gapzero-drive-collector@gapzer0.iam.gserviceaccount.com \
+    --service-account=gapzer0-drive-collector@gapzer0.iam.gserviceaccount.com \
     --aws --enable-imdsv2 \
     --output-file=/etc/gapzero/google-wif-credentials.json
   ```
