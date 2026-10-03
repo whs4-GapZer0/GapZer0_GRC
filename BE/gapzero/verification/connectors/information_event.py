@@ -413,7 +413,11 @@ def _graph_token(config: Mapping[str, str] | None, transport: Transport) -> tupl
     tenant, client_id, secret, base = _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL")
     _https(base)
     token_url = f"https://login.microsoftonline.com/{quote(tenant, safe='')}/oauth2/v2.0/token"
-    body = urlencode({"client_id": client_id, "client_secret": secret, "scope": f"{base.rstrip('/')}/.default", "grant_type": "client_credentials"}).encode()
+    # Entra identifies Graph by its origin. A versioned API path such as
+    # ``/v1.0`` is not part of the resource and is rejected (AADSTS500011).
+    parsed = urlparse(base)
+    scope = f"{parsed.scheme}://{parsed.netloc}/.default"
+    body = urlencode({"client_id": client_id, "client_secret": secret, "scope": scope, "grant_type": "client_credentials"}).encode()
     payload = _response(HttpRequest("POST", token_url, {"Content-Type": "application/x-www-form-urlencoded"}, body), transport)
     token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not token:
