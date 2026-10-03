@@ -13,7 +13,7 @@ import sys
 
 from gapzero import db
 from gapzero.retests.service import run_pending_automated_retests
-from gapzero.verification.sheet_documents import sync_documents
+from gapzero.verification.sheet_documents import source_evidence_context, sync_documents
 from gapzero.verification.snapshots import run_due_snapshots
 
 
@@ -45,22 +45,21 @@ def main(argv: list[str] | None = None) -> int:
         at = parse_time(args.at)
     except ValueError as error:
         parser.error(str(error))
-    if args.instance_id and not args.only_instance_rules:
-        parser.error("--instance-id requires --only-instance-rules")
     if not db.is_configured():
         parser.error("DATABASE_URL or DB_HOST is required")
+    with db.transaction() as connection:
+        documents = sync_documents(connection, collected_at=at, instance_id=args.instance_id)
+    source_versions, source_errors = source_evidence_context(documents)
     with db.transaction() as connection:
         created = run_due_snapshots(
             connection,
             collected_at=at,
             only_instance_rules=args.only_instance_rules,
             instance_id=args.instance_id,
+            source_evidence_versions=source_versions,
+            source_evidence_errors=source_errors,
         )
         retests = [] if args.only_instance_rules else run_pending_automated_retests(connection, completed_at=at)
-    # Drive files are copied in their own transaction so a storage or Google
-    # outage never rolls back the snapshots and retests above.
-    with db.transaction() as connection:
-        documents = sync_documents(connection, collected_at=at, instance_id=args.instance_id)
     snapshot_errors = [item for item in created if "error" in item]
     document_errors = [
         {

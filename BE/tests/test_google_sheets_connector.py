@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
 import zipfile
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from io import BytesIO
 from tempfile import TemporaryDirectory
@@ -16,8 +18,9 @@ from gapzero.retests import service as retests
 TODAY = date(2026, 10, 3)
 COMPANY = "031662278927"
 SERVICE = "031662278928"
-POLICY_FILE_ID = "1Uk2kmWP9leWuTqFLp0I9qCtHEHfO1kOW"
+POLICY_FILE_ID = "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44"
 POLICY_FOLDER_ID = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
+DEVICE_LEDGER_FILE_ID = "1n3teCXwya7jxQgbpzvJmLtL2_rc6sbO5"
 
 
 def table(tab, headers, *rows, title="시험시트"):
@@ -97,25 +100,6 @@ def presence_settings(**overrides):
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
-def wif_settings(**overrides):
-    config = {
-        "type": "external_account",
-        "audience": "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/gapzero/providers/aws",
-        "subject_token_type": "urn:ietf:params:aws:token-type:aws4_request",
-        "token_url": "https://sts.googleapis.com/v1/token",
-        "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/gapzero-drive@example.iam.gserviceaccount.com:generateAccessToken",
-        "credential_source": {
-            "environment_id": "aws1",
-            "region_url": "http://169.254.169.254/latest/meta-data/placement/availability-zone",
-            "url": "http://169.254.169.254/latest/meta-data/iam/security-credentials",
-            "regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15",
-            "imdsv2_session_token_url": "http://169.254.169.254/latest/api/token",
-        },
-    }
-    config.update(overrides)
-    return {"GOOGLE_WIF_CREDENTIAL_CONFIG_JSON": json.dumps(config)}
-
-
 def policy_search(*files):
     return {"files": list(files)}
 
@@ -130,6 +114,21 @@ def policy_file(file_id=POLICY_FILE_ID, *, modified="2026-10-03T04:49:13.093Z", 
         "parents": [POLICY_FOLDER_ID],
         **overrides,
     }
+
+
+def device_due_date_settings(**overrides):
+    payload = json.loads(json.dumps(TARGETS))
+    ledger = "05_인원·권한_관리대장"
+    payload["files"][ledger] = {"drive_id": DEVICE_LEDGER_FILE_ID, "local_file": f"{ledger}.xlsx"}
+    payload["ledger_due_date_checks"] = [{
+        "control_key": "AST-C-07",
+        "instance_id": COMPANY,
+        "file": ledger,
+        "tab": "device_assignment",
+        "date_column": "반납일",
+    }]
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
 class FakeSource(sheets.Source):
@@ -344,7 +343,7 @@ class InstanceScopeTest(unittest.TestCase):
             ),
             ("02_통제운영대장", "risk_register"): table("risk_register", ["위험ID", "담당자"], ["R-08", None]),
             ("00_인스턴스_및_증적목록", "control_links"): table("control_links", ["파일", "통제 코드", "연결 인스턴스"],
-                                                            ["08_침해사고대응_및_복구절차서.pdf", "IEM-C-02", "치뽀 채용 서비스"]),
+                                                            ["08_침해사고대응_및_복구절차서.docx", "IEM-C-02", "치뽀 채용 서비스"]),
         })
 
     def test_unconfigured_instance_reads_nothing(self):
@@ -355,29 +354,36 @@ class InstanceScopeTest(unittest.TestCase):
         self.assertEqual(sheets.configured_targets(empty, source), set())
         self.assertEqual(source.calls, [])
 
-    def test_only_rules_of_the_named_instance_run(self):
+    def test_legacy_sheet_rules_never_run_or_create_targets(self):
         source = self.source()
-        company = sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=source, today=TODAY)
-        self.assertEqual([item["finding_id"] for item in company], ["R1:2"])
+        self.assertEqual(sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=source, today=TODAY), [])
         self.assertEqual(sheets.collect_for_instance("LCM-L-06", COMPANY, settings=settings(), source=source, today=TODAY), [])
-        self.assertEqual(len(sheets.collect_for_instance("LCM-L-06", SERVICE, settings=settings(), source=source, today=TODAY)), 1)
-        self.assertEqual(sheets.configured_targets(settings(), source), {("GOV-C-06", COMPANY), ("LCM-L-06", SERVICE)})
+        self.assertEqual(sheets.collect_for_instance("LCM-L-06", SERVICE, settings=settings(), source=source, today=TODAY), [])
+        self.assertEqual(
+            sheets.configured_targets(settings(), source),
+            {("AST-C-07", COMPANY)},
+        )
+        self.assertEqual(source.calls, [])
 
-    def test_unreadable_rules_are_inconclusive(self):
-        result = sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=FakeSource({}))
-        self.assertEqual([item["judgment"] for item in result], ["inconclusive"])
+    def test_missing_legacy_sheet_rules_do_not_create_an_inconclusive_result(self):
+        self.assertEqual(sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=FakeSource({})), [])
 
-    def test_document_links_merge_rules_and_control_links(self):
-        links = sheets.document_links(settings(), self.source())
-        self.assertEqual([(l.file, l.instance_id, l.control_keys) for l in links], [
-            ("02_통제운영대장", COMPANY, ("GOV-C-06",)),
-            ("02_통제운영대장", SERVICE, ("LCM-L-06",)),
-            ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",)),
+    def test_document_links_use_control_links_without_reading_sheet_rules(self):
+        source = self.source()
+        links = sheets.document_links(settings(), source)
+        self.assertEqual([(l.file, l.instance_id, l.control_keys, l.role) for l in links], [
+            ("01_정보보호및개인정보보호_정책서.docx", COMPANY, ("GOV-C-02",), "judgment_basis"),
+            ("05_인원·권한_관리대장", COMPANY, ("AST-C-07",), "judgment_basis"),
+            ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",), "supporting"),
         ])
+        self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
 
     def test_document_links_canary_filter_excludes_other_instances(self):
         links = sheets.document_links(settings(), self.source(), instance_id=COMPANY)
-        self.assertEqual([(link.file, link.instance_id) for link in links], [("02_통제운영대장", COMPANY)])
+        self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
+            ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
+            ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
+        ])
 
     def test_control_link_provider_error_is_not_silently_ignored(self):
         source = self.source()
@@ -418,10 +424,10 @@ class InstanceModeTest(unittest.TestCase):
             ["3", "2", "GOV-C-05", "", "치뽀컴퍼니 주식회사", "02_통제운영대장", "risk_appetite", "필수칸", "승인자", "", "", "전체", "", "자동"],
         )})
 
-    def test_mode_comes_from_the_rules_of_that_instance(self):
+    def test_mode_never_comes_from_legacy_sheet_rules(self):
         source = self.source()
-        self.assertEqual(sheets.instance_collection_mode("GOV-C-09", COMPANY, settings=settings(), source=source), "hybrid_collection")
-        self.assertEqual(sheets.instance_collection_mode("GOV-C-05", COMPANY, settings=settings(), source=source), "automated_collection")
+        self.assertIsNone(sheets.instance_collection_mode("GOV-C-09", COMPANY, settings=settings(), source=source))
+        self.assertIsNone(sheets.instance_collection_mode("GOV-C-05", COMPANY, settings=settings(), source=source))
         self.assertIsNone(sheets.instance_collection_mode("GOV-C-04", COMPANY, settings=settings(), source=source))
         self.assertIsNone(sheets.instance_collection_mode("GOV-C-09", "030001000001", settings=settings(), source=source))
 
@@ -485,6 +491,17 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
         ])
         self.assertEqual(source.calls, [(self.file, "presence")])
 
+    def test_presence_check_creates_only_its_instance_judgment_evidence_link(self):
+        source = FakeSource({})
+
+        links = sheets.document_links(presence_settings(), source, instance_id=COMPANY)
+
+        self.assertIn(
+            (self.file, COMPANY, ("GOV-C-02",), "judgment_basis"),
+            [(link.file, link.instance_id, link.control_keys, link.role) for link in links],
+        )
+        self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
+
     def test_reachable_missing_evidence_is_failed_but_provider_failures_are_inconclusive(self):
         for error, judgment in (
             (sheets.DocumentMissingError("휴지통"), "failed"),
@@ -513,17 +530,30 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
         self.assertEqual(observation["judgment"], "failed")
         self.assertEqual(observation["reference"], f"https://drive.google.com/drive/folders/{POLICY_FOLDER_ID}")
 
-    def test_live_dispatch_uses_presence_collector_exclusively_and_target_discovery_survives_rule_read_failure(self):
+    def test_live_dispatch_covers_explicit_presence_and_ledger_checks_without_rules(self):
         expected = [{"source": "Google Drive", "target": self.file, "reference": "drive", "observed_at": "2026-10-03T00:00:00Z", "judgment": "passed", "summary": "fixture"}]
         with patch.object(live.google_sheets, "has_document_presence_target", return_value=True), \
              patch.object(live.google_sheets, "collect_document_presence_for_instance", return_value=expected) as presence, \
-             patch.object(live.google_sheets, "collect_for_instance") as rules:
+             patch.object(live.google_sheets, "collect_for_instance") as ledger:
             self.assertEqual(live.collect_for_instance("GOV-C-02", COMPANY), expected)
         presence.assert_called_once_with("GOV-C-02", COMPANY)
-        rules.assert_not_called()
+        ledger.assert_not_called()
+        with patch.object(live.google_sheets, "has_document_presence_target", return_value=False), \
+             patch.object(live.google_sheets, "configured_targets", return_value={("AST-C-07", COMPANY)}), \
+             patch.object(live.google_sheets, "collect_for_instance", return_value=expected) as ledger:
+            self.assertEqual(live.collect_for_instance("AST-C-07", COMPANY), expected)
+        ledger.assert_called_once_with("AST-C-07", COMPANY)
         with patch.object(live.google_sheets, "configured_targets", side_effect=sheets.SheetsError("rules unavailable")), \
              patch.object(live.google_sheets, "document_presence_targets", return_value={("GOV-C-02", COMPANY)}):
-            self.assertEqual(live.instance_collector_targets(), {("GOV-C-02", COMPANY)})
+            self.assertEqual(live.instance_collector_targets(), set())
+
+    def test_live_target_discovery_unions_presence_and_ledger_checks(self):
+        with patch.object(live.google_sheets, "document_presence_targets", return_value={("GOV-C-02", COMPANY)}), \
+             patch.object(live.google_sheets, "configured_targets", return_value={("AST-C-07", COMPANY)}):
+            self.assertEqual(live.instance_collector_targets(), {
+                ("GOV-C-02", COMPANY),
+                ("AST-C-07", COMPANY),
+            })
 
     def test_other_instances_never_receive_the_policy_presence_observation(self):
         self.assertEqual(sheets.collect_document_presence_for_instance(
@@ -531,68 +561,81 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
         ), [])
 
 
+class LedgerDueDateCollectorTest(unittest.TestCase):
+    file = "05_인원·권한_관리대장"
+    tab = "device_assignment"
+
+    def source(self, *rows, headers=("자산", "반납일")):
+        return FakeSource({(self.file, self.tab): table(self.tab, headers, *rows)})
+
+    def test_overdue_returns_fail_and_current_or_future_dates_pass(self):
+        source = self.source(
+            ("노트북-A", date(2026, 10, 2)),
+            ("노트북-B", date(2026, 10, 3)),
+            ("노트북-C", date(2026, 10, 4)),
+            ("노트북-D", ""),
+        )
+
+        observations = sheets.collect_for_instance(
+            "AST-C-07", COMPANY, settings=device_due_date_settings(), source=source, today=TODAY,
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["failed"])
+        self.assertIn("2026-10-02", observations[0]["summary"])
+        self.assertEqual(observations[0]["reference"], "link:device_assignment!A2")
+        self.assertEqual(source.calls, [(self.file, self.tab)])
+
+    def test_no_overdue_return_date_is_passed(self):
+        observations = sheets.collect_for_instance(
+            "AST-C-07", COMPANY,
+            settings=device_due_date_settings(),
+            source=self.source(("노트북-B", date(2026, 10, 3)), ("노트북-C", date(2026, 10, 4))),
+            today=TODAY,
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["passed"])
+
+    def test_read_header_and_date_format_failures_are_inconclusive(self):
+        cases = (
+            (FakeSource({}), "반납일을 확인하지 못했습니다"),
+            (self.source(("노트북-A", "2026년 10월 2일")), "반납일 형식을 해석하지 못했습니다"),
+            (self.source(("노트북-A", "2026-10-02"), headers=("자산", "예정일")), "반납일 머리글"),
+        )
+        for source, detail in cases:
+            with self.subTest(detail=detail):
+                observations = sheets.collect_for_instance(
+                    "AST-C-07", COMPANY, settings=device_due_date_settings(), source=source, today=TODAY,
+                )
+                self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+                self.assertIn(detail, observations[0]["summary"])
+
+    def test_overdue_return_is_not_hidden_by_another_row_with_an_invalid_date(self):
+        observations = sheets.collect_for_instance(
+            "AST-C-07", COMPANY,
+            settings=device_due_date_settings(),
+            source=self.source(("노트북-A", "2026-10-02"), ("노트북-B", "날짜 미정")),
+            today=TODAY,
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["failed", "inconclusive"])
+        self.assertEqual(snapshots.judgment_for(observations), "failed")
+
+    def test_check_is_scoped_to_its_instance_and_is_judgment_basis_evidence(self):
+        source = self.source(("노트북-A", date(2026, 10, 2)))
+
+        self.assertEqual(
+            sheets.collect_for_instance("AST-C-07", SERVICE, settings=device_due_date_settings(), source=source, today=TODAY),
+            [],
+        )
+        links = sheets.document_links(device_due_date_settings(), source=source, instance_id=COMPANY)
+        device_links = [link for link in links if link.file == self.file]
+        self.assertEqual(device_links, [sheets.DocumentLink(self.file, COMPANY, ("AST-C-07",), "judgment_basis")])
+        self.assertEqual(sheets.configured_targets(device_due_date_settings()), {("AST-C-07", COMPANY)})
+
+
 class GoogleDriveSourceTest(unittest.TestCase):
     def setUp(self):
         sheets.clear_cache()
-
-    def test_access_token_uses_aws_wif_external_account_without_a_service_account_key(self):
-        class Credentials:
-            token = "short-lived-google-token"
-            expiry = datetime(2030, 1, 1, tzinfo=timezone.utc)
-
-            def __init__(self):
-                self.refresh_calls = []
-
-            def refresh(self, request):
-                self.refresh_calls.append(request)
-
-        values = {**presence_settings(), **wif_settings()}
-        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
-        credentials = Credentials()
-        with patch.object(sheets, "load_credentials_from_dict", return_value=(credentials, None)) as load, \
-             patch.object(sheets, "GoogleAuthRequest", return_value="request") as request:
-            self.assertEqual(source._access_token(), "short-lived-google-token")
-            self.assertEqual(source._access_token(), "short-lived-google-token")
-
-        config = load.call_args.args[0]
-        self.assertEqual(config["type"], "external_account")
-        self.assertNotIn("private_key", config)
-        self.assertEqual(load.call_args.kwargs["scopes"], sheets.SCOPES.split())
-        request.assert_called_once_with()
-        self.assertEqual(credentials.refresh_calls, ["request"])
-
-    def test_rejects_non_wif_google_credential_config_without_using_its_contents(self):
-        source = sheets.GoogleDriveSource(
-            sheets.load_targets(presence_settings()),
-            {"GOOGLE_WIF_CREDENTIAL_CONFIG_JSON": json.dumps({"type": "service_account"})},
-        )
-        with self.assertRaisesRegex(sheets.SheetsError, "AWS WIF credential config"):
-            source._access_token()
-
-    def test_rejects_legacy_service_account_key_setting_without_calling_google_auth(self):
-        values = {**presence_settings(), **wif_settings(), "GOOGLE_SERVICE_ACCOUNT_JSON": "{}"}
-        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
-        with patch.object(sheets, "load_credentials_from_dict") as load, \
-             self.assertRaisesRegex(sheets.SheetsError, "JSON 키는 지원되지 않습니다"):
-            source._access_token()
-        load.assert_not_called()
-
-    def test_rejects_wif_config_with_non_google_or_non_aws_endpoints(self):
-        base = json.loads(wif_settings()["GOOGLE_WIF_CREDENTIAL_CONFIG_JSON"])
-        variants = (
-            {**base, "token_url": "https://token.example.invalid/v1/token"},
-            {**base, "credential_source": {**base["credential_source"], "url": "http://metadata.example.invalid/role"}},
-            {**base, "credential_source": {**base["credential_source"], "regional_cred_verification_url": "https://sts.example.invalid/"}},
-            {**base, "credential_source": {**base["credential_source"], "executable": {"command": "/bin/false"}}},
-        )
-        for config in variants:
-            with self.subTest(config=config):
-                source = sheets.GoogleDriveSource(
-                    sheets.load_targets(presence_settings()),
-                    {"GOOGLE_WIF_CREDENTIAL_CONFIG_JSON": json.dumps(config)},
-                )
-                with self.assertRaisesRegex(sheets.SheetsError, "AWS WIF credential config"):
-                    source._access_token()
 
     def test_reads_sheet_values_and_builds_row_links(self):
         responses = [
@@ -676,6 +719,24 @@ class GoogleDriveSourceTest(unittest.TestCase):
         self.assertEqual(found.link, "https://drive.google.com/file/d/replacement-upload-id/view")
         self.assertNotIn("alt=media", request.call_args.args[0])
 
+    def test_policy_document_copy_uses_the_same_replacement_id_as_the_presence_judgment(self):
+        data = docx_bytes([["승인", "일자"], ["대표", "2026-10-03"]])
+        source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
+        search = policy_search(
+            policy_file(POLICY_FILE_ID, modified="2026-10-02T00:00:00Z", mimeType=sheets.DOCX_MIME),
+            policy_file("replacement-upload-id", modified="2026-10-03T00:00:00Z", mimeType=sheets.DOCX_MIME),
+        )
+        urls: list[str] = []
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", side_effect=lambda url, **_: urls.append(url) or (json.dumps(search).encode() if len(urls) == 1 else data)):
+            found = source.presence("01_정보보호및개인정보보호_정책서.docx")
+            ref = source.document("01_정보보호및개인정보보호_정책서.docx")
+            self.assertEqual(ref.fetch(), data)
+
+        self.assertEqual(ref.link, found.link)
+        self.assertIn("/drive/v3/files/replacement-upload-id?alt=media", urls[1])
+        self.assertNotIn(POLICY_FILE_ID, urls[1])
+
     def test_policy_presence_rejects_malformed_or_ambiguous_latest_timestamp(self):
         for payload in (
             policy_search(policy_file(modified="not-a-timestamp")),
@@ -755,8 +816,20 @@ class GoogleDriveSourceTest(unittest.TestCase):
         source = sheets.GoogleDriveSource(sheets.load_targets(missing), missing)
         with self.assertRaisesRegex(sheets.SheetsError, "드라이브 ID"):
             source.table("02_통제운영대장", "risk_register")
-        with self.assertRaisesRegex(sheets.SheetsError, "GOOGLE_WIF_CREDENTIAL_CONFIG_JSON"):
-            source._access_token()
+        with patch.object(
+            sheets.google_identity,
+            "access_token",
+            side_effect=sheets.google_identity.GoogleIdentityError("Google WIF 자격증명 구성이 없습니다."),
+        ):
+            with self.assertRaisesRegex(sheets.SheetsError, "Google WIF"):
+                source._access_token()
+
+    def test_wif_access_token_is_cached_until_one_minute_before_expiry(self):
+        source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
+        with patch.object(sheets.google_identity, "access_token", return_value=("short-lived-token", time.time() + 120)) as token:
+            self.assertEqual(source._access_token(), "short-lived-token")
+            self.assertEqual(source._access_token(), "short-lived-token")
+        token.assert_called_once_with(sheets.SCOPES, environment=source._identity_environment)
 
     def test_runtime_sheet_target_override_cannot_remove_mandatory_policy_presence_target(self):
         override = {
@@ -817,11 +890,11 @@ class DriveDocumentSyncTest(unittest.TestCase):
     def test_changed_document_is_stored_once_and_linked_to_every_control(self):
         data = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
         source = FakeSource({
-            ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
-                ["1", "1", "IEM-C-12", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
-                ["2", "1", "IEM-E-02", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "대상", "", "", "전체", ""],
+            ("00_인스턴스_및_증적목록", "control_links"): table(
+                "control_links", ["파일", "통제 코드", "연결 인스턴스"],
+                ["08_침해사고대응_및_복구절차서.docx", "IEM-C-12", "치뽀컴퍼니 주식회사"],
+                ["08_침해사고대응_및_복구절차서.docx", "IEM-E-02", "치뽀컴퍼니 주식회사"],
             ),
-            ("00_인스턴스_및_증적목록", "control_links"): table("control_links", ["파일", "통제 코드", "연결 인스턴스"]),
         }, documents={"08_침해사고대응_및_복구절차서.docx": data})
         state = {"asset": None, "fingerprint": None, "links": set()}
 
@@ -833,7 +906,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             if "INSERT INTO evidence.evidence_assets" in text:
                 state["asset"] = params[0]
             if "FROM evidence.evidence_versions WHERE evidence_asset_id" in text:
-                return [{"version_no": 1, "fingerprint": state["fingerprint"]}] if state["fingerprint"] else []
+                return [{"id": "120001000001", "version_no": 1, "fingerprint": state["fingerprint"]}] if state["fingerprint"] else []
             if "INSERT INTO evidence.evidence_versions" in text:
                 state["fingerprint"] = json.loads(params[-1])["content_fingerprint"]
             if "FROM evidence.control_evidence_links" in text:
@@ -843,12 +916,15 @@ class DriveDocumentSyncTest(unittest.TestCase):
             return []
 
         connection = ScriptedConnection(answer)
-        with patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
+        targets = replace(sheets.load_targets(settings()), document_presence_checks=(), ledger_due_date_checks=())
+        with patch.object(sheets, "load_targets", return_value=targets), \
+             patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
             first = sheet_documents.sync_documents(connection, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc), settings=settings(), source=source)
             second = sheet_documents.sync_documents(connection, collected_at=datetime(2026, 10, 4, tzinfo=timezone.utc), settings=settings(), source=source)
         self.assertEqual([item["status"] for item in first], ["stored"])
         self.assertEqual(first[0]["new_links"], 2)
         self.assertEqual([item["status"] for item in second], ["unchanged"])
+        self.assertEqual(second[0]["evidence_version_id"], "120001000001")
         self.assertEqual(put.call_count, 1)
         self.assertEqual(put.call_args.args[3], sheets.DOCX_MIME)
 
@@ -878,9 +954,10 @@ class DriveDocumentSyncTest(unittest.TestCase):
 
     def test_instance_filter_never_queries_or_stores_other_instance(self):
         source = FakeSource({
-            ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
-                ["1", "1", "IEM-C-12", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
-                ["2", "1", "IEM-C-12", "", "치뽀 채용지원 서비스", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
+            ("00_인스턴스_및_증적목록", "control_links"): table(
+                "control_links", ["파일", "통제 코드", "연결 인스턴스"],
+                ["08_침해사고대응_및_복구절차서.docx", "IEM-C-12", "치뽀컴퍼니 주식회사"],
+                ["08_침해사고대응_및_복구절차서.docx", "IEM-C-12", "치뽀 채용지원 서비스"],
             ),
         }, documents={"08_침해사고대응_및_복구절차서.docx": docx_bytes([["대상", "기한"], ["고객사", "24시간"]])})
 
@@ -893,7 +970,9 @@ class DriveDocumentSyncTest(unittest.TestCase):
             return []
 
         connection = ScriptedConnection(answer)
-        with patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version"):
+        targets = replace(sheets.load_targets(settings()), document_presence_checks=(), ledger_due_date_checks=())
+        with patch.object(sheets, "load_targets", return_value=targets), \
+             patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version"):
             result = sheet_documents.sync_documents(connection, settings=settings(), source=source, instance_id=COMPANY)
         self.assertEqual([(item["file"], item["instance_id"]) for item in result], [("08_침해사고대응_및_복구절차서.docx", COMPANY)])
         self.assertFalse(any(SERVICE in params for _, params in connection.executed if params))
@@ -929,6 +1008,22 @@ class SnapshotIntegrationTest(unittest.TestCase):
         )
         self.assertEqual([(control.instance_id, control.control_key, control.frequency) for control in controls], [
             (COMPANY, "GOV-C-02", "monthly"),
+        ])
+
+    def test_due_controls_keeps_device_ledger_check_daily_and_instance_scoped(self):
+        def answer(text, params):
+            if "control.instance_id = ANY" in text:
+                return [
+                    self.row("090001000006", "AST-C-07", COMPANY, "daily"),
+                    self.row("090001000007", "AST-C-07", "030001000009", "daily"),
+                ]
+            return []
+
+        controls = snapshots.due_controls(
+            ScriptedConnection(answer), targets={("AST-C-07", COMPANY)},
+        )
+        self.assertEqual([(control.instance_id, control.control_key, control.frequency) for control in controls], [
+            (COMPANY, "AST-C-07", "daily"),
         ])
 
     def test_snapshot_combines_control_and_instance_observations(self):
@@ -973,13 +1068,44 @@ class SnapshotIntegrationTest(unittest.TestCase):
             return []
 
         stored = {}
+        connection = ScriptedConnection(answer)
+        with patch.object(snapshots.storage, "put_bytes", side_effect=lambda key, body, digest, media: stored.update(body=body) or "v1"):
+            result = snapshots.materialize_control_now(
+                connection, control, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
+                collect=lambda key: [], instance_collect=lambda key, instance: [observation],
+                source_evidence_versions={("GOV-C-02", COMPANY): ("120001000004",)},
+            )
+        self.assertEqual(result["judgment"], "passed")
+        payload = json.loads(stored["body"])
+        self.assertEqual(payload["live_observations"][0]["source"], "Google Drive")
+        self.assertEqual(payload["source_evidence_version_ids"], ["120001000004"])
+        evidence = [(text, params) for text, params in connection.executed if "INSERT INTO testing.test_run_evidence" in text]
+        self.assertTrue(any(params[1] == "120001000004" and "source_document" in text for text, params in evidence))
+
+    def test_source_evidence_copy_error_keeps_an_actual_failure_failed(self):
+        control = snapshots.ScheduledControl(id="090001000004", instance_id=COMPANY, common_control_id="080001000004",
+                                             control_key="GOV-C-02", title="정책", frequency="monthly",
+                                             created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+        failed = sheets.observation("정책서", "drive", "failed", "필수 정책서 파일이 존재하지 않습니다.", source="Google Drive")
+
+        def answer(text, params):
+            if "control_evidence_links" in text:
+                return []
+            if "SELECT revision.id" in text or "SELECT id FROM evidence.evidence_assets" in text:
+                return [{"id": "150001000004"}]
+            if "COALESCE(max(version_no)" in text:
+                return [{"version_no": 0}]
+            return []
+
+        stored = {}
         with patch.object(snapshots.storage, "put_bytes", side_effect=lambda key, body, digest, media: stored.update(body=body) or "v1"):
             result = snapshots.materialize_control_now(
                 ScriptedConnection(answer), control, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
-                collect=lambda key: [], instance_collect=lambda key, instance: [observation],
+                collect=lambda key: [], instance_collect=lambda key, instance: [failed],
+                source_evidence_errors={("GOV-C-02", COMPANY): "unavailable"},
             )
-        self.assertEqual(result["judgment"], "passed")
-        self.assertEqual(json.loads(stored["body"])["live_observations"][0]["source"], "Google Drive")
+        self.assertEqual(result["judgment"], "failed")
+        self.assertEqual([item["judgment"] for item in json.loads(stored["body"])["live_observations"]], ["failed", "inconclusive"])
 
     def test_default_instance_collector_ignores_unconfigured_instances(self):
         self.assertEqual(live.collect_for_instance("GOV-C-06", "030001000001"), [])

@@ -17,7 +17,7 @@ from gapzero import db
 from gapzero.auth import Caller, current_user
 from gapzero.authorization import capabilities, control_assignee, request_actor_id, require_control_executor
 from gapzero.errors import ApiProblem
-from gapzero.verification import live, manual, service, snapshots
+from gapzero.verification import live, manual, service, sheet_documents, snapshots
 
 
 MATERIALIZE_OPERATION = "verification.materialize_live_snapshot"
@@ -110,7 +110,13 @@ def materialize_live_verification_snapshot(instanceControlId: str) -> tuple[Resp
     idempotency_key = _idempotency_key()
     fingerprint = _fingerprint(instanceControlId)
     allowed_instances = None
+    collected_at = datetime.now(timezone.utc)
+    source_versions: sheet_documents.SourceEvidenceVersions = {}
+    source_errors: sheet_documents.SourceEvidenceErrors = {}
     try:
+        # Commit source evidence first.  Object storage is not part of the
+        # PostgreSQL transaction, so a later Test Run failure must not roll
+        # back its Evidence Version record and orphan the uploaded object.
         with db.transaction() as connection:
             caller = current_user(connection)
             require_control_executor(connection, caller.id, instanceControlId)
@@ -127,13 +133,42 @@ def materialize_live_verification_snapshot(instanceControlId: str) -> tuple[Resp
             if previous is not None:
                 return jsonify(previous.response), previous.status
             selected = service.control(connection, instanceControlId, allowed_instances)
-            if selected["control_key"] not in live.COLLECTORS and not live.has_instance_collector(selected["control_key"], selected["instance_id"]):
+            has_instance_collector = live.has_instance_collector(selected["control_key"], selected["instance_id"])
+            if selected["control_key"] not in live.COLLECTORS and not has_instance_collector:
                 raise ApiProblem(409, "LIVE_PROVIDER_NOT_CONFIGURED", "이 통제에는 저장 가능한 실시간 제공자 연동이 설정되어 있지 않습니다.")
+            if has_instance_collector:
+                documents = sheet_documents.sync_documents(
+                    connection,
+                    collected_at=collected_at,
+                    instance_id=selected["instance_id"],
+                )
+                source_versions, source_errors = sheet_documents.source_evidence_context(documents)
+
+        # Re-check idempotency under a fresh transaction lock before creating
+        # the Test Run.  A concurrent duplicate may have completed while the
+        # source evidence transaction committed.
+        with db.transaction() as connection:
+            caller = current_user(connection)
+            connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (f"live-verification-materialize:{caller.id}:{idempotency_key}",),
+            )
+            previous = _previous_receipt(
+                connection,
+                caller=caller,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
+            )
+            if previous is not None:
+                return jsonify(previous.response), previous.status
+            selected = service.control(connection, instanceControlId, allowed_instances)
             result = snapshots.materialize_control_now(
                 connection,
                 _scheduled_control(selected),
-                collected_at=datetime.now(timezone.utc),
+                collected_at=collected_at,
                 requested_by=caller.id,
+                source_evidence_versions=source_versions,
+                source_evidence_errors=source_errors,
             )
             receipt = _receipt(result)
             _record_receipt(

@@ -1,11 +1,10 @@
-"""Keep Google Drive ledgers and documents as GRC evidence versions.
+"""Keep Google Drive documents as instance-scoped GRC evidence versions.
 
-The Google Sheets collector judges rows automatically, but hybrid controls
-still need a person to read the source document (a signed appointment letter,
-the procedure text, ...).  The manual checklist can only be saved against an
-Evidence Version that lives in GRC, so this module copies every file that a
-sheet rule or a control_links row points at into private evidence storage and
-links it to those instance controls.
+The active Drive presence checks provide judgment-basis documents; optional
+``control_links`` provide supporting documents for a human reviewer.  The
+manual checklist can only be saved against an Evidence Version that lives in
+GRC, so this module copies each configured document into private evidence
+storage and links it only to the named instance controls.
 
 * A new version is stored only when the content fingerprint changes (docx:
   SHA-256 of the bytes, Google Sheets: SHA-256 of all tab values), so the
@@ -32,6 +31,8 @@ from gapzero.verification.connectors import google_sheets
 Connection = psycopg.Connection[dict[str, Any]]
 SYSTEM_ACTOR_ID = "010000000000"
 EXTENSIONS = {google_sheets.DOCX_MIME: ".docx", google_sheets.XLSX_MIME: ".xlsx"}
+SourceEvidenceVersions = dict[tuple[str, str], tuple[str, ...]]
+SourceEvidenceErrors = dict[tuple[str, str], str]
 
 
 def _iso(value: datetime) -> str:
@@ -91,7 +92,7 @@ def _sync_one(
     asset_id = _asset(connection, link.instance_id, ref)
     latest = connection.execute(
         """
-        SELECT version_no, metadata->>'content_fingerprint' AS fingerprint
+        SELECT id, version_no, metadata->>'content_fingerprint' AS fingerprint
         FROM evidence.evidence_versions WHERE evidence_asset_id = %s
         ORDER BY version_no DESC LIMIT 1
         """,
@@ -99,7 +100,12 @@ def _sync_one(
     ).fetchone()
     new_links = sum(_link(connection, row["id"], asset_id) for row in controls)
     if latest is not None and latest["fingerprint"] == ref.fingerprint:
-        return {"status": "unchanged", "evidence_asset_id": asset_id, "new_links": new_links}
+        return {
+            "status": "unchanged",
+            "evidence_asset_id": asset_id,
+            "evidence_version_id": latest["id"],
+            "new_links": new_links,
+        }
     try:
         data = ref.fetch()
     except google_sheets.SheetsError as error:
@@ -195,7 +201,12 @@ def sync_documents(
             """,
             (link.instance_id, list(link.control_keys)),
         ).fetchall()
-        entry: dict[str, Any] = {"file": link.file, "instance_id": link.instance_id, "linked_controls": [row["control_key"] for row in controls]}
+        entry: dict[str, Any] = {
+            "file": link.file,
+            "instance_id": link.instance_id,
+            "linked_controls": [row["control_key"] for row in controls],
+            "link_role": link.role,
+        }
         if not controls:
             results.append({**entry, "status": "no_matching_controls"})
             continue
@@ -208,3 +219,34 @@ def sync_documents(
         except (BotoCoreError, ClientError, OSError, psycopg.Error) as error:
             results.append({**entry, "status": "error", "error": type(error).__name__})
     return results
+
+
+def source_evidence_context(documents: list[Mapping[str, Any]]) -> tuple[SourceEvidenceVersions, SourceEvidenceErrors]:
+    """Select only automatic judgment evidence for the matching Test Run.
+
+    Supporting ``control_links`` remain rolling evidence for manual review.
+    A copy failure is keyed to the same instance control so the caller can add
+    an inconclusive observation without erasing an independently confirmed
+    failure.
+    """
+
+    versions: dict[tuple[str, str], set[str]] = {}
+    errors: SourceEvidenceErrors = {}
+    for document in documents:
+        if document.get("link_role") != "judgment_basis":
+            continue
+        instance_id = document.get("instance_id")
+        controls = document.get("linked_controls")
+        if not isinstance(instance_id, str) or not isinstance(controls, list):
+            continue
+        version_id = document.get("evidence_version_id")
+        message = document.get("error") or document.get("status")
+        for control_key in controls:
+            if not isinstance(control_key, str):
+                continue
+            key = (control_key, instance_id)
+            if isinstance(version_id, str) and version_id:
+                versions.setdefault(key, set()).add(version_id)
+            elif isinstance(message, str) and message:
+                errors[key] = message
+    return ({key: tuple(sorted(value)) for key, value in versions.items()}, errors)

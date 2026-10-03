@@ -1,14 +1,14 @@
 {
-  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. drive_folder_id가 있으면 존재 확인은 그 폴더 안의 정확한 local_file 이름을 검색해 가장 최근 수정 파일을 쓴다. raw .xlsx를 Google Sheet로 변환하지 않는다. 판정 규칙은 rules.file 스프레드시트의 rules.tab 탭(sheet_rules)에서 읽는다. instances는 규칙의 '인스턴스' 이름 → GRC instance_id이며, ID가 빈 인스턴스의 규칙은 어디에도 적용하지 않는다. 인증은 Secrets Manager의 GOOGLE_WIF_CREDENTIAL_CONFIG_JSON AWS WIF 설정만 사용하며, 서비스 계정 JSON 키는 넣지 않는다.",
+  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. drive_folder_id가 있으면 존재 확인은 그 폴더 안의 정확한 local_file 이름을 검색해 가장 최근 수정 파일을 쓴다. raw XLSX를 Google Sheet로 변환하지 않는다. sheet_rules 탭과 rules 설정은 원본 자료로만 보존하며 현재 GRC 판정에는 사용하지 않는다. instances는 명시적 Drive 검사와 control_links의 인스턴스 이름을 GRC instance_id로 연결한다. 인증은 AWS Workload Identity Federation이며 서비스 계정 개인 키는 저장하지 않는다.",
   "rules": {"file": "00_인스턴스_및_증적목록", "tab": "sheet_rules", "links_tab": "control_links"},
   "files": {
     "00_인스턴스_및_증적목록": {"drive_id": "", "local_file": "00_인스턴스_및_증적목록.xlsx"},
     "02_통제운영대장": {"drive_id": "", "local_file": "02_통제운영대장.xlsx"},
     "04_개인정보_처리현황표": {"drive_id": "", "local_file": "04_개인정보_처리현황표.xlsx"},
-    "05_인원·권한_관리대장": {"drive_id": "", "local_file": "05_인원·권한_관리대장.xlsx"},
+    "05_인원·권한_관리대장": {"drive_id": "1n3teCXwya7jxQgbpzvJmLtL2_rc6sbO5", "local_file": "05_인원·권한_관리대장.xlsx"},
     "06_자산·공급자_관리대장": {"drive_id": "", "local_file": "06_자산·공급자_관리대장.xlsx"},
     "07_변경·취약점_관리대장": {"drive_id": "", "local_file": "07_변경·취약점_관리대장.xlsx"},
-    "01_정보보호및개인정보보호_정책서.docx": {"drive_id": "1Uk2kmWP9leWuTqFLp0I9qCtHEHfO1kOW", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "01_정보보호및개인정보보호_정책서.docx"},
+    "01_정보보호및개인정보보호_정책서.docx": {"drive_id": "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "01_정보보호및개인정보보호_정책서.docx"},
     "03_개인정보처리방침.docx": {"drive_id": "", "local_file": "03_개인정보처리방침.docx"},
     "08_침해사고대응_및_복구절차서.docx": {"drive_id": "", "local_file": "08_침해사고대응_및_복구절차서.docx"},
     "09_점검·훈련·복구시험_결과보고서.docx": {"drive_id": "", "local_file": "09_점검·훈련·복구시험_결과보고서.docx"}
@@ -30,6 +30,15 @@
       "control_key": "GOV-C-02",
       "instance_id": "031662278927",
       "file": "01_정보보호및개인정보보호_정책서.docx"
+    }
+  ],
+  "ledger_due_date_checks": [
+    {
+      "control_key": "AST-C-07",
+      "instance_id": "031662278927",
+      "file": "05_인원·권한_관리대장",
+      "tab": "device_assignment",
+      "date_column": "반납일"
     }
   ]
 }
