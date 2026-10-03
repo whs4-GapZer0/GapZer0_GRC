@@ -179,19 +179,19 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "HRS-C-01": ControlProfile(
-        method="Frappe HR 퇴직자·Entra ID 계정 상태 대조",
-        sample="Frappe HR에서 퇴직 처리된 직원 전체",
-        pass_criteria="퇴직 처리된 모든 직원의 Entra ID 계정이 비활성화되었거나 삭제되어야 합니다.",
+        method="Google Sheets 인사·권한 관리대장 규칙 판정",
+        sample="해당 인스턴스에 연결된 인사 lifecycle 관리대장 행 전체",
+        pass_criteria="승인된 sheet_rules의 계정·권한 회수 조건에 위반 행이 없어야 합니다.",
         required_sources=(
-            RequiredSource("Frappe HR · Microsoft Graph", "/api/resource/Employee"),
+            RequiredSource("Google Sheets", "sheet_rules"),
         ),
     ),
     "HRS-C-02": ControlProfile(
-        method="Moodle LMS 필수 보안교육 이수현황 조회",
-        sample="필수 교육 과정에 수강 등록된 사용자 전체",
-        pass_criteria="수강 등록된 모든 사용자가 필수 보안교육을 이수해야 합니다.",
+        method="Google Sheets 교육 운영대장 규칙 판정",
+        sample="해당 인스턴스에 연결된 교육 이수 관리대장 행 전체",
+        pass_criteria="승인된 sheet_rules의 필수 보안교육 이수 조건에 위반 행이 없어야 합니다.",
         required_sources=(
-            RequiredSource("Moodle LMS", "/webservice/rest/server.php"),
+            RequiredSource("Google Sheets", "sheet_rules"),
         ),
     ),
     "CON-C-01": ControlProfile(
@@ -1524,101 +1524,6 @@ def aws_network_config_check() -> list[dict[str, str]]:
     return results
 
 
-def frappe_hr_offboarding() -> list[dict[str, str]]:
-    """HRS-C-01: every employee Frappe HR marks as Left must have no enabled Entra ID account."""
-
-    try:
-        base_url, api_key, api_secret = _configured("FRAPPE_HR_URL", "FRAPPE_HR_API_KEY", "FRAPPE_HR_API_SECRET")
-        base_url = _https_base(base_url, "Frappe HR")
-        query = urlencode({
-            "filters": json.dumps([["status", "=", "Left"]]),
-            "fields": json.dumps(["name", "employee_name", "user_id", "company_email", "relieving_date"]),
-            "limit_page_length": "0",
-        })
-        employees = _json_request(
-            f"{base_url}/api/resource/Employee?{query}",
-            headers={"Authorization": f"token {api_key}:{api_secret}", "Accept": "application/json"},
-        ).get("data", [])
-        if not employees:
-            return [observation("Frappe HR · Microsoft Graph", "Frappe HR", "/api/resource/Employee", "passed", "퇴직 처리된 직원이 없습니다.")]
-        token, endpoint = _graph_token()
-        results = []
-        for employee in employees:
-            target = employee.get("employee_name") or employee.get("name", "unknown")
-            reference = f"frappe:Employee/{employee.get('name', 'unknown')}"
-            principal = employee.get("user_id") or employee.get("company_email")
-            if not principal:
-                results.append(observation("Frappe HR · Microsoft Graph", target, reference, "inconclusive", "퇴직자에게 대조할 계정(이메일)이 기록되지 않았습니다."))
-                continue
-            try:
-                user = _json_request(
-                    f"{endpoint}/users/{quote(principal, safe='@')}?$select=userPrincipalName,accountEnabled",
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-            except ConnectorHTTPError as error:
-                if error.status_code == 404:
-                    results.append(observation("Frappe HR · Microsoft Graph", target, reference, "passed", "퇴직자의 Entra ID 계정이 삭제되었습니다."))
-                else:
-                    results.append(observation("Frappe HR · Microsoft Graph", target, reference, "inconclusive", str(error)))
-                continue
-            enabled = user.get("accountEnabled") is not False
-            relieved = employee.get("relieving_date") or "퇴직일 미기재"
-            results.append(observation(
-                "Frappe HR · Microsoft Graph",
-                target,
-                reference,
-                "failed" if enabled else "passed",
-                f"퇴직({relieved}) 후에도 Entra ID 계정이 활성 상태입니다." if enabled else f"퇴직({relieved}) 후 Entra ID 계정이 비활성화되었습니다.",
-            ))
-        return results
-    except ConnectorError as error:
-        return [observation("Frappe HR · Microsoft Graph", "Frappe HR", "/api/resource/Employee", "inconclusive", str(error))]
-
-
-def _moodle_call(base_url: str, token: str, function: str, **params: str) -> Any:
-    # The token goes in the POST body so it never appears in a URL or access log.
-    body = urlencode({"wstoken": token, "wsfunction": function, "moodlewsrestformat": "json", **params}).encode()
-    response = _json_request(
-        f"{base_url}/webservice/rest/server.php",
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-        data=body,
-    )
-    if isinstance(response, dict) and response.get("exception"):
-        raise ConnectorError(f"Moodle API가 {response.get('errorcode', 'error')} 오류를 반환했습니다.")
-    return response
-
-
-def moodle_completion_rate() -> list[dict[str, str]]:
-    """HRS-C-02: completion status of the required security course for every enrolled user."""
-
-    try:
-        base_url, token, course_id = _configured("MOODLE_URL", "MOODLE_TOKEN", "MOODLE_COURSE_ID")
-        base_url = _https_base(base_url, "Moodle")
-        reference = f"moodle:course/{course_id}"
-        users = _moodle_call(base_url, token, "core_enrol_get_enrolled_users", courseid=course_id)
-        if not isinstance(users, list) or not users:
-            return [observation("Moodle LMS", f"course {course_id}", reference, "inconclusive", "필수 교육 과정에 수강 등록된 사용자가 없습니다.")]
-        results = []
-        for user in users:
-            target = user.get("fullname") or user.get("email") or str(user.get("id", "unknown"))
-            try:
-                status = _moodle_call(base_url, token, "core_completion_get_course_completion_status", courseid=course_id, userid=str(user.get("id", "")))
-            except ConnectorError as error:
-                results.append(observation("Moodle LMS", target, reference, "inconclusive", str(error)))
-                continue
-            completed = (status.get("completionstatus") or {}).get("completed") is True
-            results.append(observation(
-                "Moodle LMS",
-                target,
-                reference,
-                "passed" if completed else "failed",
-                "필수 보안교육을 이수했습니다." if completed else "필수 보안교육을 아직 이수하지 않았습니다.",
-            ))
-        return results
-    except ConnectorError as error:
-        return [observation("Moodle LMS", "Moodle", "/webservice/rest/server.php", "inconclusive", str(error))]
-
-
 def github_organization_members() -> list[dict[str, str]]:
     """Read organization membership for the IAM-C-01 identity join.
 
@@ -1655,8 +1560,6 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "APP-E-01": (github_release_gate,),
     "AST-C-06": (trivy_eol_scan,),
     "AST-E-01": (aws_network_config_check,),
-    "HRS-C-01": (frappe_hr_offboarding,),
-    "HRS-C-02": (moodle_completion_rate,),
     "CON-C-01": (continuity_physical.collect_con_c_01,),
     "INF-C-01": (information_event.collect_trivy_secret_report,),
     "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),

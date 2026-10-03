@@ -214,97 +214,6 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertEqual(register[0]["judgment"], "inconclusive")
 
 
-class FrappeHrOffboardingTest(unittest.TestCase):
-    def run_check(self, employees, graph_responses):
-        def request(url, **kwargs):
-            if "/api/resource/Employee" in url:
-                request.frappe = (url, kwargs)
-                return {"data": employees}
-            response = graph_responses[url.split("/users/", 1)[1].split("?", 1)[0]]
-            if isinstance(response, Exception):
-                raise response
-            return response
-
-        with patch.object(live, "_configured", return_value=("https://hr.fixture.invalid", "fixture-key", "fixture-secret")), \
-                patch.object(live, "_graph_token", return_value=("fixture-graph-token", "https://graph.fixture.invalid/v1.0")), \
-                patch.object(live, "_json_request", side_effect=request):
-            return live.frappe_hr_offboarding(), request
-
-    def test_left_employee_accounts_are_compared_with_entra(self):
-        observations, request = self.run_check(
-            [
-                {"name": "HR-EMP-0142", "employee_name": "김퇴사", "user_id": "left@corp.test", "relieving_date": "2026-09-01"},
-                {"name": "HR-EMP-0150", "employee_name": "이비활", "company_email": "off@corp.test", "relieving_date": "2026-08-01"},
-                {"name": "HR-EMP-0151", "employee_name": "박삭제", "user_id": "gone@corp.test"},
-                {"name": "HR-EMP-0152", "employee_name": "최미기재"},
-            ],
-            {
-                "left@corp.test": {"userPrincipalName": "left@corp.test", "accountEnabled": True},
-                "off@corp.test": {"userPrincipalName": "off@corp.test", "accountEnabled": False},
-                "gone@corp.test": live.ConnectorHTTPError(404),
-            },
-        )
-
-        url, kwargs = request.frappe
-        self.assertEqual(json.loads(parse_qs(url.split("?", 1)[1])["filters"][0]), [["status", "=", "Left"]])
-        self.assertEqual(kwargs["headers"]["Authorization"], "token fixture-key:fixture-secret")
-        self.assertEqual([item["judgment"] for item in observations], ["failed", "passed", "passed", "inconclusive"])
-        self.assertIn("2026-09-01", observations[0]["summary"])
-        self.assertEqual(observations[0]["reference"], "frappe:Employee/HR-EMP-0142")
-
-    def test_no_left_employee_is_passed(self):
-        observations, _ = self.run_check([], {})
-
-        self.assertEqual(observations[0]["judgment"], "passed")
-
-    def test_graph_denial_for_one_employee_is_inconclusive(self):
-        observations, _ = self.run_check(
-            [{"name": "HR-EMP-0142", "employee_name": "김퇴사", "user_id": "left@corp.test"}],
-            {"left@corp.test": live.ConnectorHTTPError(403)},
-        )
-
-        self.assertEqual(observations[0]["judgment"], "inconclusive")
-
-
-class MoodleCompletionRateTest(unittest.TestCase):
-    def run_check(self, users, statuses):
-        calls = []
-
-        def request(url, **kwargs):
-            body = {key: values[0] for key, values in parse_qs(kwargs["data"].decode()).items()}
-            calls.append((url, body))
-            if body["wsfunction"] == "core_enrol_get_enrolled_users":
-                return users
-            return statuses[body["userid"]]
-
-        with patch.object(live, "_configured", return_value=("https://lms.fixture.invalid", "fixture-token", "7")), \
-                patch.object(live, "_json_request", side_effect=request):
-            return live.moodle_completion_rate(), calls
-
-    def test_each_enrolled_user_is_judged_by_course_completion(self):
-        observations, calls = self.run_check(
-            [{"id": 11, "fullname": "김이수"}, {"id": 12, "fullname": "이미이수"}, {"id": 13, "fullname": "박오류"}],
-            {
-                "11": {"completionstatus": {"completed": True}},
-                "12": {"completionstatus": {"completed": False}},
-                "13": {"exception": "moodle_exception", "errorcode": "nocriteriaset"},
-            },
-        )
-
-        self.assertEqual([item["judgment"] for item in observations], ["passed", "failed", "inconclusive"])
-        self.assertIn("nocriteriaset", observations[2]["summary"])
-        url, body = calls[0]
-        # The token travels in the POST body, never in the URL.
-        self.assertNotIn("fixture-token", url)
-        self.assertEqual(body["wstoken"], "fixture-token")
-        self.assertEqual(body["courseid"], "7")
-
-    def test_course_without_enrolments_is_inconclusive(self):
-        observations, _ = self.run_check([], {})
-
-        self.assertEqual(observations[0]["judgment"], "inconclusive")
-
-
 class AssetHrFailureRegressionTest(unittest.TestCase):
     def assert_inconclusive(self, observations):
         self.assertTrue(observations)
@@ -314,7 +223,7 @@ class AssetHrFailureRegressionTest(unittest.TestCase):
 
     @patch.dict(os.environ, {}, clear=True)
     def test_unconfigured_collectors_never_look_like_a_pass(self):
-        for collector in (live.trivy_eol_scan, live.frappe_hr_offboarding, live.moodle_completion_rate):
+        for collector in (live.trivy_eol_scan,):
             with self.subTest(collector=collector.__name__):
                 self.assert_inconclusive(collector())
         with self.subTest(collector="aws_network_config_check"):
@@ -334,27 +243,24 @@ class AssetHrFailureRegressionTest(unittest.TestCase):
         with patch.object(live, "_configured", return_value=NETBOX), patch.object(live, "_aws_client", return_value=client):
             self.assert_inconclusive(live.aws_network_config_check())
 
-    def test_provider_http_failures_are_never_passed(self):
-        failure = live.ConnectorError("fixture-only connection failure")
-        with patch.object(live, "_configured", return_value=("https://fixture.invalid", "key", "secret")), \
-                patch.object(live, "_json_request", side_effect=failure):
-            self.assert_inconclusive(live.frappe_hr_offboarding())
-        with patch.object(live, "_configured", return_value=("https://fixture.invalid", "token", "7")), \
-                patch.object(live, "_json_request", side_effect=failure):
-            self.assert_inconclusive(live.moodle_completion_rate())
-        with patch.object(live, "_configured", return_value=("https://fixture.invalid", "key", "secret")), \
-                patch.object(live, "_json_request", return_value={"data": [{"name": "HR-EMP-1", "user_id": "a@corp.test"}]}), \
-                patch.object(live, "_graph_token", side_effect=failure):
-            self.assert_inconclusive(live.frappe_hr_offboarding())
-
-    def test_collectors_are_registered_for_asset_and_hr_controls(self):
+    def test_collectors_are_registered_for_asset_controls_only(self):
         expected = {
             "AST-C-06": (live.trivy_eol_scan,),
             "AST-E-01": (live.aws_network_config_check,),
-            "HRS-C-01": (live.frappe_hr_offboarding,),
-            "HRS-C-02": (live.moodle_completion_rate,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
+        self.assertNotIn("HRS-C-01", live.COLLECTORS)
+        self.assertNotIn("HRS-C-02", live.COLLECTORS)
+
+
+class HrsGoogleSheetContractTest(unittest.TestCase):
+    def test_hrs_profiles_advertise_only_the_google_sheet_rule_source(self):
+        for control_key in ("HRS-C-01", "HRS-C-02"):
+            with self.subTest(control_key=control_key):
+                profile = live.control_profile(control_key)
+                self.assertIsNotNone(profile)
+                self.assertEqual(profile.required_sources[0].source, "Google Sheets")
+                self.assertEqual(profile.required_sources[0].reference, "sheet_rules")
 
 
 if __name__ == "__main__":  # pragma: no cover
