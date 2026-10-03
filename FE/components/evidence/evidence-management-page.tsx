@@ -51,8 +51,10 @@ import {
   reviewStatusTone,
   shortDigest,
   sourceLabel,
+  submitterName,
   validityLabel,
   validityTone,
+  webLink,
 } from "@/lib/evidence-display";
 import { CURRENT_USER } from "@/lib/evidence-mock-data";
 import { useAssignableActors } from "@/lib/business-permissions";
@@ -255,13 +257,13 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
                   <TableCell className="text-sm">
                     <span className="font-semibold">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</span>
                     {differs ? <span className="block text-xs text-muted-foreground">사용 가능 v{item.usable_version!.version_no}</span> : null}
-                    {item.latest_version && !item.usable_version ? <span className="block text-xs text-destructive">사용 가능 없음</span> : null}
+                    {item.latest_version && !item.usable_version ? <span className={cn("block truncate text-xs", item.source_type === "connector" ? "text-muted-foreground" : "text-destructive")}>{item.source_type === "connector" ? "확인 전" : "사용 가능 없음"}</span> : null}
                   </TableCell>
-                  <TableCell className="text-sm xl:hidden 2xl:table-cell">{sourceLabel(item.source_type, item.connector)}</TableCell>
+                  <TableCell className="truncate text-sm xl:hidden 2xl:table-cell" title={sourceLabel(item.source_type, item.connector)}>{sourceLabel(item.source_type, item.connector)}</TableCell>
                   <TableCell><EvidenceBadge {...latestStatus} /></TableCell>
                   <TableCell><EvidenceBadge label={validityLabel(item.usable_version?.validity_status, item.usable_version?.expires_at)} tone={item.usable_version ? validityTone(item.usable_version.validity_status) : "neutral"} /></TableCell>
                   <TableCell className="text-right text-sm font-semibold">{item.active_usage_count}곳</TableCell>
-                  <TableCell className="px-4 text-sm xl:hidden 2xl:table-cell">{item.latest_version?.submitted_by.display_name ?? "—"}</TableCell>
+                  <TableCell className="truncate px-4 text-sm xl:hidden 2xl:table-cell">{submitterName(item.latest_version?.submitted_by)}</TableCell>
                 </TableRow>;
               })}
               {items.length === 0 ? <TableRow><TableCell className="py-12 text-center text-muted-foreground" colSpan={7}>조건에 맞는 증적이 없습니다.</TableCell></TableRow> : null}
@@ -282,7 +284,9 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
           })}
           onDownload={(version) => run(async () => {
             const link = await getEvidenceDownload(version.id);
-            return `${link.file_name} 다운로드 링크를 발급했습니다 (5분 유효, 권한 확인 후 발급).`;
+            // The link answers with Content-Disposition: attachment, so the page stays put. The sample link is not real.
+            if (EVIDENCE_API_MODE === "live") window.location.assign(link.url);
+            return EVIDENCE_API_MODE === "live" ? `${link.file_name} 다운로드를 시작했습니다.` : `${link.file_name} 다운로드 링크를 발급했습니다 (5분 유효, 권한 확인 후 발급).`;
           })}
           onNewVersion={() => setVersionOpen(true)}
           onLinkControls={() => setLinkOpen(true)}
@@ -407,6 +411,8 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
   const usable = detail.versions.find((version) => version.id === detail.usable_version_id);
   const pending = detail.versions.find((version) => version.review_status === "pending_review");
   const downloadable = usable ?? latest;
+  const automatic = detail.source_type === "connector";
+  const sourceUrl = webLink(latest?.original_url);
 
   return <aside aria-label="선택한 증적 상세" className="scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
     <Card>
@@ -423,11 +429,13 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
       </CardHeader>
       <CardContent className="space-y-5 pt-5">
         <div className="flex flex-wrap gap-2">
-          <Button onClick={onNewVersion} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 새 버전 등록</Button>
+          {automatic ? null : <Button onClick={onNewVersion} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 새 버전 등록</Button>}
           <Button onClick={onLinkControls} size="sm" type="button" variant="outline"><Link2 aria-hidden="true" /> 다른 통제에 연결</Button>
           {downloadable ? <Button onClick={() => onDownload(downloadable)} size="sm" type="button" variant="outline"><Download aria-hidden="true" /> 다운로드 v{downloadable.version_no}</Button> : null}
-          {detail.source_type === "connector" ? <Button disabled={job?.status === "running" || job?.status === "queued"} onClick={onCollect} size="sm" type="button" variant="outline"><RefreshCw aria-hidden="true" /> 지금 수집</Button> : null}
+          {automatic && EVIDENCE_API_MODE !== "live" ? <Button disabled={job?.status === "running" || job?.status === "queued"} onClick={onCollect} size="sm" type="button" variant="outline"><RefreshCw aria-hidden="true" /> 지금 수집</Button> : null}
+          {sourceUrl ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href={sourceUrl} rel="noreferrer" target="_blank"><ArrowRight aria-hidden="true" /> 원본 열기</a> : null}
         </div>
+        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적입니다. 원본을 고치면 다음 수집 때 새 버전이 생기므로 여기서 파일을 올리지 않습니다.{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
 
         {detail.source_type === "connector" && job ? <div className="rounded-lg border p-3 text-sm">
           <div className="flex items-center justify-between gap-2"><span className="font-medium">최근 수집 작업</span><EvidenceBadge label={collectionStatusLabel[job.status]} tone={job.status === "failed" ? "danger" : job.status === "succeeded" ? "ok" : "wait"} /></div>
@@ -455,7 +463,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
                 <EvidenceBadge label={version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
               </div>
               <dl className="mt-2 grid grid-cols-[5.5rem_1fr] gap-x-2 gap-y-1 text-xs">
-                <dt className="text-muted-foreground">제출</dt><dd>{formatDateTime(version.submitted_at)} · {version.submitted_by.display_name}</dd>
+                <dt className="text-muted-foreground">제출</dt><dd>{formatDateTime(version.submitted_at)} · {submitterName(version.submitted_by)}</dd>
                 {version.source_generated_at ? <><dt className="text-muted-foreground">원본 생성</dt><dd>{formatDateTime(version.source_generated_at)} <span className="text-muted-foreground">(수집 {formatDateTime(version.collected_at)})</span></dd></> : null}
                 <dt className="text-muted-foreground">확인</dt><dd>{version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>
                 {version.coverage ? <><dt className="text-muted-foreground">대상 기간</dt><dd>{formatDate(version.coverage.start)} ~ {formatDate(version.coverage.end)}</dd></> : null}

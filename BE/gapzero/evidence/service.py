@@ -24,7 +24,7 @@ import psycopg
 
 from gapzero import ids, storage
 from gapzero.auth import Caller
-from gapzero.authorization import capabilities, request_actor_id, require_assignee, require_control_executor, require_issue_executor
+from gapzero.authorization import capabilities, control_assignee, request_actor_id, require_assignee, require_control_executor, require_issue_executor
 from gapzero.errors import ApiProblem
 from gapzero.evidence.file_check import CheckedFile
 
@@ -419,6 +419,101 @@ def _audit(connection: Connection, instance_id: str, caller: Caller, event_type:
         """,
         (caller.id, event_type, subject_type, subject_id, json.dumps(after, ensure_ascii=False), instance_id),
     )
+
+
+def prepare_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], *, lock: bool = False) -> dict[str, Any]:
+    """Check who may add a version to this evidence and parse the dates, before any bytes are stored."""
+    asset = connection.execute(
+        "SELECT id, owner_id, owner_instance_id, source_type FROM evidence.evidence_assets WHERE id = %s" + (" FOR UPDATE" if lock else ""),
+        (evidence_id,),
+    ).fetchone()
+    if asset is None:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    if asset["source_type"] == "connector":
+        raise ApiProblem(409, "AUTOMATIC_EVIDENCE", "자동 수집 증적은 수집기가 새 버전을 만듭니다. 원본을 고친 뒤 다음 수집을 기다리세요.")
+    linked = [row["instance_control_id"] for row in connection.execute(
+        "SELECT instance_control_id FROM evidence.control_evidence_links WHERE evidence_asset_id = %s AND unlinked_at IS NULL", (evidence_id,)).fetchall()]
+    # The person who registered the evidence, or the assignee of a control that uses it.
+    if caller.id != asset["owner_id"] and not any(control_assignee(connection, control_id) == caller.id for control_id in linked):
+        require_assignee(caller.id, asset["owner_id"])
+    valid_until = kst_date(form["expires_at"], "expires_at") if form.get("expires_at") else None
+    start = kst_date(form["coverage_start"], "coverage_start") if form.get("coverage_start") else None
+    end = kst_date(form["coverage_end"], "coverage_end") if form.get("coverage_end") else None
+    if start and end and end < start:
+        raise ApiProblem(422, "INVALID_COVERAGE", "대상 기간의 종료일이 시작일보다 빠릅니다.")
+    return {"asset": asset, "valid_until": valid_until, "coverage": (start, end)}
+
+
+def record_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
+                   storage_version_id: str | None, idempotency_key: str | None) -> str:
+    """Append the next version. It starts unreviewed, so the usable version does not change until someone accepts it."""
+    plan = prepare_version(connection, caller, evidence_id, form, lock=True)
+    previous = connection.execute(
+        "SELECT version_no, metadata FROM evidence.evidence_versions WHERE evidence_asset_id = %s ORDER BY version_no DESC LIMIT 1", (evidence_id,)).fetchone()
+    version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
+    version_no = (previous["version_no"] if previous else 0) + 1
+    metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
+                "storage_version_id": storage_version_id, "media_type": checked.media_type}
+    if idempotency_key:
+        metadata["idempotency_key"] = idempotency_key
+    reviewer_id = (previous["metadata"] or {}).get("reviewer_id") if previous else None
+    if reviewer_id:
+        metadata["reviewer_id"] = reviewer_id  # the same person who checked the earlier version
+    connection.execute(
+        """
+        INSERT INTO evidence.evidence_versions
+            (id, evidence_asset_id, version_no, storage_reference, sha256, content_status, submitted_by, valid_until, metadata)
+        VALUES (%s, %s, %s, %s, %s, 'available', %s, %s, %s)
+        """,
+        (version_id, evidence_id, version_no, key, checked.digest, caller.id, plan["valid_until"], json.dumps(metadata, ensure_ascii=False)),
+    )
+    start, end = plan["coverage"]
+    if start or end:
+        connection.execute(
+            "INSERT INTO evidence.evidence_version_coverages (evidence_version_id, instance_id, coverage_start, coverage_end) VALUES (%s, %s, %s, %s)",
+            (version_id, plan["asset"]["owner_instance_id"], start, end),
+        )
+    _audit(connection, plan["asset"]["owner_instance_id"], caller, "evidence.version.created", "evidence_version", version_id,
+           {"evidence_asset_id": evidence_id, "version_no": version_no, "sha256": checked.digest, "size_bytes": checked.size_bytes})
+    return version_id
+
+
+def find_idempotent_version(connection: Connection, caller: Caller, evidence_id: str, idempotency_key: str) -> str | None:
+    row = connection.execute(
+        "SELECT id FROM evidence.evidence_versions WHERE evidence_asset_id = %s AND submitted_by = %s AND metadata->>'idempotency_key' = %s",
+        (evidence_id, caller.id, idempotency_key),
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def version_detail(connection: Connection, evidence_id: str, version_id: str) -> dict[str, Any]:
+    return next(version for version in get_evidence(connection, evidence_id, {"versions"})["versions"] if version["id"] == version_id)
+
+
+def download_link(connection: Connection, caller: Caller, version_id: str) -> dict[str, Any]:
+    """Issue a short-lived link to one stored version and record who asked for it."""
+    row = connection.execute(
+        """
+        SELECT version.storage_reference, version.content_status, version.version_no, version.metadata,
+               asset.id AS asset_id, asset.title, asset.owner_instance_id
+        FROM evidence.evidence_versions AS version
+        JOIN evidence.evidence_assets AS asset ON asset.id = version.evidence_asset_id
+        WHERE version.id = %s
+        """,
+        (version_id,),
+    ).fetchone()
+    if row is None:
+        raise ApiProblem(404, "EVIDENCE_VERSION_NOT_FOUND", "증적 버전을 찾을 수 없습니다.")
+    if not row["storage_reference"]:
+        raise ApiProblem(409, "ORIGINAL_NOT_STORED", "원본이 보관되지 않은 링크 증적입니다. 원본 URL로 확인하세요.")
+    if row["content_status"] != "available":
+        raise ApiProblem(409, "CONTENT_NOT_AVAILABLE", "파일 검사가 끝나지 않아 다운로드할 수 없습니다.")
+    file_name = (row["metadata"] or {}).get("original_filename") or f"{row['title']}-v{row['version_no']}"
+    url = storage.presigned_get(row["storage_reference"], file_name)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=storage.PRESIGNED_URL_SECONDS)
+    _audit(connection, row["owner_instance_id"], caller, "evidence.version.downloaded", "evidence_version", version_id,
+           {"evidence_asset_id": row["asset_id"], "file_name": file_name})
+    return {"url": url, "expires_at": iso(expires_at), "file_name": file_name}
 
 
 def find_idempotent_upload(connection: Connection, caller: Caller, idempotency_key: str) -> str | None:

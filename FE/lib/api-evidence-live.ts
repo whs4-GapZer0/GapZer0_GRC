@@ -144,6 +144,28 @@ export async function linkEvidence(instanceControlId: InstanceControlId, evidenc
 }
 
 /** `POST /evidence-links/{linkId}/unlink`: the link row is kept with its end time for past audits. */
+/** `POST /evidence/{evidenceId}/versions` — the next version; it waits for review before it becomes usable. */
+export async function createEvidenceVersion(
+  evidenceId: EvidenceAssetId,
+  input: { file?: unknown; original_url?: string; expires_at?: string | null; coverage_start?: string | null; coverage_end?: string | null },
+): Promise<EvidenceVersionDetail> {
+  if (!(input.file instanceof Blob)) {
+    if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.");
+    throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");
+  }
+  const form = new FormData();
+  form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  for (const key of ["expires_at", "coverage_start", "coverage_end"] as const) {
+    if (input[key]) form.set(key, input[key]!);
+  }
+  return call(`/evidence/${evidenceId}/versions`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: form, signal: AbortSignal.timeout(120_000) });
+}
+
+/** `GET /evidence-versions/{versionId}/download` — presigned URL valid for five minutes. */
+export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise<{ url: string; expires_at: string; file_name: string }> {
+  return call(`/evidence-versions/${versionId}/download`);
+}
+
 export async function unlinkEvidence(linkId: string): Promise<void> {
   await call(`/evidence-links/${encodeURIComponent(linkId)}/unlink`, { method: "POST" });
 }

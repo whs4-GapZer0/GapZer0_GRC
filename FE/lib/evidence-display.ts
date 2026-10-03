@@ -64,6 +64,18 @@ export function sourceLabel(sourceType: EvidenceSourceType, connector?: Evidence
   return sourceType === "link" ? "링크 등록" : "파일 업로드";
 }
 
+/** The collector records its versions under the system account; show that as what it is. */
+const SYSTEM_ACTOR_ID = "010000000000";
+export function submitterName(actor: { id: string; display_name: string } | null | undefined): string {
+  if (!actor) return "—";
+  return actor.id === SYSTEM_ACTOR_ID ? "자동 수집" : actor.display_name;
+}
+
+/** Only real web links are clickable; a local-folder reference such as `파일명 · 탭!A4` stays text. */
+export function webLink(value: string | null | undefined): string | null {
+  return value && /^https:\/\//.test(value) ? value : null;
+}
+
 export const contentStatusLabel: Record<EvidenceContentStatus, string> = {
   pending: "파일 검사 중",
   available: "검사 통과",

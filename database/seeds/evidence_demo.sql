@@ -130,9 +130,15 @@ INSERT INTO evidence.evidence_request_submissions (request_id, evidence_version_
 ON CONFLICT (request_id, submission_no) DO NOTHING;
 
 -- Tests (검증 기준 15, 검증 결과 16) so evidence can be linked to a test run at upload.
-INSERT INTO testing.test_definitions (id, common_control_id, title) VALUES
+-- A control has one active test definition. Published migrations may already provide it, so the demo
+-- definition is added only where none exists and the demo runs use whichever definition is active.
+INSERT INTO testing.test_definitions (id, common_control_id, title)
+SELECT seed.id, seed.common_control_id, seed.title
+FROM (VALUES
     ('150001000001', '080000000001', '관리체계 점검결과·경영진 승인 확인'),
     ('150001000002', '080000000043', '분기 접근권한 검토 확인')
+) AS seed (id, common_control_id, title)
+WHERE NOT EXISTS (SELECT 1 FROM testing.test_definitions AS existing WHERE existing.common_control_id = seed.common_control_id AND existing.status = 'active')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO testing.test_definition_revisions (test_definition_id, revision_no, description, method, sample, pass_criteria, collection_mode)
@@ -141,13 +147,17 @@ FROM (VALUES
     ('150001000001', '점검결과 보고서와 경영진 회의록을 대조한다.', '문서 검토', '최근 1회 점검', '점검결과 보고서 제출 AND 승인일자·후속조치 기재', 'manual_upload'),
     ('150001000002', '분기 권한 목록과 검토 서명을 확인한다.', '표본 검토', '시스템별 권한 보유자 25건', '검토 서명 AND 불필요 권한 회수 기록', 'manual_upload')
 ) AS seed (definition_id, description, method, sample, pass_criteria, collection_mode)
-WHERE NOT EXISTS (SELECT 1 FROM testing.test_definition_revisions WHERE test_definition_id = seed.definition_id AND revision_no = 1);
+WHERE EXISTS (SELECT 1 FROM testing.test_definitions WHERE id = seed.definition_id)
+  AND NOT EXISTS (SELECT 1 FROM testing.test_definition_revisions WHERE test_definition_id = seed.definition_id AND revision_no = 1);
 
 INSERT INTO testing.test_runs (id, instance_control_id, test_definition_revision_id, executed_by, status, started_at, completed_at)
 SELECT run_id, control_id, revision.id, '010001000003', run_status, started::timestamptz, completed::timestamptz
 FROM (VALUES
-    ('160001000001', '090001000001', '150001000001', 'passed', '2026-09-20T01:00:00Z', '2026-09-20T02:00:00Z'),
-    ('160001000002', '090001000091', '150001000002', 'planned', NULL, NULL)
-) AS seed (run_id, control_id, definition_id, run_status, started, completed)
-JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id = seed.definition_id AND revision.revision_no = 1
+    ('160001000001', '090001000001', '080000000001', 'passed', '2026-09-20T01:00:00Z', '2026-09-20T02:00:00Z'),
+    ('160001000002', '090001000091', '080000000043', 'planned', NULL, NULL)
+) AS seed (run_id, control_id, common_control_id, run_status, started, completed)
+JOIN testing.test_definitions AS definition ON definition.common_control_id = seed.common_control_id AND definition.status = 'active'
+JOIN LATERAL (
+    SELECT id FROM testing.test_definition_revisions WHERE test_definition_id = definition.id ORDER BY revision_no DESC LIMIT 1
+) AS revision ON true
 ON CONFLICT (id) DO NOTHING;

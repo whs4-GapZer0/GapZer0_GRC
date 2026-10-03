@@ -34,6 +34,7 @@ import {
   requestStateLabel,
   requestStateTone,
   sourceLabel,
+  submitterName,
   startOfLocalDay,
   validityLabel,
   validityTone,
@@ -172,7 +173,7 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
                 최신 <strong className="text-foreground">{latest ? `v${latest.version_no}` : "—"}</strong> · 사용 가능 <strong className="text-foreground">{usable ? `v${usable.version_no}` : "없음"}</strong>
                 {" · "}유효기한 <span className={validityTone(usable?.validity_status) === "danger" ? "text-destructive" : undefined}>{validityLabel(usable?.validity_status, usable?.expires_at)}</span>
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">{item.evidence_asset.asset_key} · {sourceLabel(item.evidence_asset.source_type, item.evidence_asset.connector)} · {item.evidence_link.linked_by?.display_name} {formatDate(item.evidence_link.linked_at)} 연결{item.evidence_asset.active_usage_count > 1 ? <span className="font-medium text-foreground"> · {item.evidence_asset.active_usage_count}개 통제에서 재사용 중</span> : null}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{item.evidence_asset.asset_key} · {sourceLabel(item.evidence_asset.source_type, item.evidence_asset.connector)} · {submitterName(item.evidence_link.linked_by)} {formatDate(item.evidence_link.linked_at)} 연결{item.evidence_asset.active_usage_count > 1 ? <span className="font-medium text-foreground"> · {item.evidence_asset.active_usage_count}개 통제에서 재사용 중</span> : null}</p>
             </div>
             <div className="flex flex-wrap gap-2 lg:justify-end">
               {!automatedCollection && canReview ? <><Button onClick={() => reviewLatest(item, "accepted")} size="sm" type="button"><CheckCircle2 aria-hidden="true" /> v{latest.version_no} 확인</Button><Button onClick={() => setRejectTarget({ id: latest.id, version_no: latest.version_no })} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button></> : null}
