@@ -151,6 +151,8 @@ TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZ
 
 `IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창의 endpoint
 alert를 조회한다. alert가 있으면 `개선 필요`, 빈 결과면 `통과`, 읽기 오류면 `평가 불가`다.
+시간창 alert가 500건을 넘으면 정확한 총건수와 최근 500건만 기록하고 `개선 필요`로 유지한다.
+상관 분석(IEM-C-01)은 완전한 시간창이 필요하므로 500건 초과 시 `평가 불가`다.
 `IEM-C-07`은 같은 Indexer와 Microsoft Graph를 함께 조회해 두 수집원의 최신성을
 판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
 사용하지 않는다.
