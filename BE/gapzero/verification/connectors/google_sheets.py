@@ -636,13 +636,67 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                 file = document.get("file")
                 if isinstance(file, str) and file in bundled_files:
                     merged_files[file] = bundled_files[file]
+            # Product-owned TVM checks are instance-specific by contract, so
+            # they carry the instance ID and source files they need.  A
+            # runtime check for the same control and instance stays, because
+            # an operator may point it at a different export; otherwise an
+            # older secret without tvm_checks must not drop the product check.
+            # One invalid TVM entry makes every Drive document link fail, so a
+            # bundled check whose instance name the secret maps to another ID,
+            # or whose files are unknown, is skipped instead of merged.
+            bundled_tvm_checks = bundled.get("tvm_checks", [])
+            configured_tvm_checks = payload.get("tvm_checks", [])
+            merged_tvm_checks = configured_tvm_checks
+            merged_instances = payload.get("instances", {})
+            if (isinstance(bundled_tvm_checks, list) and isinstance(configured_tvm_checks, list)
+                    and isinstance(merged_instances, dict)):
+                configured_tvm_identities = {
+                    (item.get("control_key"), item.get("instance_id"))
+                    for item in configured_tvm_checks if isinstance(item, dict)
+                }
+                merged_tvm_checks = list(configured_tvm_checks)
+                merged_instances = dict(merged_instances)
+                bundled_instances = bundled.get("instances", {})
+                if not isinstance(bundled_instances, dict):
+                    bundled_instances = {}
+                for check in bundled_tvm_checks:
+                    if not isinstance(check, dict) or (check.get("control_key"), check.get("instance_id")) in configured_tvm_identities:
+                        continue
+                    instance_id = str(check.get("instance_id") or "").strip()
+                    configured_instance_ids = {str(value or "").strip() for value in merged_instances.values()}
+                    instance_name = None
+                    if instance_id not in configured_instance_ids:
+                        instance_name = next((
+                            name for name, value in bundled_instances.items()
+                            if instance_id and str(value or "").strip() == instance_id
+                            and not str(merged_instances.get(name) or "").strip()
+                        ), None)
+                        if instance_name is None:
+                            continue
+                    sources = check.get("sources")
+                    files = [
+                        source.get("file") for source in (sources.values() if isinstance(sources, dict) else ())
+                        if isinstance(source, dict)
+                    ]
+                    if any(not isinstance(file, str) or (file not in bundled_files and file not in merged_files)
+                           for file in files):
+                        continue
+                    merged_tvm_checks.append(check)
+                    configured_tvm_identities.add((check.get("control_key"), check.get("instance_id")))
+                    if instance_name is not None:
+                        merged_instances[instance_name] = instance_id
+                    for file in files:
+                        if file in bundled_files:
+                            merged_files[file] = bundled_files[file]
             payload = {
                 **payload,
                 "files": merged_files,
+                "instances": merged_instances,
                 "document_presence_checks": merged_checks,
                 "ledger_due_date_checks": merged_due_checks,
                 "personnel_iam_lifecycle_checks": merged_personnel_checks,
                 "global_supporting_documents": merged_supporting_documents,
+                "tvm_checks": merged_tvm_checks,
             }
     if not isinstance(payload, dict):
         raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
