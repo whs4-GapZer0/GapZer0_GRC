@@ -452,8 +452,13 @@ def _wazuh_context(settings: Mapping[str, str], name: str) -> ssl.SSLContext:
         raise CollectorError("Wazuh CA bundle을 읽지 못했습니다.") from error
 
 
-def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime) -> tuple[str, list[dict[str, Any]]]:
+def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime, *, allow_truncated: bool = False) -> tuple[str, list[dict[str, Any]], int]:
     """Read a bounded alert window from the Wazuh *indexer*.
+
+    Returns ``(url, newest alerts, exact total)``. Correlation needs the
+    complete window and therefore rejects a truncated page. A finding-only
+    consumer may pass ``allow_truncated=True``: once one alert exists the
+    window is already a failure, and the exact total is still reported.
 
     The Wazuh server API manages agents, Syscollector, and FIM. Triggered
     alerts are stored in the ``wazuh-alerts-*`` index and must be queried from
@@ -488,11 +493,13 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
         or not isinstance(total_value, int)
         or total_value < 0
         or total_relation != "eq"
-        or total_value > MAX_ITEMS
-        or len(raw_items) != total_value
     ):
         raise CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
-    return url, [item["_source"] for item in raw_items]
+    complete = len(raw_items) == total_value and total_value <= MAX_ITEMS
+    truncated = total_value > MAX_ITEMS and len(raw_items) == MAX_ITEMS
+    if not complete and not (allow_truncated and truncated):
+        raise CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
+    return url, [item["_source"] for item in raw_items], total_value
 
 
 def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
@@ -524,8 +531,10 @@ def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, tr
     try:
         if window <= timedelta() or window > timedelta(days=7):
             raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
-        url, alerts = _wazuh_alerts(config, transport, _now(now) - window)
+        url, alerts, total = _wazuh_alerts(config, transport, _now(now) - window, allow_truncated=True)
         results = []
+        if total > len(alerts):
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"시간창 내 Wazuh endpoint alert 총 {total}건 중 최근 {len(alerts)}건만 개별 기록했습니다.", kind="endpoint_alert"))
         for alert in alerts:
             alert_id = str(alert.get("id") or alert.get("timestamp") or "unknown")
             target = str(alert.get("agent", {}).get("name") if isinstance(alert.get("agent"), dict) else "endpoint")
@@ -547,7 +556,7 @@ def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, 
         token, graph = _graph_token(config, transport)
         since = _now(now) - window
         signins = _graph_items(f"{graph}/auditLogs/signIns?$top={MAX_ITEMS}", token, transport)
-        wazuh_url, alerts = _wazuh_alerts(config, transport, since)
+        wazuh_url, alerts, _total = _wazuh_alerts(config, transport, since)
         alert_text = json.dumps(alerts, ensure_ascii=False).lower()
         correlated = []
         for signin in signins:

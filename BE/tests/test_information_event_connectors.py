@@ -194,6 +194,37 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z", transport.requests[2].url)
         self.assertNotIn("tenant detail", str(result))
 
+    def test_alert_window_over_the_page_cap_is_still_a_failure_and_freshness_reads(self):
+        hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}}} for index in range(500)]
+        capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(len(result), 501)
+        self.assertTrue(all(item["judgment"] == "failed" for item in result))
+        self.assertIn("총 731건", result[0]["summary"])
+
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        fresh = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(fresh[0]["judgment"], "passed")
+
+    def test_correlation_still_requires_the_complete_alert_window(self):
+        hits = [{"_source": {"id": f"a{index}"}} for index in range(500)]
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response({"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_graph_wazuh_correlation(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
+    def test_inconsistent_alert_page_is_inconclusive(self):
+        broken = {"hits": {"total": {"value": 3, "relation": "eq"}, "hits": [{"_source": {"id": "a"}}]}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(broken, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
     def test_graph_token_scope_uses_the_graph_origin_not_the_versioned_path(self):
         from urllib.parse import parse_qs
 
