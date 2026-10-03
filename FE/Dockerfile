@@ -6,6 +6,8 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
+# 증적 화면이 샘플 데이터 대신 실제 API를 호출하게 한다 (FE/README.md '데이터 모드').
+ENV NEXT_PUBLIC_EVIDENCE_API=live
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runtime
