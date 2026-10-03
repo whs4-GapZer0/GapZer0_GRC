@@ -200,6 +200,14 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
             RequiredSource("AWS EC2 · NetBox", "/api/virtualization/virtual-machines/"),
         ),
     ),
+    "GOV-C-02": ControlProfile(
+        method="Google Drive 정책서 존재 확인",
+        sample="치뽀컴퍼니 주식회사의 지정된 정보보호·개인정보보호 정책서 1건",
+        pass_criteria="지정된 Drive 파일 ID가 활성 상태이고 파일명이 '01_정보보호및개인정보보호_정책서.docx'와 일치해야 합니다.",
+        required_sources=(
+            RequiredSource("Google Drive", "01_정보보호및개인정보보호_정책서.docx"),
+        ),
+    ),
     "HRS-C-01": ControlProfile(
         method="Google Sheets 인사·권한 관리대장 규칙 판정",
         sample="해당 인스턴스에 연결된 인사 lifecycle 관리대장 행 전체",
@@ -2056,9 +2064,13 @@ def instance_collector_targets() -> set[tuple[str, str]]:
     """(control_key, instance_id) pairs that have instance-scoped rules."""
 
     try:
-        return google_sheets.configured_targets()
+        targets = google_sheets.configured_targets()
     except google_sheets.SheetsError:
-        return set()
+        targets = set()
+    try:
+        return targets | google_sheets.document_presence_targets()
+    except google_sheets.SheetsError:
+        return targets
 
 
 def has_instance_collector(control_key: str, instance_id: str, targets: set[tuple[str, str]] | None = None) -> bool:
@@ -2066,8 +2078,13 @@ def has_instance_collector(control_key: str, instance_id: str, targets: set[tupl
 
 
 def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
-    """Return instance-scoped observations (Google Sheets ledger rules)."""
+    """Return instance-scoped Google Sheets or Drive observations."""
 
+    try:
+        if google_sheets.has_document_presence_target(control_key, instance_id):
+            return google_sheets.collect_document_presence_for_instance(control_key, instance_id)
+    except google_sheets.SheetsError:
+        return []
     return google_sheets.collect_for_instance(control_key, instance_id)
 
 

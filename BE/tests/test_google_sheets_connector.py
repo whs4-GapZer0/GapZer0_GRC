@@ -16,6 +16,7 @@ from gapzero.retests import service as retests
 TODAY = date(2026, 10, 3)
 COMPANY = "031662278927"
 SERVICE = "031662278928"
+POLICY_FILE_ID = "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44"
 
 
 def table(tab, headers, *rows, title="시험시트"):
@@ -78,9 +79,22 @@ def settings(**overrides):
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
+def presence_settings(**overrides):
+    payload = json.loads(json.dumps(TARGETS))
+    policy = "01_정보보호및개인정보보호_정책서.docx"
+    payload["files"][policy] = {"drive_id": POLICY_FILE_ID, "local_file": policy}
+    payload["document_presence_checks"] = [{
+        "control_key": "GOV-C-02",
+        "instance_id": COMPANY,
+        "file": policy,
+    }]
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
 class FakeSource(sheets.Source):
-    def __init__(self, tables, documents=None):
-        self.tables, self.documents, self.calls = tables, documents or {}, []
+    def __init__(self, tables, documents=None, presences=None):
+        self.tables, self.documents, self.presences, self.calls = tables, documents or {}, presences or {}, []
 
     def table(self, file, tab):
         self.calls.append((file, tab))
@@ -92,6 +106,13 @@ class FakeSource(sheets.Source):
         self.calls.append((file, "document"))
         data = self.documents[file]
         return sheets.DocumentRef(file, file, sheets.DOCX_MIME, sheets.hashlib.sha256(data).hexdigest(), f"https://drive.example/{file}", lambda: data)
+
+    def presence(self, file):
+        self.calls.append((file, "presence"))
+        value = self.presences[file]
+        if isinstance(value, Exception):
+            raise value
+        return value
 
 
 def docx_bytes(*tables):
@@ -397,13 +418,72 @@ class InstanceModeTest(unittest.TestCase):
         self.assertEqual(snapshots.effective_collection_mode(ScriptedConnection(lambda text, params: []), "090001000009", None), None)
 
 
+class DocumentPresenceCollectorTest(unittest.TestCase):
+    file = "01_정보보호및개인정보보호_정책서.docx"
+
+    def source(self, value):
+        return FakeSource({}, presences={
+            self.file: value,
+        })
+
+    def test_active_native_drive_file_passes_without_loading_sheet_rules_or_content(self):
+        source = self.source(sheets.FilePresence(
+            self.file,
+            self.file,
+            "application/haansoftdocx",
+            f"https://drive.google.com/file/d/{POLICY_FILE_ID}/view",
+        ))
+
+        observations = sheets.collect_document_presence_for_instance(
+            "GOV-C-02", COMPANY, settings=presence_settings(), source=source,
+        )
+
+        self.assertEqual(sheets.document_presence_targets(presence_settings()), {("GOV-C-02", COMPANY)})
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-02", COMPANY, settings=presence_settings()), "automated_collection")
+        self.assertEqual([(item["source"], item["judgment"], item["finding_id"]) for item in observations], [
+            ("Google Drive", "passed", "GOV-C-02"),
+        ])
+        self.assertEqual(source.calls, [(self.file, "presence")])
+
+    def test_reachable_missing_evidence_is_failed_but_provider_failures_are_inconclusive(self):
+        for error, judgment in (
+            (sheets.DocumentMissingError("휴지통"), "failed"),
+            (sheets.SheetsError("HTTP 403"), "inconclusive"),
+            (sheets.SheetsError("HTTP 404"), "inconclusive"),
+            (sheets.SheetsError("연결하지 못했습니다"), "inconclusive"),
+            (sheets.SheetsError("메타데이터 형식"), "inconclusive"),
+        ):
+            with self.subTest(error=str(error)):
+                observations = sheets.collect_document_presence_for_instance(
+                    "GOV-C-02", COMPANY, settings=presence_settings(), source=self.source(error),
+                )
+                self.assertEqual([item["judgment"] for item in observations], [judgment])
+
+    def test_live_dispatch_uses_presence_collector_exclusively_and_target_discovery_survives_rule_read_failure(self):
+        expected = [{"source": "Google Drive", "target": self.file, "reference": "drive", "observed_at": "2026-10-03T00:00:00Z", "judgment": "passed", "summary": "fixture"}]
+        with patch.object(live.google_sheets, "has_document_presence_target", return_value=True), \
+             patch.object(live.google_sheets, "collect_document_presence_for_instance", return_value=expected) as presence, \
+             patch.object(live.google_sheets, "collect_for_instance") as rules:
+            self.assertEqual(live.collect_for_instance("GOV-C-02", COMPANY), expected)
+        presence.assert_called_once_with("GOV-C-02", COMPANY)
+        rules.assert_not_called()
+        with patch.object(live.google_sheets, "configured_targets", side_effect=sheets.SheetsError("rules unavailable")), \
+             patch.object(live.google_sheets, "document_presence_targets", return_value={("GOV-C-02", COMPANY)}):
+            self.assertEqual(live.instance_collector_targets(), {("GOV-C-02", COMPANY)})
+
+    def test_other_instances_never_receive_the_policy_presence_observation(self):
+        self.assertEqual(sheets.collect_document_presence_for_instance(
+            "GOV-C-02", SERVICE, settings=presence_settings(), source=self.source(sheets.FilePresence(self.file, self.file, sheets.DOCX_MIME, "drive")),
+        ), [])
+
+
 class GoogleDriveSourceTest(unittest.TestCase):
     def setUp(self):
         sheets.clear_cache()
 
     def test_reads_sheet_values_and_builds_row_links(self):
         responses = [
-            {"id": "sheet-02", "name": "02_통제운영대장", "mimeType": sheets.GOOGLE_SHEETS_MIME, "size": "123"},
+            {"id": "sheet-02", "name": "02_통제운영대장", "mimeType": sheets.GOOGLE_SHEETS_MIME, "size": "123", "trashed": False},
             {"properties": {"title": "02_통제운영대장"}, "sheets": [{"properties": {"title": "risk_register", "sheetId": 77}}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", "2026. 9. 30"]]}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", 46295]]}]},
@@ -422,7 +502,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
         data = docx_bytes([["대상", "기한", "담당", "근거"], ["고객사", "24시간", "칠은서", "계약"]])
         source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
         responses = [
-            json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.DOCX_MIME, "size": str(len(data))}).encode(),
+            json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.DOCX_MIME, "size": str(len(data)), "trashed": False}).encode(),
             data,
         ]
         with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
@@ -436,7 +516,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
         data = xlsx_bytes([["위험ID", "기한"], ["R-1", datetime(2026, 9, 30)]])
         source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
         responses = [
-            json.dumps({"id": "sheet-02", "name": "02.xlsx", "mimeType": sheets.XLSX_MIME, "size": str(len(data))}).encode(),
+            json.dumps({"id": "sheet-02", "name": "02.xlsx", "mimeType": sheets.XLSX_MIME, "size": str(len(data)), "trashed": False}).encode(),
             data,
         ]
         with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
@@ -446,6 +526,46 @@ class GoogleDriveSourceTest(unittest.TestCase):
         self.assertEqual(sheets.as_date(risk.rows[0][1]["기한"]), date(2026, 9, 30))
         self.assertEqual(ref.media_type, sheets.XLSX_MIME)
         self.assertIn("sheet-02?alt=media", request.call_args_list[1].args[0])
+
+    def test_policy_presence_accepts_native_drive_mime_without_content_download(self):
+        source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
+        meta = {"id": POLICY_FILE_ID, "name": "01_정보보호및개인정보보호_정책서.docx",
+                "mimeType": "application/haansoftdocx", "size": "123", "trashed": False}
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", return_value=json.dumps(meta).encode()) as request:
+            found = source.presence("01_정보보호및개인정보보호_정책서.docx")
+        self.assertEqual(found.media_type, "application/haansoftdocx")
+        self.assertEqual(found.link, f"https://drive.google.com/file/d/{POLICY_FILE_ID}/view")
+        request.assert_called_once()
+        metadata_url = request.call_args.args[0]
+        self.assertIn(f"/drive/v3/files/{POLICY_FILE_ID}?", metadata_url)
+        self.assertIn("fields=id%2Cname%2CmimeType%2Csize%2Ctrashed", metadata_url)
+        self.assertNotIn("alt=media", metadata_url)
+
+    def test_policy_presence_does_not_apply_download_size_limit(self):
+        source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
+        meta = {"id": POLICY_FILE_ID, "name": "01_정보보호및개인정보보호_정책서.docx",
+                "mimeType": "application/haansoftdocx", "size": str(sheets.MAX_BYTES + 1), "trashed": False}
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", return_value=json.dumps(meta).encode()):
+            found = source.presence("01_정보보호및개인정보보호_정책서.docx")
+        self.assertEqual(found.filename, "01_정보보호및개인정보보호_정책서.docx")
+
+    def test_policy_presence_distinguishes_confirmed_absence_from_malformed_metadata(self):
+        for meta, expected in (
+            ({"id": POLICY_FILE_ID, "name": "01_정보보호및개인정보보호_정책서.docx", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": True}, sheets.DocumentMissingError),
+            ({"id": POLICY_FILE_ID, "name": "renamed.docx", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.DocumentMissingError),
+            ({"id": "other-id", "name": "01_정보보호및개인정보보호_정책서.docx", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.SheetsError),
+            ({"id": POLICY_FILE_ID, "name": "", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.SheetsError),
+            ({"id": POLICY_FILE_ID, "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.SheetsError),
+        ):
+            with self.subTest(meta=meta):
+                sheets.clear_cache()
+                source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
+                with patch.object(source, "_access_token", return_value="token"), \
+                     patch.object(source, "_request", return_value=json.dumps(meta).encode()), \
+                     self.assertRaises(expected):
+                    source.presence("01_정보보호및개인정보보호_정책서.docx")
 
     def test_xlsx_with_an_uncalculated_formula_is_not_a_false_rule_failure(self):
         import openpyxl
@@ -496,6 +616,34 @@ class GoogleDriveSourceTest(unittest.TestCase):
             source.table("02_통제운영대장", "risk_register")
         with self.assertRaisesRegex(sheets.SheetsError, "GOOGLE_SERVICE_ACCOUNT_JSON"):
             source._access_token()
+
+    def test_runtime_sheet_target_override_cannot_remove_mandatory_policy_presence_target(self):
+        override = {
+            "rules": TARGETS["rules"],
+            "files": {"00_인스턴스_및_증적목록": {"drive_id": "override-rules-id"}},
+            "instances": {},
+            "instance_aliases": {},
+        }
+        targets = sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)})
+
+        self.assertEqual(sheets.document_presence_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)}), {("GOV-C-02", COMPANY)})
+        self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_id, POLICY_FILE_ID)
+
+    def test_runtime_presence_override_for_another_instance_does_not_replace_chibbo_policy_target(self):
+        override = {
+            "rules": TARGETS["rules"],
+            "files": {},
+            "instances": {},
+            "instance_aliases": {},
+            "document_presence_checks": [{
+                "control_key": "GOV-C-02",
+                "instance_id": "031662278928",
+                "file": "01_정보보호및개인정보보호_정책서.docx",
+            }],
+        }
+        actual = sheets.document_presence_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)})
+
+        self.assertEqual(actual, {("GOV-C-02", COMPANY), ("GOV-C-02", "031662278928")})
 
 
 class Result:
@@ -625,6 +773,22 @@ class SnapshotIntegrationTest(unittest.TestCase):
         self.assertEqual([control.id for control in controls], ["090001000001", "090001000002"])
         self.assertEqual(len(snapshots.due_controls(ScriptedConnection(answer), targets=set())), 1)
 
+    def test_due_controls_keeps_chibbo_policy_presence_monthly_and_instance_scoped(self):
+        def answer(text, params):
+            if "control.instance_id = ANY" in text:
+                return [
+                    self.row("090001000004", "GOV-C-02", COMPANY, "monthly"),
+                    self.row("090001000005", "GOV-C-02", "030001000009", "monthly"),
+                ]
+            return []
+
+        controls = snapshots.due_controls(
+            ScriptedConnection(answer), targets={("GOV-C-02", COMPANY)},
+        )
+        self.assertEqual([(control.instance_id, control.control_key, control.frequency) for control in controls], [
+            (COMPANY, "GOV-C-02", "monthly"),
+        ])
+
     def test_snapshot_combines_control_and_instance_observations(self):
         control = snapshots.ScheduledControl(id="090001000002", instance_id=COMPANY, common_control_id="080001000001",
                                              control_key="GOV-C-06", title="위험 대응", frequency="daily",
@@ -648,6 +812,33 @@ class SnapshotIntegrationTest(unittest.TestCase):
         self.assertEqual(result["judgment"], "failed")
         self.assertEqual(payload["live_observations"][0]["reference"], "https://docs.google.com/x")
 
+    def test_policy_presence_snapshot_preserves_google_drive_source_and_pass(self):
+        control = snapshots.ScheduledControl(id="090001000004", instance_id=COMPANY, common_control_id="080001000004",
+                                             control_key="GOV-C-02", title="정책", frequency="monthly",
+                                             created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+        observation = sheets.observation(
+            "01_정보보호및개인정보보호_정책서.docx", "https://drive.google.com/file/d/policy-file-id/view", "passed",
+            "필수 정책서 파일이 활성 상태로 존재합니다.", source="Google Drive", kind="drive_document_presence", finding_id="GOV-C-02",
+        )
+
+        def answer(text, params):
+            if "control_evidence_links" in text:
+                return []
+            if "SELECT revision.id" in text or "SELECT id FROM evidence.evidence_assets" in text:
+                return [{"id": "150001000004"}]
+            if "COALESCE(max(version_no)" in text:
+                return [{"version_no": 0}]
+            return []
+
+        stored = {}
+        with patch.object(snapshots.storage, "put_bytes", side_effect=lambda key, body, digest, media: stored.update(body=body) or "v1"):
+            result = snapshots.materialize_control_now(
+                ScriptedConnection(answer), control, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
+                collect=lambda key: [], instance_collect=lambda key, instance: [observation],
+            )
+        self.assertEqual(result["judgment"], "passed")
+        self.assertEqual(json.loads(stored["body"])["live_observations"][0]["source"], "Google Drive")
+
     def test_default_instance_collector_ignores_unconfigured_instances(self):
         self.assertEqual(live.collect_for_instance("GOV-C-06", "030001000001"), [])
 
@@ -667,6 +858,26 @@ class RetestIntegrationTest(unittest.TestCase):
                                                             instance_collect=lambda key, instance: [{"judgment": "passed", "instance": instance}])
         self.assertEqual(results, [{"test_run_id": "160001000001"}])
         self.assertEqual(seen, [("160001000001", [{"judgment": "passed", "instance": COMPANY}])])
+
+    def test_pending_policy_retest_recollects_only_the_chibbo_drive_presence_target(self):
+        def answer(text, params):
+            if "automated_retest_requests" in text:
+                return [
+                    {"test_run_id": "160001000003", "control_key": "GOV-C-02", "instance_id": COMPANY},
+                    {"test_run_id": "160001000004", "control_key": "GOV-C-02", "instance_id": SERVICE},
+                ]
+            return []
+
+        observation = {"source": "Google Drive", "target": "01_정보보호및개인정보보호_정책서.docx",
+                       "reference": "drive", "observed_at": "2026-10-03T00:00:00Z", "judgment": "passed", "summary": "활성 파일"}
+        seen = []
+        with patch.object(live, "instance_collector_targets", return_value={("GOV-C-02", COMPANY)}), \
+             patch.object(retests, "complete_automated", side_effect=lambda conn, run, observations, at: seen.append((run, observations)) or {"test_run_id": run}):
+            results = retests.run_pending_automated_retests(
+                ScriptedConnection(answer), collect=lambda key: [], instance_collect=lambda key, instance: [observation],
+            )
+        self.assertEqual(results, [{"test_run_id": "160001000003"}])
+        self.assertEqual(seen, [("160001000003", [observation])])
 
 
 class DefinitionConstraintTest(unittest.TestCase):

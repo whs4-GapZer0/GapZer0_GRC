@@ -472,6 +472,9 @@ MAPPED_INSTANCE_TYPES = {"legal_entity", "service", "system"}
 # timer-compatible frequencies, so saving a manual cadence never fabricates a
 # provider observation.
 PUBLISHED_CONTROL_FREQUENCIES = {
+    # Governance: the active policy document is checked monthly for the
+    # configured legal-entity evidence scope.
+    "GOV-C-02": "monthly",
     # Secure configuration
     "SCF-C-01": "daily", "SCF-C-02": "daily",
     # Human resource security

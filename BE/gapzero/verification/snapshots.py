@@ -102,17 +102,18 @@ def observations_from_snapshot(payload: object) -> list[dict[str, Any]]:
 def _latest_completed_at(connection: Connection, control_id: str) -> datetime | None:
     row = connection.execute(
         """
-        SELECT completed_at
-        FROM testing.test_runs
-        WHERE instance_control_id = %s
-          AND status IN ('passed', 'failed', 'inconclusive')
-          AND completed_at IS NOT NULL
-        ORDER BY completed_at DESC, id DESC
+        SELECT snapshot.collected_at
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN evidence.evidence_versions AS evidence
+          ON evidence.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+          AND evidence.metadata ->> 'collection_trigger' IN ('initial', 'scheduled')
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
         LIMIT 1
         """,
         (control_id,),
     ).fetchone()
-    return row["completed_at"] if row else None
+    return row["collected_at"] if row else None
 
 
 def _ensure_definition(connection: Connection, control: ScheduledControl) -> int:

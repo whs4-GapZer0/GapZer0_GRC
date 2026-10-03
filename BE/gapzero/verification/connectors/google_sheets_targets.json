@@ -8,7 +8,7 @@
     "05_인원·권한_관리대장": {"drive_id": "", "local_file": "05_인원·권한_관리대장.xlsx"},
     "06_자산·공급자_관리대장": {"drive_id": "", "local_file": "06_자산·공급자_관리대장.xlsx"},
     "07_변경·취약점_관리대장": {"drive_id": "", "local_file": "07_변경·취약점_관리대장.xlsx"},
-    "01_정보보호및개인정보보호_정책서.docx": {"drive_id": "", "local_file": "01_정보보호및개인정보보호_정책서.docx"},
+    "01_정보보호및개인정보보호_정책서.docx": {"drive_id": "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44", "local_file": "01_정보보호및개인정보보호_정책서.docx"},
     "03_개인정보처리방침.docx": {"drive_id": "", "local_file": "03_개인정보처리방침.docx"},
     "08_침해사고대응_및_복구절차서.docx": {"drive_id": "", "local_file": "08_침해사고대응_및_복구절차서.docx"},
     "09_점검·훈련·복구시험_결과보고서.docx": {"drive_id": "", "local_file": "09_점검·훈련·복구시험_결과보고서.docx"}
@@ -24,5 +24,12 @@
     "치뽀 채용 서비스": "치뽀 채용지원 서비스",
     "사내 HR 시스템": "치뽀 사내 HR 시스템",
     "자산관리 시스템": "치뽀 자산관리 시스템"
-  }
+  },
+  "document_presence_checks": [
+    {
+      "control_key": "GOV-C-02",
+      "instance_id": "031662278927",
+      "file": "01_정보보호및개인정보보호_정책서.docx"
+    }
+  ]
 }
