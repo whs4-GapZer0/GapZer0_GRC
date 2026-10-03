@@ -539,10 +539,22 @@ Resources:
                   - ecr:PutImage
                   - ecr:UploadLayerPart
                 Resource: !GetAtt EcrRepository.Arn
+              - Sid: ReadOnlyGapZer0ImageForTrivy
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:DescribeImages
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !GetAtt EcrRepository.Arn
               - Sid: PublishOnlyTrivySecretReport
                 Effect: Allow
                 Action: s3:PutObject
                 Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/secret/latest.json'
+              - Sid: PublishOnlyTrivyEolReport
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/eol/latest.json'
               - Sid: StartAndInspectOnlyGapZer0Compute
                 Effect: Allow
                 Action:

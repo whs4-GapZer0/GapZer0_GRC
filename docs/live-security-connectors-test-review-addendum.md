@@ -101,6 +101,24 @@ API/스냅샷에 기록하지 않는다.
 뒤, 위 source key를 connector secret에 넣고 workflow를 한 번 실행하는 순서다. 첫
 보고서가 저장되면 다음 INF-C-01 snapshot은 `평가 불가` 대신 실제 Trivy 결과를 기록한다.
 
+### AST-C-06 Trivy OS lifecycle report
+
+`AST-C-06`은 secret scan이 아니라 deployed container image의 OS lifecycle metadata를
+판정하므로 `TRIVY_SECRET_REPORT_S3_URI`를 재사용하지 않는다. `trivy-eol-report.yml`은
+배포 성공 후와 매일 09:37 KST에 최신 ECR image 세 개를 검사하고, private bucket의
+`evidence/trivy/eol/latest.json`에 Trivy JSON array를 저장한다. runtime connector
+secret에는 아래 키를 추가한다.
+
+```json
+{
+  "TRIVY_REPORT_S3_URI": "s3://gapzero-evidence-<account>-ap-northeast-2/evidence/trivy/eol/latest.json"
+}
+```
+
+이 보고서는 취약점·OS 메타데이터를 private evidence bucket에만 저장한다. collector는
+`Metadata.OS.EOSL`을 기준으로 각 container image OS의 지원 종료 여부를 판정하며,
+보고서가 48시간을 넘기면 의도적으로 `평가 불가`가 된다.
+
 TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZUH_CA_BUNDLE` 및
 `WAZUH_INDEXER_CA_BUNDLE`으로 명시적으로 신뢰한다. 로컬에서는 PEM 파일 경로,
 전용 Secret에서는 PEM 본문을 사용한다. 인증서 검증을 끄는 설정은 제공하지 않는다.
