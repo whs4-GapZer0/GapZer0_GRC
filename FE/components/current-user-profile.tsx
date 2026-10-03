@@ -1,6 +1,5 @@
 "use client";
 
-import { MoreHorizontal } from "lucide-react";
 import {
   currentUserEmail,
   currentUserInitial,
@@ -20,7 +19,6 @@ export function CurrentUserProfile({ user }: { user: CurrentUser | null }) {
         <p>{currentUserName(user)}</p>
         <span>{currentUserEmail(user)}</span>
       </div>
-      <MoreHorizontal className="size-4 text-white/35 group-data-[collapsible=icon]:hidden" />
     </div>
   );
 }
