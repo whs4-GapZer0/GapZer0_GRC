@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { EvidenceVerificationResult, InstanceControlVerification, LiveVerificationJudgment, ManualVerificationChecklistItem } from "@/lib/api-types";
 
 import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -15,12 +16,6 @@ const judgmentLabel: Record<LiveVerificationJudgment, string> = {
   failed: "실패",
   inconclusive: "평가 불가",
 };
-
-function judgmentVariant(judgment: LiveVerificationJudgment) {
-  if (judgment === "failed") return "destructive" as const;
-  if (judgment === "inconclusive") return "outline" as const;
-  return "secondary" as const;
-}
 
 function formatTime(value: string | null) {
   if (!value) return "기록 없음";
@@ -38,7 +33,7 @@ function EvidenceResult({ result }: { result: EvidenceVerificationResult }) {
   return <article className="grid gap-3 border-b p-4 last:border-b-0 md:grid-cols-[minmax(0,1fr)_8rem_8rem_minmax(0,1.2fr)] md:items-center">
     <div className="min-w-0"><p className="font-medium">{result.evidence_title}</p><p className="mt-1 truncate text-xs text-muted-foreground">{result.evidence_reference} · {result.submitted_by.display_name}</p></div>
     <p className="text-sm">{formatTime(result.tested_at)}</p>
-    <Badge variant={judgmentVariant(judgment)}>{judgmentLabel[judgment]}</Badge>
+    <StatusBadge status={judgmentLabel[judgment]} />
     <p className="text-sm leading-6 text-muted-foreground">{detail}</p>
   </article>;
 }
@@ -134,7 +129,7 @@ export function LiveTestReview({ afterOverview, error, loading, onMaterializeFai
         {live.length ? <div className="divide-y">{live.map((item, index) => <article className="grid gap-3 p-4 md:grid-cols-[minmax(10rem,.8fr)_minmax(10rem,.9fr)_8rem_minmax(0,1.4fr)] md:items-center" key={`${item.source}-${item.target}-${item.reference}-${index}`}>
           <div><p className="font-medium">{item.source}</p><p className="mt-1 text-xs text-muted-foreground">수집: {formatTime(item.observed_at)}</p></div>
           <div className="min-w-0"><p className="truncate text-sm font-medium">{item.target}</p>{item.branch ? <p className="mt-1 truncate font-mono text-xs text-muted-foreground">브랜치: {item.branch}{item.commit_sha ? ` · ${item.commit_sha.slice(0, 12)}` : ""}{item.workflow_run_id ? ` · run ${item.workflow_run_id}` : ""}</p> : null}<p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={item.reference}>원본: <ReferenceLink reference={item.reference} /></p></div>
-          <Badge variant={judgmentVariant(item.judgment)}>{judgmentLabel[item.judgment]}</Badge>
+          <StatusBadge status={judgmentLabel[item.judgment]} />
           <p className="text-sm leading-6 text-muted-foreground">{item.summary}</p>
         </article>)}</div> : <p className="px-6 py-8 text-sm text-muted-foreground">{requiredSources.length ? "검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다." : "이 통제에는 발행된 실시간 제공자 원천이 없습니다."}</p>}{isHybridTest ? <section aria-label="수동 증적 확인" className="border-t"><div className="px-6 pt-5"><p className="font-semibold">수동 증적 확인</p><p className="mt-1 text-sm text-muted-foreground">자동 판정과 함께 제출된 증적을 발행된 평가 질문으로 확인합니다. 두 검증이 모두 통과해야 합니다.</p></div><ManualEvidenceChecklist readOnly={verification?.permissions?.can_execute !== true} checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} key={`hybrid:${manualChecklist.map((item) => item.question_id).join(":")}`} onSave={onSaveManualResult ?? (async () => undefined)} saving={loading} /></section> : null}</>}
       </CardContent>

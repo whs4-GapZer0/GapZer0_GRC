@@ -1,6 +1,7 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -109,7 +110,8 @@ export function getControlVerificationProfile(controlId: string, frequency?: str
 }
 
 function VerificationBadge({ status }: { status: VerificationStatus }) {
-  const variant = status === "개선 필요" || status === "재시험 필요" ? "destructive" : status === "통과" || status === "운영 중" ? "secondary" : "outline";
+  if (status === "통과" || status === "개선 필요" || status === "평가 불가") return <StatusBadge status={status} />;
+  const variant = status === "재시험 필요" ? "destructive" : "secondary";
   return <Badge variant={variant}>{status}</Badge>;
 }
 

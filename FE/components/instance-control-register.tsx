@@ -2,24 +2,13 @@
 
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { CircleCheck, CircleHelp, CircleMinus, CircleX, Clock3, type LucideIcon } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import { Input } from "@/components/ui/input";
 import type { InstanceControlRegisterRow, LatestJudgment } from "@/lib/api-types";
 
 const labels: Record<LatestJudgment, string> = {
   passed: "Pass · 통과", failed: "Fail · 실패", untested: "미시험", blocked: "시험 불가", inconclusive: "판정 보류",
 };
-const judgmentIcons: Record<LatestJudgment, LucideIcon> = {
-  passed: CircleCheck, failed: CircleX, untested: Clock3, blocked: CircleMinus, inconclusive: CircleHelp,
-};
-
-function JudgmentBadge({ judgment }: { judgment: LatestJudgment }) {
-  const Icon = judgmentIcons[judgment];
-  return <Badge variant="outline" className="control-judgment-badge gap-1.5 px-2.5 py-1 text-xs font-semibold [&>svg]:size-4" data-judgment={judgment}>
-    <Icon aria-hidden="true" />{labels[judgment]}
-  </Badge>;
-}
 
 export function InstanceControlRegister({ rows }: { rows: InstanceControlRegisterRow[] }) {
   const searchParams = useSearchParams();
@@ -48,7 +37,7 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
         <td className="p-4"><a className="no-underline transition-colors hover:text-accent-foreground" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></td>
         <td className="p-4">{row.common_control.domain}</td>
         <td className="p-4">
-          <JudgmentBadge judgment={row.latest_judgment} />
+          <StatusBadge status={labels[row.latest_judgment]} />
           <div className="mt-2 space-y-0.5 whitespace-nowrap text-xs text-muted-foreground">
             <p>{row.latest_tested_at ? <time dateTime={row.latest_tested_at}>{row.latest_tested_at.slice(0, 10)}</time> : "시험 이력 없음"}</p>
             <p>증적 {row.evidence_count}건</p>

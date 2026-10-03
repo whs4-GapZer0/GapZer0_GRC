@@ -15,6 +15,7 @@ const vite = await createServer({
   root: frontendRoot,
 });
 const { LiveTestReview } = await vite.ssrLoadModule("/components/live-test-review.tsx");
+const { StatusBadge } = await vite.ssrLoadModule("/components/status-badge.tsx");
 const { IamComparisonRules } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
 const { NetBoxNetworkBaselineSummary } = await vite.ssrLoadModule("/components/netbox-network-baseline-summary.tsx");
 
@@ -115,11 +116,17 @@ test("브랜치별 CI/CD 관측은 branch·commit·run provenance를 함께 렌�
   assert.match(markup, /run 43/);
 });
 
-test("통과·실패·평가 불가 판정은 서로 다른 badge variant로 표시된다", () => {
+test("통과·실패·평가 불가는 통제 목록과 같은 색상 상태 및 아이콘으로 구분된다", () => {
   const markup = renderReview();
 
-  for (const [label, variant] of [["통과", "secondary"], ["실패", "destructive"], ["평가 불가", "outline"]]) {
-    assert.match(markup, new RegExp(`<span data-slot="badge" data-variant="${variant}"[^>]*>${label}</span>`));
+  for (const [label, judgment, icon] of [["통과", "passed", "circle-check"], ["실패", "failed", "circle-x"], ["평가 불가", "inconclusive", "circle-question-mark"]]) {
+    const badge = renderToStaticMarkup(React.createElement(StatusBadge, { status: label }));
+    assert.match(badge, /control-judgment-badge/);
+    assert.match(badge, new RegExp(`data-judgment="${judgment}"`));
+    assert.match(badge, new RegExp(`lucide-${icon}`));
+    assert.match(badge, /aria-hidden="true"/);
+    assert.ok(badge.endsWith(`${label}</span>`));
+    assert.ok(markup.includes(badge), `${label} 배지는 관측 결과에도 동일하게 적용되어야 합니다.`);
   }
   assert.match(markup, /검증 사이클/);
   assert.match(markup, /저장된 증적별 시험 결과/);
