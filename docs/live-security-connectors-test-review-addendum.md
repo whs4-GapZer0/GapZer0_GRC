@@ -37,7 +37,7 @@ AWS 이외의 비밀은 Secrets Manager에서 주입된 환경 변수로만 읽�
 | AWS | `AWS_REGION`, 인스턴스 역할, 선택 `AWS_TARGET_ROLE_ARN` | 장기 Access Key 대신 instance role, 대상 계정은 STS AssumeRole | 대상 역할에는 읽기 API만 부여하고 GapZer0 시크릿은 원래 런타임 역할만 읽음 |
 | Wazuh API (SCF-C-02) | `WAZUH_API_URL`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, 선택 `WAZUH_CA_BUNDLE` | Wazuh의 읽기 전용 서비스 계정 | JWT는 요청마다 획득하고 보관하지 않음 |
 | Wazuh Indexer (IEM-C-06/C-07) | `WAZUH_INDEXER_URL`, `WAZUH_INDEXER_USERNAME`, `WAZUH_INDEXER_PASSWORD`, 선택 `WAZUH_INDEXER_CA_BUNDLE` | `wazuh-alerts-*` 읽기 전용 계정 | Indexer credential은 서버에만 두고 TLS를 검증함 |
-| Microsoft Graph | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | Entra 앱 등록의 client-credentials | IAM-C-02는 `AuditLog.Read.All`, `Policy.Read.All` application permission과 tenant admin consent |
+| Microsoft Graph | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | Entra 앱 등록의 client-credentials | IAM-C-02는 `AuditLog.Read.All`, `Policy.Read.All`, `UserAuthenticationMethod.Read.All`, `RoleManagement.Read.Directory` application permission과 tenant admin consent |
 | GitHub | `GITHUB_OWNER`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN` | 선택 저장소만 설치한 GitHub App 또는 만료일이 있는 fine-grained PAT | Metadata·Contents·Pull requests·Administration·Actions·Code/Secret/Dependabot alerts 및 조직 Members 읽기 |
 
 배포 환경에서는 위 값을 컨테이너 환경변수로 직접 전달하지 않는다. EC2 런타임은
@@ -65,11 +65,28 @@ JSON 시크릿에서 필요한 키를 요청 시 읽는다. Wazuh 전용 시크�
 }
 ```
 
-앱 등록에는 **application** 권한 `AuditLog.Read.All`과 `Policy.Read.All`을 추가하고
-각 권한에 tenant admin consent를 부여한다. 전자는 관리자 MFA 등록 정보,
-후자는 Conditional Access 정책을 읽는 데 필요하다. 자격증명 또는 권한이 없으면
-IAM-C-02는 의도적으로 `평가 불가`를 유지한다. 반대로 조회가 성공했지만 전역 MFA
-Conditional Access 정책이 없거나 사용자 제외가 있으면 `개선 필요`로 판정한다.
+앱 등록에는 **application** 권한 `AuditLog.Read.All`, `Policy.Read.All`,
+`UserAuthenticationMethod.Read.All`, `RoleManagement.Read.Directory`를 추가하고 각 권한에
+tenant admin consent를 부여한다. `AuditLog.Read.All`은 관리자 MFA 등록 보고서,
+`Policy.Read.All`은 Conditional Access 정책과 보안 기본값, 나머지 두 권한은 Entra ID
+Free 테넌트용 대체 경로(관리자 역할 구성원과 인증 방법)를 읽는 데 필요하다.
+
+Entra ID Free 테넌트에서 Graph는 P1/P2 전용 보고서(`userRegistrationDetails`,
+`auditLogs/signIns`)에 `Authentication_RequestFromNonPremiumTenantOrB2CTenant` 403을
+반환한다. 이 코드일 때만 다음 대체 경로를 사용한다.
+
+- 관리자 MFA: `/directoryRoles`의 활성 역할 사용자 구성원별
+  `/users/{id}/authentication/methods`에 Authenticator·전화·FIDO2·OATH·Windows Hello
+  등 2차 인증 수단이 있는지 확인한다. 비밀번호·이메일·임시 액세스 패스는 MFA로 보지 않는다.
+- 전역 MFA: Conditional Access 정책이 없거나 라이선스상 사용할 수 없으면
+  `/policies/identitySecurityDefaultsEnforcementPolicy`의 보안 기본값 활성화 여부로
+  판정한다(보안 기본값과 Conditional Access는 상호 배타적이다).
+- IEM-C-05·IEM-C-07의 Graph 활동 수집: sign-in 로그 대신 같은 시간창의
+  `/auditLogs/directoryAudits`를 읽는다.
+
+자격증명이 없거나 위 코드 외의 401/403이면 의도적으로 `평가 불가`를 유지한다.
+조회가 성공했지만 관리자에게 MFA 수단이 없거나, 전역 MFA Conditional Access 정책과
+보안 기본값이 모두 없으면 `개선 필요`로 판정한다.
 별도 AWS 계정을 대상으로 지정할 경우에는 GapZer0 bootstrap의
 `ChibboTargetReadRoleArn`에 정확히 같은 Role ARN을 설정하고, 대상 Role trust에는
 GapZer0 런타임 Role과 `AWS_TARGET_ROLE_EXTERNAL_ID` 조건을 함께 둔다. 기본값은

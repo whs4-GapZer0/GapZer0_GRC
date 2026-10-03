@@ -607,6 +607,95 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "failed")
         self.assertIn("정책이 없습니다", observations[0]["summary"])
 
+    def test_graph_conditional_access_uses_security_defaults_on_entra_free(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        ca_url = graph + "/identity/conditionalAccess/policies?$select=id,displayName,state,conditions,grantControls&$top=100"
+        defaults_url = graph + "/policies/identitySecurityDefaultsEnforcementPolicy"
+        for enabled, judgment in ((True, "passed"), (False, "failed")):
+            with self.subTest(enabled=enabled):
+                routes = {
+                    ca_url: live.ConnectorHTTPError(403, live.GRAPH_NON_PREMIUM_TENANT_ERROR),
+                    defaults_url: {"id": "00000000000000000000", "isEnabled": enabled},
+                }
+                with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+                    live, "_json_request", side_effect=_route_response(routes),
+                ):
+                    observations = live.graph_conditional_access()
+                self.assertEqual([item["judgment"] for item in observations], [judgment])
+                self.assertEqual(observations[0]["reference"], "/policies/identitySecurityDefaultsEnforcementPolicy")
+                self.assertIn("Entra ID Free", observations[0]["summary"])
+
+    def test_graph_conditional_access_without_any_policy_checks_security_defaults(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        routes = {
+            graph + "/identity/conditionalAccess/policies?$select=id,displayName,state,conditions,grantControls&$top=100": {"value": []},
+            graph + "/policies/identitySecurityDefaultsEnforcementPolicy": {"isEnabled": True},
+        }
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=_route_response(routes),
+        ):
+            observations = live.graph_conditional_access()
+        self.assertEqual(observations[0]["judgment"], "passed")
+        self.assertEqual(observations[0]["source"], "Microsoft Graph security defaults")
+
+    def test_graph_conditional_access_permission_denial_stays_inconclusive(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=live.ConnectorHTTPError(403, "AccessDenied"),
+        ):
+            observations = live.graph_conditional_access()
+        self.assertEqual(observations[0]["judgment"], "inconclusive")
+
+    def test_graph_mfa_reads_admin_authentication_methods_on_entra_free(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        routes = {
+            graph + "/reports/authenticationMethods/userRegistrationDetails?$select=userPrincipalName,isMfaRegistered,isAdmin&$top=100":
+                live.ConnectorHTTPError(403, live.GRAPH_NON_PREMIUM_TENANT_ERROR),
+            graph + "/directoryRoles?$select=id,displayName": {"value": [{"id": "role-1", "displayName": "Global Administrator"}]},
+            graph + "/directoryRoles/role-1/members?$select=id,userPrincipalName": {"value": [
+                {"@odata.type": "#microsoft.graph.user", "id": "user-1", "userPrincipalName": "admin@example.test"},
+                {"@odata.type": "#microsoft.graph.user", "id": "user-2", "userPrincipalName": "ops@example.test"},
+                {"@odata.type": "#microsoft.graph.servicePrincipal", "id": "sp-1"},
+            ]},
+            graph + "/users/user-1/authentication/methods": {"value": [
+                {"@odata.type": "#microsoft.graph.passwordAuthenticationMethod"},
+                {"@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethod"},
+            ]},
+            graph + "/users/user-2/authentication/methods": {"value": [
+                {"@odata.type": "#microsoft.graph.passwordAuthenticationMethod"},
+                {"@odata.type": "#microsoft.graph.emailAuthenticationMethod"},
+            ]},
+        }
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=_route_response(routes),
+        ):
+            observations = live.graph_mfa()
+        self.assertEqual(
+            [(item["target"], item["judgment"]) for item in observations],
+            [("admin@example.test", "passed"), ("ops@example.test", "failed")],
+        )
+        self.assertTrue(all(item["source"] == "Microsoft Graph authentication methods" for item in observations))
+
+    def test_graph_mfa_other_permission_errors_stay_inconclusive(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=live.ConnectorHTTPError(403, "Authorization_RequestDenied"),
+        ):
+            observations = live.graph_mfa()
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+
+    def test_json_request_keeps_only_the_provider_error_code(self):
+        from urllib.error import HTTPError
+
+        body = json.dumps({"error": {"code": live.GRAPH_NON_PREMIUM_TENANT_ERROR, "message": "tenant fixture-tenant-detail"}}).encode()
+        failure = HTTPError("https://graph.microsoft.com/v1.0/auditLogs/signIns", 403, "Forbidden", {}, io.BytesIO(body))
+        with patch.object(live, "urlopen", side_effect=failure):
+            with self.assertRaises(live.ConnectorHTTPError) as raised:
+                live._json_request("https://graph.microsoft.com/v1.0/auditLogs/signIns")
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(raised.exception.provider_code, live.GRAPH_NON_PREMIUM_TENANT_ERROR)
+        self.assertNotIn("fixture-tenant-detail", str(raised.exception))
+
     @patch.dict(os.environ, {}, clear=True)
     def test_graph_missing_configuration_identifies_only_required_setting_names(self):
         observation = live.graph_mfa()[0]
@@ -1012,6 +1101,29 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             failed = live.wazuh_scf_c_02_inventory()
         self.assertEqual(failed[0]["judgment"], "failed")
         self.assertIn("승인 목록 밖 패키지 1건", failed[0]["summary"])
+
+    def test_scf_c_02_accepts_repeated_package_names_from_multiple_versions(self) -> None:
+        completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        policy = json.dumps({
+            "schema": live.WAZUH_SCF_C02_POLICY_SCHEMA,
+            "agents": {"fixture-agent": {"allowed_packages": ["kernel", "wazuh-agent"], "fim_max_age_hours": 24}},
+        })
+        agents = ("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}])
+        reads = [
+            {"data": {"affected_items": [{"name": "kernel", "version": "6.1.1"}, {"name": "kernel", "version": "6.1.2"}, {"name": "wazuh-agent"}], "total_affected_items": 3}},
+            {"data": {"affected_items": [{"start": completed_at, "end": completed_at}]}},
+        ]
+        with patch.object(live, "_wazuh_agents", return_value=agents), patch.object(live, "_connector_value", return_value=policy), patch.object(live, "_json_request", side_effect=reads):
+            observations = live.wazuh_scf_c_02_inventory()
+        self.assertEqual([item["judgment"] for item in observations], ["passed", "passed"])
+
+        nameless = [
+            {"data": {"affected_items": [{"name": "kernel"}, {"version": "1"}], "total_affected_items": 2}},
+            {"data": {"affected_items": [{"start": completed_at, "end": completed_at}]}},
+        ]
+        with patch.object(live, "_wazuh_agents", return_value=agents), patch.object(live, "_connector_value", return_value=policy), patch.object(live, "_json_request", side_effect=nameless):
+            observations = live.wazuh_scf_c_02_inventory()
+        self.assertEqual(observations[0]["judgment"], "inconclusive")
 
     def test_scf_c_02_missing_baseline_is_failed_not_inconclusive(self) -> None:
         agents = ("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}])

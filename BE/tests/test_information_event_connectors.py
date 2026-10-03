@@ -181,6 +181,28 @@ class InformationEventConnectorTest(unittest.TestCase):
         fresh = collect_event_source_freshness({k:v for k,v in CONFIG.items() if not k.startswith("WAZUH_")}, transport=Transport([]))
         self.assertEqual(fresh[0]["judgment"], "inconclusive")
 
+    def test_graph_activity_falls_back_to_directory_audits_on_entra_free(self):
+        non_premium = response({"error": {"code": "Authentication_RequestFromNonPremiumTenantOrB2CTenant", "message": "tenant detail"}}, "https://graph.example/v1.0/auditLogs/signIns", status=403)
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            non_premium,
+            response({"value": [{"id": "audit-1"}]}, "https://graph.example/v1.0/auditLogs/directoryAudits"),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z", transport.requests[2].url)
+        self.assertNotIn("tenant detail", str(result))
+
+    def test_graph_activity_other_forbidden_errors_stay_inconclusive(self):
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"error": {"code": "Authorization_RequestDenied"}}, "https://graph.example/v1.0/auditLogs/signIns", status=403),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
     def test_azure_flow_log_aggregate_is_failed_when_rejected_count_exceeds_threshold(self):
         transport = Transport([response({
             "tables": [{

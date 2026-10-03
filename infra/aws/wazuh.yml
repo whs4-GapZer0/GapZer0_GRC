@@ -163,12 +163,23 @@ Resources:
           export DEBIAN_FRONTEND=noninteractive
 
           dnf install -y docker git jq openssl
+          install -d -m 755 /usr/local/lib/docker/cli-plugins
+          curl --fail --location --silent --show-error \
+            https://github.com/docker/compose/releases/download/v2.29.1/docker-compose-linux-x86_64 \
+            -o /usr/local/lib/docker/cli-plugins/docker-compose
+          chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
           systemctl enable --now docker
+          docker compose version
           sysctl -w vm.max_map_count=262144
           printf '%s\n' 'vm.max_map_count=262144' >/etc/sysctl.d/99-gapzero-wazuh.conf
 
           install -d -m 700 /opt/wazuh
-          git clone --depth 1 --branch '${WazuhDockerTag}' https://github.com/wazuh/wazuh-docker.git /opt/wazuh/wazuh-docker
+          if [ -d /opt/wazuh/wazuh-docker/.git ]; then
+            git -C /opt/wazuh/wazuh-docker fetch --depth 1 origin 'refs/tags/${WazuhDockerTag}'
+            git -C /opt/wazuh/wazuh-docker checkout --detach FETCH_HEAD
+          else
+            git clone --depth 1 --branch '${WazuhDockerTag}' https://github.com/wazuh/wazuh-docker.git /opt/wazuh/wazuh-docker
+          fi
           cd /opt/wazuh/wazuh-docker/single-node
 
           token="$(curl --fail --silent --show-error -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
@@ -179,15 +190,47 @@ Resources:
           api_admin_password="$(password)"
           api_reader_password="$(password)"
 
-          # The generated indexer certificates retain their internal Docker DNS
-          # names and also contain the private EC2 IP as a SAN. GapZer0 can
-          # therefore verify TLS when it connects through the VPC address.
-          sed -i "s/ip: wazuh.indexer/ip: $private_ip/; s/ip: wazuh.manager/ip: $private_ip/" config/certs.yml
           docker compose -f generate-indexer-certs.yml run --rm generator
 
+          # The upstream generator marks its root as a CA but omits
+          # keyCertSign. Python/OpenSSL clients then reject the otherwise
+          # valid indexer chain. Reissue the root with the same private key
+          # before minting the public connector certificate; existing internal
+          # leaf certificates remain verifiable because the key and subject do
+          # not change.
+          root_ca_subject="$(openssl x509 -in config/wazuh_indexer_ssl_certs/root-ca.pem -noout -subject -nameopt compat | sed 's/^subject= *//')"
+          printf '%s\n' '[v3_ca]' 'basicConstraints=critical,CA:true' 'keyUsage=critical,keyCertSign,cRLSign' 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always,issuer' >/opt/wazuh/indexer-root-ca.cnf
+          openssl req -x509 -new -sha256 -days 3650 \
+            -key config/wazuh_indexer_ssl_certs/root-ca.key -subj "$root_ca_subject" \
+            -extensions v3_ca -config /opt/wazuh/indexer-root-ca.cnf \
+            -out /opt/wazuh/root-ca.pem
+          mv /opt/wazuh/root-ca.pem config/wazuh_indexer_ssl_certs/root-ca.pem
+          rm -f /opt/wazuh/indexer-root-ca.cnf
+
+          # Retain the Docker DNS SAN required by Filebeat while adding the
+          # private EC2 address that the GapZer0 runtime uses. The node subject
+          # stays equal to plugins.security.nodes_dn in wazuh.indexer.yml.
+          cat >/opt/wazuh/indexer-san.cnf <<EOF
+          basicConstraints=CA:FALSE
+          keyUsage=digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth,clientAuth
+          subjectAltName=DNS:wazuh.indexer,IP:$private_ip
+          subjectKeyIdentifier=hash
+          authorityKeyIdentifier=keyid,issuer
+          EOF
+          openssl req -new -key config/wazuh_indexer_ssl_certs/wazuh.indexer-key.pem \
+            -subj '/C=US/L=California/O=Wazuh/OU=Wazuh/CN=wazuh.indexer' \
+            -out /opt/wazuh/wazuh.indexer.csr
+          openssl x509 -req -sha256 -days 3650 -in /opt/wazuh/wazuh.indexer.csr \
+            -CA config/wazuh_indexer_ssl_certs/root-ca.pem \
+            -CAkey config/wazuh_indexer_ssl_certs/root-ca.key -CAcreateserial \
+            -extfile /opt/wazuh/indexer-san.cnf \
+            -out config/wazuh_indexer_ssl_certs/wazuh.indexer.pem
+          rm -f /opt/wazuh/indexer-san.cnf /opt/wazuh/wazuh.indexer.csr
+
           wazuh_image_tag="$(printf '%s' '${WazuhDockerTag}' | sed 's/^v//')"
-          indexer_admin_hash="$(docker run --rm --entrypoint bash "wazuh/wazuh-indexer:$wazuh_image_tag" /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$indexer_admin_password" | tail -n 1)"
-          indexer_reader_hash="$(docker run --rm --entrypoint bash "wazuh/wazuh-indexer:$wazuh_image_tag" /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$indexer_reader_password" | tail -n 1)"
+          indexer_admin_hash="$(docker run --rm -e JAVA_HOME=/usr/share/wazuh-indexer/jdk --entrypoint bash "wazuh/wazuh-indexer:$wazuh_image_tag" /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$indexer_admin_password" | tail -n 1)"
+          indexer_reader_hash="$(docker run --rm -e JAVA_HOME=/usr/share/wazuh-indexer/jdk --entrypoint bash "wazuh/wazuh-indexer:$wazuh_image_tag" /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$indexer_reader_password" | tail -n 1)"
           python3 - config/wazuh_indexer/internal_users.yml "$indexer_admin_hash" <<'PY'
           from pathlib import Path
           import re
@@ -199,22 +242,35 @@ Resources:
           path.write_text(updated)
           PY
           printf '%s\n' '' 'gapzero-reader:' "  hash: \"$indexer_reader_hash\"" '  reserved: false' '  backend_roles:' '  - "gapzero_alert_reader"' '  description: "GapZer0 alert index reader"' >>config/wazuh_indexer/internal_users.yml
-          cp build-docker-images/wazuh-indexer/config/roles.yml config/wazuh_indexer/roles.yml
-          cp build-docker-images/wazuh-indexer/config/roles_mapping.yml config/wazuh_indexer/roles_mapping.yml
+          cp ../build-docker-images/wazuh-indexer/config/roles.yml config/wazuh_indexer/roles.yml
+          cp ../build-docker-images/wazuh-indexer/config/roles_mapping.yml config/wazuh_indexer/roles_mapping.yml
           printf '%s\n' '' 'gapzero_alert_reader:' '  reserved: false' '  hidden: false' '  cluster_permissions: []' '  index_permissions:' '  - index_patterns:' '    - "wazuh-alerts-*"' '    dls: ""' '    fls: []' '    masked_fields: []' '    allowed_actions:' '    - "read"' '  tenant_permissions: []' '  static: false' >>config/wazuh_indexer/roles.yml
           printf '%s\n' '' 'gapzero_alert_reader:' '  reserved: false' '  hidden: false' '  backend_roles:' '  - "gapzero_alert_reader"' '  hosts: []' '  users:' '  - "gapzero-reader"' '  and_backend_roles: []' >>config/wazuh_indexer/roles_mapping.yml
           sed -i "s/INDEXER_PASSWORD=SecretPassword/INDEXER_PASSWORD=$indexer_admin_password/g; s/API_USERNAME=wazuh-wui/API_USERNAME=gapzero-bootstrap/g; s/API_PASSWORD=MyS3cr37P450r.\*-/API_PASSWORD=$api_admin_password/g" docker-compose.yml
           printf '%s\n' 'services:' '  wazuh.indexer:' '    volumes:' '      - ./config/wazuh_indexer/roles.yml:/usr/share/wazuh-indexer/config/opensearch-security/roles.yml' '      - ./config/wazuh_indexer/roles_mapping.yml:/usr/share/wazuh-indexer/config/opensearch-security/roles_mapping.yml' >compose.gapzero.yml
 
-          docker compose -f docker-compose.yml -f compose.gapzero.yml up -d wazuh.indexer wazuh.manager
+          docker compose -f docker-compose.yml -f compose.gapzero.yml up -d wazuh.indexer
+          indexer_container="$(docker compose -f docker-compose.yml -f compose.gapzero.yml ps -q wazuh.indexer)"
+          test -n "$indexer_container"
+          indexer_listener=false
+          for attempt in $(seq 1 60); do
+            if curl --connect-timeout 5 --silent --output /dev/null --insecure https://127.0.0.1:9200; then
+              indexer_listener=true
+              break
+            fi
+            sleep 5
+          done
+          test "$indexer_listener" = true
+          docker exec "$indexer_container" bash -lc 'export JAVA_HOME=/usr/share/wazuh-indexer/jdk; bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -cd /usr/share/wazuh-indexer/config/opensearch-security -icl -nhnv -cacert /usr/share/wazuh-indexer/config/certs/root-ca.pem -cert /usr/share/wazuh-indexer/config/certs/admin.pem -key /usr/share/wazuh-indexer/config/certs/admin-key.pem'
+          docker compose -f docker-compose.yml -f compose.gapzero.yml up -d wazuh.manager
           manager_container="$(docker compose -f docker-compose.yml -f compose.gapzero.yml ps -q wazuh.manager)"
           test -n "$manager_container"
 
-          # Replace the default Wazuh API certificate with an IP-SAN certificate
-          # and keep hostname verification on in the GapZer0 connector.
+          # The Wazuh API certificate includes the VPC address used by the
+          # connector and the manager DNS identity used within Docker.
           install -d -m 700 /opt/wazuh/api-tls
           openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 \
-            -subj "/CN=$private_ip" -addext "subjectAltName=IP:$private_ip" \
+            -subj '/CN=wazuh.manager' -addext "subjectAltName=DNS:wazuh.manager,IP:$private_ip" \
             -keyout /opt/wazuh/api-tls/server.key -out /opt/wazuh/api-tls/server.crt
           chmod 600 /opt/wazuh/api-tls/server.key
           docker cp /opt/wazuh/api-tls/server.key "$manager_container":/var/ossec/api/configuration/ssl/server.key
@@ -223,15 +279,17 @@ Resources:
           docker compose -f docker-compose.yml -f compose.gapzero.yml restart wazuh.manager
 
           for attempt in $(seq 1 60); do
-            if curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-bootstrap:$api_admin_password" -X POST "https://$private_ip:55000/security/user/authenticate?raw=true" >/tmp/wazuh-bootstrap-token; then break; fi
+            status_code="$(curl --connect-timeout 5 --silent --output /dev/null --write-out '%{http_code}' --cacert /opt/wazuh/api-tls/server.crt "https://$private_ip:55000/" || true)"
+            if [ "$status_code" != "000" ]; then break; fi
             sleep 5
           done
-          api_token="$(cat /tmp/wazuh-bootstrap-token)"
+          api_token="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-bootstrap:$api_admin_password" -X POST "https://$private_ip:55000/security/user/authenticate?raw=true")"
           test -n "$api_token"
           reader_user_id="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -X POST "https://$private_ip:55000/security/users" -H "Authorization: Bearer $api_token" -H 'Content-Type: application/json' --data "{\"username\":\"gapzero-reader\",\"password\":\"$api_reader_password\"}" | jq -er '.data.affected_items[0].id')"
           readonly_role_id="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt "https://$private_ip:55000/security/roles" -H "Authorization: Bearer $api_token" | jq -er '.data.affected_items[] | select(.name == "readonly") | .id')"
           curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -X POST "https://$private_ip:55000/security/users/$reader_user_id/roles?role_ids=$readonly_role_id" -H "Authorization: Bearer $api_token" >/dev/null
-          curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-reader:$api_reader_password" "https://$private_ip:55000/agents?limit=1" >/dev/null
+          reader_token="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-reader:$api_reader_password" -X POST "https://$private_ip:55000/security/user/authenticate?raw=true")"
+          curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -H "Authorization: Bearer $reader_token" "https://$private_ip:55000/agents?limit=1" >/dev/null
 
           jq -n \
             --arg api_url "https://$private_ip:55000" \
