@@ -64,6 +64,17 @@ The deployment starts three containers on an internal Docker network:
 - `gapzero-proxy`: the public TLS endpoint. It forwards `/api/*` to Flask and
   all other requests to the frontend.
 
+## Continuity verification schedule
+
+`continuity-verification-schedule.yml` is deliberately a separate, small
+CloudFormation stack. It invokes only the existing `gapzero-snapshot-worker`
+systemd service through SSM once per day at 09:00 KST (00:00 UTC). Keeping it
+separate prevents the live-verification schedule from inheriting unrelated
+bootstrap-stack drift. Deploy it only after the application release containing
+the CON-C-07 collector and its database migration is live. Its sole parameter
+is the existing `gapzero-web` instance ID; it creates no network, database,
+secret, or application resources.
+
 ## Database initialization
 
 The application image includes `BE/database.py` and the checked-in SQL files

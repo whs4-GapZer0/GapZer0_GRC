@@ -709,10 +709,12 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             "APP-E-01": (live.github_release_gate,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
+        self.assertEqual(live.COLLECTORS["CON-C-07"], (live.continuity_physical.collect_con_c_07,))
 
     def test_published_live_profiles_are_item_level_and_keep_import_only_controls_out_of_collectors(self) -> None:
         self.assertTrue(set(live.COLLECTORS).issubset(live.CONTROL_PROFILES))
         self.assertIn("INF-E-01", live.CONTROL_PROFILES)
+        self.assertIn("CON-C-07", live.CONTROL_PROFILES)
         self.assertNotIn("INF-E-01", live.COLLECTORS)
         self.assertNotIn("IAM-C-03", live.CONTROL_PROFILES)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
