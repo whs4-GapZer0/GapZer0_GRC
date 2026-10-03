@@ -41,7 +41,7 @@ const verification = {
     sample: "연결된 대상 전체",
     pass_criteria: "통제 기준을 충족해야 합니다.",
     required_sources: [
-      { source: "Frappe HR", reference: "/api/resource/Employee" },
+      { source: "Identity proofing register", reference: "evidence:identity-proofing-register" },
       { source: "Microsoft Graph Users", reference: "/users?$select=id,userPrincipalName,employeeId,accountEnabled" },
     ],
   },
@@ -172,7 +172,6 @@ test("IAM-C-01 대조 규칙은 평가 불가 사유와 브라우저 저장 설�
   assert.match(markup, /승인된 별칭 매핑/);
   assert.match(markup, /서비스 계정 소유·검토/);
   assert.match(markup, /이 규칙은 현재 브라우저에만 저장됩니다/);
-  assert.doesNotMatch(markup, /Frappe HR/);
 });
 
 test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {

@@ -711,6 +711,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             ("IAM-C-02", live.graph_mfa, "_graph_token"),
             ("IAM-E-02", live.graph_applications, "_graph_token"),
             ("IAM-C-01", live.graph_directory_users, "_graph_token"),
+            ("IAM-E-01", live.graph_identity_binding_accounts, "_graph_token"),
             ("APP-E-01", live.github_release_gate, "_json_request"),
             ("IAM-C-01", live.github_organization_members, "_json_request"),
             ("SCF-C-02", live.wazuh_agents, "_json_request"),
@@ -721,7 +722,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             for condition in ("connection failure", "permission denied"):
                 with self.subTest(control_key=control_key, condition=condition):
                     failure = live.ConnectorError(f"fixture-only {condition}")
-                    if collector in (live.graph_mfa, live.graph_applications, live.graph_directory_users):
+                    if collector in (live.graph_mfa, live.graph_applications, live.graph_directory_users, live.graph_identity_binding_accounts):
                         with patch.object(live, "_graph_token", side_effect=failure):
                             self.assert_inconclusive(collector())
                     elif collector in (live.github_release_gate, live.github_organization_members):
@@ -731,12 +732,6 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
                         with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-user", "fixture-password")), patch.object(live, failing_boundary, side_effect=failure):
                             self.assert_inconclusive(collector())
 
-        for condition in ("connection failure", "permission denied"):
-            with self.subTest(control_key="IAM-E-01", condition=condition, source="Frappe HR"):
-                failure = live.ConnectorError(f"fixture-only {condition}")
-                with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-token")), patch.object(live, "_json_request", side_effect=failure):
-                    self.assert_inconclusive(live.frappe_hr_employees())
-
     def test_real_provider_collectors_are_registered_for_target_controls(self) -> None:
         expected = {
             "SCF-C-01": (live.aws_s3_baseline,),
@@ -744,7 +739,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             "SNS-C-01": (live.aws_network_baseline,),
             "IAM-C-01": (live.graph_directory_users, live.aws_iam_identity_inventory, live.github_organization_members),
             "IAM-C-02": (live.aws_iam_mfa, live.graph_mfa, live.graph_conditional_access),
-            "IAM-E-01": (live.frappe_hr_employees, live.graph_directory_users),
+            "IAM-E-01": (live.graph_identity_binding_accounts,),
             "IAM-E-02": (live.graph_applications,),
             "IAM-L-01": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "APP-E-01": (live.github_release_gate,),
