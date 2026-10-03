@@ -9,11 +9,12 @@ pages, and inaccessible sources are always *inconclusive*.
 from __future__ import annotations
 
 import json
+import re
 import ssl
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 try:  # Tests can inject a read-only client without installing cloud SDKs.
@@ -108,6 +109,36 @@ def _json_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
     return value
 
 
+def _form_post(url: str, form: dict[str, str]) -> dict[str, Any]:
+    """Perform one TLS-verified, non-redirecting bounded OAuth form POST."""
+
+    _https_url(url, "토큰 엔드포인트")
+    request = Request(
+        url,
+        data=urlencode(form).encode("utf-8"),
+        headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        opener = build_opener(_NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+        with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            if response.geturl() != url:
+                raise ConnectorError("토큰 엔드포인트가 리디렉션을 반환했습니다.")
+            payload = response.read(MAX_BYTES + 1)
+            if len(payload) > MAX_BYTES:
+                raise ConnectorError("토큰 응답이 허용 크기를 초과했습니다.")
+            value = json.loads(payload.decode("utf-8"))
+    except HTTPError as error:
+        if error.code in {400, 401, 403}:
+            raise ConnectorError("Azure Backup 서비스 주체 인증에 실패했습니다.") from error
+        raise ConnectorError(f"토큰 엔드포인트가 HTTP {error.code} 오류를 반환했습니다.") from error
+    except (URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ConnectorError("토큰 엔드포인트에 연결하거나 응답을 읽지 못했습니다.") from error
+    if not isinstance(value, dict):
+        raise ConnectorError("토큰 응답 JSON 형식이 올바르지 않습니다.")
+    return value
+
+
 def _settings() -> Mapping[str, str]:
     try:
         return runtime_settings()
@@ -169,7 +200,13 @@ def _dt(value: Any) -> datetime | None:
     return None
 
 
-def collect_con_c_01(*, aws_client_factory: Callable[..., Any] | None = None, azure_get: Callable[[str, dict[str, str]], dict[str, Any]] = _json_get, now: Callable[[], datetime] = _now) -> list[dict[str, Any]]:
+def collect_con_c_01(
+    *,
+    aws_client_factory: Callable[..., Any] | None = None,
+    azure_get: Callable[[str, dict[str, str]], dict[str, Any]] = _json_get,
+    azure_post: Callable[[str, dict[str, str]], dict[str, Any]] = _form_post,
+    now: Callable[[], datetime] = _now,
+) -> list[dict[str, Any]]:
     """CON-C-01: inspect AWS/Azure backup evidence without creating any job."""
 
     try:
@@ -181,7 +218,7 @@ def collect_con_c_01(*, aws_client_factory: Callable[..., Any] | None = None, az
         )
     return normalize_observations(
         _aws_backup_observations(settings, aws_client_factory=aws_client_factory, now=now)
-        + _azure_backup_observations(settings, azure_get=azure_get, now=now)
+        + _azure_backup_observations(settings, azure_get=azure_get, azure_post=azure_post, now=now)
     )
 
 
@@ -270,20 +307,60 @@ def _aws_backup_observations(settings: Mapping[str, str], *, aws_client_factory:
         return _inconclusive("AWS Backup", "AWS account", "backup:ListProtectedResources", str(error), connection_state="unavailable")
 
 
-def _azure_backup_observations(settings: Mapping[str, str], *, azure_get: Callable[[str, dict[str, str]], dict[str, Any]], now: Callable[[], datetime]) -> list[dict[str, Any]]:
+_AZURE_TENANT = re.compile(r"[0-9A-Za-z][0-9A-Za-z.-]{0,253}")
+
+
+def _azure_backup_token(settings: Mapping[str, str], management_url: str, *, azure_post: Callable[[str, dict[str, str]], dict[str, Any]]) -> str:
+    """Return a fresh ARM token for the vault-scoped Backup Reader principal.
+
+    Production stores a client-credential service principal in the connector
+    secret so every collection obtains a new short-lived token.  A static
+    ``AZURE_BACKUP_ACCESS_TOKEN`` remains a local-development override only and
+    is never preferred over a configured service principal.
+    """
+
+    names = ("AZURE_BACKUP_TENANT_ID", "AZURE_BACKUP_CLIENT_ID", "AZURE_BACKUP_CLIENT_SECRET")
+    tenant, client_id, client_secret = (settings.get(name, "").strip() for name in names)
+    if tenant or client_id or client_secret:
+        if not (tenant and client_id and client_secret):
+            raise ConfigurationError("AZURE_BACKUP_TENANT_ID, AZURE_BACKUP_CLIENT_ID, AZURE_BACKUP_CLIENT_SECRET를 모두 구성해야 합니다.")
+        if not _AZURE_TENANT.fullmatch(tenant):
+            raise ConfigurationError("AZURE_BACKUP_TENANT_ID 형식이 올바르지 않습니다.")
+        authority = _https_url(settings.get("AZURE_AUTHORITY_URL", "https://login.microsoftonline.com"), "Azure 인증")
+        payload = azure_post(
+            f"{authority}/{quote(tenant, safe='')}/oauth2/v2.0/token",
+            {"client_id": client_id, "client_secret": client_secret, "scope": f"{management_url}/.default", "grant_type": "client_credentials"},
+        )
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ConnectorError("Azure 토큰 응답 형식이 올바르지 않습니다.")
+        return token
+    token = settings.get("AZURE_BACKUP_ACCESS_TOKEN", "").strip()
+    if not token:
+        raise ConfigurationError("Azure Backup Reader 서비스 주체(AZURE_BACKUP_TENANT_ID·CLIENT_ID·CLIENT_SECRET)가 구성되지 않았습니다.")
+    return token
+
+
+def _azure_backup_observations(
+    settings: Mapping[str, str],
+    *,
+    azure_get: Callable[[str, dict[str, str]], dict[str, Any]],
+    azure_post: Callable[[str, dict[str, str]], dict[str, Any]] = _form_post,
+    now: Callable[[], datetime],
+) -> list[dict[str, Any]]:
     """Read Azure Backup through ARM GET endpoints under Backup Reader permissions."""
 
     reference = "Microsoft.RecoveryServices/vaults/backupProtectedItems"
     try:
         base = _https_url(settings.get("AZURE_MANAGEMENT_URL", "https://management.azure.com"), "Azure 관리")
         vault_id = settings.get("AZURE_BACKUP_VAULT_RESOURCE_ID", "").strip()
-        token = settings.get("AZURE_BACKUP_ACCESS_TOKEN", "").strip()
         expected = _env_json(settings, "CONTINUITY_EXPECTED_AZURE_ASSETS")
         rpo_hours = _rpo_hours(settings)
-        if not vault_id.startswith("/subscriptions/") or not token:
-            raise ConfigurationError("Azure Backup Reader 토큰과 vault resource ID가 구성되지 않았습니다.")
+        if not vault_id.startswith("/subscriptions/"):
+            raise ConfigurationError("AZURE_BACKUP_VAULT_RESOURCE_ID가 구성되지 않았습니다.")
         if not isinstance(expected, list) or not expected or any(not isinstance(item, str) or not item for item in expected):
             raise ConfigurationError("CONTINUITY_EXPECTED_AZURE_ASSETS에 하나 이상의 Azure protected asset을 구성해야 합니다.")
+        token = _azure_backup_token(settings, base, azure_post=azure_post)
         headers = {"Authorization": f"Bearer {token}"}
         protected_url = f"{base}{vault_id}/backupProtectedItems?{urlencode({'api-version': '2024-04-01'})}"
         jobs_url = f"{base}{vault_id}/backupJobs?{urlencode({'api-version': '2024-04-01'})}"

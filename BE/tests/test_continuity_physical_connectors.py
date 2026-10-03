@@ -131,6 +131,49 @@ class ContinuityConnectorTest(TestCase):
             results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=azure_ok, now=lambda: NOW)
         self.assertEqual(results[-1]["connection_state"], "unconnected")
 
+    def test_azure_service_principal_gets_a_fresh_token_for_every_collection(self):
+        sp = {
+            "AZURE_BACKUP_TENANT_ID": "tenant-1", "AZURE_BACKUP_CLIENT_ID": "client-1",
+            "AZURE_BACKUP_CLIENT_SECRET": "client-secret", "AZURE_BACKUP_ACCESS_TOKEN": "stale-static-token",
+        }
+        posts: list[tuple[str, dict[str, str]]] = []
+        seen_headers: list[str] = []
+
+        def post(url, form):
+            posts.append((url, form))
+            return {"access_token": f"fresh-{len(posts)}", "expires_in": 3599}
+
+        def get(url, headers):
+            seen_headers.append(headers["Authorization"])
+            return azure_ok(url, headers)
+
+        with patch.dict(os.environ, sp, clear=False):
+            for _ in range(2):
+                results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=get, azure_post=post, now=lambda: NOW)
+                self.assertEqual(results[-1]["judgment"], "passed")
+        self.assertEqual(len(posts), 2)
+        url, form = posts[0]
+        self.assertEqual(url, "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token")
+        self.assertEqual(form, {
+            "client_id": "client-1", "client_secret": "client-secret",
+            "scope": "https://management.azure.com/.default", "grant_type": "client_credentials",
+        })
+        self.assertEqual(seen_headers, ["Bearer fresh-1", "Bearer fresh-1", "Bearer fresh-2", "Bearer fresh-2"])
+        self.assertNotIn("Bearer stale-static-token", seen_headers)
+
+    def test_partial_service_principal_is_unconnected_and_token_failure_is_unavailable(self):
+        with patch.dict(os.environ, {"AZURE_BACKUP_TENANT_ID": "tenant-1", "AZURE_BACKUP_CLIENT_ID": "client-1"}, clear=False):
+            results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=azure_ok, azure_post=lambda *_: {"access_token": "x"}, now=lambda: NOW)
+        self.assertEqual((results[-1]["judgment"], results[-1]["connection_state"]), ("inconclusive", "unconnected"))
+        sp = {"AZURE_BACKUP_TENANT_ID": "tenant-1", "AZURE_BACKUP_CLIENT_ID": "client-1", "AZURE_BACKUP_CLIENT_SECRET": "bad"}
+        for post in (
+            lambda *_: (_ for _ in ()).throw(ConnectorError("Azure Backup 서비스 주체 인증에 실패했습니다.")),
+            lambda *_: {"token_type": "Bearer"},
+        ):
+            with self.subTest(post=post), patch.dict(os.environ, sp, clear=False):
+                results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=azure_ok, azure_post=post, now=lambda: NOW)
+                self.assertEqual((results[-1]["judgment"], results[-1]["connection_state"]), ("inconclusive", "unavailable"))
+
     def test_continuity_reads_expected_baselines_from_the_deployed_connector_secret(self):
         secret = {
             "CONTINUITY_EXPECTED_ASSETS": '["' + ASSET + '"]',
