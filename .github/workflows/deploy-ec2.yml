@@ -227,20 +227,7 @@ jobs:
             'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' \
             "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" \
             "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID ${API_IMAGE_URI} python live_verification_snapshot_worker.py")"
-          snapshot_worker_timer="$(printf '%s\n' \
-            '[Unit]' \
-            'Description=Run the GapZer0 snapshot worker every 15 minutes' \
-            '' \
-            '[Timer]' \
-            'OnCalendar=*-*-* *:0/15:00 UTC' \
-            'Persistent=true' \
-            'RandomizedDelaySec=30s' \
-            'Unit=gapzero-snapshot-worker.service' \
-            '' \
-            '[Install]' \
-            'WantedBy=timers.target')"
           snapshot_worker_unit_b64="$(printf %s "$snapshot_worker_unit" | base64 | tr -d '\n')"
-          snapshot_worker_timer_b64="$(printf %s "$snapshot_worker_timer" | base64 | tr -d '\n')"
 
           commands="$(jq -cn \
             --arg region "$AWS_REGION" \
@@ -260,11 +247,11 @@ jobs:
             --arg saml_metadata "$SAML_METADATA_B64" \
             --arg allowed_subjects_b64 "$allowed_subjects_b64" \
             --arg allowed_domains_b64 "$allowed_domains_b64" \
-            --arg snapshot_worker_unit "$snapshot_worker_unit_b64" \
-            --arg snapshot_worker_timer "$snapshot_worker_timer_b64" '[
+            --arg snapshot_worker_unit "$snapshot_worker_unit_b64" '[
             "set -euo pipefail",
             "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
-            "systemctl stop gapzero-snapshot-worker.timer gapzero-snapshot-worker.service || true",
+            "systemctl disable --now gapzero-snapshot-worker.timer gapzero-snapshot-worker.service || true",
+            "rm -f /etc/systemd/system/gapzero-snapshot-worker.timer",
             "if docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then docker rm -f gapzero-snapshot-worker; fi",
             "# Prowler now runs on the isolated Chibbo Scanner EC2. Remove only the old web-host scheduler and runner; retained source artifacts remain in S3.",
             "systemctl disable --now gapzero-prowler-chibbo-s3.timer gapzero-prowler-chibbo-s3.service || true",
@@ -307,11 +294,8 @@ jobs:
             "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
             "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
             "printf %s \"\($snapshot_worker_unit)\" | base64 --decode > /etc/systemd/system/gapzero-snapshot-worker.service",
-            "printf %s \"\($snapshot_worker_timer)\" | base64 --decode > /etc/systemd/system/gapzero-snapshot-worker.timer",
-            "chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service /etc/systemd/system/gapzero-snapshot-worker.timer",
+            "chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service",
             "systemctl daemon-reload",
-            "systemctl enable --now gapzero-snapshot-worker.timer",
-            "systemctl is-enabled --quiet gapzero-snapshot-worker.timer",
             "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
             "# The new containers retain their images; this releases images from the previous deployment.",
             "docker image prune --all --force",

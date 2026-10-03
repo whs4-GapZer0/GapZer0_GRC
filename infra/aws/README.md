@@ -20,6 +20,19 @@ workflow:
   stored in GitHub, the image, or an AWS secret store.
 - two narrowly scoped roles for the EC2 runtime and GitHub OIDC deployment.
 
+`snapshot-scheduler.yml` moves the periodic live-verification trigger out of
+the EC2 host. It creates one EventBridge Scheduler schedule that calls a fixed
+SSM Command document every 15 minutes. The application remains the source of
+truth for which controls are due. The schedule can reach only EC2 instances
+tagged `GapZer0SnapshotScheduler=true`; the bootstrap template applies that
+tag to `gapzero-web`. Deploy the scheduler stack with `ScheduleState=DISABLED`,
+validate its SSM document once, then update it with `ScheduleState=ENABLED` and
+disable the legacy systemd timer. The Scheduler payload contains no credentials
+or output-destination settings: Systems Manager retains command execution
+metadata, and the worker records verification snapshots as application
+evidence. Failed Scheduler deliveries go to its dedicated encrypted SQS
+dead-letter queue.
+
 Create the stack in `ap-northeast-2` with the default repository and `main`
 branch parameters. The workflow starts the EC2 instance and RDS instance when
 needed, then leaves both running after deployment. Stop either resource only
