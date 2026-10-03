@@ -765,7 +765,7 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
         )
 
         observations = sheets.collect_for_instance(
-            "AST-C-07", COMPANY, settings=device_due_date_settings(), source=source, today=TODAY,
+            "AST-C-07", COMPANY, settings=all_active_device_due_settings(), source=source, today=TODAY,
         )
 
         self.assertEqual([item["judgment"] for item in observations], ["failed"])
@@ -776,7 +776,7 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
     def test_no_overdue_return_date_is_passed(self):
         observations = sheets.collect_for_instance(
             "AST-C-07", COMPANY,
-            settings=device_due_date_settings(),
+            settings=all_active_device_due_settings(),
             source=self.source(("노트북-B", date(2026, 10, 3)), ("노트북-C", date(2026, 10, 4))),
             today=TODAY,
         )
@@ -792,7 +792,7 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
         for source, detail in cases:
             with self.subTest(detail=detail):
                 observations = sheets.collect_for_instance(
-                    "AST-C-07", COMPANY, settings=device_due_date_settings(), source=source, today=TODAY,
+                    "AST-C-07", COMPANY, settings=all_active_device_due_settings(), source=source, today=TODAY,
                 )
                 self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
                 self.assertIn(detail, observations[0]["summary"])
@@ -800,7 +800,7 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
     def test_overdue_return_is_not_hidden_by_another_row_with_an_invalid_date(self):
         observations = sheets.collect_for_instance(
             "AST-C-07", COMPANY,
-            settings=device_due_date_settings(),
+            settings=all_active_device_due_settings(),
             source=self.source(("노트북-A", "2026-10-02"), ("노트북-B", "날짜 미정")),
             today=TODAY,
         )
@@ -808,17 +808,14 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
         self.assertEqual([item["judgment"] for item in observations], ["failed", "inconclusive"])
         self.assertEqual(snapshots.judgment_for(observations), "failed")
 
-    def test_check_is_scoped_to_its_instance_and_is_judgment_basis_evidence(self):
+    def test_legacy_instance_scoped_ledger_override_is_ignored(self):
         source = self.source(("노트북-A", date(2026, 10, 2)))
 
-        self.assertEqual(
-            sheets.collect_for_instance("AST-C-07", SERVICE, settings=device_due_date_settings(), source=source, today=TODAY),
-            [],
-        )
+        self.assertEqual(sheets.collect_for_instance("AST-C-07", COMPANY, settings=device_due_date_settings(), source=source, today=TODAY), [])
         links = sheets.document_links(device_due_date_settings(), source=source, instance_id=COMPANY)
         device_links = [link for link in links if link.file == self.file]
-        self.assertEqual(device_links, [sheets.DocumentLink(self.file, COMPANY, ("AST-C-07",), "judgment_basis")])
-        self.assertEqual(sheets.configured_targets(device_due_date_settings()), {("AST-C-07", COMPANY)})
+        self.assertEqual(device_links, [])
+        self.assertEqual(sheets.configured_targets(device_due_date_settings()), set())
 
     def test_all_active_ledger_scope_applies_without_an_instance_id(self):
         settings = all_active_device_due_settings()
