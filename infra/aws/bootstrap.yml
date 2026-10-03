@@ -537,6 +537,10 @@ Resources:
                   - ecr:PutImage
                   - ecr:UploadLayerPart
                 Resource: !GetAtt EcrRepository.Arn
+              - Sid: PublishOnlyTrivySecretReport
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/secret/latest.json'
               - Sid: StartAndInspectOnlyGapZer0Compute
                 Effect: Allow
                 Action:

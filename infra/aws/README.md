@@ -64,6 +64,13 @@ The deployment starts three containers on an internal Docker network:
 - `gapzero-proxy`: the public TLS endpoint. It forwards `/api/*` to Flask and
   all other requests to the frontend.
 
+## Private Trivy report
+
+`trivy-secret-report.yml` publishes a sanitized Trivy secret-scan result to
+the versioned private evidence bucket at `evidence/trivy/secret/latest.json`.
+The GitHub deploy role can write only that object; the runtime role reads it
+through `TRIVY_SECRET_REPORT_S3_URI` in `gapzero/security-connectors`.
+
 ## Continuity verification schedule
 
 `continuity-verification-schedule.yml` is deliberately a separate, small

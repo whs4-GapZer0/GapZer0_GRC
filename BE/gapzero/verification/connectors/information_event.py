@@ -17,6 +17,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
 from gapzero.verification.connector_contract import normalize_observations
 from gapzero.verification.connectors.runtime_settings import RuntimeSettingsError, values as runtime_settings
 
@@ -24,6 +28,12 @@ MAX_BYTES = 1_000_000
 MAX_ITEMS = 500
 MAX_PAGES = 5
 TIMEOUT_SECONDS = 10
+AWS_CONFIG = Config(
+    retries={"total_max_attempts": 2, "mode": "standard"},
+    connect_timeout=5,
+    read_timeout=15,
+    user_agent_appid="gapzero-grc-connectors",
+)
 
 
 @dataclass(frozen=True)
@@ -129,14 +139,75 @@ def _inconclusive(source: str, reference: str, error: Exception) -> list[dict[st
     return normalize_observations([_obs(source, source, reference, "inconclusive", message, state=state)])
 
 
-def collect_trivy_secret_report(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport) -> list[dict[str, Any]]:
+def _trivy_s3_location(uri: str) -> tuple[str, str]:
+    parsed = urlparse(uri)
+    key = parsed.path.lstrip("/")
+    if parsed.scheme != "s3" or not parsed.netloc or not key or parsed.params or parsed.query or parsed.fragment:
+        raise CollectorError("Trivy S3 보고서 위치는 s3://bucket/key 형식이어야 합니다.")
+    return parsed.netloc, key
+
+
+def _trivy_s3_client(settings: Mapping[str, str]) -> Any:
+    return boto3.client(
+        "s3",
+        region_name=settings.get("AWS_REGION") or None,
+        endpoint_url=settings.get("S3_ENDPOINT_URL") or None,
+        config=AWS_CONFIG,
+    )
+
+
+def _trivy_s3_report(uri: str, client: Any) -> tuple[Any, str]:
+    bucket, key = _trivy_s3_location(uri)
+    try:
+        response = client.get_object(Bucket=bucket, Key=key)
+        if not isinstance(response, Mapping):
+            raise CollectorError("Trivy S3 보고서 응답 형식이 올바르지 않습니다.")
+        stream = response.get("Body")
+        if stream is None or not callable(getattr(stream, "read", None)):
+            raise CollectorError("Trivy S3 보고서 응답 형식이 올바르지 않습니다.")
+        body = stream.read(MAX_BYTES + 1)
+        close = getattr(stream, "close", None)
+        if callable(close):
+            close()
+    except CollectorError:
+        raise
+    except (BotoCoreError, ClientError, OSError) as error:
+        raise CollectorError("Trivy S3 보고서를 읽지 못했습니다.") from error
+    if not isinstance(body, bytes) or len(body) > MAX_BYTES:
+        raise CollectorError("Trivy S3 보고서 크기 제한을 초과했거나 형식이 올바르지 않습니다.")
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CollectorError("Trivy S3 보고서 JSON 형식이 올바르지 않습니다.") from error
+    version = response.get("VersionId")
+    reference = f"{uri}?versionId={quote(version, safe='')}" if isinstance(version, str) and version else uri
+    return payload, reference
+
+
+def _trivy_report_source(settings: Mapping[str, str], transport: Transport, s3_client: Any | None) -> tuple[Any, str]:
+    url = (settings.get("TRIVY_SECRET_REPORT_URL", "") or "").strip()
+    s3_uri = (settings.get("TRIVY_SECRET_REPORT_S3_URI", "") or "").strip()
+    if url and s3_uri:
+        raise CollectorError("Trivy 보고서 위치는 TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI 중 하나만 설정해야 합니다.")
+    if not url and not s3_uri:
+        raise CollectorError("Trivy 보고서 위치 설정이 없습니다. TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI 중 하나를 설정하세요.")
+    if url:
+        return _response(HttpRequest("GET", url, {}), transport), url
+    return _trivy_s3_report(s3_uri, s3_client or _trivy_s3_client(settings))
+
+
+def collect_trivy_secret_report(
+    config: Mapping[str, str] | None = None,
+    *,
+    transport: Transport = _default_transport,
+    s3_client: Any | None = None,
+) -> list[dict[str, Any]]:
     """INF-C-01: parse only Trivy's JSON ``Results[].Secrets[]`` schema.
 
     Secret values and matched text are never copied into observations.
     """
     try:
-        (url,) = _config(_settings(config), "TRIVY_SECRET_REPORT_URL")
-        payload = _response(HttpRequest("GET", url, {}), transport)
+        payload, reference = _trivy_report_source(_settings(config), transport, s3_client)
         results = payload.get("Results") if isinstance(payload, dict) else None
         if not isinstance(results, list) or len(results) > MAX_ITEMS:
             raise CollectorError("Trivy secret 보고서 형식 또는 항목 제한이 올바르지 않습니다.")
@@ -152,10 +223,12 @@ def collect_trivy_secret_report(config: Mapping[str, str] | None = None, *, tran
                 if not isinstance(finding, dict) or not isinstance(finding.get("RuleID"), str):
                     raise CollectorError("Trivy secret finding 형식이 올바르지 않습니다.")
                 rule = finding["RuleID"]
-                observations.append(_obs("Trivy secret scan", target, f"{url}#{quote(target, safe='')}/{quote(rule, safe='')}", "failed", "검증된 Trivy secret finding이 발견되었습니다. 민감 값은 저장하지 않았습니다.", finding_id=rule, severity=str(finding.get("Severity") or "unknown"), kind="secret"))
-        return normalize_observations(observations or [_obs("Trivy secret scan", "Trivy report", url, "passed", "Trivy secret finding이 없습니다.", kind="secret")])
+                if len(observations) >= MAX_ITEMS:
+                    raise CollectorError("Trivy secret finding 항목 제한을 초과했습니다.")
+                observations.append(_obs("Trivy secret scan", target, f"{reference}#{quote(target, safe='')}/{quote(rule, safe='')}", "failed", "검증된 Trivy secret finding이 발견되었습니다. 민감 값은 저장하지 않았습니다.", finding_id=rule, severity=str(finding.get("Severity") or "unknown"), kind="secret"))
+        return normalize_observations(observations or [_obs("Trivy secret scan", "Trivy report", reference, "passed", "Trivy secret finding이 없습니다.", kind="secret")])
     except CollectorError as error:
-        return _inconclusive("Trivy secret scan", "TRIVY_SECRET_REPORT_URL", error)
+        return _inconclusive("Trivy secret scan", "TRIVY_SECRET_REPORT_URL|TRIVY_SECRET_REPORT_S3_URI", error)
 
 
 def _graph_token(config: Mapping[str, str] | None, transport: Transport) -> tuple[str, str]:

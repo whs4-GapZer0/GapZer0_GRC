@@ -245,7 +245,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="배포 대상 코드·이미지의 최신 Trivy secret report와 연결된 Prowler 증적",
         pass_criteria="Trivy secret finding이 없고, 허용된 Prowler check의 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
         required_sources=(
-            RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL"),
+            RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI"),
             RequiredSource("Prowler OSS", "evidence:prowler-import"),
         ),
     ),

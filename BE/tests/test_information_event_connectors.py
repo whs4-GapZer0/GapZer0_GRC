@@ -21,6 +21,20 @@ def response(payload, url="https://reports.example/trivy.json", status=200):
     return HttpResponse(status, json.dumps(payload).encode(), url)
 
 
+class _S3Body:
+    def __init__(self, body): self.body, self.closed = body, False
+    def read(self, limit): return self.body[:limit]
+    def close(self): self.closed = True
+
+
+class _S3Client:
+    def __init__(self, response=None, error=None): self.response, self.error, self.request = response, error, None
+    def get_object(self, **kwargs):
+        self.request = kwargs
+        if self.error: raise self.error
+        return self.response
+
+
 class InformationEventConnectorTest(unittest.TestCase):
     def test_trivy_secret_finding_is_failed_and_does_not_leak_value(self):
         transport = Transport([response({"Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]})])
@@ -39,6 +53,26 @@ class InformationEventConnectorTest(unittest.TestCase):
              patch("gapzero.verification.connectors.runtime_settings._secret_values", return_value=secret):
             result = collect_trivy_secret_report(transport=Transport([response({"Results": []})]))
         self.assertEqual(result[0]["judgment"], "passed")
+
+    def test_trivy_reads_a_private_versioned_s3_report_without_storing_secret_text(self):
+        import json
+        uri = "s3://gapzero-evidence/evidence/trivy/secret/latest.json"
+        body = _S3Body(json.dumps({"Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]}).encode())
+        client = _S3Client({"Body": body, "VersionId": "version-1"})
+        result = collect_trivy_secret_report({"TRIVY_SECRET_REPORT_S3_URI": uri}, s3_client=client)
+        self.assertEqual(client.request, {"Bucket": "gapzero-evidence", "Key": "evidence/trivy/secret/latest.json"})
+        self.assertTrue(body.closed)
+        self.assertEqual(result[0]["judgment"], "failed")
+        self.assertIn("?versionId=version-1#app.py/aws-access-key", result[0]["reference"])
+        self.assertNotIn("AKIA-SECRET", str(result))
+
+    def test_trivy_s3_source_rejects_invalid_or_unavailable_locations(self):
+        invalid = collect_trivy_secret_report({"TRIVY_SECRET_REPORT_S3_URI": "https://reports.example/trivy.json"}, s3_client=_S3Client())
+        self.assertEqual(invalid[0]["connection_state"], "unavailable")
+        unavailable = collect_trivy_secret_report({"TRIVY_SECRET_REPORT_S3_URI": "s3://gapzero-evidence/evidence/trivy/secret/latest.json"}, s3_client=_S3Client(error=OSError("offline")))
+        self.assertEqual(unavailable[0]["judgment"], "inconclusive")
+        conflicting = collect_trivy_secret_report(CONFIG | {"TRIVY_SECRET_REPORT_S3_URI": "s3://gapzero-evidence/evidence/trivy/secret/latest.json"}, s3_client=_S3Client())
+        self.assertEqual(conflicting[0]["connection_state"], "unconnected")
 
     def test_redirect_cross_host_and_provider_error_are_inconclusive(self):
         for item in (response({"Results": []}, "https://other.example/x"), response({}, status=429)):
