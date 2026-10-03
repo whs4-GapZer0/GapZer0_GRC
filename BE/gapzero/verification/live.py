@@ -210,7 +210,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="Trivy 검사 대상 아티팩트 전체",
         pass_criteria="지원 종료(EOSL) 운영체제가 없거나, 모든 EOL 항목에 보완조치 기록이 있어야 합니다.",
         required_sources=(
-            RequiredSource("Trivy", "s3:GetObject"),
+            RequiredSource("Trivy", "TRIVY_REPORT_S3_URI"),
         ),
     ),
     "AST-E-01": ControlProfile(

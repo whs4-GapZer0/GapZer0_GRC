@@ -1,0 +1,105 @@
+name: Publish Trivy EOL report
+
+on:
+  workflow_run:
+    workflows: [Deploy GapZer0 to EC2]
+    types: [completed]
+  schedule:
+    # Daily freshness scan, 09:37 KST.
+    - cron: '37 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gapzero-trivy-eol-report
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-2
+  ECR_REPOSITORY: gapzero-grc
+
+jobs:
+  scan-and-publish:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    name: Scan deployed-image OS lifecycle metadata
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Assume the scoped report-publisher role
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::992764023398:role/gapzero-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve one complete latest image revision
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          details="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --output json)"
+          api_tag="$(jq -er '[
+            .imageDetails[]
+            | select(any(.imageTags[]?; startswith("api-")))
+            | {tag: ([.imageTags[] | select(startswith("api-"))][0]), pushed: .imagePushedAt}
+          ] | sort_by(.pushed) | last.tag' <<<"$details")"
+          revision="${api_tag#api-}"
+          test "$revision" != "$api_tag"
+          for tag in "$revision" "api-$revision" "nginx-$revision"; do
+            aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$tag" >/dev/null
+          done
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to the private image registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "${{ steps.image.outputs.registry }}"
+
+      - name: Scan frontend image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.image.outputs.revision }}
+          scanners: vuln
+          format: json
+          output: trivy-eol-frontend.json
+          exit-code: '0'
+
+      - name: Scan API image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:api-${{ steps.image.outputs.revision }}
+          scanners: vuln
+          format: json
+          output: trivy-eol-api.json
+          exit-code: '0'
+
+      - name: Scan proxy image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:nginx-${{ steps.image.outputs.revision }}
+          scanners: vuln
+          format: json
+          output: trivy-eol-proxy.json
+          exit-code: '0'
+
+      - name: Publish private EOL report
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -s '[.[] | select(.ArtifactName | type == "string")]' \
+            trivy-eol-frontend.json trivy-eol-api.json trivy-eol-proxy.json > trivy-eol-report.json
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          bucket="gapzero-evidence-${account_id}-${AWS_REGION}"
+          aws s3 cp trivy-eol-report.json "s3://${bucket}/evidence/trivy/eol/latest.json" \
+            --sse AES256 \
+            --no-progress
