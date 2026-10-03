@@ -487,6 +487,9 @@ PUBLISHED_CONTROL_FREQUENCIES = {
     # Identity and access management: these established live collector checks
     # are the daily records in the published Test & Review plan.
     "IAM-C-01": "daily", "IAM-C-02": "daily", "IAM-E-01": "daily", "IAM-E-02": "daily",
+    # IAM-L-01 reads the same Wazuh manager as SCF-C-02 for endpoint
+    # agent, FIM and package collection health.
+    "IAM-L-01": "daily",
     # Continuity: AWS Backup status is collected daily; policy and restore
     # exercises remain separate evidence paths.
     "CON-C-01": "daily", "CON-C-07": "daily",
