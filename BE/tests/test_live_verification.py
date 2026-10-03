@@ -29,6 +29,7 @@ from gapzero.verification import manual
 from gapzero.verification import service
 from gapzero.verification import snapshots
 from gapzero.verification.connector_contract import normalize_observations
+from gapzero.verification.connectors import google_sheets
 
 
 INSTANCE_CONTROL_ID = "090001000001"
@@ -679,6 +680,161 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         )
 
 
+class PersonnelIamLifecycleCollectorTest(unittest.TestCase):
+    check = google_sheets.PersonnelIamLifecycleCheck(
+        "IAM-C-03",
+        None,
+        "05_인원·권한_관리대장",
+        "personnel",
+        "사번",
+        "퇴사일",
+        "EmployeeId",
+        "AccountType",
+        "human",
+        "service",
+        0,
+    )
+
+    def ledger(self, *records):
+        return google_sheets.PersonnelLifecycleLedger(
+            self.check,
+            "https://drive.example/personnel",
+            tuple(
+                google_sheets.PersonnelLifecycleRecord(employee_id, termination_date, index)
+                for index, (employee_id, termination_date) in enumerate(records, start=2)
+            ),
+        )
+
+    def client(self, report_rows, tags, *, access_keys=None, service_credentials=None,
+               ssh_keys=None, signing_certificates=None):
+        headers = [
+            "user", "password_enabled", "access_key_1_active", "access_key_2_active",
+            "cert_1_active", "cert_2_active",
+        ]
+        content = "\n".join([",".join(headers), *(
+            ",".join(str(row.get(header, "false" if header != "user" else "")) for header in headers)
+            for row in report_rows
+        )]).encode()
+        client = Mock()
+        client.generate_credential_report.return_value = {"State": "COMPLETE"}
+        client.get_credential_report.return_value = {
+            "Content": content,
+            "GeneratedTime": datetime(2026, 10, 3, tzinfo=timezone.utc),
+        }
+        client.list_user_tags.side_effect = lambda UserName, **_: {"Tags": tags.get(UserName, [])}
+        client.list_access_keys.side_effect = lambda UserName, **_: {"AccessKeyMetadata": (access_keys or {}).get(UserName, [])}
+        client.list_service_specific_credentials.side_effect = lambda UserName, **_: {
+            "ServiceSpecificCredentials": (service_credentials or {}).get(UserName, []),
+        }
+        client.list_ssh_public_keys.side_effect = lambda UserName, **_: {"SSHPublicKeys": (ssh_keys or {}).get(UserName, [])}
+        client.list_signing_certificates.side_effect = lambda UserName, **_: {
+            "Certificates": (signing_certificates or {}).get(UserName, []),
+        }
+        return client
+
+    def collect(self, ledger, client):
+        with patch.object(google_sheets, "personnel_lifecycle_ledger", return_value=ledger):
+            return live._personnel_iam_lifecycle_observations(
+                self.check,
+                today=datetime(2026, 10, 3, tzinfo=timezone.utc),
+                iam_client=client,
+            )
+
+    def test_departed_human_with_active_iam_credential_fails_without_personal_identifiers(self):
+        observations = self.collect(
+            self.ledger(("EMP-0001", datetime(2026, 10, 2, tzinfo=timezone.utc).date())),
+            self.client(
+                [{"user": "former-user", "access_key_1_active": "true"}],
+                {"former-user": [{"Key": "AccountType", "Value": "human"}, {"Key": "EmployeeId", "Value": "EMP-0001"}]},
+            ),
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["failed"])
+        self.assertEqual(observations[0]["target"], live.IAM_LIFECYCLE_HUMAN_TARGET)
+        self.assertEqual(observations[0]["credential_kinds"], "access_key")
+        self.assertNotIn("former-user", observations[0]["target"])
+        self.assertNotIn("former-user", observations[0]["reference"])
+        self.assertNotIn("EMP-0001", observations[0]["summary"])
+
+    def test_termination_date_itself_is_not_past_and_disabled_departed_account_passes(self):
+        on_date = self.collect(
+            self.ledger(("EMP-0001", datetime(2026, 10, 3, tzinfo=timezone.utc).date())),
+            self.client(
+                [{"user": "former-user", "password_enabled": "true"}],
+                {"former-user": [{"Key": "AccountType", "Value": "human"}, {"Key": "EmployeeId", "Value": "EMP-0001"}]},
+            ),
+        )
+        disabled = self.collect(
+            self.ledger(("EMP-0001", datetime(2026, 10, 2, tzinfo=timezone.utc).date())),
+            self.client(
+                [{"user": "former-user"}],
+                {"former-user": [{"Key": "AccountType", "Value": "human"}, {"Key": "EmployeeId", "Value": "EMP-0001"}]},
+            ),
+        )
+
+        self.assertEqual([item["judgment"] for item in on_date], ["passed"])
+        self.assertEqual([item["judgment"] for item in disabled], ["passed"])
+
+    def test_unmatched_human_account_and_aws_read_failure_are_inconclusive(self):
+        unmatched = self.collect(
+            self.ledger(("EMP-0001", None)),
+            self.client(
+                [{"user": "unmatched-user"}],
+                {"unmatched-user": [{"Key": "AccountType", "Value": "human"}]},
+            ),
+        )
+        denied_client = self.client(
+            [{"user": "former-user"}],
+            {"former-user": [{"Key": "AccountType", "Value": "human"}, {"Key": "EmployeeId", "Value": "EMP-0001"}]},
+        )
+        denied_client.list_user_tags.side_effect = _access_denied("ListUserTags")
+        denied = self.collect(self.ledger(("EMP-0001", None)), denied_client)
+
+        self.assertEqual([item["judgment"] for item in unmatched], ["inconclusive"])
+        self.assertEqual([item["judgment"] for item in denied], ["inconclusive"])
+
+    def test_malformed_credential_status_is_inconclusive_not_a_false_pass(self):
+        observations = self.collect(
+            self.ledger(("EMP-0001", datetime(2026, 10, 2, tzinfo=timezone.utc).date())),
+            self.client(
+                [{"user": "former-user"}],
+                {"former-user": [{"Key": "AccountType", "Value": "human"}, {"Key": "EmployeeId", "Value": "EMP-0001"}]},
+                access_keys={"former-user": [{"Status": None}]},
+            ),
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+        self.assertIn("응답 형식", observations[0]["summary"])
+
+    def test_known_failure_is_not_hidden_by_a_supplemental_credential_read_error(self):
+        client = self.client(
+            [{"user": "former-user", "password_enabled": "true"}],
+            {"former-user": [{"Key": "AccountType", "Value": "human"}, {"Key": "EmployeeId", "Value": "EMP-0001"}]},
+        )
+        client.list_service_specific_credentials.side_effect = _access_denied("ListServiceSpecificCredentials")
+
+        observations = self.collect(
+            self.ledger(("EMP-0001", datetime(2026, 10, 2, tzinfo=timezone.utc).date())), client,
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["failed", "inconclusive"])
+        self.assertEqual(snapshots.judgment_for(observations), "failed")
+
+    def test_service_accounts_are_not_compared_to_personnel_and_live_dispatch_is_instance_scoped(self):
+        client = self.client(
+            [{"user": "service-user", "access_key_1_active": "true"}],
+            {"service-user": [{"Key": "AccountType", "Value": "service"}]},
+        )
+        service_observations = self.collect(self.ledger(("EMP-0001", None)), client)
+        expected = [{"source": "fixture", "target": "fixture", "reference": "fixture", "observed_at": "2026-10-03T00:00:00Z", "judgment": "passed", "summary": "fixture"}]
+        with patch.object(google_sheets, "personnel_iam_lifecycle_checks", return_value=(self.check,)), \
+             patch.object(live, "_personnel_iam_lifecycle_observations", return_value=expected) as collector:
+            self.assertEqual(live.collect_for_instance("IAM-C-03", INSTANCE_CONTROL_ID), expected)
+
+        self.assertEqual([item["judgment"] for item in service_observations], ["passed"])
+        collector.assert_called_once_with(self.check)
+
+
 class LiveVerificationFailureRegressionTest(unittest.TestCase):
     def assert_inconclusive(self, observations: list[dict[str, str]]) -> None:
         self.assertTrue(observations)
@@ -760,8 +916,8 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIn("CON-C-07", live.CONTROL_PROFILES)
         self.assertIn("INF-E-02", live.CONTROL_PROFILES)
         self.assertIn("IEM-C-04", live.CONTROL_PROFILES)
+        self.assertIn("IAM-C-03", live.CONTROL_PROFILES)
         self.assertNotIn("INF-E-01", live.COLLECTORS)
-        self.assertNotIn("IAM-C-03", live.CONTROL_PROFILES)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
 
         identity_profile = live.control_profile("IAM-C-01")
@@ -772,6 +928,17 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
                 ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
                 ("AWS IAM Credential Report", "iam:GetCredentialReport"),
                 ("GitHub Organization Members", "/orgs/{owner}/members"),
+            ],
+        )
+        lifecycle_profile = live.control_profile("IAM-C-03")
+        self.assertIsNotNone(lifecycle_profile)
+        self.assertEqual(
+            [(source.source, source.reference) for source in lifecycle_profile.required_sources],
+            [
+                ("Google Drive personnel", "05_인원·권한_관리대장.xlsx / personnel"),
+                ("AWS IAM Credential Report", "iam:GenerateCredentialReport, iam:GetCredentialReport"),
+                ("AWS IAM User Tags", "iam:ListUserTags"),
+                ("AWS IAM Credentials", "iam:ListAccessKeys, iam:ListServiceSpecificCredentials, iam:ListSSHPublicKeys, iam:ListSigningCertificates"),
             ],
         )
 
@@ -863,19 +1030,19 @@ class ManualVerificationChecklistTest(unittest.TestCase):
     def test_manual_upload_uses_published_checklist_without_provider_collection(self) -> None:
         checklist = [
             {
-                "question_id": "IAM-C-03-AQ-D-01",
+                "question_id": "GOV-C-01-AQ-I-01",
                 "perspective": "Design",
                 "question": "직무별 최소권한과 상충 직무 분리 절차를 정하고 있는가?",
             },
             {
-                "question_id": "IAM-C-03-AQ-O-01",
+                "question_id": "GOV-C-01-AQ-O-01",
                 "perspective": "Operating Effectiveness",
                 "question": "불필요 권한의 회수가 완료되었음을 확인할 수 있는가?",
             },
         ]
         selected = {
-            "control_key": "IAM-C-03",
-            "title": "정책 기반 권한 Lifecycle 관리",
+            "control_key": "GOV-C-01",
+            "title": "전략 결과 검토·방향 조정",
             "frequency": "quarterly",
             "assessment_question": "카탈로그 평가 질문",
             "evidence_requirements": "권한 목록과 승인 기록",
@@ -905,8 +1072,8 @@ class ManualVerificationResultTest(unittest.TestCase):
         "test_definition_revision_id": 9,
     }
     checklist = [
-        {"question_id": "IAM-C-03-AQ-D-01", "perspective": "Design", "question": "design"},
-        {"question_id": "IAM-C-03-AQ-O-01", "perspective": "Operating Effectiveness", "question": "operate"},
+        {"question_id": "GOV-C-01-AQ-I-01", "perspective": "Design", "question": "design"},
+        {"question_id": "GOV-C-01-AQ-O-01", "perspective": "Operating Effectiveness", "question": "operate"},
     ]
 
     class Connection:
@@ -1080,6 +1247,45 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         self.assertIn("INSERT INTO audit.audit_events", statements)
         run_params = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
         self.assertIn("failed", run_params)
+
+    def test_snapshot_preserves_iam_c03_safe_credential_provenance_without_account_identifiers(self) -> None:
+        connection = _SnapshotConnection(datetime(2026, 8, 29, 0, 0, tzinfo=timezone.utc))
+        observations = [{
+            "source": "Google Drive personnel · AWS IAM",
+            "target": live.IAM_LIFECYCLE_HUMAN_TARGET,
+            "reference": "https://drive.example/personnel",
+            "observed_at": "2026-10-03T00:00:00Z",
+            "judgment": "failed",
+            "summary": "퇴사일과 계정 회수 유예일이 지났지만 IAM 인증수단이 활성 상태입니다.",
+            "credential_kinds": "access_key,ssh_public_key",
+            "credential_report_sha256": "sha256:" + "a" * 64,
+            "credential_report_generated_at": "2026-10-03T00:00:00Z",
+        }]
+        allocated = {
+            snapshots.ids.TEST_DEFINITION: "150001000903",
+            snapshots.ids.EVIDENCE_ASSET: "110001000903",
+            snapshots.ids.EVIDENCE_VERSION: "120001000903",
+            snapshots.ids.EVIDENCE_LINK: "140001000903",
+            snapshots.ids.TEST_RUN: "160001000903",
+        }
+        stored = {}
+
+        with patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
+             patch.object(snapshots.storage, "put_bytes", side_effect=lambda _key, body, _digest, _media: stored.update(body=body) or "fixture-s3-version"):
+            snapshots.materialize_control_if_due(
+                connection,
+                self.control,
+                collected_at=self.due_at,
+                collect=lambda _control_key: observations,
+            )
+
+        persisted = json.loads(stored["body"])["live_observations"][0]
+        self.assertEqual(persisted["credential_kinds"], "access_key,ssh_public_key")
+        self.assertEqual(persisted["credential_report_sha256"], "sha256:" + "a" * 64)
+        self.assertEqual(persisted["credential_report_generated_at"], "2026-10-03T00:00:00Z")
+        self.assertEqual(persisted["target"], live.IAM_LIFECYCLE_HUMAN_TARGET)
+        self.assertNotIn("former-user", json.dumps(persisted, ensure_ascii=False))
+        self.assertNotIn("EMP-0001", json.dumps(persisted, ensure_ascii=False))
 
     def test_not_due_cycle_does_not_contact_provider_or_create_evidence(self) -> None:
         connection = _SnapshotConnection(datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc))
@@ -1442,7 +1648,7 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
             "frequency": "monthly",
             "collection_mode": "manual_upload",
             "test_definition_revision_id": 9,
-            "manual_checklist": [{"question_id": "IAM-C-03-AQ-D-01", "perspective": "Design", "question": "fixture"}],
+            "manual_checklist": [{"question_id": "GOV-C-01-AQ-I-01", "perspective": "Design", "question": "fixture"}],
         }
         receipt = {
             "instance_control_id": INSTANCE_CONTROL_ID,
@@ -1467,14 +1673,14 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
              patch("gapzero.verification.handlers.manual.record_result", return_value=receipt) as record:
             result = self.client.post(
                 f"/api/v1/instance-controls/{INSTANCE_CONTROL_ID}/manual-verification-results",
-                json={"evidence_version_id": "120001000001", "checked_question_ids": ["IAM-C-03-AQ-D-01"]},
+                json={"evidence_version_id": "120001000001", "checked_question_ids": ["GOV-C-01-AQ-I-01"]},
                 headers={"Idempotency-Key": "11111111-1111-4111-8111-000000000001"},
             )
 
         self.assertEqual(result.status_code, 201)
         self.assertEqual(result.json, receipt)
         self.assertEqual(record.call_args.kwargs["evidence_version_id"], "120001000001")
-        self.assertEqual(record.call_args.kwargs["checked_question_ids"], ["IAM-C-03-AQ-D-01"])
+        self.assertEqual(record.call_args.kwargs["checked_question_ids"], ["GOV-C-01-AQ-I-01"])
         self.assertTrue(any("workflow.idempotency" in statement for statement, _ in connection.executed))
 
 

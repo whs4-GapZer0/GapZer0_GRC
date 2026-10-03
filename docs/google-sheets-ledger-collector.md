@@ -12,8 +12,10 @@
                          └─ ③ 그 정확한 Evidence Version을 같은 Test Run에 연결
 ```
 
-- 자동 Drive 검증은 `document_presence_checks` 또는 `ledger_due_date_checks`의 `(통제 코드, 파일, scope=all_active_instances)`로 선언한다. 실제로 활성 상태이며 그 통제를 가진 모든 Instance Control에만 조회·증적 연결·Test Run을 만든다. 통제가 없거나 inactive·archived인 인스턴스는 대상이 아니다.
+- 자동 Drive 검증은 `document_presence_checks`, `ledger_due_date_checks` 또는 `personnel_iam_lifecycle_checks`의 `(통제 코드, 파일, scope=all_active_instances)`로 선언한다. 실제로 활성 상태이며 그 통제를 가진 모든 Instance Control에만 조회·증적 연결·Test Run을 만든다. 통제가 없거나 inactive·archived인 인스턴스는 대상이 아니다.
 - `08_침해사고대응_및_복구절차서.docx` 존재 확인은 `IEM-C-03`·`IEM-C-18`·`IEM-E-04`에 같은 자동 증적 원본을 쓰되, 각각의 활성 Instance Control에만 별도 Test Run을 만든다.
+- `IAM-C-03`의 자동 절반은 `05_인원·권한_관리대장.xlsx`의 `personnel` 탭에서 사번·퇴사일을 읽고, IAM 사람 계정의 `EmployeeId`·`AccountType=human` 태그와 대조한다. 기준일(KST)이 `퇴사일 + offboarding_sla_days`를 지난 뒤 콘솔 비밀번호, Access Key, 서비스별 자격증명, CodeCommit SSH 키 또는 서명 인증서가 하나라도 활성 상태이면 `failed`다. 최소권한·직무분리는 같은 통제의 수동 체크리스트로 계속 검토하므로 `hybrid_collection`이다.
+- 이름·이메일·IAM username 추정 매칭은 하지 않는다. 사번·퇴사일·IAM 계정 유형 태그·EmployeeId 태그가 없거나 모호하면 `inconclusive`이며, 서비스 계정은 `AccountType=service`로 명시해 이 사람-퇴직 대조에서 제외한다.
 - 인증·권한·네트워크·형식 오류는 `inconclusive`이다. 파일의 실제 누락·휴지통·이름 불일치는 `failed`로 남는다.
 - `control_links`는 수동 체크리스트에서 고를 수 있는 보조 증적을 해당 인스턴스 통제에만 연결한다. 수동 검토자가 파일 버전을 선택하면 그 버전이 그 Test Run에 직접 연결된다.
 - `tvm_checks`는 TVM-C-06/E-03/E-04의 원본 대조를 인스턴스별로 실행한다. 모든 판정 원본을 보관하고 자동 통과 후 최신 스냅샷의 수동 검토를 기다린다. 설정·표 계약·운영 범위는 [TVM 하이브리드 검증](tvm-hybrid-verification.md)을 따른다.
@@ -22,10 +24,10 @@
 
 | 파일 | 역할 |
 |---|---|
-| `BE/gapzero/verification/connectors/google_sheets.py` | Drive 읽기, 자동 문서 존재·대장 기한 확인, 보조 증적 연결 |
+| `BE/gapzero/verification/connectors/google_sheets.py` | Drive 읽기, 자동 문서 존재·대장 기한·personnel 원장 검증, 보조 증적 연결 |
 | `BE/gapzero/verification/connectors/google_sheets_targets.json` | 파일 ID, 자동 검증 범위, 수동 `control_links`용 인스턴스 이름 → instance_id |
 | `BE/gapzero/verification/sheet_documents.py` | 드라이브 파일을 증적 버전으로 보관·연결 |
-| `BE/gapzero/verification/live.py` | `collect_for_instance`, `instance_collector_targets` (인스턴스 단위 수집) |
+| `BE/gapzero/verification/live.py` | IAM 태그·자격증명 대조와 `collect_for_instance`, `instance_collector_targets` (인스턴스 단위 수집) |
 | `BE/gapzero/verification/snapshots.py` | 자동 관측 스냅샷과 그 Test Run의 원본 Evidence Version 연결 |
 | `BE/gapzero/verification/service.py`, `BE/gapzero/retests/service.py` | 화면에서 인스턴스별 Test Run·재시험 증적을 표시 |
 
@@ -34,7 +36,8 @@
 1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽는다. raw XLSX를 Google Sheet로 변환할 필요가 없다.
 2. **인증**: AWS runtime role과 Google Workload Identity Federation(WIF)을 사용한다. Google 서비스 계정 개인 키와 access token은 만들거나 저장하지 않는다.
 3. **공유**: 증적 폴더를 WIF가 impersonate하는 Google 서비스 계정 이메일에 **Viewer**로 공유한다. EC2는 IMDSv2를 요구하며, Docker에서 metadata를 읽으려면 IMDS hop limit이 2 이상이어야 한다.
-4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`와 자동 항목의 `scope: all_active_instances`를 채운다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. `instances`와 `control_links`는 수동 검토용 보조 증적을 특정 인스턴스에 연결할 때만 쓴다.
+4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`와 자동 항목의 `scope: all_active_instances`를 채운다. IAM-C-03은 `personnel_iam_lifecycle_checks`에 실제 `personnel` 머리글과 IAM 태그 키를 명시한다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. `instances`와 `control_links`는 수동 검토용 보조 증적을 특정 인스턴스에 연결할 때만 쓴다.
+5. **AWS 읽기 권한·태그**: 실행 Role에는 `iam:GenerateCredentialReport`, `iam:GetCredentialReport`, `iam:ListUserTags`, `iam:ListAccessKeys`, `iam:ListServiceSpecificCredentials`, `iam:ListSSHPublicKeys`, `iam:ListSigningCertificates`만 부여한다. 사람 IAM 사용자에는 `AccountType=human`와 `EmployeeId=<사번>`, 서비스 계정에는 `AccountType=service`를 둔다. 태그 값과 자격증명 값은 로그·fixture에 기록하지 않는다.
 
 ### WIF 배포 설정
 

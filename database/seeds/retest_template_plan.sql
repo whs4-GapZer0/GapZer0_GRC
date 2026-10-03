@@ -24,7 +24,7 @@ WITH verification_plan(control_key, collection_mode) AS (
         ('LCM-L-04', 'manual_upload'), ('LCM-L-05', 'manual_upload'),
         ('LCM-L-06', 'manual_upload'), ('LCM-L-07', 'manual_upload'),
         ('IAM-C-01', 'automated_collection'), ('IAM-C-02', 'automated_collection'),
-        ('IAM-C-03', 'manual_upload'), ('IAM-E-01', 'automated_collection'),
+        ('IAM-C-03', 'hybrid_collection'), ('IAM-E-01', 'automated_collection'),
         ('IAM-E-02', 'automated_collection'), ('IAM-L-01', 'automated_collection'),
         ('SCF-C-01', 'automated_collection'), ('SCF-C-02', 'automated_collection'),
         ('HRS-C-01', 'automated_collection'), ('HRS-C-02', 'automated_collection'),
@@ -144,10 +144,9 @@ FROM created_templates AS definition
 JOIN catalog.common_controls AS control ON control.id = definition.common_control_id
 JOIN verification_plan AS plan ON plan.control_key = control.control_key;
 
--- Assessment Questions sheet: IAM-C-03 is the only manual-upload control in
--- the four Test & Review domains owned by Eunsuh.  Store its checklist on the
--- latest active test-definition revision; automatic controls retain their
--- provider-query flow and receive no manual checklist.
+-- The automated half checks only employee departure/offboarding.  The rest
+-- of IAM-C-03 (least privilege and separation of duties) stays a manual
+-- evidence review, so an automated pass cannot attest the whole control.
 WITH latest_iam_c_03 AS (
     SELECT DISTINCT ON (definition.id) revision.id
     FROM testing.test_definitions AS definition
@@ -188,14 +187,13 @@ WHERE revision.id = latest_iam_c_03.id;
 -- the question text already authored in control-verification-dashboard.tsx's
 -- getManualEvidenceContract() overrides (previously rendered in
 -- ManualEvidenceBoard's static table; now dead data there since round-1
--- moved the interactive checklist to ManualEvidenceChecklist). Mirrors the
--- latest_iam_c_03 pattern above exactly.
+-- moved the interactive checklist to ManualEvidenceChecklist).
 --
 -- NOTE: the Design/Implementation/Operating Effectiveness split below is a
 -- mechanical best guess (Q1/Q2 -> Implementation, Q3 -> Operating
 -- Effectiveness), since none of these question sets include an explicit
--- "is a policy/procedure defined" Design-type question the way IAM-C-03's
--- does. Sanity-check the perspective tags before treating this as final.
+-- "is a policy/procedure defined" Design-type question. Sanity-check the
+-- perspective tags before treating this as final.
 --
 -- Still missing real checklist content anywhere in the codebase (not
 -- generated here — need the control's actual requirement text first):

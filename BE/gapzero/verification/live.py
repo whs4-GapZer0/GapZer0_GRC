@@ -139,6 +139,17 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
             RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies"),
         ),
     ),
+    "IAM-C-03": ControlProfile(
+        method="Google Drive 인원대장·AWS IAM 퇴직자 접근 회수 자동 대조",
+        sample="personnel 대장의 퇴직자와 EmployeeId 태그가 있는 IAM 사람 계정 전체",
+        pass_criteria="퇴사일과 유예일을 지난 사람 계정에는 콘솔 비밀번호·IAM Access Key·서비스별 자격증명·SSH 키·서명 인증서가 활성 상태로 남아 있지 않아야 합니다.",
+        required_sources=(
+            RequiredSource("Google Drive personnel", "05_인원·권한_관리대장.xlsx / personnel"),
+            RequiredSource("AWS IAM Credential Report", "iam:GenerateCredentialReport, iam:GetCredentialReport"),
+            RequiredSource("AWS IAM User Tags", "iam:ListUserTags"),
+            RequiredSource("AWS IAM Credentials", "iam:ListAccessKeys, iam:ListServiceSpecificCredentials, iam:ListSSHPublicKeys, iam:ListSigningCertificates"),
+        ),
+    ),
     "IAM-E-01": ControlProfile(
         method="Frappe HR·Entra ID 직원 식별자 일일 대조",
         sample="재직자 원장과 Entra 사용자 전체",
@@ -1230,6 +1241,230 @@ def aws_iam_identity_inventory() -> list[dict[str, str]]:
     except Exception as error:
         safe = error if isinstance(error, ConnectorError) else _aws_error(error)
         return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
+
+
+IAM_LIFECYCLE_PAGE_LIMIT = 20
+IAM_CREDENTIAL_REPORT_ACTIVE_FIELDS = {
+    "password_enabled": "console_password",
+    "access_key_1_active": "access_key",
+    "access_key_2_active": "access_key",
+    "cert_1_active": "signing_certificate",
+    "cert_2_active": "signing_certificate",
+}
+
+
+IAM_LIFECYCLE_HUMAN_TARGET = "IAM 사람 계정"
+
+
+def _iam_marker_pages(call: Callable[..., Any], *, items_key: str, **base_args: str) -> list[dict[str, Any]]:
+    """Read a classic IAM Marker-paginated response with bounded validation."""
+
+    marker: str | None = None
+    results: list[dict[str, Any]] = []
+    for _ in range(IAM_LIFECYCLE_PAGE_LIMIT):
+        args = dict(base_args)
+        if marker:
+            args["Marker"] = marker
+        try:
+            response = call(**args)
+        except (BotoCoreError, ClientError) as error:
+            raise _aws_error(error) from error
+        if not isinstance(response, dict) or not isinstance(response.get(items_key, []), list):
+            raise ConnectorError("AWS IAM 자격증명 응답 형식이 올바르지 않습니다.")
+        if any(not isinstance(item, dict) for item in response[items_key]):
+            raise ConnectorError("AWS IAM 자격증명 항목 형식이 올바르지 않습니다.")
+        results.extend(response[items_key])
+        if response.get("IsTruncated") is not True:
+            return results
+        marker = response.get("Marker")
+        if not isinstance(marker, str) or not marker:
+            raise ConnectorError("AWS IAM 자격증명 페이지 정보가 올바르지 않습니다.")
+    raise ConnectorError("AWS IAM 자격증명 페이지 수가 허용 범위를 초과했습니다.")
+
+
+def _iam_user_tags(client: Any, username: str) -> dict[str, str]:
+    tags = _iam_marker_pages(client.list_user_tags, items_key="Tags", UserName=username)
+    values: dict[str, str] = {}
+    for tag in tags:
+        key, value = tag.get("Key"), tag.get("Value")
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise ConnectorError("AWS IAM 사용자 태그 형식이 올바르지 않습니다.")
+        if key in values:
+            raise ConnectorError("AWS IAM 사용자 태그 키가 중복되었습니다.")
+        values[key] = value
+    return values
+
+
+def _active_iam_credentials(client: Any, username: str, report_row: dict[str, str]) -> tuple[set[str], list[ConnectorError]]:
+    """Return known active credential types and collection gaps for one user.
+
+    A positive observation from the credential report is enough to preserve a
+    real failure even if one supplemental list call later becomes unavailable.
+    The supplemental APIs cover credentials intentionally omitted from the
+    report and make absent report fields non-authoritative.
+    """
+
+    active = {
+        kind
+        for field, kind in IAM_CREDENTIAL_REPORT_ACTIVE_FIELDS.items()
+        if str(report_row.get(field, "")).casefold() == "true"
+    }
+    errors: list[ConnectorError] = []
+
+    def collect(kind: str, operation: Callable[..., Any], items_key: str) -> None:
+        try:
+            items = _iam_marker_pages(operation, items_key=items_key, UserName=username)
+            if any(not isinstance(item.get("Status"), str) for item in items):
+                raise ConnectorError("AWS IAM 인증수단 상태 응답 형식이 올바르지 않습니다.")
+            if any(item["Status"].casefold() == "active" for item in items):
+                active.add(kind)
+        except ConnectorError as error:
+            errors.append(error)
+
+    collect("access_key", client.list_access_keys, "AccessKeyMetadata")
+    collect("service_specific_credential", client.list_service_specific_credentials, "ServiceSpecificCredentials")
+    collect("ssh_public_key", client.list_ssh_public_keys, "SSHPublicKeys")
+    collect("signing_certificate", client.list_signing_certificates, "Certificates")
+    return active, errors
+
+
+def _iam_credential_report(client: Any) -> tuple[list[dict[str, str]], str, str]:
+    """Fetch a single account credential report without recording its contents."""
+
+    try:
+        generated_response = client.generate_credential_report()
+        if not isinstance(generated_response, dict):
+            raise ConnectorError("AWS IAM 자격증명 보고서 생성 응답 형식이 올바르지 않습니다.")
+        state = generated_response.get("State")
+        if state != "COMPLETE":
+            raise ConnectorError("IAM 자격증명 보고서 생성이 아직 완료되지 않았습니다. 잠시 후 다시 조회하세요.")
+        response = client.get_credential_report()
+    except (BotoCoreError, ClientError) as error:
+        raise _aws_error(error) from error
+    if not isinstance(response, dict) or not isinstance(response.get("Content"), bytes):
+        raise ConnectorError("AWS IAM 자격증명 보고서 응답 형식이 올바르지 않습니다.")
+    generated = response.get("GeneratedTime")
+    if isinstance(generated, datetime):
+        generated_at = generated.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    elif isinstance(generated, str) and generated:
+        generated_at = generated
+    else:
+        raise ConnectorError("AWS IAM 자격증명 보고서 생성 시각이 없습니다.")
+    try:
+        content = response["Content"].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ConnectorError("AWS IAM 자격증명 보고서 인코딩이 올바르지 않습니다.") from error
+    rows = list(csv.DictReader(io.StringIO(content)))
+    if any(not isinstance(row, dict) or not isinstance(row.get("user"), str) for row in rows):
+        raise ConnectorError("AWS IAM 자격증명 보고서 행 형식이 올바르지 않습니다.")
+    return rows, f"sha256:{sha256(response['Content']).hexdigest()}", generated_at
+
+
+def _personnel_iam_lifecycle_observations(
+    check: google_sheets.PersonnelIamLifecycleCheck,
+    *,
+    today: datetime | None = None,
+    iam_client: Any | None = None,
+) -> list[dict[str, str]]:
+    """Evaluate overdue personnel departures against tagged IAM human users."""
+
+    day = (today or datetime.now(timezone(timedelta(hours=9)))).date()
+    try:
+        ledger = google_sheets.personnel_lifecycle_ledger(check)
+    except google_sheets.SheetsError as error:
+        return [observation(
+            "Google Drive personnel",
+            f"{check.file} · {check.tab}",
+            check.file,
+            "inconclusive",
+            f"personnel 원장을 읽거나 검증하지 못했습니다: {error}",
+        )]
+    personnel = {record.employee_id: record for record in ledger.records}
+    try:
+        client = iam_client or _aws_client("iam")
+        report_rows, report_digest, report_generated_at = _iam_credential_report(client)
+    except ConnectorError as error:
+        return [observation(
+            "AWS IAM Credential Report",
+            "AWS account",
+            "iam:GetCredentialReport",
+            "inconclusive",
+            str(error),
+        )]
+
+    results: list[dict[str, str]] = []
+    human_value = check.human_account_value.casefold()
+    service_value = check.service_account_value.casefold()
+    for report_row in report_rows:
+        username = report_row["user"]
+        if username == "<root_account>":
+            # Root is not an IAM user and cannot carry the employee tag used
+            # by this lifecycle control.
+            continue
+        # A deterministic username hash is still dictionary-reversible for
+        # common account names.  Persist no per-user identifier at all; the
+        # immutable Drive evidence and AWS report digest retain provenance.
+        reference = IAM_LIFECYCLE_HUMAN_TARGET
+        try:
+            tags = _iam_user_tags(client, username)
+        except ConnectorError as error:
+            results.append(observation(
+                "AWS IAM User Tags", reference, "iam:ListUserTags", "inconclusive",
+                f"IAM 계정 유형·사번 태그를 읽지 못했습니다: {error}",
+                credential_report_sha256=report_digest,
+                credential_report_generated_at=report_generated_at,
+            ))
+            continue
+        account_type = tags.get(check.account_type_tag, "").strip().casefold()
+        if account_type == service_value:
+            continue
+        if account_type != human_value:
+            results.append(observation(
+                "AWS IAM User Tags", reference, "iam:ListUserTags", "inconclusive",
+                "IAM 계정 유형 태그가 사람 계정 또는 서비스 계정으로 명확히 분류되지 않았습니다.",
+                credential_report_sha256=report_digest,
+                credential_report_generated_at=report_generated_at,
+            ))
+            continue
+        employee_id = tags.get(check.employee_id_tag, "").strip()
+        record = personnel.get(employee_id)
+        if not employee_id or record is None:
+            results.append(observation(
+                "Google Drive personnel · AWS IAM", reference, ledger.reference, "inconclusive",
+                "IAM 사람 계정의 사번 태그를 personnel 원장과 일대일로 연결하지 못했습니다.",
+                credential_report_sha256=report_digest,
+                credential_report_generated_at=report_generated_at,
+            ))
+            continue
+        if record.termination_date is None or record.termination_date + timedelta(days=check.offboarding_sla_days) >= day:
+            continue
+        active, errors = _active_iam_credentials(client, username, report_row)
+        if active:
+            results.append(observation(
+                "Google Drive personnel · AWS IAM", reference, ledger.reference, "failed",
+                "퇴사일과 계정 회수 유예일이 지났지만 IAM 인증수단이 활성 상태입니다.",
+                credential_kinds=",".join(sorted(active)),
+                credential_report_sha256=report_digest,
+                credential_report_generated_at=report_generated_at,
+            ))
+        for error in errors:
+            results.append(observation(
+                "AWS IAM Credentials", reference, "iam:ListAccessKeys", "inconclusive",
+                f"퇴직자 IAM 인증수단 전체를 확인하지 못했습니다: {error}",
+                credential_report_sha256=report_digest,
+                credential_report_generated_at=report_generated_at,
+            ))
+    if not results:
+        results.append(observation(
+            "Google Drive personnel · AWS IAM",
+            f"{check.file} · {check.tab}",
+            ledger.reference,
+            "passed",
+            "퇴직자 IAM 접근 회수 대상에서 활성 인증수단을 발견하지 못했습니다.",
+            credential_report_sha256=report_digest,
+            credential_report_generated_at=report_generated_at,
+        ))
+    return results
 
 
 def _json_request(url: str, *, headers: dict[str, str] | None = None, data: bytes | None = None, context: ssl.SSLContext | None = None) -> Any:
@@ -2529,6 +2764,8 @@ def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, A
             or control_key in google_sheets.all_active_instance_ledger_controls()
         ):
             observations.extend(google_sheets.collect_for_instance(control_key, instance_id))
+        for check in google_sheets.personnel_iam_lifecycle_checks(control_key, instance_id):
+            observations.extend(_personnel_iam_lifecycle_observations(check))
         return observations
     except google_sheets.SheetsError:
         return []

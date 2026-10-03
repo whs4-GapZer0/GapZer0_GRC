@@ -178,7 +178,7 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(by_key['GOV-C-01'][2], 'GOV-C-01 · 전략 결과 검토·방향 조정')
         self.assertEqual(by_key['GOV-C-01'][3], 'manual_upload')
         self.assertEqual(by_key['IAM-C-01'][3], 'automated_collection')
-        self.assertEqual(by_key['IAM-C-03'][3], 'manual_upload')
+        self.assertEqual(by_key['IAM-C-03'][3], 'hybrid_collection')
         self.assertEqual(
             [item['question_id'] for item in by_key['IAM-C-03'][4]],
             ['IAM-C-03-AQ-D-01', 'IAM-C-03-AQ-I-01', 'IAM-C-03-AQ-I-02', 'IAM-C-03-AQ-O-01'],
@@ -190,6 +190,56 @@ class PostgresCatalogTest(unittest.TestCase):
         self.assertEqual(by_key['CON-C-03'][3], 'automated_collection')
         self.assertEqual(by_key['INF-C-01'][3], 'automated_collection')
         self.assertEqual(by_key['LCM-L-08'][3], 'manual_upload')
+
+    def test_iam_c03_lifecycle_migration_preserves_a_used_revision_and_publishes_a_hybrid_successor(self):
+        """A historical Test Run must never be rewritten when IAM-C-03 changes."""
+
+        instance_id, control_id = '039999999999', '099999999999'
+        with self.factory() as db:
+            db.execute(
+                """INSERT INTO grc.instances
+                   (id,instance_type,name,owner_id,provisioned_count,created_by)
+                   VALUES (%s,'system','IAM lifecycle migration test',%s,1,%s)""",
+                (instance_id, ACTOR, ACTOR),
+            )
+            db.execute(
+                """INSERT INTO grc.instance_controls(id,instance_id,common_control_id,owner_id,frequency)
+                   SELECT %s,%s,id,%s,'daily' FROM catalog.common_controls WHERE control_key='IAM-C-03'""",
+                (control_id, instance_id, ACTOR),
+            )
+            prior = db.execute(
+                """SELECT revision.id,revision.revision_no,revision.collection_mode,revision.manual_checklist
+                   FROM testing.test_definitions AS definition
+                   JOIN catalog.common_controls AS control ON control.id=definition.common_control_id
+                   JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id=definition.id
+                   WHERE definition.status='active' AND control.control_key='IAM-C-03'
+                   ORDER BY revision.revision_no DESC,revision.id DESC LIMIT 1""",
+            ).fetchone()
+            self.assertEqual(prior[2], 'hybrid_collection')
+            db.execute(
+                """INSERT INTO testing.test_runs
+                   (id,instance_control_id,test_definition_revision_id,executed_by,status,started_at,completed_at)
+                   VALUES ('169999999999',%s,%s,%s,'passed',now(),now())""",
+                (control_id, prior[0], ACTOR),
+            )
+            db.execute((MIGRATIONS / '0029_publish_iam_c_03_personnel_iam_lifecycle.sql').read_text(encoding='utf-8'))
+            retained = db.execute(
+                "SELECT collection_mode,manual_checklist FROM testing.test_definition_revisions WHERE id=%s",
+                (prior[0],),
+            ).fetchone()
+            successor = db.execute(
+                """SELECT revision.revision_no,revision.collection_mode,revision.manual_checklist
+                   FROM testing.test_definitions AS definition
+                   JOIN catalog.common_controls AS control ON control.id=definition.common_control_id
+                   JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id=definition.id
+                   WHERE definition.status='active' AND control.control_key='IAM-C-03'
+                   ORDER BY revision.revision_no DESC,revision.id DESC LIMIT 1""",
+            ).fetchone()
+
+        self.assertEqual(retained, (prior[2], prior[3]))
+        self.assertEqual(successor[0], prior[1] + 1)
+        self.assertEqual(successor[1], 'hybrid_collection')
+        self.assertEqual(successor[2], prior[3])
 
     def test_failure_issue_exception_conversion_and_idempotency(self):
         instance=self.instance();ic,alert=self.failure(instance)
