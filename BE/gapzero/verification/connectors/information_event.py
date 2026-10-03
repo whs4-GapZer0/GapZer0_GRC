@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from gapzero.verification.connector_contract import normalize_observations
 from gapzero.verification.connectors.runtime_settings import RuntimeSettingsError, values as runtime_settings
@@ -56,7 +56,9 @@ class _NoRedirect(HTTPRedirectHandler):
 def _default_transport(request: HttpRequest) -> HttpResponse:
     _https(request.url)
     try:
-        opener = build_opener(_NoRedirect(), context=ssl.create_default_context())
+        # build_opener() accepts handlers only; TLS verification is configured on
+        # the HTTPS handler (a ``context=`` keyword raises TypeError).
+        opener = build_opener(_NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
         response = opener.open(Request(request.url, data=request.body, headers=dict(request.headers), method=request.method), timeout=TIMEOUT_SECONDS)
         with response:
             body = response.read(MAX_BYTES + 1)
