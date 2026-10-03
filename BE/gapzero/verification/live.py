@@ -325,10 +325,13 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),),
     ),
     "IEM-C-05": ControlProfile(
-        method="Microsoft Graph sign-in·directory activity 읽기",
-        sample="최근 24시간의 Entra sign-in 기록",
-        pass_criteria="범위가 완전히 읽히고 정의된 검토 기준에 따라 기록이 분석되어야 합니다.",
-        required_sources=(RequiredSource("Microsoft Graph", "/auditLogs/signIns"),),
+        method="Entra 디렉터리 감사 로그의 고위험 작업과 관리자 역할 보유 여부 대조",
+        sample="최근 24시간의 Entra 디렉터리 감사 기록과 현재 관리자 역할 구성원",
+        pass_criteria="시간창의 감사 기록을 모두 읽었고, 관리자 역할 부여·앱 비밀키 추가·앱 권한 동의·보안 정책 변경·사용자 삭제가 모두 관리자 역할 보유자에 의해 수행되어야 합니다.",
+        required_sources=(
+            RequiredSource("Microsoft Graph", "/auditLogs/directoryAudits"),
+            RequiredSource("Microsoft Graph", "/directoryRoles"),
+        ),
     ),
     "IEM-C-06": ControlProfile(
         method="Wazuh endpoint alert 읽기",
@@ -1982,6 +1985,148 @@ def _graph_privileged_users(token: str, endpoint: str) -> dict[str, str]:
     return users
 
 
+IEM_C05_WINDOW = timedelta(hours=24)
+IEM_C05_MAX_FINDINGS = 100
+IEM_C05_HIGH_RISK_ACTIVITIES = {
+    "add member to role": "관리자 역할 부여",
+    "add eligible member to role": "관리자 역할 부여",
+    "add scoped member to role": "관리자 역할 부여",
+    "add member to role outside of pim (permanent)": "관리자 역할 부여",
+    "update application - certificates and secrets management": "앱 비밀키·인증서 추가",
+    "add service principal credentials": "앱 비밀키·인증서 추가",
+    "consent to application": "앱 권한 동의",
+    "add delegated permission grant": "앱 권한 동의",
+    "add app role assignment to service principal": "앱 권한 동의",
+    "update authorization policy": "보안 정책 변경",
+    "add conditional access policy": "보안 정책 변경",
+    "update conditional access policy": "보안 정책 변경",
+    "delete conditional access policy": "보안 정책 변경",
+    "set domain authentication": "보안 정책 변경",
+    "set federation settings on domain": "보안 정책 변경",
+    "delete user": "사용자 삭제",
+    "hard delete user": "사용자 삭제",
+}
+IEM_C05_POLICY_ACTIVITIES = frozenset({"add policy", "update policy", "delete policy"})
+
+
+def _iem_c_05_activity(value: Any) -> str:
+    text = value if isinstance(value, str) else ""
+    return " ".join(text.replace("\u2013", "-").replace("\u2014", "-").lower().split())
+
+
+def _iem_c_05_high_risk_rule(audit: dict[str, Any]) -> str | None:
+    activity = _iem_c_05_activity(audit.get("activityDisplayName"))
+    if activity in IEM_C05_HIGH_RISK_ACTIVITIES:
+        return IEM_C05_HIGH_RISK_ACTIVITIES[activity]
+    if audit.get("category") == "Policy" and activity in IEM_C05_POLICY_ACTIVITIES:
+        return "보안 정책 변경"
+    return None
+
+
+def _graph_admin_role_members(token: str, endpoint: str) -> dict[str, str]:
+    """Return users and service principals holding an activated admin role.
+
+    Reader roles (Global Reader, Directory Readers, ...) cannot authorize a
+    directory change, so their members are not treated as administrators.
+    """
+
+    members_by_id: dict[str, str] = {}
+    for role in _graph_items(endpoint + "/directoryRoles?$select=id,displayName", token):
+        role_id = role.get("id")
+        name = role.get("displayName")
+        if not isinstance(role_id, str) or not role_id or not isinstance(name, str):
+            raise ConnectorError("Microsoft Graph directory role 응답 형식이 올바르지 않습니다.")
+        if name.rstrip("s").endswith("Reader"):
+            continue
+        members = _graph_items(
+            endpoint + f"/directoryRoles/{quote(role_id, safe='')}/members?$select=id,userPrincipalName,displayName",
+            token,
+        )
+        for member in members:
+            if member.get("@odata.type") not in {"#microsoft.graph.user", "#microsoft.graph.servicePrincipal"}:
+                continue
+            member_id = member.get("id")
+            if not isinstance(member_id, str) or not member_id:
+                raise ConnectorError("Microsoft Graph directory role member 응답 형식이 올바르지 않습니다.")
+            members_by_id[member_id] = str(member.get("userPrincipalName") or member.get("displayName") or member_id)
+            if len(members_by_id) > GRAPH_MAX_PRIVILEGED_USERS:
+                raise ConnectorError("Microsoft Graph 관리자 역할 구성원 수가 허용 범위를 초과했습니다.")
+    return members_by_id
+
+
+def _iem_c_05_actor(audit: dict[str, Any]) -> tuple[str | None, str]:
+    initiated = audit.get("initiatedBy") if isinstance(audit.get("initiatedBy"), dict) else {}
+    user = initiated.get("user") if isinstance(initiated.get("user"), dict) else None
+    if user and isinstance(user.get("id"), str) and user["id"]:
+        return user["id"], str(user.get("userPrincipalName") or user["id"])
+    app = initiated.get("app") if isinstance(initiated.get("app"), dict) else None
+    if app and isinstance(app.get("servicePrincipalId"), str) and app["servicePrincipalId"]:
+        return app["servicePrincipalId"], str(app.get("displayName") or app.get("appId") or app["servicePrincipalId"])
+    return None, "주체 미상"
+
+
+def graph_iem_c_05_directory_audit_review(*, now: datetime | None = None) -> list[dict[str, str]]:
+    """IEM-C-05: high-risk Entra directory changes must come from administrators.
+
+    Directory audit logs are available on Entra ID Free, unlike sign-in logs.
+    The full 24-hour window is read; a role assignment, application credential,
+    consent/permission grant, security policy change or user deletion made
+    (or attempted) by an identity without an activated admin role is a
+    finding.  Only the actor name, activity and audit id are recorded.
+    """
+
+    reference = "/auditLogs/directoryAudits"
+    try:
+        token, endpoint = _graph_token()
+        since = (now or datetime.now(timezone.utc)) - IEM_C05_WINDOW
+        since_value = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        audits = _graph_items(
+            endpoint + f"{reference}?$filter={quote(f'activityDateTime ge {since_value}')}&$top=500",
+            token,
+        )
+        administrators = _graph_admin_role_members(token, endpoint)
+        high_risk = 0
+        findings: list[dict[str, str]] = []
+        for audit in audits:
+            rule = _iem_c_05_high_risk_rule(audit)
+            if rule is None:
+                continue
+            high_risk += 1
+            actor_id, actor = _iem_c_05_actor(audit)
+            if actor_id is not None and actor_id in administrators:
+                continue
+            audit_id = str(audit.get("id") or "unknown")
+            attempted = " 시도" if audit.get("result") == "failure" else ""
+            findings.append(observation(
+                "Microsoft Graph directory audits",
+                actor,
+                f"{reference}#{quote(audit_id, safe='')}",
+                "failed",
+                f"관리자 역할이 없는 주체의 고위험 디렉터리 작업{attempted}: {rule} ({audit.get('activityDisplayName')}).",
+                finding_id=audit_id,
+                kind="directory_audit",
+            ))
+        if findings:
+            shown = findings[:IEM_C05_MAX_FINDINGS]
+            if len(findings) > len(shown):
+                shown.insert(0, observation(
+                    "Microsoft Graph directory audits", "Entra tenant", reference, "failed",
+                    f"관리자 역할이 없는 주체의 고위험 작업 {len(findings)}건 중 최근 {len(shown)}건만 개별 기록했습니다.",
+                    kind="directory_audit",
+                ))
+            return shown
+        return [observation(
+            "Microsoft Graph directory audits",
+            "Entra tenant",
+            reference,
+            "passed",
+            f"최근 24시간 디렉터리 감사 기록 {len(audits)}건을 모두 읽었고, 고위험 작업 {high_risk}건은 모두 관리자 역할 보유자가 수행했습니다.",
+            kind="directory_audit",
+        )]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph directory audits", "Entra tenant", reference, "inconclusive", str(error))]
+
+
 def _graph_admin_mfa_methods(token: str, endpoint: str) -> list[dict[str, str]]:
     """Entra ID Free fallback for IAM-C-02's administrator MFA check.
 
@@ -2907,7 +3052,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "INF-E-02": (information_event.collect_inf_e_02,),
     "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
     "IEM-C-04": (aws_iem_c_04_flow_log_insights,),
-    "IEM-C-05": (information_event.collect_graph_directory_activity,),
+    "IEM-C-05": (graph_iem_c_05_directory_audit_review,),
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
     "IEM-C-07": (information_event.collect_event_source_freshness,),
     "PHY-C-01": (continuity_physical.collect_phy_c_01,),

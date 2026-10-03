@@ -676,6 +676,76 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         )
         self.assertTrue(all(item["source"] == "Microsoft Graph authentication methods" for item in observations))
 
+    def _iem_c_05_routes(self, audits: list[dict[str, object]]) -> dict[str, object]:
+        graph = "https://graph.microsoft.com/v1.0"
+        audit_filter = "activityDateTime%20ge%202026-10-02T00%3A00%3A00Z"
+        return {
+            graph + f"/auditLogs/directoryAudits?$filter={audit_filter}&$top=500": {"value": audits},
+            graph + "/directoryRoles?$select=id,displayName": {"value": [
+                {"id": "role-admin", "displayName": "Global Administrator"},
+                {"id": "role-reader", "displayName": "Global Reader"},
+            ]},
+            graph + "/directoryRoles/role-admin/members?$select=id,userPrincipalName,displayName": {"value": [
+                {"@odata.type": "#microsoft.graph.user", "id": "admin-1", "userPrincipalName": "admin@example.test"},
+                {"@odata.type": "#microsoft.graph.servicePrincipal", "id": "sp-admin", "displayName": "approved-automation"},
+            ]},
+        }
+
+    def _iem_c_05(self, audits: list[dict[str, object]]) -> list[dict[str, str]]:
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=_route_response(self._iem_c_05_routes(audits)),
+        ):
+            return live.graph_iem_c_05_directory_audit_review(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+    def test_iem_c_05_flags_high_risk_directory_changes_by_non_administrators(self):
+        audits = [
+            {"id": "a1", "category": "RoleManagement", "activityDisplayName": "Add member to role", "result": "success",
+             "initiatedBy": {"user": {"id": "admin-1", "userPrincipalName": "admin@example.test", "ipAddress": "198.51.100.7"}}},
+            {"id": "a2", "category": "ApplicationManagement", "activityDisplayName": "Update application \u2013 Certificates and secrets management ", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test", "ipAddress": "198.51.100.8"}}},
+            {"id": "a3", "category": "Policy", "activityDisplayName": "Update policy", "result": "failure",
+             "initiatedBy": {"app": {"servicePrincipalId": "sp-unknown", "displayName": "unknown-app"}}},
+            {"id": "a4", "category": "UserManagement", "activityDisplayName": "Delete user", "result": "success",
+             "initiatedBy": {"user": {"id": "reader-1", "userPrincipalName": "reader@example.test"}}},
+            {"id": "a5", "category": "UserManagement", "activityDisplayName": "Update user", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test"}}},
+            {"id": "a6", "category": "ApplicationManagement", "activityDisplayName": "Consent to application", "result": "success",
+             "initiatedBy": {"app": {"servicePrincipalId": "sp-admin", "displayName": "approved-automation"}}},
+        ]
+
+        observations = self._iem_c_05(audits)
+
+        self.assertEqual(
+            [(item["target"], item["judgment"], item["finding_id"]) for item in observations],
+            [("dev@example.test", "failed", "a2"), ("unknown-app", "failed", "a3"), ("reader@example.test", "failed", "a4")],
+        )
+        self.assertIn("앱 비밀키·인증서 추가", observations[0]["summary"])
+        self.assertIn("작업 시도", observations[1]["summary"])
+        self.assertNotIn("198.51.100", str(observations))
+
+    def test_iem_c_05_passes_when_high_risk_changes_came_from_administrators(self):
+        audits = [
+            {"id": "a1", "category": "RoleManagement", "activityDisplayName": "Add member to role", "result": "success",
+             "initiatedBy": {"user": {"id": "admin-1", "userPrincipalName": "admin@example.test"}}},
+            {"id": "a2", "category": "UserManagement", "activityDisplayName": "Update user", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test"}}},
+        ]
+
+        observations = self._iem_c_05(audits)
+
+        self.assertEqual([item["judgment"] for item in observations], ["passed"])
+        self.assertIn("감사 기록 2건", observations[0]["summary"])
+        self.assertIn("고위험 작업 1건", observations[0]["summary"])
+
+    def test_iem_c_05_read_failures_stay_inconclusive(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=live.ConnectorHTTPError(403, "Authorization_RequestDenied"),
+        ):
+            observations = live.graph_iem_c_05_directory_audit_review()
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+
     def test_graph_mfa_other_permission_errors_stay_inconclusive(self):
         graph = "https://graph.microsoft.com/v1.0"
         with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
