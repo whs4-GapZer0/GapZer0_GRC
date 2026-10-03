@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Export exactly one completed Greenbone GMP XML report to GapZer0 evidence.
 #
+# GREENBONE_TASK_ID (preferred) selects the approved task; every run exports
+# that task's most recent *completed* report, so a re-scan is picked up
+# without editing the secret.  GREENBONE_REPORT_ID pins one report instead and
+# is used only when no task is configured.
+#
 # This is run on the private Greenbone EC2 instance, next to the Docker Compose
 # stack.  It deliberately never opens a GMP listener or starts a scan.  The
 # only remote write is the immutable report object and, after that succeeds,
@@ -32,7 +37,8 @@ work_directory="$(mktemp -d "$STATE_DIRECTORY/export.XXXXXXXX")"
 trap 'rm -rf "$work_directory"' EXIT
 
 config_file="$work_directory/gvm-tools.conf"
-report_id_file="$work_directory/report-id"
+selector_file="$work_directory/selector"
+task_response_file="$work_directory/greenbone-task-response.xml"
 report_response_file="$work_directory/greenbone-report-response.xml"
 manifest_file="$work_directory/latest.json"
 
@@ -52,7 +58,7 @@ import sys
 from pathlib import Path
 
 config_path = Path(sys.argv[1])
-report_id_path = Path(sys.argv[2])
+selector_path = Path(sys.argv[2])
 try:
     secret = json.load(sys.stdin)
 except json.JSONDecodeError as error:
@@ -60,16 +66,24 @@ except json.JSONDecodeError as error:
 if not isinstance(secret, dict):
     raise SystemExit("connector secret must be a JSON object")
 
-required = ("GREENBONE_GMP_USERNAME", "GREENBONE_GMP_PASSWORD", "GREENBONE_REPORT_ID")
+uuid = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 values = {}
-for key in required:
+for key in ("GREENBONE_GMP_USERNAME", "GREENBONE_GMP_PASSWORD"):
     value = secret.get(key)
     if not isinstance(value, str) or not value.strip():
         raise SystemExit(f"connector secret is missing {key}")
     values[key] = value.strip()
 
-if not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", values["GREENBONE_REPORT_ID"]):
-    raise SystemExit("GREENBONE_REPORT_ID must be a UUID")
+selector = None
+for key, kind in (("GREENBONE_TASK_ID", "task"), ("GREENBONE_REPORT_ID", "report")):
+    value = secret.get(key)
+    if isinstance(value, str) and value.strip():
+        if not uuid.fullmatch(value.strip()):
+            raise SystemExit(f"{key} must be a UUID")
+        selector = f"{kind} {value.strip()}"
+        break
+if selector is None:
+    raise SystemExit("connector secret is missing GREENBONE_TASK_ID (or GREENBONE_REPORT_ID)")
 
 # ConfigParser accepts an INI file.  Values must not contain newlines because
 # gvm-tools has no separate secret-file option for GMP passwords.
@@ -93,11 +107,46 @@ config_path.write_text(
 # non-root user, so it needs read permission on the individually bind-mounted
 # file; no host user can traverse the containing directory.
 config_path.chmod(0o644)
-report_id_path.write_text(values["GREENBONE_REPORT_ID"] + "\n", encoding="ascii")
-report_id_path.chmod(0o600)
-' "$config_file" "$report_id_file"
+selector_path.write_text(selector + "\n", encoding="ascii")
+selector_path.chmod(0o600)
+' "$config_file" "$selector_file"
 
-report_id="$(<"$report_id_file")"
+gmp() {
+  docker compose -f "$GREENBONE_COMPOSE_FILE" run --rm -T --no-deps \
+    --volume "$config_file:/run/secrets/gvm-tools.conf:ro" \
+    gvm-tools \
+    gvm-cli -c /run/secrets/gvm-tools.conf socket --pretty --xml "$1"
+}
+
+read -r selector_kind selector_id <"$selector_file"
+task_id=''
+if [[ "$selector_kind" == task ]]; then
+  task_id="$selector_id"
+  # last_report is the task's newest report that reached Done; a scan that is
+  # still running is reported separately as current_report and is ignored.
+  gmp "<get_tasks task_id=\"$task_id\" details=\"0\"/>" >"$task_response_file"
+  report_id="$(python3 -c '
+import sys
+import xml.etree.ElementTree as ET
+
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (ET.ParseError, OSError) as error:
+    raise SystemExit(f"GMP did not return parseable task XML: {error}")
+if root.tag != "get_tasks_response" or root.get("status") != "200":
+    detail = root.get("status_text") or root.get("status")
+    raise SystemExit(f"GMP get_tasks was not successful: {detail}")
+task = root.find("task")
+if task is None or task.get("id") != sys.argv[2]:
+    raise SystemExit("GMP response does not contain the requested task")
+report = task.find("last_report/report")
+if report is None or not report.get("id"):
+    raise SystemExit("Greenbone task has no completed report yet")
+print(report.get("id"))
+' "$task_response_file" "$task_id")"
+else
+  report_id="$selector_id"
+fi
 
 # gvm-tools is supplied by the official Greenbone Docker Compose stack.  GMP
 # returns XML; the canonical built-in XML report format avoids lossy PDF/CSV
@@ -110,11 +159,7 @@ report_id="$(<"$report_id_file")"
 # user edits their GSA default filter.
 readonly REPORT_FILTER='apply_overrides=0 min_qod=70 sort-reverse=severity'
 report_request="<get_reports report_id=\"$report_id\" format_id=\"$XML_REPORT_FORMAT_ID\" details=\"1\" ignore_pagination=\"1\" filter=\"$REPORT_FILTER\"/>"
-docker compose -f "$GREENBONE_COMPOSE_FILE" run --rm -T --no-deps \
-  --volume "$config_file:/run/secrets/gvm-tools.conf:ro" \
-  gvm-tools \
-  gvm-cli -c /run/secrets/gvm-tools.conf socket --pretty --xml "$report_request" \
-  > "$report_response_file"
+gmp "$report_request" >"$report_response_file"
 
 report_sha256="$(sha256sum "$report_response_file" | awk '{print $1}')"
 # The evidence bucket expires every exports/ object after one day.  Skip
@@ -148,6 +193,7 @@ sha256 = sys.argv[5]
 size = int(sys.argv[6])
 exported_at = sys.argv[7]
 format_id = sys.argv[8]
+task_id = sys.argv[9]
 
 try:
     root = ET.parse(response_path).getroot()
@@ -183,8 +229,10 @@ manifest = {
     "bytes": size,
     "sha256": sha256,
 }
+if task_id:
+    manifest["task_id"] = task_id
 manifest_path.write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf-8")
-' "$report_response_file" "$manifest_file" "$report_id" "$object_key" "$report_sha256" "$report_bytes" "$exported_at" "$XML_REPORT_FORMAT_ID"
+' "$report_response_file" "$manifest_file" "$report_id" "$object_key" "$report_sha256" "$report_bytes" "$exported_at" "$XML_REPORT_FORMAT_ID" "$task_id"
 
 # Publish the immutable report first.  latest.json is the commit point: the
 # backend never sees a pointer to an object whose upload did not complete.
