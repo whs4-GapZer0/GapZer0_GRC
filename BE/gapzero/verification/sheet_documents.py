@@ -1,0 +1,198 @@
+"""Keep Google Drive ledgers and documents as GRC evidence versions.
+
+The Google Sheets collector judges rows automatically, but hybrid controls
+still need a person to read the source document (a signed appointment letter,
+the procedure text, ...).  The manual checklist can only be saved against an
+Evidence Version that lives in GRC, so this module copies every file that a
+sheet rule or a control_links row points at into private evidence storage and
+links it to those instance controls.
+
+* A new version is stored only when the content fingerprint changes (docx:
+  SHA-256 of the bytes, Google Sheets: SHA-256 of all tab values), so the
+  15-minute worker does not create a version per run.
+* One asset per (instance, file); every linked control shares it.
+* Only instances with a configured instance_id are touched.
+"""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from hashlib import sha1, sha256
+import json
+from typing import Any, Mapping
+
+from botocore.exceptions import BotoCoreError, ClientError
+import psycopg
+
+from gapzero import ids, storage
+from gapzero.verification.connectors import google_sheets
+
+
+Connection = psycopg.Connection[dict[str, Any]]
+SYSTEM_ACTOR_ID = "010000000000"
+EXTENSIONS = {google_sheets.DOCX_MIME: ".docx", google_sheets.XLSX_MIME: ".xlsx"}
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _asset(connection: Connection, instance_id: str, ref: google_sheets.DocumentRef) -> str:
+    asset_key = f"GDRIVE-{instance_id}-{sha1(ref.key.encode('utf-8')).hexdigest()[:16]}"
+    row = connection.execute("SELECT id FROM evidence.evidence_assets WHERE asset_key = %s", (asset_key,)).fetchone()
+    if row is not None:
+        return row["id"]
+    asset_id = ids.next_id(connection, ids.EVIDENCE_ASSET)
+    connection.execute(
+        """
+        INSERT INTO evidence.evidence_assets
+            (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification)
+        VALUES (%s, %s, %s, %s, %s, %s, 'connector', 'internal')
+        """,
+        (asset_id, asset_key, instance_id, SYSTEM_ACTOR_ID, google_sheets.file_stem(ref.key), ref.media_type),
+    )
+    return asset_id
+
+
+def _link(connection: Connection, instance_control_id: str, asset_id: str) -> bool:
+    linked = connection.execute(
+        """
+        SELECT 1 FROM evidence.control_evidence_links
+        WHERE instance_control_id = %s AND evidence_asset_id = %s AND unlinked_at IS NULL
+        """,
+        (instance_control_id, asset_id),
+    ).fetchone()
+    if linked is not None:
+        return False
+    connection.execute(
+        """
+        INSERT INTO evidence.control_evidence_links
+            (id, instance_control_id, evidence_asset_id, link_mode, purpose, linked_by)
+        VALUES (%s, %s, %s, 'rolling', 'drive_document', %s)
+        """,
+        (ids.next_id(connection, ids.EVIDENCE_LINK), instance_control_id, asset_id, SYSTEM_ACTOR_ID),
+    )
+    return True
+
+
+def _sync_one(
+    connection: Connection,
+    link: google_sheets.DocumentLink,
+    controls: list[dict[str, Any]],
+    active: google_sheets.Source,
+    at: datetime,
+) -> dict[str, Any]:
+    try:
+        ref = active.document(link.file)
+    except google_sheets.SheetsError as error:
+        return {"status": "unavailable", "error": str(error)}
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"drive-document:{link.instance_id}:{ref.key}",))
+    asset_id = _asset(connection, link.instance_id, ref)
+    latest = connection.execute(
+        """
+        SELECT version_no, metadata->>'content_fingerprint' AS fingerprint
+        FROM evidence.evidence_versions WHERE evidence_asset_id = %s
+        ORDER BY version_no DESC LIMIT 1
+        """,
+        (asset_id,),
+    ).fetchone()
+    new_links = sum(_link(connection, row["id"], asset_id) for row in controls)
+    if latest is not None and latest["fingerprint"] == ref.fingerprint:
+        return {"status": "unchanged", "evidence_asset_id": asset_id, "new_links": new_links}
+    try:
+        data = ref.fetch()
+    except google_sheets.SheetsError as error:
+        return {"status": "unavailable", "error": str(error)}
+    digest = sha256(data).hexdigest()
+    version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
+    object_key = f"evidence/{ids.TENANT}/drive-documents/{asset_id}/{version_id}{EXTENSIONS.get(ref.media_type, '')}"
+    stored = False
+    try:
+        storage_version_id = storage.put_bytes(object_key, data, digest, ref.media_type)
+        stored = True
+        metadata = {
+            "original_filename": ref.filename,
+            "size_bytes": len(data),
+            "storage_version_id": storage_version_id,
+            "media_type": ref.media_type,
+            "snapshot_kind": "drive_document",
+            "content_fingerprint": ref.fingerprint,
+            "source_link": ref.link,
+            "collected_at": _iso(at),
+        }
+        connection.execute(
+            """
+            INSERT INTO evidence.evidence_versions
+                (id, evidence_asset_id, version_no, storage_reference, original_url, sha256, content_status,
+                 submitted_by, collected_by, submitted_at, metadata)
+            VALUES (%s, %s, %s, %s, %s, %s, 'available', %s, %s, %s, %s)
+            """,
+            (version_id, asset_id, (latest["version_no"] if latest else 0) + 1, object_key, ref.link, f"sha256:{digest}",
+             SYSTEM_ACTOR_ID, SYSTEM_ACTOR_ID, at, json.dumps(metadata, ensure_ascii=False, sort_keys=True)),
+        )
+        connection.execute("INSERT INTO audit.audit_streams (instance_id) VALUES (%s) ON CONFLICT (instance_id) DO NOTHING", (link.instance_id,))
+        connection.execute(
+            """
+            INSERT INTO audit.audit_events (audit_stream_id, actor_id, event_type, subject_type, subject_id, after_state)
+            SELECT id, %s, 'evidence.collected', 'evidence_version', %s, %s
+            FROM audit.audit_streams WHERE instance_id = %s
+            """,
+            (SYSTEM_ACTOR_ID, version_id, json.dumps({"evidence_asset_id": asset_id, "file": ref.key, "sha256": f"sha256:{digest}",
+                                                      "instance_control_ids": [row["id"] for row in controls]}, ensure_ascii=False),
+             link.instance_id),
+        )
+    except BaseException:
+        if stored:
+            try:
+                storage.delete(object_key)
+            except Exception:
+                pass
+        raise
+    return {"status": "stored", "evidence_asset_id": asset_id, "evidence_version_id": version_id, "new_links": new_links}
+
+
+def sync_documents(
+    connection: Connection,
+    *,
+    collected_at: datetime | None = None,
+    settings: Mapping[str, str] | None = None,
+    source: google_sheets.Source | None = None,
+) -> list[dict[str, Any]]:
+    """Store changed Drive files as Evidence Versions and link them; return one entry per file."""
+
+    at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        targets = google_sheets.load_targets(settings)
+        if not targets.configured_instance_ids():
+            return []
+        active = source or google_sheets.default_source(targets, settings)
+        links = google_sheets.document_links(settings, active)
+    except google_sheets.SheetsError as error:
+        return [{"status": "unavailable", "error": str(error)}]
+
+    results: list[dict[str, Any]] = []
+    for link in links:
+        controls = connection.execute(
+            """
+            SELECT control.id, common.control_key
+            FROM grc.instance_controls AS control
+            JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+            WHERE control.instance_id = %s AND common.control_key = ANY(%s)
+            ORDER BY control.id
+            """,
+            (link.instance_id, list(link.control_keys)),
+        ).fetchall()
+        entry: dict[str, Any] = {"file": link.file, "instance_id": link.instance_id, "linked_controls": [row["control_key"] for row in controls]}
+        if not controls:
+            results.append({**entry, "status": "no_matching_controls"})
+            continue
+        # Each file is its own savepoint: one storage or provider failure never
+        # rolls back (or orphans) the files already copied in this run.
+        savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+        try:
+            with savepoint:
+                results.append({**entry, **_sync_one(connection, link, controls, active, at)})
+        except (BotoCoreError, ClientError, OSError, psycopg.Error) as error:
+            results.append({**entry, "status": "error", "error": type(error).__name__})
+    return results

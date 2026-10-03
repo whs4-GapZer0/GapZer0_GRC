@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RefreshCw } from "lucide-react";
+import { ReferenceLink } from "@/components/reference-link";
 
 const judgmentLabel: Record<LiveVerificationJudgment, string> = {
   passed: "통과",
@@ -119,6 +120,8 @@ export function LiveTestReview({ afterOverview, error, loading, onMaterializeFai
   const manualEvidenceVersions = verification.manual_evidence_versions ?? [];
   const requiredSources = verification.definition.required_sources ?? [];
   const isManualTest = verification.definition.collection_mode === "manual_upload";
+  // Hybrid controls show the automated observations and the manual checklist; both must pass.
+  const isHybridTest = verification.definition.collection_mode === "hybrid_collection";
   const hasLiveFailure = live.some((item) => item.judgment === "failed");
   return <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(19rem,.85fr)] xl:items-stretch">
     <Card className="min-w-0 h-full gap-0">
@@ -127,10 +130,10 @@ export function LiveTestReview({ afterOverview, error, loading, onMaterializeFai
         {isManualTest ? <>{error ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 저장 실패: {error}</p> : null}<ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} key={manualChecklist.map((item) => item.question_id).join(":")} onSave={onSaveManualResult ?? (async () => undefined)} saving={loading} /></> : <>{error ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 새로고침 실패: {error}</p> : null}
         {live.length ? <div className="divide-y">{live.map((item, index) => <article className="grid gap-3 p-4 md:grid-cols-[minmax(10rem,.8fr)_minmax(10rem,.9fr)_8rem_minmax(0,1.4fr)] md:items-center" key={`${item.source}-${item.target}-${item.reference}-${index}`}>
           <div><p className="font-medium">{item.source}</p><p className="mt-1 text-xs text-muted-foreground">수집: {formatTime(item.observed_at)}</p></div>
-          <div className="min-w-0"><p className="truncate text-sm font-medium">{item.target}</p><p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={item.reference}>원본: {item.reference}</p></div>
+          <div className="min-w-0"><p className="truncate text-sm font-medium">{item.target}</p><p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={item.reference}>원본: <ReferenceLink reference={item.reference} /></p></div>
           <Badge variant={judgmentVariant(item.judgment)}>{judgmentLabel[item.judgment]}</Badge>
           <p className="text-sm leading-6 text-muted-foreground">{item.summary}</p>
-        </article>)}</div> : <p className="px-6 py-8 text-sm text-muted-foreground">{requiredSources.length ? "검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다." : "이 통제에는 발행된 실시간 제공자 원천이 없습니다."}</p>}</>}
+        </article>)}</div> : <p className="px-6 py-8 text-sm text-muted-foreground">{requiredSources.length ? "검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다." : "이 통제에는 발행된 실시간 제공자 원천이 없습니다."}</p>}{isHybridTest ? <section aria-label="수동 증적 확인" className="border-t"><div className="px-6 pt-5"><p className="font-semibold">수동 증적 확인</p><p className="mt-1 text-sm text-muted-foreground">자동 판정과 함께 제출된 증적을 발행된 평가 질문으로 확인합니다. 두 검증이 모두 통과해야 합니다.</p></div><ManualEvidenceChecklist checklist={manualChecklist} evidenceVersions={manualEvidenceVersions} key={`hybrid:${manualChecklist.map((item) => item.question_id).join(":")}`} onSave={onSaveManualResult ?? (async () => undefined)} saving={loading} /></section> : null}</>}
         <div className="grid gap-3 border-t p-6 sm:grid-cols-3"><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">시험 방법</p><p className="mt-1 font-medium">{verification.definition.method}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">표본</p><p className="mt-1 font-medium">{verification.definition.sample}</p></div><div className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">통과 기준</p><p className="mt-1 font-medium">{verification.definition.pass_criteria}</p></div></div>
       </CardContent>
     </Card>

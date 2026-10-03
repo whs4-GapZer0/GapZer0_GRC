@@ -369,6 +369,7 @@ def retest_context(connection: Connection, principal: dict[str, object], issue_i
         ) AS revision ON true
         WHERE definition.common_control_id = %s
           AND definition.status = 'active'
+          AND definition.title <> '자동 Test & Review 스냅샷'
         ORDER BY definition.title, definition.id
         """,
         (issue["common_control_id"],),
@@ -380,6 +381,10 @@ def retest_context(connection: Connection, principal: dict[str, object], issue_i
             "이 통제에는 활성 시험 템플릿이 하나만 설정되어야 합니다.",
         )
     template = templates[0] if templates else None
+    if template:
+        from gapzero.verification.snapshots import effective_collection_mode
+
+        template = {**template, "collection_mode": effective_collection_mode(connection, issue["instance_control_id"], template["collection_mode"])}
     evidence_versions = _eligible_evidence_versions(connection, issue["instance_control_id"])
     return {
         "issue_id": issue["id"],
@@ -614,6 +619,9 @@ def record(
     ).fetchone()
     if revision is None:
         raise ApiProblem(409, "TEST_DEFINITION_UNPUBLISHED", "시험 정의의 발행된 revision이 없습니다.")
+    from gapzero.verification.snapshots import effective_collection_mode
+
+    revision = {**revision, "collection_mode": effective_collection_mode(connection, issue["instance_control_id"], revision["collection_mode"])}
     if revision["collection_mode"] == "automated_collection":
         raise ApiProblem(
             422,
@@ -780,6 +788,9 @@ def request_automated(
     ).fetchone()
     if definition is None:
         raise ApiProblem(422, "INVALID_TEST_DEFINITION", "이 통제에 활성화된 시험 정의가 아닙니다.")
+    from gapzero.verification.snapshots import effective_collection_mode
+
+    definition = {**definition, "collection_mode": effective_collection_mode(connection, issue["instance_control_id"], definition["collection_mode"])}
     if definition["collection_mode"] not in {"automated_collection", "hybrid_collection"}:
         raise ApiProblem(
             422,
@@ -863,7 +874,7 @@ def complete_automated(
     Returns None when the request is no longer pending.
     """
 
-    from gapzero.verification.snapshots import judgment_for
+    from gapzero.verification.snapshots import effective_collection_mode, judgment_for
 
     at = (completed_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     request_row = connection.execute(
@@ -882,6 +893,7 @@ def complete_automated(
     ).fetchone()
     if request_row is None or request_row["status"] != "pending_automation":
         return None
+    request_row = {**request_row, "collection_mode": effective_collection_mode(connection, request_row["instance_control_id"], request_row["collection_mode"])}
     issue_id = request_row["issue_id"]
     if request_row["issue_status"] != "resolved":
         connection.execute("UPDATE workflow.automated_retest_requests SET status='cancelled' WHERE test_run_id=%s", (test_run_id,))
@@ -943,20 +955,23 @@ def run_pending_automated_retests(
     connection: Connection,
     *,
     collect: Callable[[str], list[dict[str, str]]] | None = None,
+    instance_collect: Callable[[str, str], list[dict[str, str]]] | None = None,
     completed_at: datetime | None = None,
 ) -> list[dict[str, object]]:
     """Evaluate every queued automated retest whose control has a live collector.
 
     A control without a collector stays pending: an absent connector is not a
-    failed or passed retest.
+    failed or passed retest.  Instance-scoped collectors (Google Sheets ledger
+    rules) count only for the instance their rule names.
     """
 
     from gapzero.verification import live
 
     collect = collect or live.collect
+    instance_collect = instance_collect or live.collect_for_instance
     pending = connection.execute(
         """
-        SELECT request.test_run_id, common.control_key
+        SELECT request.test_run_id, common.control_key, control.instance_id
         FROM workflow.automated_retest_requests AS request
         JOIN workflow.issues AS issue ON issue.id = request.issue_id
         JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
@@ -965,11 +980,15 @@ def run_pending_automated_retests(
         ORDER BY request.requested_at, request.test_run_id
         """
     ).fetchall()
+    targets = live.instance_collector_targets() if pending else set()
     results = []
     for item in pending:
-        if item["control_key"] not in live.COLLECTORS:
+        control_key, instance_id = item["control_key"], item.get("instance_id")
+        scoped = bool(instance_id) and live.has_instance_collector(control_key, instance_id, targets)
+        if control_key not in live.COLLECTORS and not scoped:
             continue
-        result = complete_automated(connection, item["test_run_id"], collect(item["control_key"]), completed_at)
+        observations = [*collect(control_key), *(instance_collect(control_key, instance_id) if scoped else [])]
+        result = complete_automated(connection, item["test_run_id"], observations, completed_at)
         if result is not None:
             results.append(result)
     return results

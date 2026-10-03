@@ -1,0 +1,1042 @@
+"""Read-only Google Sheets / Drive ledger collector for the 치뽀 PoC.
+
+치뽀컴퍼니의 관리대장(구글 시트)과 문서(docx)를 읽어, 증적목록 스프레드시트의
+``sheet_rules`` 탭에 적힌 판정 규칙으로 위반 행을 찾고
+``connector_contract`` 형식의 observation을 만든다.  규칙은 코드가 아니라
+시트에 있으므로, 규칙을 늘릴 때 코드를 고치지 않는다.
+
+설계 원칙
+
+* 열은 위치가 아니라 **머리글 이름**으로 찾는다 (열이 추가돼도 동작).
+* 수식이 계산한 칸('상태', '기한 준수' 등)은 화면에 보이는 값(FORMATTED_VALUE)으로,
+  날짜 비교는 원본 값(UNFORMATTED_VALUE, SERIAL_NUMBER)으로 판정한다.
+* docx는 문서 안의 표를 "표: 머리글1, 머리글2" 로 찾는다 (적은 머리글을 모두 가진 표 1개).
+* 규칙의 인스턴스 이름은 ``google_sheets_targets.json``의 ``instances``로 instance_id에 매핑한다.
+  ID가 비어 있는 인스턴스의 규칙은 **어느 인스턴스에도 적용하지 않는다**.
+* 시트·문서를 못 읽거나 머리글이 없으면 Fail이 아니라 ``inconclusive``다.
+
+서버 설정(환경변수 또는 ``gapzero/security-connectors`` secret)
+
+* ``GOOGLE_SERVICE_ACCOUNT_JSON``: 읽기 전용 서비스 계정 키 JSON 문자열
+  (spreadsheets.readonly + drive.readonly).  파일은 이 계정에 '뷰어'로만 공유한다.
+* ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 targets 파일 대신 쓸 JSON.
+* ``GOOGLE_SHEETS_LOCAL_DIR`` (로컬 개발 전용): 구글 대신 이 폴더의 xlsx·docx를 읽는다.
+
+로컬 확인 (증적 폴더의 xlsx·docx로 시험, openpyxl 필요)::
+
+    cd BE
+    python -m gapzero.verification.connectors.google_sheets --local-dir "<증적 폴더>"
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import re
+import time
+import zipfile
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
+
+from gapzero.verification.connector_contract import normalize_observations
+from gapzero.verification.connectors import runtime_settings
+
+
+SOURCE = "Google Sheets"
+SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
+DRIVE_API = "https://www.googleapis.com/drive/v3/files"
+SCOPES = "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly"
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+TIMEOUT_SECONDS = 15
+MAX_BYTES = 20_000_000
+CACHE_SECONDS = 300
+KST = timezone(timedelta(hours=9))
+TARGETS_FILE = Path(__file__).with_name("google_sheets_targets.json")
+SERIAL_EPOCH = date(1899, 12, 30)
+DATE_FORMATS = ("%Y-%m-%d", "%Y. %m. %d", "%Y. %m. %d.", "%Y.%m.%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S")
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+RULE_KINDS = ("필수칸", "값", "값아님", "값포함", "비교", "최근갱신", "행없음", "두열같음", "행에값필요", "다른탭대조")
+RULE_HEADERS = ("통제 코드", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열")
+EXPECTED_RESULT_HEADER = "지금 데이터 기대 결과"
+V2_RULE_HEADERS = (
+    "번호", "우선", "통제 코드", "통제명", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열",
+    "값 / 비교 대상", "조건", "검사 범위", "Fail이 되는 경우", "검증 방식", EXPECTED_RESULT_HEADER,
+)
+CHIBBO_RULE_COUNT = 62
+CHIBBO_FAILED_RULE_NUMBERS = frozenset({"1", "2", "3", "4", "5", "6", "7", "25", "29"})
+CHIBBO_FAILED_CONTROL_KEYS = frozenset({"CON-C-05", "GOV-C-06", "GOV-C-09", "HRS-C-01", "TVM-C-05"})
+
+
+class SheetsError(Exception):
+    """화면에 그대로 보여도 되는(비밀값 없는) 수집 실패."""
+
+
+# ---------------------------------------------------------------------------
+# 표 모델
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Cell:
+    text: str  # 화면에 보이는 값 (FORMATTED_VALUE)
+    value: Any  # 원본 값 (날짜는 date/datetime 또는 serial number)
+
+
+EMPTY = Cell("", None)
+
+
+def _header(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+@dataclass
+class Table:
+    """1행 머리글, 2행부터 데이터인 탭 또는 문서 표 하나."""
+
+    title: str
+    tab: str
+    headers: list[str]
+    rows: list[tuple[int, dict[str, Cell]]]  # (행 번호, 머리글 → 셀)
+    link: Callable[[int | None], str] = field(repr=False)
+
+    def missing(self, names: Sequence[str]) -> list[str]:
+        return [name for name in names if name not in self.headers]
+
+
+def _header_index(formatted: Sequence[Sequence[Any]]) -> int:
+    """1행이 설명 한 줄(병합 셀)이면 그 아래 머리글 행을 쓴다. 그 외에는 1행이 머리글."""
+
+    def filled(row: Sequence[Any]) -> int:
+        return sum(1 for value in row if str(value or "").strip())
+
+    if formatted and filled(formatted[0]) <= 1:
+        for index in range(1, min(len(formatted), 5)):
+            if filled(formatted[index]) >= 2:
+                return index
+    return 0
+
+
+def build_table(title: str, tab: str, formatted: Sequence[Sequence[Any]], raw: Sequence[Sequence[Any]],
+                link: Callable[[int | None], str]) -> Table:
+    if not formatted:
+        raise SheetsError(f"'{tab}'이(가) 비어 있습니다.")
+    start = _header_index(formatted)
+    headers = [_header(value) for value in formatted[start]]
+    rows: list[tuple[int, dict[str, Cell]]] = []
+    for index, text_row in enumerate(formatted[start + 1:], start=start + 2):
+        raw_row = raw[index - 1] if index - 1 < len(raw) else []
+        cells: dict[str, Cell] = {}
+        for column, name in enumerate(headers):
+            if not name or name in cells:
+                continue
+            text = text_row[column] if column < len(text_row) else ""
+            value = raw_row[column] if column < len(raw_row) else None
+            cells[name] = Cell("" if text is None else str(text).strip(), value)
+        if any(cell.text for cell in cells.values()):
+            rows.append((index, cells))
+    return Table(title, tab, headers, rows, link)
+
+
+def as_date(cell: Cell) -> date | None:
+    value = cell.value
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return SERIAL_EPOCH + timedelta(days=int(value))
+    for text in (value if isinstance(value, str) else None, cell.text):
+        if not text:
+            continue
+        candidate = text.strip()
+        for fmt in DATE_FORMATS:
+            try:
+                return datetime.strptime(candidate, fmt).date()
+            except ValueError:
+                continue
+        try:
+            return datetime.strptime(candidate[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+    return None
+
+
+def text_of(value: Any) -> str:
+    """xlsx 원본 값을 화면 표시 값처럼 바꾼다 (로컬 시험용)."""
+
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.date().isoformat() if value.time() == datetime.min.time() else value.isoformat(sep=" ")
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def docx_tables(data: bytes) -> list[list[list[str]]]:
+    """docx 안의 표를 [표][행][칸] 문자열로 꺼낸다 (외부 라이브러리 없이)."""
+
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            root = ET.fromstring(archive.read("word/document.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as error:
+        raise SheetsError("docx 파일을 읽지 못했습니다.") from error
+    tables = []
+    for table in root.iter(f"{WORD_NS}tbl"):
+        rows = []
+        for row in table.findall(f"{WORD_NS}tr"):
+            rows.append(["".join(node.text or "" for node in cell.iter(f"{WORD_NS}t")).strip() for cell in row.findall(f"{WORD_NS}tc")])
+        if rows:
+            tables.append(rows)
+    return tables
+
+
+def table_spec(tab: str) -> list[str] | None:
+    """'표: 머리글1, 머리글2' → ['머리글1', '머리글2'] (시트 탭이면 None)."""
+
+    match = re.match(r"^\s*표\s*:\s*(.+)$", tab)
+    if not match:
+        return None
+    return [_header(part) for part in match.group(1).split(",") if part.strip()]
+
+
+def docx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], str]) -> Table:
+    wanted = table_spec(tab)
+    if not wanted:
+        raise SheetsError(f"문서의 표는 '표: 머리글1, 머리글2' 형식으로 지정해야 합니다 ({tab}).")
+    hits = [rows for rows in docx_tables(data) if all(name in [_header(h) for h in rows[0]] for name in wanted)]
+    if len(hits) != 1:
+        raise SheetsError(f"'{title}'에서 머리글 {', '.join(wanted)}을(를) 가진 표가 {len(hits)}개입니다 (1개여야 함).")
+    return build_table(title, tab, hits[0], hits[0], link)
+
+
+# ---------------------------------------------------------------------------
+# 설정 (어느 파일을 읽고, 결과를 어느 인스턴스에 붙일지)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FileTarget:
+    key: str  # 규칙의 '파일' 칸과 같은 이름 (예: 02_통제운영대장, 08_...절차서.docx)
+    drive_id: str  # 구글 시트 ID 또는 드라이브 파일 ID
+    local_file: str  # 로컬 시험용 파일 이름
+
+    @property
+    def is_document(self) -> bool:
+        return self.key.lower().endswith(".docx")
+
+
+@dataclass(frozen=True)
+class Targets:
+    files: dict[str, FileTarget]
+    rules_file: str
+    rules_tab: str
+    links_tab: str
+    instances: dict[str, str]
+    aliases: dict[str, str]
+
+    def instance_id(self, name: str) -> str:
+        name = _header(name)
+        return (self.instances.get(self.aliases.get(name, name)) or "").strip()
+
+    def configured_instance_ids(self) -> set[str]:
+        return {value.strip() for value in self.instances.values() if value and value.strip()}
+
+    def file(self, key: str) -> FileTarget:
+        if key in self.files:
+            return self.files[key]
+        stem = file_stem(key)
+        for target in self.files.values():
+            if file_stem(target.key) == stem:
+                return target
+        raise SheetsError(f"'{key}' 파일이 구글 시트 수집 설정(files)에 없습니다.")
+
+
+def file_stem(name: str) -> str:
+    return re.sub(r"\.(xlsx|docx|pdf)$", "", _header(name), flags=re.IGNORECASE)
+
+
+def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
+    """targets 설정. secret/환경변수의 GOOGLE_SHEETS_TARGETS_JSON이 있으면 우선한다."""
+
+    try:
+        override = runtime_settings.values(settings).get("GOOGLE_SHEETS_TARGETS_JSON", "").strip()
+    except runtime_settings.RuntimeSettingsError:
+        override = ""
+    try:
+        payload = json.loads(override) if override else json.loads(TARGETS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SheetsError("구글 시트 수집 설정(targets)을 읽지 못했습니다.") from error
+    rules = payload.get("rules", {})
+    files = {
+        key: FileTarget(key, str(value.get("drive_id") or "").strip(), str(value.get("local_file") or key))
+        for key, value in payload.get("files", {}).items()
+    }
+    return Targets(
+        files=files,
+        rules_file=str(rules.get("file") or ""),
+        rules_tab=str(rules.get("tab") or "sheet_rules"),
+        links_tab=str(rules.get("links_tab") or "control_links"),
+        instances={_header(key): str(value or "") for key, value in payload.get("instances", {}).items()},
+        aliases={_header(key): _header(value) for key, value in payload.get("instance_aliases", {}).items()},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 규칙 (증적목록 스프레드시트 · sheet_rules 탭의 한 줄 = 규칙 하나)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SheetRule:
+    number: str
+    priority: str
+    control_key: str
+    instance: str
+    file: str
+    tab: str
+    kind: str
+    columns: tuple[str, ...]
+    value: str
+    condition: str
+    scope: str
+    description: str
+    mode: str = "automated_collection"  # sheet_rules '검증 방식': 자동 → automated, 하이브리드 → hybrid
+
+    @property
+    def key(self) -> str:
+        return f"R{self.number}" if self.number else f"{self.control_key}:{self.kind}"
+
+
+def _cell_text(row: Mapping[str, Cell], name: str) -> str:
+    return row.get(name, EMPTY).text
+
+
+def parse_rules(table: Table) -> list[SheetRule]:
+    missing = table.missing(RULE_HEADERS)
+    if missing:
+        raise SheetsError(f"규칙 탭 '{table.tab}'에 머리글 {', '.join(missing)}이(가) 없습니다.")
+    rules = []
+    for _, row in table.rows:
+        control_key = _cell_text(row, "통제 코드").upper()
+        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key):
+            continue
+        rules.append(SheetRule(
+            number=_cell_text(row, "번호"),
+            priority=_cell_text(row, "우선"),
+            control_key=control_key,
+            instance=_cell_text(row, "인스턴스"),
+            file=_cell_text(row, "파일"),
+            tab=_cell_text(row, "탭 / 표"),
+            kind=_cell_text(row, "규칙 종류"),
+            columns=tuple(_header(part) for part in _cell_text(row, "검사 열").split(",") if part.strip()),
+            value=_cell_text(row, "값 / 비교 대상"),
+            condition=_cell_text(row, "조건"),
+            scope=_cell_text(row, "검사 범위") or "전체",
+            description=_cell_text(row, "Fail이 되는 경우"),
+            mode="hybrid_collection" if _cell_text(row, "검증 방식").startswith("하이브리드") else "automated_collection",
+        ))
+    return rules
+
+
+@dataclass(frozen=True)
+class ManifestIssue:
+    """One non-sensitive validation error in a rules manifest."""
+
+    code: str
+    message: str
+    rule_number: str | None = None
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {"code": self.code, "message": self.message, "rule_number": self.rule_number}
+
+
+@dataclass(frozen=True)
+class RuleManifest:
+    """Parsed v2 rules and their declared expected judgments, without I/O."""
+
+    rules: tuple[SheetRule, ...]
+    expected_judgments: tuple[tuple[str, str], ...]
+    issues: tuple[ManifestIssue, ...]
+
+    @property
+    def valid(self) -> bool:
+        return not self.issues
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "rule_count": len(self.rules),
+            "expected_judgments": [{"rule_key": key, "judgment": judgment} for key, judgment in self.expected_judgments],
+            "issues": [issue.as_dict() for issue in self.issues],
+        }
+
+
+def _expected_judgment(value: str) -> str | None:
+    normalized = _header(value).casefold()
+    if normalized.startswith("fail"):
+        return "failed"
+    if normalized.startswith("pass"):
+        return "passed"
+    return None
+
+
+def _rule_number_sort_key(number: str) -> tuple[int, int | str]:
+    return (0, int(number)) if number.isdecimal() else (1, number)
+
+
+def validate_v2_rule_manifest(table: Table, *, expected_count: int = CHIBBO_RULE_COUNT,
+                              expected_failed_numbers: Sequence[str] = (),
+                              expected_failed_control_keys: Sequence[str] = ()) -> RuleManifest:
+    """Parse and validate a v2 rule manifest without reading sources or storing evidence."""
+
+    missing = table.missing(V2_RULE_HEADERS)
+    if missing:
+        return RuleManifest((), (), (ManifestIssue(
+            "missing_headers", f"규칙 탭 '{table.tab}'에 머리글 {', '.join(missing)}이(가) 없습니다."
+        ),))
+
+    rule_rows = list(table.rows)
+    rules = tuple(parse_rules(table))
+    issues: list[ManifestIssue] = []
+    if len(rule_rows) != expected_count:
+        issues.append(ManifestIssue("rule_count", f"규칙 수가 {expected_count}개여야 하지만 {len(rule_rows)}개입니다."))
+    for _, row in rule_rows:
+        control_key = _cell_text(row, "통제 코드").upper()
+        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key):
+            issues.append(ManifestIssue(
+                "invalid_control_key",
+                "규칙 행의 통제 코드 형식이 올바르지 않습니다.",
+            ))
+
+    numbers = [rule.number.strip() for rule in rules]
+    expected_numbers = {str(number) for number in range(1, expected_count + 1)}
+    valid_numbers = {
+        number for number in numbers
+        if number.isdecimal() and int(number) > 0 and str(int(number)) == number
+    }
+    for number in sorted(set(numbers) - valid_numbers, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("invalid_rule_number", "규칙 행의 번호는 양의 정수여야 합니다."))
+    for number in sorted({number for number in valid_numbers if numbers.count(number) > 1}, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("duplicate_rule_number", f"규칙 번호 '{number}'이(가) 중복되었습니다.", number))
+    for number in sorted(expected_numbers - valid_numbers, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("missing_rule_number", f"규칙 번호 '{number}'이(가) 없습니다.", number))
+    for number in sorted(valid_numbers - expected_numbers, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("unexpected_rule_number", f"규칙 번호 '{number}'은(는) 범위를 벗어납니다.", number))
+
+    judgments: list[tuple[str, str]] = []
+    failed_numbers: set[str] = set()
+    failed_controls: set[str] = set()
+    valid_rule_rows = [row for _, row in rule_rows if re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", _cell_text(row, "통제 코드").upper())]
+    for rule, row in zip(rules, valid_rule_rows):
+        judgment = _expected_judgment(_cell_text(row, EXPECTED_RESULT_HEADER))
+        if judgment is None:
+            issues.append(ManifestIssue(
+                "invalid_expected_judgment",
+                f"규칙 행의 '{EXPECTED_RESULT_HEADER}' 값은 Pass 또는 Fail이어야 합니다.",
+            ))
+            continue
+        if rule.number not in valid_numbers:
+            continue
+        judgments.append((rule.key, judgment))
+        if judgment == "failed":
+            failed_numbers.add(rule.number)
+            failed_controls.add(rule.control_key)
+
+    required_failures = {str(number) for number in expected_failed_numbers}
+    required_controls = {control.upper() for control in expected_failed_control_keys}
+    if required_failures and failed_numbers != required_failures:
+        issues.append(ManifestIssue("unexpected_failed_rules", "Fail 규칙 번호 집합이 기대값과 다릅니다."))
+    if required_controls and failed_controls != required_controls:
+        issues.append(ManifestIssue("unexpected_failed_controls", "Fail 통제 코드 집합이 기대값과 다릅니다."))
+    return RuleManifest(rules, tuple(judgments), tuple(issues))
+
+
+CONDITION = re.compile(r"^(.+?)\s+(!=|=|!포함|포함)\s+(.+)$")
+
+
+def parse_condition(text: str) -> list[tuple[str, str, list[str]]]:
+    parts = []
+    for raw in (part.strip() for part in text.split(";")):
+        if not raw:
+            continue
+        match = CONDITION.match(raw)
+        if not match:
+            raise SheetsError(f"조건 '{raw}'의 형식이 올바르지 않습니다 (예: 열 = 값).")
+        column, op, values = match.groups()
+        parts.append((_header(column), op, [value.strip() for value in values.split("|")]))
+    return parts
+
+
+def _matches(row: Mapping[str, Cell], conditions: list[tuple[str, str, list[str]]]) -> bool:
+    for column, op, values in conditions:
+        text = _cell_text(row, column)
+        if op in ("=", "!="):
+            hit = any(text == "" if value == "(공란)" else text == value for value in values)
+            if (op == "=") != hit:
+                return False
+        else:
+            hit = any(value in text for value in values)
+            if (op == "포함") != hit:
+                return False
+    return True
+
+
+def _target_date(text: str, today: date) -> date | None:
+    match = re.match(r"^오늘\s*(?:([+-])\s*(\d+))?$", text.strip())
+    if not match:
+        return None
+    days = int(match.group(2) or 0)
+    return today - timedelta(days=days) if match.group(1) == "-" else today + timedelta(days=days)
+
+
+def rule_columns(rule: SheetRule) -> list[str]:
+    names = list(rule.columns)
+    if rule.kind == "비교":
+        names += re.findall(r"\[(.+?)\]", rule.value)
+    if rule.kind == "두열같음" and rule.value:
+        names.append(_header(rule.value))
+    names += [column for column, _, _ in parse_condition(rule.condition)]
+    return list(dict.fromkeys(names))
+
+
+# ---------------------------------------------------------------------------
+# 판정
+# ---------------------------------------------------------------------------
+
+Violation = tuple[int | None, str]
+Lookup = Callable[[str, str], Table]
+COMPARE = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
+
+
+def _violations(rule: SheetRule, table: Table, today: date, lookup: Lookup | None) -> tuple[list[Violation], int]:
+    if rule.kind not in RULE_KINDS:
+        raise SheetsError(f"알 수 없는 규칙 종류 '{rule.kind}'입니다.")
+    if rule.kind not in ("행없음",) and not rule.columns:
+        raise SheetsError("검사 열이 비어 있습니다.")
+    missing = table.missing(rule_columns(rule))
+    if missing:
+        raise SheetsError(f"'{table.tab}'에서 머리글 {', '.join(repr(name) for name in missing)}을(를) 찾지 못했습니다.")
+    conditions = parse_condition(rule.condition)
+    rows = [(number, row) for number, row in table.rows if _matches(row, conditions)]
+    if rule.scope == "마지막 행":
+        rows = rows[-1:]
+    elif rule.scope not in ("", "전체"):
+        raise SheetsError(f"검사 범위는 '전체' 또는 '마지막 행'이어야 합니다 ({rule.scope}).")
+    first = rule.columns[0] if rule.columns else ""
+    values = [value.strip() for value in rule.value.split("|") if value.strip()]
+    found: list[Violation] = []
+
+    if rule.kind == "필수칸":
+        for number, row in rows:
+            blank = [name for name in rule.columns if not _cell_text(row, name)]
+            if blank:
+                found.append((number, f"{'·'.join(blank)} 공란"))
+    elif rule.kind in ("값", "값아님", "값포함"):
+        if not values:
+            raise SheetsError("값 / 비교 대상이 비어 있습니다.")
+        for number, row in rows:
+            text = _cell_text(row, first)
+            hit = any(value in text for value in values) if rule.kind == "값포함" else text in values
+            if hit != (rule.kind == "값아님"):
+                found.append((number, f"{first} '{text or '공란'}'"))
+    elif rule.kind == "비교":
+        match = re.match(r"^(<=|>=|<|>)\s*(.+)$", rule.value.strip())
+        if not match:
+            raise SheetsError(f"비교 대상 '{rule.value}'의 형식이 올바르지 않습니다 (예: < 오늘-365, > [요청일]).")
+        op, target = match.groups()
+        column = re.match(r"^\[(.+)\]$", target.strip())
+        fixed = None if column else _target_date(target, today)
+        if not column and fixed is None:
+            raise SheetsError(f"비교 대상 '{target}'은(는) '오늘', '오늘-N', '[열 이름]' 중 하나여야 합니다.")
+        for number, row in rows:
+            left = as_date(row.get(first, EMPTY))
+            right = as_date(row.get(_header(column.group(1)), EMPTY)) if column else fixed
+            if left is None or right is None:
+                continue  # 날짜가 아닌 값(예: 상시)과 빈 칸은 건너뛴다
+            if COMPARE[op](left, right):
+                found.append((number, f"{first} {left.isoformat()} {op} {right.isoformat() if column else target.strip()}"))
+    elif rule.kind == "최근갱신":
+        try:
+            limit = int(rule.value)
+        except ValueError as error:
+            raise SheetsError("최근갱신의 값은 일 수(숫자)여야 합니다.") from error
+        dates = [parsed for _, row in rows if (parsed := as_date(row.get(first, EMPTY))) is not None]
+        if not dates:
+            found.append((None, f"{first}에 날짜가 없음"))
+        elif max(dates) < today - timedelta(days=limit):
+            latest = max(dates)
+            found.append((None, f"가장 최근 {first} {latest.isoformat()} ({(today - latest).days}일 경과, 기준 {limit}일)"))
+    elif rule.kind == "행없음":
+        if not rows:
+            found.append((None, "조건에 맞는 기록이 없음"))
+    elif rule.kind == "두열같음":
+        other = _header(rule.value)
+        for number, row in rows:
+            left, right = _cell_text(row, first), _cell_text(row, other)
+            if left and right.startswith(left):
+                found.append((number, f"{first}·{other} 모두 '{left}'"))
+    elif rule.kind == "행에값필요":
+        if not values:
+            raise SheetsError("값 / 비교 대상이 비어 있습니다.")
+        for number, row in rows:
+            if not any(value in _cell_text(row, name) for name in rule.columns for value in values):
+                found.append((number, f"'{_cell_text(row, table.headers[0])}'에 {'/'.join(values)} 없음"))
+    elif rule.kind == "다른탭대조":
+        parts = [part.strip() for part in rule.value.split("/")]
+        if len(parts) != 3 or lookup is None:
+            raise SheetsError("다른탭대조의 값은 '파일/탭/열' 형식이어야 합니다.")
+        other_table = lookup(parts[0], parts[1])
+        other_column = _header(parts[2])
+        if other_table.missing([other_column]):
+            raise SheetsError(f"'{parts[1]}'에서 머리글 '{other_column}'을(를) 찾지 못했습니다.")
+        known = {_cell_text(row, other_column) for _, row in other_table.rows}
+        for number, row in rows:
+            text = _cell_text(row, first)
+            if text and text not in known:
+                found.append((number, f"{first} '{text}'이(가) {parts[1]}에 없음"))
+    return found, len(rows)
+
+
+def observation(target: str, reference: str, judgment: str, summary: str, **extra: str) -> dict[str, str]:
+    item = {
+        "source": SOURCE,
+        "target": target,
+        "reference": reference,
+        "observed_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "judgment": judgment,
+        "summary": summary,
+    }
+    item.update({key: value for key, value in extra.items() if value})
+    return item
+
+
+def evaluate_rule(rule: SheetRule, table: Table, today: date, lookup: Lookup | None = None) -> list[dict[str, str]]:
+    """규칙 하나를 판정한다. 위반 행마다 failed 1건, 위반이 없으면 passed 1건."""
+
+    label = f"[규칙 {rule.number}]" if rule.number else f"[{rule.kind}]"
+    tab_target = f"{table.title} · {table.tab}"
+    try:
+        found, checked = _violations(rule, table, today, lookup)
+    except SheetsError as error:
+        return [observation(tab_target, table.link(None), "inconclusive", f"{label} {error}", kind="sheet_rule", finding_id=rule.key)]
+    if not found:
+        detail = f" — {rule.description}" if rule.description else ""
+        return [observation(tab_target, table.link(None), "passed", f"{label} {checked}행 검사, 위반 0건{detail}", kind="sheet_rule", finding_id=rule.key)]
+    return [
+        observation(
+            f"{tab_target} · {number}행" if number else tab_target,
+            table.link(number),
+            "failed",
+            f"{label} {f'{number}행: ' if number else ''}{reason}" + (f" ({rule.description})" if rule.description else ""),
+            kind="sheet_rule_violation",
+            finding_id=f"{rule.key}:{number}" if number else rule.key,
+        )
+        for number, reason in found
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 읽기 (구글 드라이브 / 로컬 폴더)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class DocumentRef:
+    """증적으로 보관할 파일 한 개. fetch()는 내용이 바뀌었을 때만 부른다."""
+
+    key: str
+    filename: str
+    media_type: str
+    fingerprint: str  # 내용이 같으면 같은 값 (sha256)
+    link: str
+    fetch: Callable[[], bytes] = field(repr=False)
+
+
+class Source:
+    def table(self, file: str, tab: str) -> Table:
+        raise NotImplementedError
+
+    def document(self, file: str) -> DocumentRef:
+        raise NotImplementedError
+
+
+_CACHE: dict[tuple[str, ...], tuple[float, Any]] = {}
+
+
+def _cached(key: tuple[str, ...], load: Callable[[], Any]) -> Any:
+    now = time.monotonic()
+    hit = _CACHE.get(key)
+    if hit and hit[0] > now:
+        return hit[1]
+    value = load()
+    _CACHE[key] = (now + CACHE_SECONDS, value)
+    return value
+
+
+def clear_cache() -> None:
+    _CACHE.clear()
+
+
+def _a1_range(tab: str) -> str:
+    return "'" + tab.replace("'", "''") + "'"
+
+
+class GoogleDriveSource(Source):
+    """Sheets API v4 + Drive API v3를 서비스 계정(읽기 전용)으로 읽는다."""
+
+    def __init__(self, targets: Targets, settings: Mapping[str, str] | None = None):
+        self.targets = targets
+        self.settings = runtime_settings.values(settings)
+        self._token: tuple[str, float] | None = None
+
+    # -- 인증 --------------------------------------------------------------
+    def _service_account(self) -> dict[str, str]:
+        raw = self.settings.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+        if not raw:
+            raise SheetsError("GOOGLE_SERVICE_ACCOUNT_JSON이 구성되지 않았습니다.")
+        try:
+            account = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise SheetsError("GOOGLE_SERVICE_ACCOUNT_JSON 형식이 올바르지 않습니다.") from error
+        if not isinstance(account, dict) or not account.get("client_email") or not account.get("private_key"):
+            raise SheetsError("서비스 계정 키에 client_email 또는 private_key가 없습니다.")
+        return account
+
+    def _access_token(self) -> str:
+        if self._token and self._token[1] - 60 > time.time():
+            return self._token[0]
+        account = self._service_account()
+        token_uri = account.get("token_uri") or DEFAULT_TOKEN_URI
+        now = int(time.time())
+
+        def b64(data: bytes) -> str:
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+        header = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+        claims = b64(json.dumps({"iss": account["client_email"], "scope": SCOPES, "aud": token_uri, "iat": now, "exp": now + 3600}).encode())
+        signing_input = f"{header}.{claims}".encode()
+        try:
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import padding
+
+            key = serialization.load_pem_private_key(account["private_key"].encode(), password=None)
+            signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+        except Exception as error:  # 키 내용은 메시지에 넣지 않는다
+            raise SheetsError("서비스 계정 키로 인증 토큰을 서명하지 못했습니다.") from error
+        body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": f"{header}.{claims}.{b64(signature)}"}).encode()
+        payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        token = payload.get("access_token") if isinstance(payload, dict) else None
+        if not token:
+            raise SheetsError("Google 인증 토큰을 받지 못했습니다.")
+        self._token = (token, time.time() + float(payload.get("expires_in", 3600)))
+        return token
+
+    # -- HTTP --------------------------------------------------------------
+    def _request(self, url: str, *, data: bytes | None = None, headers: Mapping[str, str] | None = None) -> bytes:
+        request = Request(url, data=data, headers=dict(headers or {}), method="POST" if data is not None else "GET")
+        try:
+            with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+                return response.read(MAX_BYTES)
+        except HTTPError as error:
+            hint = {403: "서비스 계정에 파일이 '뷰어'로 공유됐는지 확인하세요.", 404: "파일 ID를 확인하세요.",
+                    400: "구글 시트로 변환된 파일인지(xlsx 그대로가 아닌지) 확인하세요."}.get(error.code, "")
+            raise SheetsError(f"Google API가 HTTP {error.code}을(를) 반환했습니다. {hint}".strip()) from error
+        except (URLError, TimeoutError, OSError) as error:
+            raise SheetsError("Google API에 연결하지 못했습니다.") from error
+
+    def _get(self, url: str, params: Sequence[tuple[str, str]] = ()) -> bytes:
+        query = f"?{urlencode(params)}" if params else ""
+        return self._request(f"{url}{query}", headers={"Authorization": f"Bearer {self._access_token()}"})
+
+    def _json(self, url: str, params: Sequence[tuple[str, str]] = ()) -> Any:
+        try:
+            return json.loads(self._get(url, params))
+        except json.JSONDecodeError as error:
+            raise SheetsError("Google API 응답 형식이 올바르지 않습니다.") from error
+
+    def _drive_id(self, file: str) -> tuple[FileTarget, str]:
+        target = self.targets.file(file)
+        if not target.drive_id:
+            raise SheetsError(f"'{target.key}'의 드라이브 ID가 설정되지 않았습니다.")
+        return target, quote(target.drive_id, safe="")
+
+    # -- 시트 --------------------------------------------------------------
+    def _sheet_meta(self, file: str) -> tuple[str, dict[str, int]]:
+        target, quoted = self._drive_id(file)
+
+        def load() -> tuple[str, dict[str, int]]:
+            meta = self._json(f"{SHEETS_API}/{quoted}", [("fields", "properties.title,sheets.properties(sheetId,title)")])
+            gids = {item["properties"]["title"]: item["properties"]["sheetId"] for item in meta.get("sheets", []) if "properties" in item}
+            return meta.get("properties", {}).get("title") or target.key, gids
+
+        return _cached(("meta", target.drive_id), load)
+
+    def _sheet_values(self, file: str, tabs: Sequence[str]) -> list[tuple[list[list[Any]], list[list[Any]]]]:
+        target, quoted = self._drive_id(file)
+        ranges = [("ranges", _a1_range(tab)) for tab in tabs]
+        formatted = self._json(f"{SHEETS_API}/{quoted}/values:batchGet", ranges + [("valueRenderOption", "FORMATTED_VALUE")])
+        raw = self._json(f"{SHEETS_API}/{quoted}/values:batchGet", ranges + [("valueRenderOption", "UNFORMATTED_VALUE"), ("dateTimeRenderOption", "SERIAL_NUMBER")])
+        texts, raws = formatted.get("valueRanges", []), raw.get("valueRanges", [])
+        return [((texts[i] if i < len(texts) else {}).get("values", []), (raws[i] if i < len(raws) else {}).get("values", [])) for i in range(len(tabs))]
+
+    def table(self, file: str, tab: str) -> Table:
+        target, quoted = self._drive_id(file)
+        if target.is_document:
+            data = self._document_bytes(target, quoted)
+            view = f"https://drive.google.com/file/d/{target.drive_id}/view"
+            return docx_table(data, target.key, tab, lambda row: view)
+
+        def load() -> Table:
+            title, gids = self._sheet_meta(file)
+            if tab not in gids:
+                raise SheetsError(f"'{title}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
+            texts, raws = self._sheet_values(file, [tab])[0]
+            base = f"https://docs.google.com/spreadsheets/d/{target.drive_id}/edit#gid={gids[tab]}"
+            return build_table(target.key, tab, texts, raws, lambda row: base if row is None else f"{base}&range=A{row}")
+
+        return _cached(("table", target.drive_id, tab), load)
+
+    # -- 문서 --------------------------------------------------------------
+    def _document_bytes(self, target: FileTarget, quoted: str) -> bytes:
+        return _cached(("doc", target.drive_id), lambda: self._get(f"{DRIVE_API}/{quoted}", [("alt", "media"), ("supportsAllDrives", "true")]))
+
+    def document(self, file: str) -> DocumentRef:
+        target, quoted = self._drive_id(file)
+        if target.is_document:
+            data = self._document_bytes(target, quoted)
+            return DocumentRef(target.key, target.key, DOCX_MIME, hashlib.sha256(data).hexdigest(),
+                               f"https://drive.google.com/file/d/{target.drive_id}/view", lambda: data)
+        title, gids = self._sheet_meta(file)
+        tabs = list(gids)
+        values = self._sheet_values(file, tabs)
+        fingerprint = hashlib.sha256(json.dumps([[tab, text] for tab, (text, _) in zip(tabs, values)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        export = lambda: self._get(f"{DRIVE_API}/{quoted}/export", [("mimeType", XLSX_MIME)])
+        return DocumentRef(target.key, f"{target.key}.xlsx", XLSX_MIME, fingerprint,
+                           f"https://docs.google.com/spreadsheets/d/{target.drive_id}/edit", export)
+
+
+class LocalSource(Source):
+    """로컬 시험용: 증적 폴더의 xlsx·docx를 그대로 읽는다 (수식 값은 엑셀이 저장해 둔 값)."""
+
+    def __init__(self, directory: str | Path, targets: Targets):
+        self.directory, self.targets = Path(directory), targets
+
+    def _path(self, file: str) -> tuple[FileTarget, Path]:
+        target = self.targets.file(file)
+        path = self.directory / target.local_file
+        if not path.is_file():
+            raise SheetsError(f"'{target.local_file}' 파일을 찾지 못했습니다.")
+        return target, path
+
+    def table(self, file: str, tab: str) -> Table:
+        target, path = self._path(file)
+        if target.is_document:
+            return docx_table(path.read_bytes(), target.key, tab, lambda row: target.local_file)
+        try:
+            import openpyxl
+        except ImportError as error:  # 운영 이미지에는 없다
+            raise SheetsError("로컬 xlsx 시험에는 openpyxl이 필요합니다 (pip install openpyxl).") from error
+        workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        try:
+            if tab not in workbook.sheetnames:
+                raise SheetsError(f"'{target.local_file}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
+            raw = [list(row) for row in workbook[tab].iter_rows(values_only=True)]
+        finally:
+            workbook.close()
+        text = [[text_of(value) for value in row] for row in raw]
+        return build_table(target.key, tab, text, raw, lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}"))
+
+    def document(self, file: str) -> DocumentRef:
+        target, path = self._path(file)
+        data = path.read_bytes()
+        media = DOCX_MIME if target.is_document else XLSX_MIME
+        return DocumentRef(target.key, path.name, media, hashlib.sha256(data).hexdigest(), path.name, lambda: data)
+
+
+# ---------------------------------------------------------------------------
+# 수집 API (GRC에서 부르는 함수)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DocumentLink:
+    file: str
+    instance_id: str
+    control_keys: tuple[str, ...]
+
+
+def default_source(targets: Targets, settings: Mapping[str, str] | None = None) -> Source:
+    """구글 드라이브. 로컬 개발에서는 GOOGLE_SHEETS_LOCAL_DIR(증적 폴더)를 대신 읽는다."""
+
+    values = runtime_settings.values(settings)
+    local_dir = values.get("GOOGLE_SHEETS_LOCAL_DIR", "").strip()
+    if local_dir:
+        return LocalSource(local_dir, targets)
+    return GoogleDriveSource(targets, values)
+
+
+def load_rules(source: Source, targets: Targets) -> list[SheetRule]:
+    if not targets.rules_file:
+        raise SheetsError("규칙 스프레드시트(rules.file)가 설정되지 않았습니다.")
+    return parse_rules(source.table(targets.rules_file, targets.rules_tab))
+
+
+def configured_targets(settings: Mapping[str, str] | None = None, source: Source | None = None) -> set[tuple[str, str]]:
+    """규칙이 붙은 (통제 코드, instance_id) 조합. ID가 설정된 인스턴스가 없으면 아무것도 읽지 않는다."""
+
+    targets = load_targets(settings)
+    if not targets.configured_instance_ids():
+        return set()
+    rules = load_rules(source or default_source(targets, settings), targets)
+    return {(rule.control_key, instance_id) for rule in rules if (instance_id := targets.instance_id(rule.instance))}
+
+
+def instance_collection_mode(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
+                             source: Source | None = None) -> str | None:
+    """이 인스턴스의 이 통제에 규칙이 있으면 검증 방식을 돌려준다 (하나라도 하이브리드면 hybrid).
+
+    규칙이 없거나 instance_id가 설정되지 않았으면 None (통제의 발행된 검증 방식을 그대로 쓴다).
+    """
+
+    targets = load_targets(settings)
+    if instance_id not in targets.configured_instance_ids():
+        return None
+    rules = [rule for rule in load_rules(source or default_source(targets, settings), targets)
+             if rule.control_key == control_key and targets.instance_id(rule.instance) == instance_id]
+    if not rules:
+        return None
+    return "hybrid_collection" if any(rule.mode == "hybrid_collection" for rule in rules) else "automated_collection"
+
+
+def run_rules(source: Source, rules: Sequence[SheetRule], *, today: date | None = None) -> dict[int, list[dict[str, Any]]]:
+    """규칙 목록을 판정해 규칙 순서 → observations를 돌려준다."""
+
+    day = today or datetime.now(KST).date()
+    results: dict[int, list[dict[str, Any]]] = {}
+    for index, rule in enumerate(rules):
+        label = f"[규칙 {rule.number}]" if rule.number else f"[{rule.kind}]"
+        try:
+            table = source.table(rule.file, rule.tab)
+        except SheetsError as error:
+            results[index] = [observation(f"{rule.file} · {rule.tab}", rule.file or "-", "inconclusive", f"{label} {error}",
+                                          kind="sheet_rule", finding_id=rule.key)]
+            continue
+        results[index] = normalize_observations(evaluate_rule(rule, table, day, source.table))
+    return results
+
+
+def collect_for_instance(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
+                         source: Source | None = None, today: date | None = None) -> list[dict[str, Any]]:
+    """한 인스턴스의 한 통제에 연결된 규칙만 판정한다.
+
+    instance_id가 targets의 instances에 없으면 아무것도 읽지 않고 빈 목록을 돌려준다.
+    """
+
+    try:
+        targets = load_targets(settings)
+    except SheetsError:
+        return []
+    if instance_id not in targets.configured_instance_ids():
+        return []
+    active = source or default_source(targets, settings)
+    try:
+        rules = load_rules(active, targets)
+    except SheetsError as error:
+        return normalize_observations([observation(targets.rules_file or "sheet_rules", targets.rules_file or "-", "inconclusive",
+                                                   f"판정 규칙을 읽지 못했습니다: {error}", kind="sheet_rule")])
+    selected = [rule for rule in rules if rule.control_key == control_key and targets.instance_id(rule.instance) == instance_id]
+    results = run_rules(active, selected, today=today)
+    return [item for index in range(len(selected)) for item in results.get(index, [])]
+
+
+def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None) -> list[DocumentLink]:
+    """GRC 증적으로 보관할 파일과 연결할 통제 (규칙 + control_links 기준, ID가 있는 인스턴스만)."""
+
+    targets = load_targets(settings)
+    if not targets.configured_instance_ids():
+        return []
+    active = source or default_source(targets, settings)
+    links: dict[tuple[str, str], set[str]] = {}
+
+    def add(file: str, instance: str, control_key: str) -> None:
+        instance_id = targets.instance_id(instance)
+        if not instance_id or not file:
+            return
+        try:
+            key = targets.file(file).key
+        except SheetsError:
+            return
+        links.setdefault((key, instance_id), set()).add(control_key)
+
+    for rule in load_rules(active, targets):
+        add(rule.file, rule.instance, rule.control_key)
+    try:
+        table = active.table(targets.rules_file, targets.links_tab)
+        if not table.missing(["파일", "통제 코드", "연결 인스턴스"]):
+            for _, row in table.rows:
+                add(_cell_text(row, "파일"), _cell_text(row, "연결 인스턴스"), _cell_text(row, "통제 코드").upper())
+    except SheetsError:
+        pass  # control_links 탭은 선택 사항
+    return [DocumentLink(file, instance_id, tuple(sorted(keys))) for (file, instance_id), keys in sorted(links.items())]
+
+
+# ---------------------------------------------------------------------------
+# 로컬 실행
+# ---------------------------------------------------------------------------
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="sheet_rules 판정 규칙을 로컬 증적 폴더(xlsx·docx)로 시험합니다.")
+    parser.add_argument("--local-dir", required=True, help="증적목록·관리대장·문서가 있는 폴더")
+    parser.add_argument("--today", help="판정 기준일 YYYY-MM-DD (기본: 오늘, KST)")
+    parser.add_argument("--priority", help="이 우선순위 규칙만 실행 (예: 1)")
+    parser.add_argument("--json", action="store_true", help="observation JSON 출력")
+    parser.add_argument("--check-chibbo-contract", action="store_true", help="62개 규칙·기대 Pass/Fail 계약만 읽기 전용으로 검사")
+    args = parser.parse_args(argv)
+    if args.check_chibbo_contract:
+        # This diagnostic must not resolve runtime settings: those may trigger a
+        # Secrets Manager call in an otherwise local, read-only command.
+        targets = load_targets({})
+        source = LocalSource(args.local_dir, targets)
+        manifest = validate_v2_rule_manifest(
+            source.table(targets.rules_file, targets.rules_tab),
+            expected_failed_numbers=tuple(CHIBBO_FAILED_RULE_NUMBERS),
+            expected_failed_control_keys=tuple(CHIBBO_FAILED_CONTROL_KEYS),
+        )
+        print(json.dumps(manifest.as_dict(), ensure_ascii=False, indent=2))
+        return 0 if manifest.valid else 2
+    today = date.fromisoformat(args.today) if args.today else None
+    targets = load_targets()
+    source = LocalSource(args.local_dir, targets)
+    rules = [rule for rule in load_rules(source, targets) if args.priority is None or rule.priority == args.priority]
+    results = run_rules(source, rules, today=today)
+    if args.json:
+        print(json.dumps({rule.key: results[index] for index, rule in enumerate(rules)}, ensure_ascii=False, indent=2))
+        return 0
+    label = {"passed": "Pass", "failed": "Fail", "inconclusive": "평가 불가"}
+    for index, rule in enumerate(rules):
+        items = results.get(index, [])
+        judgments = {item["judgment"] for item in items}
+        overall = "failed" if "failed" in judgments else "passed" if judgments == {"passed"} else "inconclusive"
+        instance_id = targets.instance_id(rule.instance) or "ID 미설정"
+        print(f"[규칙 {rule.number}] {label[overall]:<5} {rule.control_key} · {rule.instance}({instance_id}) · {rule.file}/{rule.tab}")
+        for item in items:
+            if item["judgment"] != "passed":
+                print(f"           - {item['summary']}  ({item['reference']})")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

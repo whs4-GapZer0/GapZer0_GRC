@@ -25,7 +25,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from gapzero.verification.connectors import continuity_physical, information_event, vulnerability_supplier
+from gapzero.verification.connectors import continuity_physical, google_sheets, information_event, vulnerability_supplier
 
 
 AWS_CONFIG = Config(
@@ -1663,3 +1663,38 @@ def collect(control_key: str) -> list[dict[str, Any]]:
     if not collectors:
         return []
     return [item for collector in collectors for item in collector()]
+
+
+# Instance-scoped collectors.  COLLECTORS above are keyed by control only and
+# therefore apply to every instance that owns the control.  The Google Sheets
+# ledger rules instead name the instance they judge (sheet_rules '인스턴스'),
+# so they are resolved per (control_key, instance_id) and never fan out to
+# other instances.  Without configured instance IDs nothing is read.
+
+
+def instance_collector_targets() -> set[tuple[str, str]]:
+    """(control_key, instance_id) pairs that have instance-scoped rules."""
+
+    try:
+        return google_sheets.configured_targets()
+    except google_sheets.SheetsError:
+        return set()
+
+
+def has_instance_collector(control_key: str, instance_id: str, targets: set[tuple[str, str]] | None = None) -> bool:
+    return (control_key, instance_id) in (instance_collector_targets() if targets is None else targets)
+
+
+def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
+    """Return instance-scoped observations (Google Sheets ledger rules)."""
+
+    return google_sheets.collect_for_instance(control_key, instance_id)
+
+
+def instance_collection_mode(control_key: str, instance_id: str) -> str | None:
+    """Collection mode the instance-scoped rules declare for this instance control (None = none)."""
+
+    try:
+        return google_sheets.instance_collection_mode(control_key, instance_id)
+    except google_sheets.SheetsError:
+        return None

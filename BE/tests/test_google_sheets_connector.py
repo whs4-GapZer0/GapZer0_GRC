@@ -1,0 +1,608 @@
+from __future__ import annotations
+
+import json
+import unittest
+import zipfile
+from datetime import date, datetime, timezone
+from io import BytesIO
+from unittest.mock import patch
+
+from gapzero.verification import live, sheet_documents, snapshots
+from gapzero.verification.connectors import google_sheets as sheets
+from gapzero.retests import service as retests
+
+
+TODAY = date(2026, 10, 3)
+COMPANY = "031662278927"
+SERVICE = "031662278928"
+
+
+def table(tab, headers, *rows, title="시험시트"):
+    raw = [list(headers)] + [list(row) for row in rows]
+    text = [[sheets.text_of(value) for value in row] for row in raw]
+    return sheets.build_table(title, tab, text, raw, lambda row: f"link:{tab}" + ("" if row is None else f"!A{row}"))
+
+
+def rule(kind, columns, value="", condition="", scope="전체", number="1", control="GOV-C-06", instance="치뽀컴퍼니 주식회사", file="02_통제운영대장", tab="risk_register"):
+    return sheets.SheetRule(number, "1", control, instance, file, tab, kind, tuple(c.strip() for c in columns.split(",") if c.strip()),
+                            value, condition, scope, "설명")
+
+
+def judge(rule_, tab, lookup=None):
+    return sheets.evaluate_rule(rule_, tab, TODAY, lookup)
+
+
+RULE_HEADERS = ["번호", "우선", "통제 코드", "통제명", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열", "값 / 비교 대상", "조건", "검사 범위", "Fail이 되는 경우", "검증 방식"]
+
+
+def rules_table(*rows):
+    formatted = [["설명 한 줄 (병합 셀)"], RULE_HEADERS] + [list(row) for row in rows]
+    return sheets.build_table("00_인스턴스_및_증적목록", "sheet_rules", formatted, formatted, lambda row: "rules")
+
+
+def contract_rules_table(*rows):
+    headers = [*RULE_HEADERS, sheets.EXPECTED_RESULT_HEADER]
+    formatted = [["설명 한 줄 (병합 셀)"], headers] + [list(row) for row in rows]
+    return sheets.build_table("00_인스턴스_및_증적목록", "sheet_rules", formatted, formatted, lambda row: "rules")
+
+
+def chibbo_contract_rows():
+    failed = sheets.CHIBBO_FAILED_RULE_NUMBERS
+    controls = {
+        "1": "CON-C-05", "2": "GOV-C-06", "3": "GOV-C-09", "4": "HRS-C-01", "5": "TVM-C-05",
+        "6": "CON-C-05", "7": "GOV-C-06", "25": "GOV-C-09", "29": "HRS-C-01",
+    }
+    rows = []
+    for number in range(1, sheets.CHIBBO_RULE_COUNT + 1):
+        value = str(number)
+        rows.append([value, "1", controls.get(value, "GOV-C-01"), "", "치뽀컴퍼니 주식회사", "02_통제운영대장",
+                     "risk_register", "필수칸", "담당자", "", "", "전체", "", "자동", "Fail" if value in failed else "Pass"])
+    return rows
+
+
+TARGETS = {
+    "rules": {"file": "00_인스턴스_및_증적목록", "tab": "sheet_rules", "links_tab": "control_links"},
+    "files": {
+        "00_인스턴스_및_증적목록": {"drive_id": "rules-id"},
+        "02_통제운영대장": {"drive_id": "sheet-02"},
+        "08_침해사고대응_및_복구절차서.docx": {"drive_id": "doc-08"},
+    },
+    "instances": {"치뽀컴퍼니 주식회사": COMPANY, "치뽀 채용지원 서비스": SERVICE, "치뽀 사내 HR 시스템": ""},
+    "instance_aliases": {"치뽀 채용 서비스": "치뽀 채용지원 서비스"},
+}
+
+
+def settings(**overrides):
+    payload = {**TARGETS, **overrides}
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
+class FakeSource(sheets.Source):
+    def __init__(self, tables, documents=None):
+        self.tables, self.documents, self.calls = tables, documents or {}, []
+
+    def table(self, file, tab):
+        self.calls.append((file, tab))
+        if (file, tab) not in self.tables:
+            raise sheets.SheetsError(f"{file}/{tab} 없음")
+        return self.tables[(file, tab)]
+
+    def document(self, file):
+        self.calls.append((file, "document"))
+        data = self.documents[file]
+        return sheets.DocumentRef(file, file, sheets.DOCX_MIME, sheets.hashlib.sha256(data).hexdigest(), f"https://drive.example/{file}", lambda: data)
+
+
+def docx_bytes(*tables):
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    def cell(text):
+        return f"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+    body = "".join("<w:tbl>" + "".join("<w:tr>" + "".join(cell(c) for c in row) + "</w:tr>" for row in rows) + "</w:tbl>" for rows in tables)
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {ns}><w:body>{body}</w:body></w:document>')
+    return buffer.getvalue()
+
+
+class RuleKindTest(unittest.TestCase):
+    def test_required_fields_with_condition_and_last_row_scope(self):
+        tab = table("access_log", ["대상자", "구분", "처리일"], ["A", "부여", None], ["B", "회수", None], ["C", "회수", datetime(2026, 8, 14)])
+        result = judge(rule("필수칸", "처리일", condition="구분 = 회수"), tab)
+        self.assertEqual([item["finding_id"] for item in result], ["R1:3"])
+        self.assertEqual(result[0]["reference"], "link:access_log!A3")
+        minutes = table("meeting_minutes", ["분기", "승인 서명"], ["Q1", "칠은서"], ["Q3", None])
+        self.assertEqual(judge(rule("필수칸", "승인 서명", scope="마지막 행"), minutes)[0]["finding_id"], "R1:3")
+
+    def test_value_kinds(self):
+        tab = table("t", ["상태", "판단"], ["기한 내 파기", "해당 없음"], ["기한 경과", "해당 없음 / 검토(임직원)"])
+        self.assertEqual([i["finding_id"] for i in judge(rule("값", "상태", "기한 경과|지연 파기"), tab)], ["R1:3"])
+        self.assertEqual([i["finding_id"] for i in judge(rule("값아님", "상태", "기한 내 파기"), tab)], ["R1:3"])
+        self.assertEqual([i["finding_id"] for i in judge(rule("값포함", "판단", "검토"), tab)], ["R1:3"])
+
+    def test_compare_with_today_and_other_column_skips_non_dates(self):
+        tab = table("t", ["기한", "상태", "요청일", "처리일"],
+                    [datetime(2026, 9, 30), "진행중", datetime(2026, 8, 14), datetime(2026, 8, 15)],
+                    ["상시", "진행중", datetime(2026, 8, 14), datetime(2026, 8, 14)],
+                    [datetime(2026, 10, 30), "진행중", None, None])
+        self.assertEqual([i["finding_id"] for i in judge(rule("비교", "기한", "< 오늘", "상태 != 완료"), tab)], ["R1:2"])
+        self.assertEqual([i["finding_id"] for i in judge(rule("비교", "처리일", "> [요청일]"), tab)], ["R1:2"])
+        self.assertEqual(judge(rule("비교", "기한", "< 오늘-365"), tab)[0]["judgment"], "passed")
+
+    def test_recent_update_and_no_rows(self):
+        tab = table("t", ["구분", "요청일"], ["검토", datetime(2026, 6, 30)], ["부여", datetime(2026, 9, 1)])
+        stale = judge(rule("최근갱신", "요청일", "92", "구분 = 검토"), tab)
+        self.assertEqual((stale[0]["judgment"], stale[0]["finding_id"]), ("failed", "R1"))
+        self.assertIn("95일 경과", stale[0]["summary"])
+        self.assertEqual(judge(rule("최근갱신", "요청일", "120", "구분 = 검토"), tab)[0]["judgment"], "passed")
+        self.assertEqual(judge(rule("행없음", "", condition="구분 = 회수"), tab)[0]["judgment"], "failed")
+
+    def test_segregation_row_value_and_cross_tab(self):
+        changes = table("change_log", ["요청자", "승인자"], ["두경금", "정세일"], ["삼재윤", "삼재윤(긴급)"])
+        self.assertEqual([i["finding_id"] for i in judge(rule("두열같음", "요청자", "승인자"), changes)], ["R1:3"])
+        raci = table("raci_matrix", ["활동", "칠은서", "정세일"], ["정책 승인", "A", "R"], ["파기", "I", "R"])
+        self.assertEqual([i["finding_id"] for i in judge(rule("행에값필요", "칠은서, 정세일", "A"), raci)], ["R1:3"])
+        people = table("personnel", ["이름"], ["칠은서"])
+        owners = table("risk", ["담당자"], ["칠은서"], ["백하나"])
+        lookup = lambda file, tab: people
+        self.assertEqual([i["finding_id"] for i in judge(rule("다른탭대조", "담당자", "05_인원·권한_관리대장/personnel/이름"), owners, lookup)], ["R1:3"])
+
+    def test_problems_are_inconclusive_not_failed(self):
+        tab = table("t", ["담당자"], ["A"])
+        for bad in (rule("없는종류", "담당자"), rule("필수칸", "담당"), rule("필수칸", "담당자", condition="담당자 같다 A"), rule("비교", "담당자", "< 어제")):
+            with self.subTest(kind=bad.kind, columns=bad.columns, condition=bad.condition, value=bad.value):
+                self.assertEqual(judge(bad, tab)[0]["judgment"], "inconclusive")
+
+    def test_dates_from_serial_and_text(self):
+        self.assertEqual(sheets.as_date(sheets.Cell("2026. 8. 27", 46261)), date(2026, 8, 27))
+        self.assertEqual(sheets.as_date(sheets.Cell("2026-08-27", "2026-08-27")), date(2026, 8, 27))
+        self.assertIsNone(sheets.as_date(sheets.Cell("상시", "상시")))
+
+
+class RuleTableAndDocxTest(unittest.TestCase):
+    def test_rules_table_skips_description_row_and_non_control_rows(self):
+        parsed = sheets.parse_rules(rules_table(
+            ["1", "1", "GOV-C-06", "위험 대응", "치뽀컴퍼니 주식회사", "02_통제운영대장", "risk_register", "필수칸", "대응방식, 담당자", "", "", "전체", "빈 칸"],
+            ["", "", "참고 메모", "", "", "", "", "", "", "", "", "", ""],
+        ))
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0].columns, ("대응방식", "담당자"))
+        self.assertEqual(parsed[0].key, "R1")
+
+    def test_docx_table_found_by_headers(self):
+        data = docx_bytes([["구분", "성명", "서명", "일자"], ["승인", "칠은서", "", "2026-09-25"]], [["항목", "목표", "실제", "판정"], ["RPO", "1시간", "11시간", "부적합"]])
+        sign = sheets.docx_table(data, "01.docx", "표: 구분, 성명, 서명, 일자", lambda row: "doc")
+        self.assertEqual(judge(rule("필수칸", "서명", tab="표: 구분, 성명, 서명, 일자"), sign)[0]["finding_id"], "R1:2")
+        result = sheets.docx_table(data, "09.docx", "표: 판정", lambda row: "doc")
+        self.assertEqual(judge(rule("값", "판정", "부적합"), result)[0]["judgment"], "failed")
+        with self.assertRaisesRegex(sheets.SheetsError, "0개"):
+            sheets.docx_table(data, "09.docx", "표: 없는머리글", lambda row: "doc")
+
+
+class RuleManifestPreflightTest(unittest.TestCase):
+    def manifest(self, table_):
+        return sheets.validate_v2_rule_manifest(
+            table_,
+            expected_failed_numbers=tuple(sheets.CHIBBO_FAILED_RULE_NUMBERS),
+            expected_failed_control_keys=tuple(sheets.CHIBBO_FAILED_CONTROL_KEYS),
+        )
+
+    def test_legacy_headers_are_reported_without_interpreting_rows(self):
+        legacy = table("sheet_rules", ["번호", "우선", "스프레드시트", "탭", "판정 규칙", "Fail 조건(열 이름 기준)", "연결 통제 · 인스턴스"],
+                       ["1", "1", "04_개인정보_처리현황표", "retention_log", "보유기간", "상태 = 기한 경과", "INF-L-03 · 치뽀 채용 서비스"])
+        manifest = self.manifest(legacy)
+        self.assertFalse(manifest.valid)
+        self.assertEqual(manifest.rules, ())
+        self.assertEqual(manifest.issues[0].code, "missing_headers")
+        self.assertIn(sheets.EXPECTED_RESULT_HEADER, manifest.issues[0].message)
+
+    def test_reports_missing_v2_columns_before_parsing_rows(self):
+        incomplete = table("sheet_rules", [*sheets.RULE_HEADERS, sheets.EXPECTED_RESULT_HEADER],
+                           ["GOV-C-06", "치뽀컴퍼니 주식회사", "02_통제운영대장", "risk_register", "필수칸", "담당자", "Pass"])
+        manifest = self.manifest(incomplete)
+        self.assertFalse(manifest.valid)
+        self.assertEqual(manifest.rules, ())
+        self.assertEqual(manifest.issues[0].code, "missing_headers")
+        self.assertIn("번호", manifest.issues[0].message)
+
+    def test_validates_the_documented_62_rule_contract(self):
+        manifest = self.manifest(contract_rules_table(*chibbo_contract_rows()))
+        self.assertTrue(manifest.valid)
+        self.assertEqual(len(manifest.rules), 62)
+        self.assertEqual({key for key, judgment in manifest.expected_judgments if judgment == "failed"},
+                         {f"R{number}" for number in sheets.CHIBBO_FAILED_RULE_NUMBERS})
+
+    def test_reports_duplicate_and_missing_rule_numbers(self):
+        rows = chibbo_contract_rows()
+        rows[25][0] = "25"
+        manifest = self.manifest(contract_rules_table(*rows))
+        self.assertFalse(manifest.valid)
+        self.assertIn("duplicate_rule_number", [issue.code for issue in manifest.issues])
+        self.assertIn("missing_rule_number", [issue.code for issue in manifest.issues])
+
+    def test_reports_invalid_expected_judgment_and_failed_control_set(self):
+        rows = chibbo_contract_rows()
+        rows[0][-1] = "검토"
+        rows[1][2] = "GOV-C-01"
+        manifest = self.manifest(contract_rules_table(*rows))
+        self.assertFalse(manifest.valid)
+        self.assertIn("invalid_expected_judgment", [issue.code for issue in manifest.issues])
+        self.assertIn("unexpected_failed_rules", [issue.code for issue in manifest.issues])
+        self.assertIn("unexpected_failed_controls", [issue.code for issue in manifest.issues])
+
+    def test_rejects_malformed_extra_rule_instead_of_ignoring_it(self):
+        rows = chibbo_contract_rows()
+        rows.append(["63", "1", "NOT-A-CONTROL", "", "치뽀컴퍼니 주식회사", "02_통제운영대장",
+                     "risk_register", "필수칸", "담당자", "", "", "전체", "", "자동", "Pass"])
+        manifest = self.manifest(contract_rules_table(*rows))
+        self.assertFalse(manifest.valid)
+        self.assertIn("rule_count", [issue.code for issue in manifest.issues])
+        self.assertIn("invalid_control_key", [issue.code for issue in manifest.issues])
+
+    def test_never_includes_malformed_cell_values_in_manifest_output(self):
+        rows = chibbo_contract_rows()
+        rows.append(["secret-rule-number", "1", "secret@example.invalid", "", "치뽀컴퍼니 주식회사", "02_통제운영대장",
+                     "risk_register", "필수칸", "담당자", "", "", "전체", "", "자동", "not-a-judgment"])
+        output = json.dumps(self.manifest(contract_rules_table(*rows)).as_dict(), ensure_ascii=False)
+        self.assertNotIn("secret-rule-number", output)
+        self.assertNotIn("secret@example.invalid", output)
+        self.assertNotIn("not-a-judgment", output)
+
+    def test_contract_cli_bypasses_runtime_settings(self):
+        targets = sheets.Targets({}, "00_인스턴스_및_증적목록", "sheet_rules", "control_links", {}, {})
+        source = FakeSource({("00_인스턴스_및_증적목록", "sheet_rules"): contract_rules_table(*chibbo_contract_rows())})
+        with patch.object(sheets, "load_targets", return_value=targets) as load_targets, \
+             patch.object(sheets, "LocalSource", return_value=source), \
+             patch("builtins.print"):
+            result = sheets.main(["--local-dir", "evidence", "--check-chibbo-contract"])
+        self.assertEqual(result, 0)
+        load_targets.assert_called_once_with({})
+
+
+class InstanceScopeTest(unittest.TestCase):
+    def source(self):
+        return FakeSource({
+            ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
+                ["1", "1", "GOV-C-06", "", "치뽀컴퍼니 주식회사", "02_통제운영대장", "risk_register", "필수칸", "담당자", "", "", "전체", ""],
+                ["2", "1", "LCM-L-06", "", "치뽀 채용 서비스", "02_통제운영대장", "risk_register", "필수칸", "담당자", "", "", "전체", ""],
+                ["3", "2", "IAM-C-03", "", "치뽀 사내 HR 시스템", "02_통제운영대장", "risk_register", "필수칸", "담당자", "", "", "전체", ""],
+            ),
+            ("02_통제운영대장", "risk_register"): table("risk_register", ["위험ID", "담당자"], ["R-08", None]),
+            ("00_인스턴스_및_증적목록", "control_links"): table("control_links", ["파일", "통제 코드", "연결 인스턴스"],
+                                                            ["08_침해사고대응_및_복구절차서.pdf", "IEM-C-02", "치뽀 채용 서비스"],
+                                                            ["99_없는파일.pdf", "GOV-C-01", "치뽀컴퍼니 주식회사"]),
+        })
+
+    def test_unconfigured_instance_reads_nothing(self):
+        source = self.source()
+        self.assertEqual(sheets.collect_for_instance("GOV-C-06", "030001000001", settings=settings(), source=source), [])
+        self.assertEqual(source.calls, [])
+        empty = settings(instances={"치뽀컴퍼니 주식회사": ""})
+        self.assertEqual(sheets.configured_targets(empty, source), set())
+        self.assertEqual(source.calls, [])
+
+    def test_only_rules_of_the_named_instance_run(self):
+        source = self.source()
+        company = sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=source, today=TODAY)
+        self.assertEqual([item["finding_id"] for item in company], ["R1:2"])
+        self.assertEqual(sheets.collect_for_instance("LCM-L-06", COMPANY, settings=settings(), source=source, today=TODAY), [])
+        self.assertEqual(len(sheets.collect_for_instance("LCM-L-06", SERVICE, settings=settings(), source=source, today=TODAY)), 1)
+        self.assertEqual(sheets.configured_targets(settings(), source), {("GOV-C-06", COMPANY), ("LCM-L-06", SERVICE)})
+
+    def test_unreadable_rules_are_inconclusive(self):
+        result = sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=FakeSource({}))
+        self.assertEqual([item["judgment"] for item in result], ["inconclusive"])
+
+    def test_document_links_merge_rules_and_control_links(self):
+        links = sheets.document_links(settings(), self.source())
+        self.assertEqual([(l.file, l.instance_id, l.control_keys) for l in links], [
+            ("02_통제운영대장", COMPANY, ("GOV-C-06",)),
+            ("02_통제운영대장", SERVICE, ("LCM-L-06",)),
+            ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",)),
+        ])
+
+
+class InstanceModeTest(unittest.TestCase):
+    def source(self):
+        return FakeSource({("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
+            ["1", "1", "GOV-C-09", "", "치뽀컴퍼니 주식회사", "02_통제운영대장", "meeting_minutes", "필수칸", "승인 서명", "", "", "마지막 행", "", "하이브리드"],
+            ["2", "2", "GOV-C-09", "", "치뽀컴퍼니 주식회사", "02_통제운영대장", "officer_appointment", "필수칸", "성명", "", "", "전체", "", "자동"],
+            ["3", "2", "GOV-C-05", "", "치뽀컴퍼니 주식회사", "02_통제운영대장", "risk_appetite", "필수칸", "승인자", "", "", "전체", "", "자동"],
+        )})
+
+    def test_mode_comes_from_the_rules_of_that_instance(self):
+        source = self.source()
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-09", COMPANY, settings=settings(), source=source), "hybrid_collection")
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-05", COMPANY, settings=settings(), source=source), "automated_collection")
+        self.assertIsNone(sheets.instance_collection_mode("GOV-C-04", COMPANY, settings=settings(), source=source))
+        self.assertIsNone(sheets.instance_collection_mode("GOV-C-09", "030001000001", settings=settings(), source=source))
+
+    def test_snapshot_records_mode_and_creates_a_missing_published_definition(self):
+        control = snapshots.ScheduledControl(id="090001000009", instance_id=COMPANY, common_control_id="080001000009",
+                                             control_key="GOV-C-09", title="경영진 책임", frequency="daily",
+                                             created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+        inserted = []
+
+        def answer(text, params):
+            if "INSERT INTO testing.test_definitions" in text:
+                inserted.append(params)
+            if "title <> %s" in text or "control_evidence_links" in text:
+                return []
+            if "SELECT revision.id" in text or "SELECT id FROM evidence.evidence_assets" in text:
+                return [{"id": "150001000001"}]
+            if "COALESCE(max(version_no)" in text:
+                return [{"version_no": 0}]
+            return []
+
+        connection = ScriptedConnection(answer)
+        with patch.object(snapshots.storage, "put_bytes", return_value="v1"):
+            snapshots.materialize_control_now(connection, control, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc), collect=lambda key: [],
+                                              instance_collect=lambda key, instance: [], instance_mode=lambda key, instance: "hybrid_collection")
+        self.assertEqual(inserted[0][2], "GOV-C-09 · 경영진 책임")
+        version = next(params for text, params in connection.executed if "INSERT INTO evidence.evidence_versions" in text)
+        self.assertEqual(json.loads(version[-1])["instance_collection_mode"], "hybrid_collection")
+
+    def test_latest_snapshot_mode_overrides_the_published_mode_for_that_instance_control(self):
+        hybrid = ScriptedConnection(lambda text, params: [{"mode": "hybrid_collection"}])
+        self.assertEqual(snapshots.effective_collection_mode(hybrid, "090001000009", "manual_upload"), "hybrid_collection")
+        none = ScriptedConnection(lambda text, params: [{"mode": None}])
+        self.assertEqual(snapshots.effective_collection_mode(none, "090001000009", "manual_upload"), "manual_upload")
+        self.assertEqual(snapshots.effective_collection_mode(ScriptedConnection(lambda text, params: []), "090001000009", None), None)
+
+
+class GoogleDriveSourceTest(unittest.TestCase):
+    def setUp(self):
+        sheets.clear_cache()
+
+    def test_reads_sheet_values_and_builds_row_links(self):
+        responses = [
+            {"properties": {"title": "02_통제운영대장"}, "sheets": [{"properties": {"title": "risk_register", "sheetId": 77}}]},
+            {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", "2026. 9. 30"]]}]},
+            {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", 46295]]}]},
+        ]
+        source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
+        urls = []
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", side_effect=lambda url, **_: urls.append(url) or json.dumps(responses.pop(0)).encode()):
+            risk = source.table("02_통제운영대장", "risk_register")
+        self.assertEqual(risk.link(2), "https://docs.google.com/spreadsheets/d/sheet-02/edit#gid=77&range=A2")
+        self.assertEqual(sheets.as_date(risk.rows[0][1]["기한"]), date(2026, 9, 30))
+        self.assertIn("valueRenderOption=FORMATTED_VALUE", urls[1])
+        self.assertIn("dateTimeRenderOption=SERIAL_NUMBER", urls[2])
+
+    def test_docx_is_downloaded_from_drive(self):
+        data = docx_bytes([["대상", "기한", "담당", "근거"], ["고객사", "24시간", "칠은서", "계약"]])
+        source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
+        with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", return_value=data) as request:
+            notice = source.table("08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한")
+            ref = source.document("08_침해사고대응_및_복구절차서.docx")
+        self.assertIn("doc-08?alt=media", request.call_args_list[0].args[0])
+        self.assertEqual(notice.link(2), "https://drive.google.com/file/d/doc-08/view")
+        self.assertEqual(ref.fingerprint, sheets.hashlib.sha256(data).hexdigest())
+
+    def test_local_directory_setting_replaces_google_drive(self):
+        targets = sheets.load_targets(settings())
+        self.assertIsInstance(sheets.default_source(targets, {"GOOGLE_SHEETS_LOCAL_DIR": "/tmp/evidence"}), sheets.LocalSource)
+        self.assertIsInstance(sheets.default_source(targets, {}), sheets.GoogleDriveSource)
+
+    def test_configuration_errors_are_display_safe(self):
+        missing = settings(files={"02_통제운영대장": {"drive_id": ""}})
+        source = sheets.GoogleDriveSource(sheets.load_targets(missing), missing)
+        with self.assertRaisesRegex(sheets.SheetsError, "드라이브 ID"):
+            source.table("02_통제운영대장", "risk_register")
+        with self.assertRaisesRegex(sheets.SheetsError, "GOOGLE_SERVICE_ACCOUNT_JSON"):
+            source._access_token()
+
+
+class Result:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+class ScriptedConnection:
+    """Answers SQL by substring; records every statement."""
+
+    def __init__(self, answer):
+        self.answer, self.executed = answer, []
+
+    def execute(self, statement, params=None):
+        text = str(statement)
+        self.executed.append((text, params))
+        if "max(substr(id" in text:
+            return Result([{"last": 0}])
+        return Result(self.answer(text, params))
+
+
+class DriveDocumentSyncTest(unittest.TestCase):
+    def test_changed_document_is_stored_once_and_linked_to_every_control(self):
+        data = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
+        source = FakeSource({
+            ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
+                ["1", "1", "IEM-C-12", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
+                ["2", "1", "IEM-E-02", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "대상", "", "", "전체", ""],
+            ),
+        }, documents={"08_침해사고대응_및_복구절차서.docx": data})
+        state = {"asset": None, "fingerprint": None, "links": set()}
+
+        def answer(text, params):
+            if "FROM grc.instance_controls" in text:
+                return [{"id": "090001000012", "control_key": "IEM-C-12"}, {"id": "090001000013", "control_key": "IEM-E-02"}]
+            if "FROM evidence.evidence_assets WHERE asset_key" in text:
+                return [{"id": state["asset"]}] if state["asset"] else []
+            if "INSERT INTO evidence.evidence_assets" in text:
+                state["asset"] = params[0]
+            if "FROM evidence.evidence_versions WHERE evidence_asset_id" in text:
+                return [{"version_no": 1, "fingerprint": state["fingerprint"]}] if state["fingerprint"] else []
+            if "INSERT INTO evidence.evidence_versions" in text:
+                state["fingerprint"] = json.loads(params[-1])["content_fingerprint"]
+            if "FROM evidence.control_evidence_links" in text:
+                return [{"?column?": 1}] if (params[0], params[1]) in state["links"] else []
+            if "INSERT INTO evidence.control_evidence_links" in text:
+                state["links"].add((params[1], params[2]))
+            return []
+
+        connection = ScriptedConnection(answer)
+        with patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
+            first = sheet_documents.sync_documents(connection, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc), settings=settings(), source=source)
+            second = sheet_documents.sync_documents(connection, collected_at=datetime(2026, 10, 4, tzinfo=timezone.utc), settings=settings(), source=source)
+        self.assertEqual([item["status"] for item in first], ["stored"])
+        self.assertEqual(first[0]["new_links"], 2)
+        self.assertEqual([item["status"] for item in second], ["unchanged"])
+        self.assertEqual(put.call_count, 1)
+        self.assertEqual(put.call_args.args[3], sheets.DOCX_MIME)
+
+    def test_nothing_happens_without_configured_instances(self):
+        connection = ScriptedConnection(lambda text, params: [])
+        self.assertEqual(sheet_documents.sync_documents(connection, settings=settings(instances={})), [])
+        self.assertEqual(connection.executed, [])
+
+
+class SnapshotIntegrationTest(unittest.TestCase):
+    def row(self, control_id, key, instance, frequency):
+        return {"id": control_id, "instance_id": instance, "common_control_id": "080001000001", "control_key": key, "title": key,
+                "frequency": frequency, "created_at": datetime(2026, 9, 1, tzinfo=timezone.utc)}
+
+    def test_due_controls_adds_only_targeted_instance_controls_with_daily_cadence(self):
+        def answer(text, params):
+            if "control.instance_id = ANY" in text:
+                return [self.row("090001000002", "GOV-C-06", COMPANY, "daily"), self.row("090001000003", "GOV-C-06", "030001000009", "daily")]
+            return [self.row("090001000001", "SCF-C-01", "030001000001", "daily")]
+
+        connection = ScriptedConnection(answer)
+        controls = snapshots.due_controls(connection, targets={("GOV-C-06", COMPANY)})
+        self.assertEqual([control.id for control in controls], ["090001000001", "090001000002"])
+        self.assertEqual(len(snapshots.due_controls(ScriptedConnection(answer), targets=set())), 1)
+
+    def test_snapshot_combines_control_and_instance_observations(self):
+        control = snapshots.ScheduledControl(id="090001000002", instance_id=COMPANY, common_control_id="080001000001",
+                                             control_key="GOV-C-06", title="위험 대응", frequency="daily",
+                                             created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+        observation = sheets.observation("02 · risk_register · 9행", "https://docs.google.com/x", "failed", "[규칙 4] 9행: 담당자 공란")
+
+        def answer(text, params):
+            if "control_evidence_links" in text:
+                return []
+            if "SELECT revision.id" in text or "SELECT id FROM evidence.evidence_assets" in text:
+                return [{"id": "150001000001"}]
+            if "COALESCE(max(version_no)" in text:
+                return [{"version_no": 0}]
+            return []
+
+        stored = {}
+        with patch.object(snapshots.storage, "put_bytes", side_effect=lambda key, body, digest, media: stored.update(body=body) or "v1"):
+            result = snapshots.materialize_control_now(ScriptedConnection(answer), control, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
+                                                       collect=lambda key: [], instance_collect=lambda key, instance: [observation])
+        payload = json.loads(stored["body"])
+        self.assertEqual(result["judgment"], "failed")
+        self.assertEqual(payload["live_observations"][0]["reference"], "https://docs.google.com/x")
+
+    def test_default_instance_collector_ignores_unconfigured_instances(self):
+        self.assertEqual(live.collect_for_instance("GOV-C-06", "030001000001"), [])
+
+
+class RetestIntegrationTest(unittest.TestCase):
+    def test_pending_retest_uses_instance_rules_only_for_their_instance(self):
+        def answer(text, params):
+            if "automated_retest_requests" in text:
+                return [{"test_run_id": "160001000001", "control_key": "GOV-C-06", "instance_id": COMPANY},
+                        {"test_run_id": "160001000002", "control_key": "GOV-C-06", "instance_id": "030001000009"}]
+            return []
+
+        seen = []
+        with patch.object(live, "instance_collector_targets", return_value={("GOV-C-06", COMPANY)}), \
+             patch.object(retests, "complete_automated", side_effect=lambda conn, run, observations, at: seen.append((run, observations)) or {"test_run_id": run}):
+            results = retests.run_pending_automated_retests(ScriptedConnection(answer), collect=lambda key: [],
+                                                            instance_collect=lambda key, instance: [{"judgment": "passed", "instance": instance}])
+        self.assertEqual(results, [{"test_run_id": "160001000001"}])
+        self.assertEqual(seen, [("160001000001", [{"judgment": "passed", "instance": COMPANY}])])
+
+
+class DefinitionConstraintTest(unittest.TestCase):
+    """testing.test_definitions allows one active definition per common control."""
+
+    control = snapshots.ScheduledControl(id="090001000001", instance_id=COMPANY, common_control_id="080000000041",
+                                         control_key="IAM-C-01", title="계정 관리", frequency="daily",
+                                         created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+
+    def test_snapshot_reuses_the_existing_active_definition(self):
+        connection = ScriptedConnection(lambda text, params: [{"id": "130000000041"}] if "SELECT revision.id" in text else [])
+        self.assertEqual(snapshots._ensure_definition(connection, self.control), "130000000041")
+        self.assertFalse(any("INSERT INTO testing.test_definitions" in text for text, _ in connection.executed))
+
+    def test_active_definition_without_revision_gets_one_instead_of_a_second_definition(self):
+        def answer(text, params):
+            if "SELECT id FROM testing.test_definitions" in text:
+                return [{"id": "120000000041"}]
+            if "RETURNING id" in text:
+                return [{"id": "130000000099"}]
+            return []
+
+        connection = ScriptedConnection(answer)
+        self.assertEqual(snapshots._ensure_definition(connection, self.control), "130000000099")
+        self.assertFalse(any("INSERT INTO testing.test_definitions" in text for text, _ in connection.executed))
+        revision = next(params for text, params in connection.executed if "INSERT INTO testing.test_definition_revisions" in text)
+        self.assertEqual(revision[0], "120000000041")
+
+    def test_published_definition_adopts_a_snapshot_only_definition(self):
+        def answer(text, params):
+            if "definition.title" in text and "has_revision" in text:
+                return [{"id": "120000000041", "title": snapshots.SNAPSHOT_DEFINITION_TITLE, "has_revision": True}]
+            return []
+
+        connection = ScriptedConnection(answer)
+        snapshots._ensure_published_definition(connection, self.control)
+        update = next(params for text, params in connection.executed if "UPDATE testing.test_definitions" in text)
+        self.assertEqual(update, ("IAM-C-01 · 계정 관리", "120000000041"))
+        self.assertFalse(any("INSERT INTO testing" in text for text, _ in connection.executed))
+
+    def test_published_definition_keeps_an_existing_published_one(self):
+        connection = ScriptedConnection(lambda text, params: [{"id": "120000000041", "title": "IAM-C-01 · 계정", "has_revision": True}]
+                                        if "has_revision" in text else [])
+        snapshots._ensure_published_definition(connection, self.control)
+        self.assertFalse(any("UPDATE testing" in text or "INSERT INTO testing" in text for text, _ in connection.executed))
+
+
+class RunDueSnapshotsTest(unittest.TestCase):
+    def controls(self):
+        make = lambda control_id, key: snapshots.ScheduledControl(id=control_id, instance_id=COMPANY, common_control_id="0800" + control_id[4:],
+                                                                  control_key=key, title=key, frequency="daily",
+                                                                  created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+        return [make("090001000001", "IAM-C-01"), make("090001000002", "GOV-C-06"), make("090001000003", "SCF-C-01")]
+
+    def test_one_failing_control_does_not_discard_the_others(self):
+        calls = []
+
+        def initial(connection, control, **kwargs):
+            calls.append(control.control_key)
+            if control.control_key == "IAM-C-01":
+                raise RuntimeError("unique violation")
+            return {"instance_control_id": control.id}
+
+        with patch.object(snapshots, "due_controls", return_value=self.controls()), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", side_effect=initial):
+            result = snapshots.run_due_snapshots(ScriptedConnection(lambda text, params: []))
+        self.assertEqual(calls, ["IAM-C-01", "GOV-C-06", "SCF-C-01"])
+        self.assertEqual(result[0]["error"], "RuntimeError")
+        self.assertEqual([item["instance_control_id"] for item in result[1:]], ["090001000002", "090001000003"])
+
+    def test_only_instance_rules_skips_providers_and_untargeted_controls(self):
+        seen = []
+
+        def initial(connection, control, **kwargs):
+            seen.append((control.control_key, kwargs["collect"]("ANY")))
+            return {"instance_control_id": control.id}
+
+        with patch.object(snapshots, "due_controls", return_value=self.controls()), \
+             patch.object(snapshots.live, "instance_collector_targets", return_value={("IAM-C-01", COMPANY), ("GOV-C-06", COMPANY)}), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", side_effect=initial):
+            snapshots.run_due_snapshots(ScriptedConnection(lambda text, params: []), only_instance_rules=True)
+        self.assertEqual(seen, [("IAM-C-01", []), ("GOV-C-06", [])])
+
+
+if __name__ == "__main__":
+    unittest.main()
