@@ -71,7 +71,8 @@ function Registration({ target, onSaved, onCancel }: { target: ActionTarget; onS
   }
   return <form onSubmit={submit} className="rounded-lg border bg-card p-4">
     <h3 className="mb-3 font-semibold">{target.kind === "issue" ? "개선과제 등록·전환" : "예외 검토 요청"} · {target.alert.title}</h3>
-    <p className="mb-3 text-sm">선택한 경고와 통제에 자동으로 연결됩니다. 출처: {target.alert.source_reference}</p>
+    <p className="mb-3 text-sm">선택한 검증 경고와 통제에 자동으로 연결됩니다. 실패 시험 ID 대신 통제와 시험 요약을 확인하세요.</p>
+    <div className="mb-3 rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">{target.alert.title}</p><p className="mt-1 text-muted-foreground">{target.alert.finding_summary}</p><Link className="mt-2 inline-block underline" href={`/control-items/${target.alert.instance_control_id}`}>통제 인스턴스 상세</Link></div>
     {error && <p role="alert" className="mb-3 text-destructive">{error}</p>}
     <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
       {!target.existingIssue && <>
@@ -82,11 +83,11 @@ function Registration({ target, onSaved, onCancel }: { target: ActionTarget; onS
       {ownerError && <p role="alert" className="text-sm text-destructive">{ownerError} 새로 열어 다시 확인하세요.</p>}
       {target.kind === "exception" && <>
         <Field label="예외 유형"><select className="h-10 rounded border bg-background px-3" value={exceptionType} onChange={event => setExceptionType(event.target.value)}><option value="risk_acceptance">위험수용</option><option value="compensating_control">보상통제</option></select></Field>
-        <Field label="예외 만료일"><Input required type="date" value={expiry} onChange={event => setExpiry(event.target.value)} /></Field>
         <Field label="재검토일"><Input required type="date" value={review} onChange={event => setReview(event.target.value)} /></Field>
+        <Field label="예외 만료일"><Input required type="date" value={expiry} onChange={event => setExpiry(event.target.value)} /></Field>
         <Field label="위험수용 사유"><Textarea required maxLength={10000} value={reason} onChange={event => setReason(event.target.value)} /></Field>
-        <Field label="보상통제 내용"><Textarea required maxLength={10000} value={compensating} onChange={event => setCompensating(event.target.value)} /></Field>
-        <p className="text-sm text-muted-foreground">예외는 승인 대기 상태로 등록됩니다. 재검토일은 현재 이후, 만료일 이전이어야 합니다.</p>
+        <Field label="보상통제 내용"><Textarea required={exceptionType === "compensating_control"} maxLength={10000} value={compensating} onChange={event => setCompensating(event.target.value)} /></Field>
+        <p className="text-sm text-muted-foreground">예외는 승인 대기 상태로 등록됩니다. 재검토일은 현재 이후이며 예외 만료일과 같거나 이전일 수 있습니다. 위험수용에는 보상통제가 필수가 아닙니다.</p>
       </>}
       <div className="flex gap-2"><Button type="submit">{busy ? "저장 중…" : "저장"}</Button><Button variant="outline" type="button" onClick={onCancel}>취소</Button></div>
     </fieldset>
@@ -305,7 +306,10 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
       } });
     } catch (cause) { setError((cause as Error).message); }
   }
-  const notifications = exceptions.data.filter(item => item.status !== "closed" && item.expiry_state !== "active");
+  // Closed counterparts remain in immutable history, but must not be offered
+  // as current exceptions after a workstream conversion.
+  const visibleExceptions = exceptions.data.filter(item => item.status !== "closed");
+  const notifications = visibleExceptions.filter(item => item.expiry_state !== "active");
   const anyError = error || issues.error || exceptions.error || alerts.error;
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">개선과제·예외</h2><Button variant="outline" onClick={() => setRevision(value => value + 1)}>새로고침</Button></div>
@@ -317,9 +321,9 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
     </section>}
     {target && <Registration key={target.alert.id + target.kind + (target.existingIssue?.id ?? "")} target={target} onCancel={() => setTarget(null)} onSaved={() => { setTarget(null); setSelected(null); setNotice("DB에 저장했습니다."); setRevision(value => value + 1); }} />}
     <div className="flex gap-2"><Button variant={tab === "issues" ? "default" : "outline"} onClick={() => setTab("issues")}>개선과제 목록</Button><Button variant={tab === "exceptions" ? "default" : "outline"} onClick={() => setTab("exceptions")}>예외 목록</Button></div>
-    <div className="overflow-x-auto rounded-lg border bg-card"><table className="w-full text-left text-sm"><thead><tr className="border-b"><th className="p-3">과제 / 통제</th><th className="p-3">{tab === "issues" ? "담당자 · 기한" : "만료 · 재검토"}</th><th className="p-3">상태</th></tr></thead><tbody>
-      {tab === "issues" ? issues.data.map(issue => <tr className="border-b" key={issue.id}><td className="p-3"><button className="text-left underline" onClick={() => selectIssue(issue.id)}>{issue.title}</button><p className="mt-1 text-xs">{issue.instance_control.common_control.control_key} · {issue.instance_control.common_control.title}</p><p className="text-xs text-muted-foreground">{issue.instance_control.instance_name}</p></td><td className="p-3">{issue.owner.display_name}<p>{(issue.due_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{statusLabels[issue.status] ?? issue.status} · {issue.workstream === "exception_review" ? "예외 검토" : "개선"}</td></tr>) : exceptions.data.map(item => <tr className="border-b" key={item.id}><td className="p-3"><button className="text-left underline" onClick={() => item.issue_id && selectIssue(item.issue_id)}>{item.instance_control.name}</button><p className="text-xs">{item.instance_control.instance_name}</p><p>{item.exception_type === "risk_acceptance" ? "위험수용" : "보상통제"}</p></td><td className="p-3">{(item.expiry_at?.slice(0, 10) ?? "미지정")}<p>재검토 {(item.review_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{item.status === "open" ? "승인 대기" : statusLabels[item.status] ?? item.status}</td></tr>)}
-      {(tab === "issues" ? !issues.data.length : !exceptions.data.length) && <tr><td className="p-8 text-center" colSpan={3}>{issues.loading || exceptions.loading ? "조회 중입니다." : "등록된 항목이 없습니다."}</td></tr>}
+    <div className="overflow-x-auto rounded-lg border bg-card">{tab === "exceptions" && <p className="border-b bg-muted/30 p-3 text-sm text-muted-foreground">승인된 예외는 해당 통제를 예외 처리로 표시하며 이행률 산정에서 제외됩니다. 만료 후에는 다시 검증 경고로 재검토·재생성 대상이 됩니다.</p>}<table className="w-full text-left text-sm"><thead><tr className="border-b"><th className="p-3">과제 / 통제</th><th className="p-3">{tab === "issues" ? "담당자 · 기한" : "재검토 · 만료"}</th><th className="p-3">상태</th></tr></thead><tbody>
+      {tab === "issues" ? issues.data.map(issue => <tr className="border-b" key={issue.id}><td className="p-3"><button className="text-left underline" onClick={() => selectIssue(issue.id)}>{issue.title}</button><p className="mt-1 text-xs">{issue.instance_control.common_control.control_key} · {issue.instance_control.common_control.title}</p><p className="text-xs text-muted-foreground">{issue.instance_control.instance_name}</p></td><td className="p-3">{issue.owner.display_name}<p>{(issue.due_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{statusLabels[issue.status] ?? issue.status} · {issue.workstream === "exception_review" ? "예외 검토" : "개선"}</td></tr>) : visibleExceptions.map(item => <tr className="border-b" key={item.id}><td className="p-3"><button className="text-left underline" onClick={() => item.issue_id && selectIssue(item.issue_id)}>{item.instance_control.name}</button><p className="text-xs">{item.instance_control.instance_name}</p><p>{item.exception_type === "risk_acceptance" ? "위험수용" : "보상통제"}</p></td><td className="p-3">재검토 {(item.review_at?.slice(0, 10) ?? "미지정")}<p>만료 {(item.expiry_at?.slice(0, 10) ?? "미지정")}</p></td><td className="p-3">{item.status === "active" ? "예외 적용 (이행률 제외)" : item.status === "open" ? "승인 대기" : statusLabels[item.status] ?? item.status}</td></tr>)}
+      {(tab === "issues" ? !issues.data.length : !visibleExceptions.length) && <tr><td className="p-8 text-center" colSpan={3}>{issues.loading || exceptions.loading ? "조회 중입니다." : "등록된 항목이 없습니다."}</td></tr>}
     </tbody></table></div>
     {selected && <section aria-label="개선과제 상세" className="space-y-3 rounded-lg border bg-card p-4"><h3 className="font-semibold">{selected.title}</h3><p>{selected.description}</p><div className="rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">개선 대상 통제: {selected.instance_control.common_control.control_key} · {selected.instance_control.common_control.title}</p><p className="mt-1 text-muted-foreground">조직 범위: {selected.instance_control.instance_name}</p></div><p className="text-sm">{selected.owner.display_name} · {(selected.due_at?.slice(0, 10) ?? "미지정")}</p><p className="text-sm">종결 가능 여부: {selected.closure_eligibility.can_close ? "가능" : "검증 필요"}</p><Link className="block underline" href={"/control-items/" + selected.instance_control_id}>통제 인스턴스 상세</Link>
       {selected.status === "open" && selected.alert_id && <Button variant="outline" onClick={() => convert(selected, selected.workstream === "remediation" ? "exception" : "issue")}>{selected.workstream === "remediation" ? "예외로 전환" : "개선과제로 전환"}</Button>}

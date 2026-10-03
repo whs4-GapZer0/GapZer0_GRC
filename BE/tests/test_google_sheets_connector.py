@@ -531,6 +531,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
                 ["1", "1", "IEM-C-12", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
                 ["2", "1", "IEM-E-02", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "대상", "", "", "전체", ""],
             ),
+            ("00_인스턴스_및_증적목록", "control_links"): table("control_links", ["파일", "통제 코드", "연결 인스턴스"]),
         }, documents={"08_침해사고대응_및_복구절차서.docx": data})
         state = {"asset": None, "fingerprint": None, "links": set()}
 

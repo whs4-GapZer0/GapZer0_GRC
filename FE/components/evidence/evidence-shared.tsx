@@ -73,13 +73,9 @@ export function EvidenceSourceFields({ value, onChange }: { value: SourceValue; 
     <div className="grid gap-1.5">
       <Label htmlFor={fileId}>{value.mode === "file" ? "증적 파일" : "원본 파일 (선택, 권장)"}</Label>
       <Input id={fileId} type="file" accept=".pdf,.xlsx,.xls,.csv,.docx,.json,.png,.jpg,.zip,.txt" onChange={(event) => onChange({ ...value, file: readFile(event.target.files) })} />
-      <p className="text-xs leading-5 text-muted-foreground">
-        {value.mode === "file"
-          ? "서버가 형식·크기(50MB 이하)를 검사하고 SHA-256을 계산한 뒤 비공개 저장소(S3)에 보관합니다."
-          : fileName
-            ? "원본 파일이 함께 보관되어 감사 묶음에 포함됩니다."
-            : "URL만 등록하면 '원본 미보관'으로 표시되고 감사 묶음 파일에서 제외됩니다."}
-      </p>
+      {value.mode === "link" && (fileName
+        ? <p className="text-xs leading-5 text-muted-foreground">원본 파일을 함께 등록합니다.</p>
+        : <p className="text-xs leading-5 text-muted-foreground">원본 파일은 선택 사항입니다.</p>)}
     </div>
   </div>;
 }
