@@ -291,7 +291,7 @@ class EvidenceApiTest(unittest.TestCase):
         usable = [row for row in self.client.get("/api/v1/evidence?limit=100").get_json()["data"] if row["usable_version"]]
         self.assertEqual(summary["approved_evidence"], len(usable))
         pending = self.client.get("/api/v1/evidence?review_status=pending_review&limit=100").get_json()["data"]
-        self.assertEqual(summary["pending_review"], len(pending))
+        self.assertEqual(summary["pending_review"], len([row for row in pending if row["source_type"] != "connector"]))
         self.assertEqual(self.client.get("/api/v1/evidence-requests?instance_control_id=099999999999").status_code, 404)
 
     def test_created_request_appears_in_list(self) -> None:
@@ -353,6 +353,42 @@ class EvidenceApiTest(unittest.TestCase):
             connection.execute("UPDATE evidence.evidence_assets SET source_type = 'connector' WHERE id = %s", (asset["id"],))
         self.assertEqual(self.new_version(asset["id"]).get_json()["code"], "AUTOMATIC_EVIDENCE")
         self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_versions WHERE evidence_asset_id = %s", asset["id"]), 1)
+
+    def submit(self, request_id: str, data: bytes | None = None):
+        form = {"file": (io.BytesIO(unique_pdf() if data is None else data), "제출.pdf")}
+        return self.client.post(f"/api/v1/evidence-requests/{request_id}/submissions", headers=USER, data=form, content_type="multipart/form-data")
+
+    def test_request_is_resubmitted_as_the_next_version_after_rejection(self) -> None:
+        created = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "재제출 흐름", "acceptance_criteria": "서명 포함",
+            "requested_from_ids": [USER_ID], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+        }).get_json()
+        first = self.submit(created["id"])
+        self.assertEqual(first.status_code, 201, first.get_json())
+        self.assertEqual((first.get_json()["display_state"], len(first.get_json()["submissions"])), ("submitted", 1))
+        self.assertEqual(self.submit(created["id"]).get_json()["code"], "REQUEST_NOT_OPEN")  # waiting for review
+
+        version_id = first.get_json()["submissions"][0]["evidence_version_id"]
+        rejected = self.client.post(f"/api/v1/evidence-versions/{version_id}/reviews", headers={**USER, "Idempotency-Key": str(uuid.uuid4())},
+                                    json={"decision": "rejected", "comment": "서명 누락"})
+        self.assertEqual(rejected.status_code, 201, rejected.get_json())
+
+        second = self.submit(created["id"])
+        self.assertEqual(second.status_code, 201, second.get_json())
+        body = second.get_json()
+        self.assertEqual(body["display_state"], "submitted")
+        self.assertEqual([(row["submission_no"], row["version_no"], row["review_status"]) for row in body["submissions"]],
+                         [(1, 1, "rejected"), (2, 2, "pending_review")])
+        self.assertEqual(body["submissions"][0]["review_comment"], "서명 누락")
+        self.assertEqual(len({row["evidence_asset_id"] for row in body["submissions"]}), 1)  # same evidence, next version
+
+    def test_request_submission_rejections(self) -> None:
+        self.assertEqual(self.submit("139999999999").status_code, 404)
+        other = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "다른 담당자 요청", "acceptance_criteria": "서명 포함",
+            "requested_from_ids": ["010001000001"], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+        }).get_json()
+        self.assertEqual(self.submit(other["id"]).get_json()["code"], "ASSIGNEE_REQUIRED")
 
     def test_unimplemented_operations_stay_501(self) -> None:
         self.assertEqual(self.client.post("/api/v1/audit-packages", headers=USER, json={}).status_code, 501)

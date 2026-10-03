@@ -79,6 +79,10 @@ def upload_evidence() -> tuple[Response, int, dict[str, str]]:
     form: dict[str, Any] = {key: request.form.get(key) for key in request.form}
     form["additional_instance_control_ids"] = request.form.getlist("additional_instance_control_ids")
     form["verification_result_ids"] = request.form.getlist("verification_result_ids")
+    return _upload(form)
+
+
+def _upload(form: dict[str, Any]) -> tuple[Response, int, dict[str, str]]:
     upload = request.files.get("file")
     if upload is None:
         if form.get("original_url"):
@@ -230,6 +234,55 @@ def create_evidence_version(evidenceId: str) -> tuple[Response, int]:  # noqa: N
     return jsonify(created), 201
 
 
+def submit_evidence_request(requestId: str) -> tuple[Response, int]:  # noqa: N803
+    if request.is_json:
+        raise ApiProblem(422, "NOT_SUPPORTED_YET", "기존 증적을 골라 제출하는 기능은 아직 지원하지 않습니다. 파일을 첨부하세요.")
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        target = service.request_submission(connection, caller, requestId)
+    row = target["request"]
+
+    if target["asset_id"] is None:
+        # First submission: the same path as an upload made for this request.
+        form: dict[str, Any] = {
+            "instance_control_id": row["instance_control_id"], "classification": "internal", "evidence_request_id": requestId,
+            "title": request.form.get("title") or row["title"], "expires_at": request.form.get("expires_at"),
+            "coverage_start": service.start_of_day_utc(row["target_period_start"]), "coverage_end": service.end_of_day_utc(row["target_period_end"]),
+            "additional_instance_control_ids": [], "verification_result_ids": [],
+        }
+        _upload(form)
+    else:
+        upload = request.files.get("file")
+        if upload is None:
+            raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
+        form = {"expires_at": request.form.get("expires_at"),
+                "coverage_start": service.start_of_day_utc(row["target_period_start"]), "coverage_end": service.end_of_day_utc(row["target_period_end"])}
+        idempotency_key = (request.headers.get("Idempotency-Key") or "").strip() or None
+        checked = file_check.receive(upload.stream, upload.filename or "")
+        key = service.object_key()
+        try:
+            with db.transaction() as connection:
+                duplicate = service.find_duplicate_file(connection, checked.digest)
+            if duplicate:
+                raise ApiProblem(
+                    409, "DUPLICATE_EVIDENCE_FILE",
+                    f"이미 등록된 증적 {duplicate['asset_key']} '{duplicate['title']}' v{duplicate['version_no']}과 같은 파일입니다. 반려 사유를 반영한 파일을 올리세요.",
+                    extra={"existing_evidence_id": duplicate["id"], "existing_asset_key": duplicate["asset_key"]},
+                )
+            storage_version_id = storage.put_file(key, checked.path, checked.sha256_hex, checked.media_type)
+            try:
+                with db.transaction() as connection:
+                    service.record_resubmission(connection, caller, requestId, form, checked, key, storage_version_id, idempotency_key)
+            except BaseException:
+                service.delete_object_quietly(key)
+                raise
+        finally:
+            checked.discard()
+
+    with db.transaction() as connection:
+        return jsonify(service.request_out(connection, requestId)), 201
+
+
 def get_evidence_download(versionId: str) -> Response:  # noqa: N803
     with db.transaction() as connection:
         return jsonify(service.download_link(connection, current_user(connection), versionId))
@@ -239,6 +292,7 @@ HANDLERS = {
     "reviewEvidenceVersion": review_evidence_version,
     "getEvidenceDownload": get_evidence_download,
     "createEvidenceVersion": create_evidence_version,
+    "submitEvidenceRequest": submit_evidence_request,
     "listEvidence": list_evidence,
     "getEvidence": get_evidence,
     "listInstanceControlEvidenceLinks": list_instance_control_evidence_links,
