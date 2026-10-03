@@ -1,293 +1,334 @@
 "use client";
 
-import { useState } from "react";
-import { AlertCircle, CheckCircle2, Copy, RotateCcw, Save } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, Bot, CheckCircle2, Clock3, Link2, ListChecks, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 
+import type { IdentityJoinAccount, IdentityJoinWorkspace } from "@/lib/api-types";
+import { getIdentityJoinWorkspace, materializeLiveVerificationSnapshot, saveIdentityJoinPolicy } from "@/lib/grc-api";
+import {
+  DEFAULT_EXCEPTION_REASON,
+  EXCEPTION_DAYS,
+  applyDecisions,
+  defaultOwner,
+  groupAccounts,
+  isComplete,
+  rulesChanged,
+  rulesFrom,
+  suggestedDecision,
+  type Decision,
+  type PersonGroup,
+  type RuleDraft,
+} from "@/lib/identity-join";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 
-export const IAM_C_01_POLICY_KEY = "IAM_C_01_POLICY_JSON";
-const POLICY_SCHEMA = "gapzero.iam-c-01/v1";
-const STORAGE_KEY = "gapzero:iam-c-01:comparison-rules:v2";
+const PROVIDER_LABEL = { aws: "AWS IAM", github: "GitHub" } as const;
+const CHIP_LABEL = { aws: "AWS", github: "GitHub" } as const;
+const REVIEW_CYCLES = [30, 90, 180] as const;
 
-type ComparisonRules = {
-  joinStrategy: "entra-upn-login" | "entra-email-login";
-  aliases: string;
-  serviceAccountPatterns: string;
-  serviceAccounts: string;
-  serviceOwnerRule: "owner-and-review" | "owner-only";
-  maximumReviewAgeDays: string;
-  exceptions: string;
+function formatTime(value: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? value : new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Seoul" }).format(date);
+}
+
+function AccountChips({ accounts }: { accounts: IdentityJoinAccount[] }) {
+  return <ul className="flex flex-wrap gap-1.5" aria-label="연결 대상 계정">
+    {accounts.map((account) => <li className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-0.5 text-xs" key={account.provider + account.name}>
+      <span className="text-muted-foreground">{CHIP_LABEL[account.provider]}</span>
+      <span className="font-mono">{account.name}</span>
+      {account.judgment === "passed" ? <CheckCircle2 aria-label="통과" className="size-3.5 text-emerald-600" /> : null}
+      {account.provider === "aws" && !account.has_access ? <span className="text-muted-foreground">로그인 수단 없음</span> : null}
+    </li>)}
+  </ul>;
+}
+
+type BoardProps = {
+  workspace: IdentityJoinWorkspace;
+  decisions: Record<string, Decision>;
+  rules: RuleDraft;
+  selected: string[];
+  saving: boolean;
+  message: { tone: "success" | "error"; text: string } | null;
+  onDecide: (key: string, decision: Decision | null) => void;
+  onSelect: (keys: string[]) => void;
+  onRules: (rules: RuleDraft) => void;
+  onApplySuggestions: () => void;
+  onExceptSelected: () => void;
+  onReset: () => void;
+  onSave: () => void;
+  onReload: () => void;
 };
 
-const defaultRules: ComparisonRules = {
-  joinStrategy: "entra-upn-login",
-  aliases: "",
-  serviceAccountPatterns: "svc-*, bot-*, github-actions-*",
-  serviceAccounts: "",
-  serviceOwnerRule: "owner-and-review",
-  maximumReviewAgeDays: "90",
-  exceptions: "",
-};
-
-type Provider = "aws" | "github";
-type PolicyDraft = { policy: Record<string, unknown>; problems: string[] };
-
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-function lines(value: string) {
-  return value.split("\n").map((line, index) => ({ line: line.trim(), number: index + 1 })).filter(({ line }) => line && !line.startsWith("#"));
+function DecisionControls({ item, workspace, decision, readOnly, onDecide }: {
+  item: PersonGroup;
+  workspace: IdentityJoinWorkspace;
+  decision: Decision | undefined;
+  readOnly: boolean;
+  onDecide: (decision: Decision | null) => void;
+}) {
+  const users = workspace.entra_users;
+  const noUsers = users.length === 0;
+  const linkTarget = item.suggestion?.action === "link" && item.suggestion.entra_user_id ? item.suggestion.entra_user_id : "";
+  const choose = (kind: Decision["kind"]) => onDecide(
+    kind === "link" ? { kind, entraUserId: linkTarget }
+      : kind === "service" ? { kind, owner: defaultOwner(workspace) }
+        : { kind, reason: DEFAULT_EXCEPTION_REASON },
+  );
+  if (readOnly) return null;
+  const option = (kind: Decision["kind"], icon: ReactNode, label: string, disabled = false) =>
+    <Button aria-pressed={decision?.kind === kind} disabled={disabled} onClick={() => (decision?.kind === kind ? onDecide(null) : choose(kind))} size="sm" type="button" variant={decision?.kind === kind ? "default" : "outline"}>{icon}{label}</Button>;
+  return <div className="flex flex-wrap gap-2" role="group" aria-label={`${item.label} 결정`}>
+    {option("link", <Link2 />, "연결", noUsers)}
+    {option("service", <Bot />, "서비스 계정", noUsers)}
+    {option("exception", <Clock3 />, `예외 ${EXCEPTION_DAYS}일`)}
+  </div>;
 }
 
-function fields(line: string) {
-  return line.split("=").map((part) => part.trim());
+function DecisionDetail({ item, workspace, decision, onDecide }: {
+  item: PersonGroup;
+  workspace: IdentityJoinWorkspace;
+  decision: Decision;
+  onDecide: (decision: Decision | null) => void;
+}) {
+  const users = workspace.entra_users;
+  return <div className="space-y-2">
+    {decision.kind === "link" || decision.kind === "service" ? <div className="grid max-w-md gap-1.5">
+      <Label className="text-xs" htmlFor={`entra-${item.key}`}>{decision.kind === "link" ? `${item.label}의 실제 사용자(Entra)` : "소유자(Entra 사용자)"}</Label>
+      <Select onValueChange={(value) => onDecide(decision.kind === "link" ? { kind: "link", entraUserId: value } : { kind: "service", owner: value })} value={(decision.kind === "link" ? decision.entraUserId : decision.owner) || undefined}>
+        <SelectTrigger className="w-full" id={`entra-${item.key}`}><SelectValue placeholder="사용자 선택" /></SelectTrigger>
+        <SelectContent>{users.map((user) => <SelectItem disabled={!user.enabled && decision.kind === "service"} key={user.id} value={user.id}>{user.label}{user.enabled ? "" : " (비활성)"}</SelectItem>)}</SelectContent>
+      </Select>
+      {decision.kind === "service" ? <p className="text-xs text-muted-foreground">저장하면 오늘({workspace.today})을 검토일로 기록합니다.</p> : null}
+    </div> : null}
+    {decision.kind === "exception" ? <div className="grid max-w-md gap-1.5">
+      <Label className="text-xs" htmlFor={`reason-${item.key}`}>예외 사유</Label>
+      <Input id={`reason-${item.key}`} maxLength={256} onChange={(event) => onDecide({ kind: "exception", reason: event.target.value })} value={decision.reason} />
+      <p className="text-xs text-muted-foreground">{EXCEPTION_DAYS}일 뒤 만료되며, 만료되면 다시 실패로 표시됩니다.</p>
+    </div> : null}
+  </div>;
 }
 
-function providerAccount(value: string): { provider: Provider; name: string } | null {
-  const [provider, ...rest] = value.split(":");
-  const name = rest.join(":").trim();
-  return (provider === "aws" || provider === "github") && name ? { provider, name } : null;
+/** Presentational board; all state lives in the container so this renders on the server for tests. */
+export function IdentityJoinBoard(props: BoardProps) {
+  const { workspace, decisions, rules, selected, saving, message } = props;
+  const readOnly = !workspace.permissions.can_execute;
+  const { attention, passed, inconclusive } = useMemo(() => groupAccounts(workspace.accounts), [workspace.accounts]);
+  const failedAccounts = attention.reduce((total, item) => total + item.pending.length, 0);
+  const passedAccounts = workspace.accounts.filter((account) => account.judgment === "passed").length;
+  const suggestions = attention.filter((item) => !decisions[item.key] && suggestedDecision(item, workspace));
+  const decided = Object.entries(decisions).filter(([key]) => attention.some((item) => item.key === key));
+  const incomplete = decided.filter(([, decision]) => !isComplete(decision)).length;
+  const changedRules = rulesChanged(rules, rulesFrom(workspace.policy));
+  const changeCount = decided.length + (changedRules ? 1 : 0);
+  const errors = Object.entries(workspace.source_errors);
+  const reasonCounts = new Map<string, number>();
+  for (const item of attention) reasonCounts.set(item.reason, (reasonCounts.get(item.reason) ?? 0) + 1);
+  const commonReason = [...reasonCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+  const sharedReason = commonReason && commonReason[1] > 1 ? commonReason[0] : "";
+  const allSelected = attention.length > 0 && selected.length === attention.length;
+  const sourceNote = workspace.policy_source === "database"
+    ? `저장된 규칙 v${workspace.version}을 쓰고 있습니다. 마지막 저장 ${formatTime(workspace.updated_at)}.`
+    : workspace.policy_source === "connector_secret"
+      ? "아직 화면에서 저장한 규칙이 없어 커넥터 설정의 규칙으로 판정했습니다. 처음 저장하면 이 화면의 규칙이 우선합니다."
+      : "아직 저장된 규칙이 없어 권장 규칙으로 판정했습니다.";
+
+  return <div className="space-y-5">
+    <dl className="grid grid-cols-3 gap-2 sm:gap-3" aria-label="대조 요약">
+      <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><CheckCircle2 aria-hidden="true" className="hidden size-4 text-emerald-600 sm:block" />통과</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{passedAccounts}개</dd></div>
+      <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><AlertCircle aria-hidden="true" className="hidden size-4 text-destructive sm:block" />확인 필요</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{failedAccounts}개</dd><dd className="text-xs text-muted-foreground">{attention.length}명</dd></div>
+      <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><RefreshCw aria-hidden="true" className="hidden size-4 sm:block" />원천 오류</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{errors.length}건</dd></div>
+    </dl>
+
+    <p className="text-sm text-muted-foreground">{sourceNote}</p>
+
+    {errors.length ? <Alert variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>일부 원천을 읽지 못했습니다</AlertTitle><AlertDescription><ul className="space-y-1">{errors.map(([source, error]) => <li key={source}><span className="font-medium">{source === "entra" ? "Entra ID" : PROVIDER_LABEL[source as "aws" | "github"]}</span> {error}</li>)}</ul></AlertDescription></Alert> : null}
+    {workspace.policy_problem ? <Alert variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>저장된 규칙을 쓸 수 없습니다</AlertTitle><AlertDescription>{workspace.policy_problem}</AlertDescription></Alert> : null}
+    {!workspace.storage_ready ? <Alert><AlertCircle aria-hidden="true" /><AlertTitle>아직 저장할 수 없습니다</AlertTitle><AlertDescription>규칙 저장소(DB migration 0034)가 적용되지 않았습니다. 배포가 끝나면 저장할 수 있습니다.</AlertDescription></Alert> : null}
+    {readOnly ? <p className="rounded-md border bg-muted/20 p-3 text-sm">통제 담당자만 결정을 저장할 수 있습니다. 지금은 결과만 볼 수 있습니다.</p> : null}
+
+    <section aria-labelledby="identity-attention-title" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-semibold" id="identity-attention-title">확인이 필요한 사람 {attention.length}명</h3>
+        {!readOnly && attention.length ? <div className="flex flex-wrap gap-2">
+          {suggestions.length ? <Button onClick={props.onApplySuggestions} size="sm" type="button" variant="secondary"><ListChecks />추천 {suggestions.length}건 적용</Button> : null}
+          <Button disabled={!selected.length} onClick={props.onExceptSelected} size="sm" type="button" variant="outline"><Clock3 />선택한 {selected.length}명 예외 {EXCEPTION_DAYS}일</Button>
+        </div> : null}
+      </div>
+      {attention.length === 0 ? <p className="rounded-lg border p-4 text-sm text-muted-foreground">확인할 계정이 없습니다. 모든 계정이 연결됐거나 허용된 예외입니다.</p> : <>
+        {sharedReason ? <p className="text-sm text-muted-foreground">공통 사유: {sharedReason}</p> : null}
+        {!readOnly ? <label className="flex w-fit items-center gap-2 text-sm"><Checkbox checked={allSelected} onCheckedChange={(checked) => props.onSelect(checked === true ? attention.map((item) => item.key) : [])} />모두 선택{selected.length && !allSelected ? ` (${selected.length}명 선택됨)` : ""}</label> : null}
+        <ul className="divide-y rounded-lg border">
+          {attention.map((item) => {
+            const decision = decisions[item.key];
+            const suggestion = !decision ? suggestedDecision(item, workspace) : null;
+            return <li className="flex gap-3 p-3 sm:p-4" key={item.key}>
+              {!readOnly ? <Checkbox aria-label={`${item.label} 선택`} checked={selected.includes(item.key)} className="mt-1" onCheckedChange={(checked) => props.onSelect(checked === true ? [...selected, item.key] : selected.filter((key) => key !== item.key))} /> : null}
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+                  <div className="min-w-0 space-y-1.5">
+                    <p className="flex flex-wrap items-center gap-2 font-medium">{item.label}{decision ? <Badge variant="secondary">저장 전</Badge> : null}</p>
+                    <AccountChips accounts={item.accounts} />
+                  </div>
+                  <DecisionControls decision={decision} item={item} onDecide={(next) => props.onDecide(item.key, next)} readOnly={readOnly} workspace={workspace} />
+                </div>
+                {item.reason !== sharedReason ? <p className="text-sm text-muted-foreground">{item.reason}</p> : null}
+                {suggestion && item.suggestion ? <p className="text-sm">추천: {item.suggestion.reason}</p> : null}
+                {decision ? <DecisionDetail decision={decision} item={item} onDecide={(next) => props.onDecide(item.key, next)} workspace={workspace} /> : null}
+              </div>
+            </li>;
+          })}
+        </ul>
+      </>}
+    </section>
+
+    {inconclusive.length ? <section aria-labelledby="identity-inconclusive-title" className="space-y-2"><h3 className="font-semibold" id="identity-inconclusive-title">판정하지 못한 계정</h3><ul className="space-y-2">{inconclusive.map((item) => <li className="rounded-lg border p-3" key={item.key}><AccountChips accounts={item.accounts} /><p className="mt-1 text-sm text-muted-foreground">{item.accounts[0].summary}</p></li>)}</ul></section> : null}
+
+    <details className="rounded-lg border">
+      <summary className="cursor-pointer px-4 py-3 font-medium">통과한 사람 {passed.length}명</summary>
+      <ul className="divide-y border-t">{passed.map((item) => <li className="space-y-1 p-3" key={item.key}><AccountChips accounts={item.accounts} /><p className="text-sm text-muted-foreground">{item.accounts[0].summary}</p></li>)}</ul>
+    </details>
+
+    <details className="rounded-lg border">
+      <summary className="cursor-pointer px-4 py-3 font-medium">기본 규칙</summary>
+      <div className="grid gap-4 border-t p-4 md:grid-cols-2">
+        <div className="grid gap-2">
+          <Label htmlFor="identity-join-strategy">자동 연결 방식</Label>
+          <Select disabled={readOnly} onValueChange={(value) => props.onRules({ ...rules, join_strategy: value as RuleDraft["join_strategy"] })} value={rules.join_strategy}>
+            <SelectTrigger className="w-full" id="identity-join-strategy"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="entra-upn-login">로그인이 Entra UPN의 @ 앞부분과 같으면 연결</SelectItem>
+              <SelectItem value="entra-email-login">로그인이 Entra 메일·UPN 전체와 같을 때만 연결</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="identity-review-cycle">서비스 계정 검토 주기</Label>
+          <Select disabled={readOnly} onValueChange={(value) => props.onRules({ ...rules, max_review_age_days: Number(value) })} value={String(rules.max_review_age_days)}>
+            <SelectTrigger className="w-full" id="identity-review-cycle"><SelectValue /></SelectTrigger>
+            <SelectContent>{[...new Set([...REVIEW_CYCLES, rules.max_review_age_days])].sort((a, b) => a - b).map((days) => <SelectItem key={days} value={String(days)}>{days}일마다</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-2 md:col-span-2">
+          <Label htmlFor="identity-service-patterns">서비스 계정으로 볼 이름</Label>
+          <Input disabled={readOnly} id="identity-service-patterns" onChange={(event) => props.onRules({ ...rules, service_account_patterns: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} value={rules.service_account_patterns.join(", ")} />
+          <p className="text-xs text-muted-foreground">쉼표로 구분합니다. * 는 아무 글자나 뜻합니다.</p>
+        </div>
+      </div>
+    </details>
+
+    {message ? <p aria-live="polite" className={message.tone === "error" ? "text-sm text-destructive" : "text-sm"} role="status">{message.text}</p> : null}
+
+    {!readOnly ? <div className="sticky bottom-0 z-10 -mx-6 flex flex-wrap items-center justify-between gap-3 border-t bg-card px-6 py-3">
+      <p className="text-sm text-muted-foreground">{changeCount ? `저장 전 변경 ${changeCount}건${incomplete ? `, 사용자를 고르지 않은 결정 ${incomplete}건` : ""}. 저장하면 바로 다시 수집합니다.` : "결정을 고르면 여기서 한 번에 저장합니다."}</p>
+      <div className="flex gap-2">
+        <Button disabled={!changeCount || saving} onClick={props.onReset} type="button" variant="outline"><RotateCcw />되돌리기</Button>
+        <Button disabled={!changeCount || incomplete > 0 || saving || !workspace.storage_ready} onClick={props.onSave} type="button">{saving ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}저장하고 다시 수집</Button>
+      </div>
+    </div> : <div className="flex justify-end border-t pt-4"><Button onClick={props.onReload} size="sm" type="button" variant="outline"><RefreshCw />다시 읽기</Button></div>}
+  </div>;
 }
 
-/** Build the server policy JSON; malformed lines are reported, never guessed. */
-export function buildIamC01Policy(rules: ComparisonRules): PolicyDraft {
-  const problems: string[] = [];
-  const aliases = lines(rules.aliases).flatMap(({ line, number }) => {
-    const [entra = "", aws = "", github = ""] = fields(line);
-    const linked = { aws: aws === "-" ? "" : aws, github: github === "-" ? "" : github };
-    if (!entra || (!linked.aws && !linked.github)) {
-      problems.push(`별칭 ${number}행: "entra = aws = github" 형식이어야 하고 계정이 하나 이상 필요합니다.`);
-      return [];
-    }
-    return [{ entra, ...(linked.aws ? { aws: linked.aws } : {}), ...(linked.github ? { github: linked.github } : {}) }];
-  });
-  const serviceAccounts = lines(rules.serviceAccounts).flatMap(({ line, number }) => {
-    const [account = "", owner = "", reviewedAt = ""] = fields(line);
-    const parsed = providerAccount(account);
-    if (!parsed || !owner || (reviewedAt && !DATE.test(reviewedAt))) {
-      problems.push(`서비스 계정 ${number}행: "aws:이름 = 소유자 = YYYY-MM-DD" 형식이어야 합니다.`);
-      return [];
-    }
-    return [{ ...parsed, owner, ...(reviewedAt ? { reviewed_at: reviewedAt } : {}) }];
-  });
-  const exceptions = lines(rules.exceptions).flatMap(({ line, number }) => {
-    const [account = "", reason = "", expiresAt = ""] = fields(line);
-    const parsed = providerAccount(account);
-    if (!parsed || !reason || !DATE.test(expiresAt)) {
-      problems.push(`예외 ${number}행: "github:이름 = 사유 = 만료일(YYYY-MM-DD)" 형식이어야 합니다.`);
-      return [];
-    }
-    return [{ ...parsed, reason, expires_at: expiresAt }];
-  });
-  const maxAge = Number(rules.maximumReviewAgeDays);
-  if (!Number.isInteger(maxAge) || maxAge < 1 || maxAge > 365) problems.push("최대 검토 경과일은 1~365 사이 정수여야 합니다.");
-  return {
-    problems,
-    policy: {
-      schema: POLICY_SCHEMA,
-      join_strategy: rules.joinStrategy,
-      aliases,
-      service_account_patterns: rules.serviceAccountPatterns.split(",").map((pattern) => pattern.trim()).filter(Boolean),
-      service_accounts: serviceAccounts,
-      service_owner_rule: rules.serviceOwnerRule,
-      max_review_age_days: Number.isInteger(maxAge) ? maxAge : 90,
-      exceptions,
-    },
-  };
-}
+/** IAM-C-01 account matching: real accounts, one decision per person, save then re-collect. */
+export function IamComparisonRules({ instanceControlId, onApplied }: { instanceControlId: string; onApplied?: () => void }) {
+  const [workspace, setWorkspace] = useState<IdentityJoinWorkspace | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [decisions, setDecisions] = useState<Record<string, Decision>>({});
+  const [rules, setRules] = useState<RuleDraft | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<BoardProps["message"]>(null);
+  const [reload, setReload] = useState(0);
+  const saveKey = useRef<string | null>(null);
 
-function readRules(value: unknown): ComparisonRules | null {
-  if (!value || typeof value !== "object") return null;
-  const rules = value as Partial<ComparisonRules>;
-  if (
-    (rules.joinStrategy !== "entra-upn-login" && rules.joinStrategy !== "entra-email-login")
-    || (rules.serviceOwnerRule !== "owner-and-review" && rules.serviceOwnerRule !== "owner-only")
-    || [rules.aliases, rules.serviceAccountPatterns, rules.serviceAccounts, rules.maximumReviewAgeDays, rules.exceptions].some((field) => typeof field !== "string")
-  ) return null;
-  return rules as ComparisonRules;
-}
+  useEffect(() => {
+    const controller = new AbortController();
+    getIdentityJoinWorkspace(instanceControlId, controller.signal)
+      .then((value) => { setError(null); setWorkspace(value); setRules(rulesFrom(value.policy)); setDecisions({}); setSelected([]); })
+      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "계정 대조 정보를 불러오지 못했습니다."); });
+    return () => controller.abort();
+  }, [instanceControlId, reload]);
 
-function initialState() {
-  if (typeof window === "undefined") return { rules: defaultRules, storageState: "unsaved" as const };
-  try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    const rules = saved ? readRules(JSON.parse(saved)) : null;
-    return rules ? { rules, storageState: "saved" as const } : { rules: defaultRules, storageState: "unsaved" as const };
-  } catch {
-    return { rules: defaultRules, storageState: "unavailable" as const };
-  }
-}
+  const groups = useMemo(() => (workspace ? groupAccounts(workspace.accounts).attention : []), [workspace]);
+  const decide = useCallback((key: string, decision: Decision | null) => {
+    saveKey.current = null;
+    setDecisions((current) => {
+      const next = { ...current };
+      if (decision) next[key] = decision; else delete next[key];
+      return next;
+    });
+  }, []);
 
-const inconclusiveReasons = [
-  { title: "정책 미등록", detail: `커넥터 시크릿에 ${IAM_C_01_POLICY_KEY}가 없거나 형식이 맞지 않으면 계정을 읽어도 판정하지 않습니다.` },
-  { title: "원천 조회 실패", detail: "Microsoft Graph 사용자, AWS IAM 자격증명 보고서, GitHub 조직 구성원 중 하나라도 읽지 못하면 그 원천은 평가 불가로 남습니다. Entra를 읽지 못하면 대조 기준이 없어 전부 평가 불가입니다." },
-  { title: "불완전한 목록", detail: "GitHub 구성원이 1,000명을 넘거나 IAM 자격증명 보고서가 아직 생성 중이면 일부만 보고 통과시키지 않습니다." },
-];
-
-export function IamComparisonRules() {
-  const [{ rules, storageState }, setState] = useState(initialState);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const draft = buildIamC01Policy(rules);
-  const policyText = JSON.stringify(draft.policy, null, 2);
-
-  const update = <Key extends keyof ComparisonRules>(key: Key, value: ComparisonRules[Key]) => {
-    setCopyState("idle");
-    setState((current) => ({
-      rules: { ...current.rules, [key]: value },
-      storageState: current.storageState === "unavailable" ? "unavailable" : "unsaved",
-    }));
-  };
-
-  const persist = (next: ComparisonRules) => {
+  const save = async () => {
+    if (!workspace || !rules) return;
+    const chosen = groups.filter((item) => decisions[item.key]).map((item) => ({ accounts: item.pending, decision: decisions[item.key] }));
+    const policy = applyDecisions(workspace.policy, rules, chosen, workspace.today);
+    saveKey.current ??= crypto.randomUUID();
+    setSaving(true);
+    setMessage(null);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      setState({ rules: next, storageState: "saved" });
-    } catch {
-      setState({ rules: next, storageState: "unavailable" });
+      const receipt = await saveIdentityJoinPolicy(instanceControlId, { base_version: workspace.version, policy }, saveKey.current);
+      saveKey.current = null;
+      let collected = "";
+      try {
+        const snapshot = await materializeLiveVerificationSnapshot(instanceControlId, crypto.randomUUID());
+        collected = snapshot.judgment === "passed" ? " 다시 수집한 결과는 통과입니다." : snapshot.judgment === "failed" ? " 다시 수집한 결과는 실패이며, 남은 계정은 아래에 표시됩니다." : " 다시 수집했지만 아직 평가 불가입니다. 아래 원천 오류를 확인하세요.";
+      } catch (reason: unknown) {
+        collected = ` 다만 다시 수집하지 못했습니다(${reason instanceof Error ? reason.message : "알 수 없는 오류"}). 다음 일일 수집에서 반영됩니다.`;
+      }
+      setMessage({ tone: "success", text: `규칙 v${receipt.version}을 저장했습니다.${collected}` });
+      onApplied?.();
+      setReload((value) => value + 1);
+    } catch (reason: unknown) {
+      setMessage({ tone: "error", text: reason instanceof Error ? reason.message : "규칙을 저장하지 못했습니다." });
+    } finally {
+      setSaving(false);
     }
   };
 
-  const resetRules = () => {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-      setState({ rules: defaultRules, storageState: "unsaved" });
-    } catch {
-      setState({ rules: defaultRules, storageState: "unavailable" });
-    }
-  };
-
-  const copyPolicy = async () => {
-    try {
-      await navigator.clipboard.writeText(policyText);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
-  };
-
-  const storageLabel = storageState === "saved"
-    ? "초안이 이 브라우저에 저장됨"
-    : storageState === "unavailable"
-      ? "브라우저 저장소를 사용할 수 없음"
-      : "초안 저장 전";
-
-  return <Card aria-label="IAM-C-01 대조 규칙" className="min-w-0">
+  return <Card aria-label="IAM-C-01 계정 대조" className="min-w-0">
     <CardHeader className="border-b">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <CardTitle>대조 규칙</CardTitle>
-          <CardDescription className="mt-1">Entra ID·AWS IAM·GitHub 계정을 같은 기준으로 대조합니다.</CardDescription>
+          <CardTitle>계정 대조</CardTitle>
+          <CardDescription className="mt-1 max-w-3xl">AWS IAM과 GitHub 계정이 Entra 사용자와 연결되는지 확인합니다. 사람마다 결정을 한 번 고르고 저장하면 바로 다시 수집합니다.</CardDescription>
         </div>
-        <Badge variant={storageState === "saved" ? "secondary" : "outline"}>{storageLabel}</Badge>
+        {workspace ? <Badge variant="outline">{workspace.policy_source === "database" ? `규칙 v${workspace.version}` : "저장된 규칙 없음"}</Badge> : null}
       </div>
     </CardHeader>
-    <CardContent className="space-y-6 pt-6">
-      <Alert>
-        <CheckCircle2 aria-hidden="true" />
-        <AlertTitle>판정은 서버에 등록된 정책으로만 합니다</AlertTitle>
-        <AlertDescription>
-          수집기는 커넥터 시크릿의 <code>{IAM_C_01_POLICY_KEY}</code>를 읽어 계정마다 통과·실패를 정합니다. 이 화면은 그 JSON을 만드는 작성기이고, 여기서 저장한 초안은 판정에 반영되지 않습니다. 완성한 JSON을 보안 관리자가 시크릿에 등록하면 다음 수집부터 적용됩니다.
-        </AlertDescription>
-      </Alert>
-
-      <details className="rounded-lg border">
-        <summary className="cursor-pointer px-4 py-3 font-medium">판정 기준과 평가 불가 사유</summary>
-        <div className="space-y-4 border-t p-4 text-sm leading-6">
-          <ul className="list-disc space-y-1 pl-5">
-            <li>사람 계정은 기본 매칭 방식이나 승인된 별칭으로 Entra 사용자에 연결되어야 합니다. 연결되지 않으면 실패입니다.</li>
-            <li>비활성 Entra 사용자에 연결된 계정에 AWS 콘솔 암호·액세스 키 또는 GitHub 조직 구성원 자격이 남아 있으면 실패입니다.</li>
-            <li>서비스 계정(패턴 일치 또는 대장 등록)은 활성 Entra 소유자와 최대 경과일 이내의 검토일이 있어야 합니다.</li>
-            <li>만료일이 지나지 않은 예외만 실패한 계정을 허용합니다. AWS 루트 계정은 IAM 사용자가 아니어서 IAM-C-02에서 따로 봅니다.</li>
-          </ul>
-          <Alert>
-            <AlertCircle aria-hidden="true" />
-            <AlertTitle>평가 불가가 남는 경우</AlertTitle>
-            <AlertDescription>
-              <ul className="mt-1 space-y-1">{inconclusiveReasons.map((reason) => <li key={reason.title}><span className="font-medium">{reason.title}:</span> {reason.detail}</li>)}</ul>
-            </AlertDescription>
-          </Alert>
-        </div>
-      </details>
-
-      <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); persist(rules); }}>
-        <section aria-labelledby="person-account-rule-title" className="rounded-lg border">
-          <div className="border-b bg-muted/30 px-4 py-3"><h3 className="font-semibold" id="person-account-rule-title">사람 계정 연결</h3><p className="mt-1 text-sm text-muted-foreground">Entra ID를 기준으로 AWS IAM과 GitHub의 사람 계정을 찾습니다.</p></div>
-          <div className="grid gap-4 p-4 md:grid-cols-2">
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="iam-c-01-join-strategy">기본 매칭 방식</Label>
-              <Select onValueChange={(value) => update("joinStrategy", value as ComparisonRules["joinStrategy"])} value={rules.joinStrategy}>
-                <SelectTrigger className="w-full" id="iam-c-01-join-strategy"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="entra-upn-login">Entra UPN의 로컬 파트 ↔ IAM 사용자명 ↔ GitHub 로그인</SelectItem>
-                  <SelectItem value="entra-email-login">Entra 메일·UPN 전체와 같은 로그인만 자동 연결, 나머지는 별칭</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="iam-c-01-aliases">승인된 별칭 매핑</Label>
-              <Textarea id="iam-c-01-aliases" onChange={(event) => update("aliases", event.target.value)} placeholder="한 줄에 하나씩: entra-upn-또는-메일 = aws-iam-user = github-login (없으면 -)" value={rules.aliases} />
-              <p className="text-xs text-muted-foreground">표기가 다른 사람 계정만 등록합니다. 매핑되지 않은 계정은 통과가 아니라 실패로 남습니다.</p>
-            </div>
-          </div>
-        </section>
-
-        <section aria-labelledby="service-account-rule-title" className="rounded-lg border">
-          <div className="border-b bg-muted/30 px-4 py-3"><h3 className="font-semibold" id="service-account-rule-title">서비스 계정 소유·검토</h3><p className="mt-1 text-sm text-muted-foreground">사람 계정과 다른 이름 규칙을 쓰는 자동화 계정의 책임 소재를 확인합니다.</p></div>
-          <div className="grid gap-4 p-4 md:grid-cols-2">
-            <div className="grid gap-2">
-              <Label htmlFor="iam-c-01-service-patterns">서비스 계정 패턴</Label>
-              <Input id="iam-c-01-service-patterns" onChange={(event) => update("serviceAccountPatterns", event.target.value)} value={rules.serviceAccountPatterns} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="iam-c-01-service-owner-rule">필수 소유자 정보</Label>
-              <Select onValueChange={(value) => update("serviceOwnerRule", value as ComparisonRules["serviceOwnerRule"])} value={rules.serviceOwnerRule}>
-                <SelectTrigger className="w-full" id="iam-c-01-service-owner-rule"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="owner-and-review">owner와 reviewed_at 모두 필요</SelectItem>
-                  <SelectItem value="owner-only">owner만 필요</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2 md:col-span-2">
-              <Label htmlFor="iam-c-01-service-accounts">서비스 계정 대장</Label>
-              <Textarea id="iam-c-01-service-accounts" onChange={(event) => update("serviceAccounts", event.target.value)} placeholder="한 줄에 하나씩: aws:svc-deploy = 소유자-entra-upn = 2026-10-01" value={rules.serviceAccounts} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="iam-c-01-review-age">최대 검토 경과일</Label>
-              <Input id="iam-c-01-review-age" max="365" min="1" onChange={(event) => update("maximumReviewAgeDays", event.target.value)} type="number" value={rules.maximumReviewAgeDays} />
-            </div>
-          </div>
-        </section>
-
-        <section aria-labelledby="exception-rule-title" className="rounded-lg border">
-          <div className="border-b bg-muted/30 px-4 py-3"><h3 className="font-semibold" id="exception-rule-title">승인된 예외</h3><p className="mt-1 text-sm text-muted-foreground">만료일이 지나지 않은 예외만 실패한 계정을 허용합니다.</p></div>
-          <div className="grid gap-2 p-4">
-            <Label htmlFor="iam-c-01-exceptions">예외 목록</Label>
-            <Textarea id="iam-c-01-exceptions" onChange={(event) => update("exceptions", event.target.value)} placeholder="한 줄에 하나씩: github:contractor = 승인 사유 = 2026-12-31" value={rules.exceptions} />
-          </div>
-        </section>
-
-        <section aria-labelledby="policy-json-title" className="rounded-lg border">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/30 px-4 py-3">
-            <div><h3 className="font-semibold" id="policy-json-title">등록할 정책 JSON</h3><p className="mt-1 text-sm text-muted-foreground">{IAM_C_01_POLICY_KEY} 값으로 그대로 붙여 넣습니다.</p></div>
-            <Button disabled={draft.problems.length > 0} onClick={copyPolicy} type="button" variant="outline"><Copy /> {copyState === "copied" ? "복사됨" : "JSON 복사"}</Button>
-          </div>
-          {draft.problems.length > 0 ? <Alert className="m-4 w-auto" variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>형식 확인 필요</AlertTitle><AlertDescription><ul>{draft.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul></AlertDescription></Alert> : null}
-          {copyState === "failed" ? <p className="px-4 pt-3 text-sm text-destructive">클립보드에 복사하지 못했습니다. 아래 내용을 직접 선택해 복사하세요.</p> : null}
-          <pre className="max-h-80 overflow-auto p-4 text-xs leading-5">{policyText}</pre>
-        </section>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-5">
-          <p className="max-w-3xl text-xs leading-5 text-muted-foreground">초안은 현재 브라우저에만 저장되며 판정에는 영향을 주지 않습니다.</p>
-          <div className="flex gap-2"><Button onClick={resetRules} type="button" variant="outline"><RotateCcw /> 기본값으로 되돌리기</Button><Button type="submit"><Save /> 초안 저장</Button></div>
-        </div>
-      </form>
+    <CardContent className="pt-6">
+      {error ? <Alert variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>계정 대조 정보를 불러오지 못했습니다</AlertTitle><AlertDescription className="space-y-2"><p>{error}</p><Button onClick={() => { setError(null); setReload((value) => value + 1); }} size="sm" type="button" variant="outline"><RefreshCw />다시 시도</Button></AlertDescription></Alert>
+        : !workspace || !rules ? <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 animate-spin" />Entra ID, AWS IAM, GitHub 계정을 읽는 중입니다.</p>
+          : <IdentityJoinBoard
+            decisions={decisions}
+            message={message}
+            onApplySuggestions={() => setDecisions((current) => {
+              const next = { ...current };
+              for (const item of groups) {
+                const suggestion = next[item.key] ? null : suggestedDecision(item, workspace);
+                if (suggestion) next[item.key] = suggestion;
+              }
+              return next;
+            })}
+            onDecide={decide}
+            onExceptSelected={() => { setDecisions((current) => ({ ...current, ...Object.fromEntries(selected.map((key) => [key, { kind: "exception", reason: DEFAULT_EXCEPTION_REASON } satisfies Decision])) })); setSelected([]); }}
+            onReload={() => setReload((value) => value + 1)}
+            onReset={() => { setDecisions({}); setRules(rulesFrom(workspace.policy)); setSelected([]); setMessage(null); }}
+            onRules={(next) => { saveKey.current = null; setRules(next); }}
+            onSave={save}
+            onSelect={setSelected}
+            rules={rules}
+            saving={saving}
+            selected={selected}
+            workspace={workspace}
+          />}
     </CardContent>
   </Card>;
 }
+

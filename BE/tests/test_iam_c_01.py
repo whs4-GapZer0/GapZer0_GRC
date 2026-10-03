@@ -217,7 +217,7 @@ class ProviderReadTest(unittest.TestCase):
         with patch.object(live, "_graph_token", return_value=("t", "https://graph.microsoft.com/v1.0")), \
              patch.object(live, "_graph_items", return_value=[{"id": "1", "userPrincipalName": "a@x", "mail": None, "accountEnabled": True}]) as items:
             self.assertEqual(live._entra_directory_users(), [EntraUser("1", "a@x", "", True)])
-        self.assertIn("$select=id,userPrincipalName,mail,accountEnabled&$top=100", items.call_args.args[0])
+        self.assertIn("$select=id,userPrincipalName,mail,displayName,accountEnabled&$top=100", items.call_args.args[0])
         with patch.object(live, "_graph_token", return_value=("t", "https://graph.microsoft.com/v1.0")), \
              patch.object(live, "_graph_items", return_value=[{"id": "1", "userPrincipalName": "a@x", "accountEnabled": "yes"}]):
             with self.assertRaisesRegex(live.ConnectorError, "형식이 올바르지 않습니다"):

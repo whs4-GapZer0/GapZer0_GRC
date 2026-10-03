@@ -1,4 +1,7 @@
 import type {
+  IdentityJoinPolicy,
+  IdentityJoinPolicyVersionReceipt,
+  IdentityJoinWorkspace,
   EvidenceDetail,
   EvidenceVersionDetail,
   InstanceControlEvidenceLinkItem,
@@ -131,6 +134,25 @@ export function materializeLiveVerificationSnapshot(instanceControlId: InstanceC
   return api<LiveVerificationSnapshotReceipt>(
     `/instance-controls/${encodeURIComponent(instanceControlId)}/verification-snapshots`,
     { method: "POST", headers: { "Idempotency-Key": idempotencyKey } },
+  );
+}
+
+/** Live, read-only IAM-C-01 account comparison; providers are read on each call. */
+export function getIdentityJoinWorkspace(instanceControlId: InstanceControlId, signal?: AbortSignal) {
+  return api<IdentityJoinWorkspace>(`/instance-controls/${encodeURIComponent(instanceControlId)}/identity-join`, {
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
+  });
+}
+
+export function saveIdentityJoinPolicy(
+  instanceControlId: InstanceControlId,
+  body: { base_version: number; policy: IdentityJoinPolicy },
+  idempotencyKey: string,
+) {
+  return post<IdentityJoinPolicyVersionReceipt>(
+    `/instance-controls/${encodeURIComponent(instanceControlId)}/identity-join-policy-versions`,
+    body,
+    idempotencyKey,
   );
 }
 

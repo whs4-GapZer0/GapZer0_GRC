@@ -580,6 +580,54 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /instance-controls/{instanceControlId}/identity-join:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Tests, Controls]
+      operationId: getIdentityJoinWorkspace
+      summary: Return the IAM-C-01 comparison policy with current accounts, judgments and suggestions
+      description: |
+        IAM-C-01 전용 읽기 작업입니다. Entra 사용자, AWS IAM 사용자, GitHub 조직 구성원을 지금 읽고
+        저장된 최신 대조 정책으로 계정마다 판정과 추천을 계산합니다. 저장된 정책이 없으면 커넥터
+        시크릿의 IAM_C_01_POLICY_JSON, 그것도 없으면 권장 규칙을 기준으로 보여 줍니다. 아무것도
+        저장하지 않으며 원천 조회 오류는 source_errors로 돌려줍니다.
+      responses:
+        '200':
+          $ref: '#/components/responses/IdentityJoinWorkspace'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /instance-controls/{instanceControlId}/identity-join-policy-versions:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Tests, Controls]
+      operationId: saveIdentityJoinPolicy
+      summary: Append a new IAM-C-01 comparison policy version
+      description: |
+        통제 담당자가 계정 연결·서비스 계정 대장·예외 결정을 새 정책 버전으로 저장합니다. 버전은
+        추가만 되고 수정·삭제되지 않습니다. base_version이 현재 버전과 다르면 409를 돌려주어
+        다른 사용자의 변경을 덮어쓰지 않습니다. 다음 수집(또는 즉시 저장한 스냅샷)부터 적용됩니다.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/SaveIdentityJoinPolicy'
+      responses:
+        '201':
+          $ref: '#/components/responses/IdentityJoinPolicyVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/IdentityJoinPolicyStorageUnavailable'
   /instance-controls/{instanceControlId}/verification-snapshots:
     parameters:
       - $ref: '#/components/parameters/InstanceControlId'
@@ -1349,6 +1397,20 @@ components:
               evidence_request_id: { $ref: '#/components/schemas/NullableId' }
               title: { type: string, minLength: 1, maxLength: 300 }
               classification: { $ref: '#/components/schemas/Classification' }
+    SaveIdentityJoinPolicy:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [base_version, policy]
+            properties:
+              base_version:
+                type: integer
+                minimum: 0
+                description: Version the caller edited; 0 before the first saved version.
+              policy: { $ref: '#/components/schemas/IdentityJoinPolicy' }
     RecordManualVerificationResult:
       required: true
       content:
@@ -1600,6 +1662,18 @@ components:
         ETag: { $ref: '#/components/headers/ETag' }
       content:
         application/json: { schema: { $ref: '#/components/schemas/InstanceControl' } }
+    IdentityJoinWorkspace:
+      description: IAM-C-01 comparison policy with current accounts, judgments and suggestions
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/IdentityJoinWorkspace' } }
+    IdentityJoinPolicyVersion:
+      description: Receipt for an appended IAM-C-01 comparison policy version
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/IdentityJoinPolicyVersionReceipt' } }
+    IdentityJoinPolicyStorageUnavailable:
+      description: The policy version table is not migrated yet
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     InstanceControlVerification:
       description: Verification definition, current cycle, and evidence-level results for one Instance Control
       content:
@@ -2204,6 +2278,131 @@ components:
           description: Availability of the newest immutable provider snapshot for non-manual controls.
           type: string
           enum: [available, pending, unavailable, not_applicable]
+    IdentityJoinPolicy:
+      type: object
+      additionalProperties: false
+      required: [schema, join_strategy]
+      properties:
+        schema: { type: string, enum: [gapzero.iam-c-01/v1] }
+        join_strategy: { type: string, enum: [entra-upn-login, entra-email-login] }
+        aliases:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [entra]
+            properties:
+              entra: { type: string, minLength: 1, maxLength: 256 }
+              aws: { type: string, maxLength: 256 }
+              github: { type: string, maxLength: 256 }
+        service_account_patterns:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 256 }
+        service_accounts:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider, name, owner]
+            properties:
+              provider: { type: string, enum: [aws, github] }
+              name: { type: string, minLength: 1, maxLength: 256 }
+              owner: { type: string, minLength: 1, maxLength: 256 }
+              reviewed_at: { type: string, format: date }
+        service_owner_rule: { type: string, enum: [owner-and-review, owner-only] }
+        max_review_age_days: { type: integer, minimum: 1, maximum: 365 }
+        exceptions:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider, name, reason, expires_at]
+            properties:
+              provider: { type: string, enum: [aws, github] }
+              name: { type: string, minLength: 1, maxLength: 256 }
+              reason: { type: string, minLength: 1, maxLength: 256 }
+              expires_at: { type: string, format: date }
+    IdentityJoinAccount:
+      type: object
+      additionalProperties: false
+      required: [provider, name, group, kind, has_access, judgment, summary, entra_user_id, basis, suggestion]
+      properties:
+        provider: { type: string, enum: [aws, github] }
+        name: { type: string }
+        group: { type: string, description: Normalized login used to group one person's accounts across providers. }
+        kind: { type: string, enum: [person, service] }
+        has_access: { type: boolean }
+        judgment: { type: string, enum: [passed, failed, inconclusive] }
+        summary: { type: string }
+        entra_user_id: { type: [string, 'null'] }
+        basis: { type: [string, 'null'], enum: [alias, join, service, exception, null] }
+        suggestion:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [action, reason, entra_user_id]
+              properties:
+                action: { type: string, enum: [link, service] }
+                reason: { type: string }
+                entra_user_id: { type: [string, 'null'] }
+    IdentityJoinWorkspace:
+      type: object
+      additionalProperties: false
+      required: [instance_control_id, control_key, policy, version, policy_source, policy_problem, updated_by, updated_at, storage_ready, github_target, today, entra_users, accounts, source_errors, permissions]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        control_key: { type: string, enum: [IAM-C-01] }
+        policy: { $ref: '#/components/schemas/IdentityJoinPolicy' }
+        version: { type: integer, minimum: 0 }
+        policy_source: { type: string, enum: [database, connector_secret, recommended] }
+        policy_problem: { type: [string, 'null'] }
+        updated_by: { type: [string, 'null'] }
+        updated_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        storage_ready: { type: boolean }
+        github_target: { type: string }
+        today: { type: string, format: date }
+        entra_users:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, label, upn, enabled]
+            properties:
+              id: { type: string }
+              label: { type: string }
+              upn: { type: string }
+              enabled: { type: boolean }
+        accounts:
+          type: array
+          items: { $ref: '#/components/schemas/IdentityJoinAccount' }
+        source_errors:
+          type: object
+          additionalProperties: false
+          properties:
+            entra: { type: string }
+            aws: { type: string }
+            github: { type: string }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [can_execute]
+          properties:
+            can_execute: { type: boolean }
+    IdentityJoinPolicyVersionReceipt:
+      type: object
+      additionalProperties: false
+      required: [instance_control_id, control_key, version, created_by, created_at]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        control_key: { type: string, enum: [IAM-C-01] }
+        version: { type: integer, minimum: 1 }
+        created_by: { type: string }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
     LiveVerificationSnapshotReceipt:
       type: object
       additionalProperties: false

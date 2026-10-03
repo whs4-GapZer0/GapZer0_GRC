@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -50,7 +51,7 @@ MAX_POLICY_ENTRIES = 500
 AWS_ROOT_ROW = "<root_account>"
 
 ENTRA_SOURCE = "Microsoft Graph Users"
-ENTRA_REFERENCE = "/users?$select=id,userPrincipalName,mail,accountEnabled"
+ENTRA_REFERENCE = "/users?$select=id,userPrincipalName,mail,displayName,accountEnabled"
 SOURCES = {"aws": "AWS IAM Credential Report", "github": "GitHub Organization Members"}
 REFERENCES = {"aws": "iam:GetCredentialReport", "github": "/orgs/{owner}/members"}
 PROVIDER_LABELS = {"aws": "AWS IAM", "github": "GitHub"}
@@ -68,10 +69,11 @@ class EntraUser:
     upn: str
     mail: str
     enabled: bool
+    display_name: str = ""
 
     @property
     def label(self) -> str:
-        return self.upn or self.mail or self.id
+        return self.display_name or self.upn or self.mail or self.id
 
 
 @dataclass(frozen=True)
@@ -233,14 +235,35 @@ class _Directory:
         return None, "Entra 메일·UPN과 같은 로그인이 아니며 승인된 별칭도 없습니다."
 
 
+@dataclass(frozen=True)
+class Assessment:
+    """One provider account judged against the policy (no provider I/O)."""
+
+    provider: str
+    name: str
+    has_access: bool
+    kind: str  # "person" or "service"
+    judgment: str  # "passed" or "failed"
+    summary: str
+    entra_user_id: str = ""  # linked person, or the service account owner
+    basis: str = ""  # "alias", "join", "service", "exception" or "" when unresolved
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    action: str  # "link" or "service"
+    reason: str
+    entra_user_id: str = ""
+
+
 def _is_service(policy: Policy, key: tuple[str, str]) -> bool:
     return key in policy.service_accounts or any(fnmatch.fnmatchcase(key[1], pattern) for pattern in policy.service_patterns)
 
 
-def _service_problems(policy: Policy, directory: _Directory, key: tuple[str, str], today: date) -> tuple[list[str], str]:
+def _service_problems(policy: Policy, directory: _Directory, key: tuple[str, str], today: date) -> tuple[list[str], str, EntraUser | None]:
     record = policy.service_accounts.get(key)
     if record is None:
-        return ["서비스 계정 대장에 소유자·검토일이 등록되지 않았습니다."], ""
+        return ["서비스 계정 대장에 소유자·검토일이 등록되지 않았습니다."], "", None
     problems: list[str] = []
     owner, owner_problem = directory.resolve(record.owner)
     if owner is None:
@@ -255,21 +278,98 @@ def _service_problems(policy: Policy, directory: _Directory, key: tuple[str, str
         elif (today - record.reviewed_at).days > policy.max_review_age_days:
             problems.append(f"마지막 검토({record.reviewed_at.isoformat()})가 {policy.max_review_age_days}일 기준을 넘었습니다.")
     review = f", 검토 {record.reviewed_at.isoformat()}" if record.reviewed_at else ""
-    return problems, f"서비스 계정 소유자 {owner.label if owner else record.owner}{review}"
+    return problems, f"서비스 계정 소유자 {owner.label if owner else record.owner}{review}", owner
 
 
-def _human_problems(policy: Policy, directory: _Directory, account: ProviderAccount, key: tuple[str, str]) -> tuple[list[str], str]:
+def _human_problems(policy: Policy, directory: _Directory, account: ProviderAccount, key: tuple[str, str]) -> tuple[list[str], str, EntraUser | None]:
     alias = policy.aliases.get(key)
     user, problem = directory.resolve(alias) if alias else directory.join(account.name, policy.join_strategy)
     if user is None:
         prefix = "승인된 별칭이 가리키는 " if alias else ""
-        return [f"사람 계정이 Entra 사용자와 연결되지 않았습니다. {prefix}{problem}".strip()], ""
+        return [f"사람 계정이 Entra 사용자와 연결되지 않았습니다. {prefix}{problem}".strip()], "", None
     linked = f"Entra {user.label}에 {'별칭으로 ' if alias else ''}연결"
     if not user.enabled and account.has_access:
-        return [f"비활성 Entra 계정({user.label})에 {PROVIDER_LABELS[account.provider]} 접근이 남아 있습니다."], linked
+        return [f"비활성 Entra 계정({user.label})에 {PROVIDER_LABELS[account.provider]} 접근이 남아 있습니다."], linked, user
     if not user.enabled:
-        return [], f"{linked}, Entra 계정은 비활성이지만 활성 자격증명이 없습니다"
-    return [], linked
+        return [], f"{linked}, Entra 계정은 비활성이지만 활성 자격증명이 없습니다", user
+    return [], linked, user
+
+
+def assess(policy: Policy, entra: Sequence[EntraUser], accounts: Sequence[ProviderAccount], today: date) -> list[Assessment]:
+    """Judge provider accounts against the policy; ordered by provider, then name."""
+
+    directory = _Directory(entra)
+    results: list[Assessment] = []
+    for account in sorted(accounts, key=lambda item: (PROVIDERS.index(item.provider), item.name.casefold())):
+        key = (account.provider, account.name.casefold())
+        service = _is_service(policy, key)
+        problems, detail, user = (_service_problems(policy, directory, key, today) if service
+                                  else _human_problems(policy, directory, account, key))
+        kind = "service" if service else "person"
+        basis = "service" if service and user else ("alias" if key in policy.aliases else "join") if user else ""
+        common = {"provider": account.provider, "name": account.name, "has_access": account.has_access,
+                  "kind": kind, "entra_user_id": user.id if user else ""}
+        exception = policy.exceptions.get(key)
+        if problems and exception is not None:
+            if exception.expires_at >= today:
+                results.append(Assessment(**common, judgment="passed", basis="exception", summary=(
+                    f"승인된 예외로 허용합니다({exception.reason}, {exception.expires_at.isoformat()}까지). 원래 문제: {' '.join(problems)}")))
+                continue
+            problems.append(f"예외가 {exception.expires_at.isoformat()}에 만료되었습니다.")
+        if problems:
+            results.append(Assessment(**common, judgment="failed", basis=basis, summary=" ".join(problems)))
+        else:
+            label = "서비스 계정" if service else "사람 계정"
+            results.append(Assessment(**common, judgment="passed", basis=basis, summary=f"{label}: {detail}."))
+    return results
+
+
+def person_key(name: str) -> str:
+    """Normalize a login so the same person's AWS and GitHub accounts group together."""
+
+    return re.sub(r"[^0-9a-z]", "", name.casefold())
+
+
+def suggest(entra: Sequence[EntraUser], assessments: Sequence[Assessment]) -> dict[tuple[str, str], Suggestion]:
+    """Recommend one-touch decisions only where the data supports them.
+
+    A failed, unresolved person account is suggested for linking when another
+    provider account with the same normalized name is already linked, or when
+    exactly one Entra user's UPN/mail local part or display name normalizes to
+    the same value.  Unregistered accounts matching a service pattern are
+    suggested for the service ledger.  Exceptions are never recommended.
+    """
+
+    by_id = {user.id: user for user in entra}
+    linked: dict[str, set[str]] = {}
+    for item in assessments:
+        if item.kind == "person" and item.entra_user_id:
+            linked.setdefault(person_key(item.name), set()).add(item.entra_user_id)
+    names: dict[str, set[str]] = {}
+    for user in entra:
+        for value in (user.upn.split("@", 1)[0], user.mail.split("@", 1)[0], user.display_name):
+            if value and person_key(value):
+                names.setdefault(person_key(value), set()).add(user.id)
+    suggestions: dict[tuple[str, str], Suggestion] = {}
+    for item in assessments:
+        if item.judgment != "failed" or item.entra_user_id:
+            continue
+        key = (item.provider, item.name.casefold())
+        if item.kind == "service":
+            suggestions[key] = Suggestion("service", "이름이 서비스 계정 패턴과 일치합니다. 소유자와 검토일을 등록하세요.")
+            continue
+        group = person_key(item.name)
+        peers = linked.get(group, set())
+        if len(peers) == 1:
+            target = next(iter(peers))
+            label = by_id[target].label if target in by_id else target
+            suggestions[key] = Suggestion("link", f"같은 이름의 다른 계정이 이미 {label}에 연결되어 있습니다.", target)
+            continue
+        candidates = names.get(group, set())
+        if len(candidates) == 1:
+            target = next(iter(candidates))
+            suggestions[key] = Suggestion("link", f"이름이 Entra 사용자 {by_id[target].label}와 일치합니다.", target)
+    return suggestions
 
 
 def evaluate(
@@ -302,34 +402,18 @@ def evaluate(
         enabled = sum(user.enabled for user in entra)
         results.append(observation(ENTRA_SOURCE, "Entra tenant", ENTRA_REFERENCE, "passed", f"Entra 사용자 {len(entra)}건(활성 {enabled}건)을 대조 기준으로 읽었습니다."))
 
-    directory = _Directory(entra) if not isinstance(entra, str) else None
     for provider in PROVIDERS:
         source, reference, accounts = SOURCES[provider], REFERENCES[provider], providers[provider]
         if isinstance(accounts, str):
             results.append(observation(source, targets[provider], reference, "inconclusive", accounts))
             continue
-        if policy is None or directory is None:
+        if policy is None or isinstance(entra, str):
             reason = policy_problem if policy is None else "Entra 사용자 목록을 읽지 못해 대조할 수 없습니다."
             results.append(observation(source, targets[provider], reference, "inconclusive", f"{PROVIDER_LABELS[provider]} 계정 {len(accounts)}건을 읽었지만 판정하지 않았습니다. {reason}"))
             continue
         if not accounts:
             results.append(observation(source, targets[provider], reference, "passed", f"대조할 {PROVIDER_LABELS[provider]} 계정이 없습니다."))
             continue
-        for account in sorted(accounts, key=lambda item: item.name.casefold()):
-            key = (provider, account.name.casefold())
-            service = _is_service(policy, key)
-            problems, detail = (_service_problems(policy, directory, key, today) if service
-                                else _human_problems(policy, directory, account, key))
-            exception = policy.exceptions.get(key)
-            if problems and exception is not None:
-                if exception.expires_at >= today:
-                    results.append(observation(source, account.name, reference, "passed",
-                                               f"승인된 예외로 허용합니다({exception.reason}, {exception.expires_at.isoformat()}까지). 원래 문제: {' '.join(problems)}"))
-                    continue
-                problems.append(f"예외가 {exception.expires_at.isoformat()}에 만료되었습니다.")
-            if problems:
-                results.append(observation(source, account.name, reference, "failed", " ".join(problems)))
-            else:
-                kind = "서비스 계정" if service else "사람 계정"
-                results.append(observation(source, account.name, reference, "passed", f"{kind}: {detail}."))
+        for item in assess(policy, entra, accounts, today):
+            results.append(observation(source, item.name, reference, item.judgment, item.summary))
     return results

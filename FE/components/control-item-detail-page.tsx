@@ -432,7 +432,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     ? <ProwlerEvidenceImport allowedCheckIds={prowlerAllowedCheckIds} instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />
     : undefined;
   const testTabConfiguration = control.id === "IAM-C-01"
-    ? <IamComparisonRules />
+    ? <IamComparisonRules instanceControlId={instanceControlId} onApplied={refreshVerification} />
     : control.id === "SNS-C-01"
       ? <NetBoxNetworkBaselineSummary observations={verification?.live_observations ?? []} />
     : prowlerImport;

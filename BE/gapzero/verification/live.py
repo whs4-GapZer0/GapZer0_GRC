@@ -28,7 +28,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from gapzero.verification import iam_c_01
+from gapzero.verification import iam_c_01, identity_join_store
 from gapzero.verification.connectors import (
     continuity_physical,
     greenbone,
@@ -141,7 +141,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="Entra ID·AWS IAM·GitHub의 활성 사람·서비스 계정 전체",
         pass_criteria="모든 사람 계정이 승인된 식별자 또는 별칭으로 연결되고, 비활성 Entra 계정에는 AWS IAM·GitHub 접근이 없으며 서비스 계정에는 소유자와 최근 검토일이 있어야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,mail,accountEnabled"),
+            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,mail,displayName,accountEnabled"),
             RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
             RequiredSource("GitHub Organization Members", "/orgs/{owner}/members"),
         ),
@@ -1833,10 +1833,10 @@ def _entra_directory_users() -> list[iam_c_01.EntraUser]:
     result: list[iam_c_01.EntraUser] = []
     for user in users:
         identifier, upn, enabled = user.get("id"), user.get("userPrincipalName"), user.get("accountEnabled")
-        mail = user.get("mail") or ""
-        if not isinstance(identifier, str) or not isinstance(upn, str) or not isinstance(mail, str) or not isinstance(enabled, bool):
+        mail, display_name = user.get("mail") or "", user.get("displayName") or ""
+        if not all(isinstance(value, str) for value in (identifier, upn, mail, display_name)) or not isinstance(enabled, bool):
             raise ConnectorError("Microsoft Graph 사용자 응답 형식이 올바르지 않습니다.")
-        result.append(iam_c_01.EntraUser(identifier, upn, mail, enabled))
+        result.append(iam_c_01.EntraUser(identifier, upn, mail, enabled, display_name))
     return result
 
 def graph_identity_binding_accounts() -> list[dict[str, str]]:
@@ -2807,12 +2807,18 @@ def _github_organization_logins(owner: str, token: str) -> list[iam_c_01.Provide
     raise ConnectorError(f"GitHub 조직 구성원이 {GITHUB_MEMBER_PAGE_SIZE * GITHUB_MEMBER_MAX_PAGES}건을 넘어 전체 대조 범위를 확인하지 못했습니다.")
 
 
-def iam_c_01_identity_join() -> list[dict[str, str]]:
-    """IAM-C-01: join Entra ID, AWS IAM and GitHub accounts under the approved policy.
+@dataclass(frozen=True)
+class IdentityJoinSources:
+    """IAM-C-01 provider reads; a ``str`` value is a display-safe read error."""
 
-    Each provider read fails independently and stays inconclusive; accounts
-    are judged only against ``IAM_C_01_POLICY_JSON`` (see ``iam_c_01``).
-    """
+    entra: list[iam_c_01.EntraUser] | str
+    aws: list[iam_c_01.ProviderAccount] | str
+    github: list[iam_c_01.ProviderAccount] | str
+    github_target: str
+
+
+def iam_c_01_sources() -> IdentityJoinSources:
+    """Read Entra users, IAM users and GitHub members; each read fails independently."""
 
     def read(reader: Callable[[], Any]) -> Any:
         try:
@@ -2831,20 +2837,43 @@ def iam_c_01_identity_join() -> list[dict[str, str]]:
     entra = read(_entra_directory_users)
     aws = read(_aws_iam_credential_accounts)
     members = read(github)
-    policy_raw, policy_error = "", ""
+    return IdentityJoinSources(entra, aws, members, github_target)
+
+
+def iam_c_01_policy() -> tuple[str, str]:
+    """Return ``(policy_json, error)``: the latest UI-saved version, else the connector secret."""
+
     try:
-        policy_raw = _connector_value(iam_c_01.POLICY_KEY)
+        saved = identity_join_store.latest_policy_for_collection()
+    except identity_join_store.PolicyStoreUnavailable as error:
+        return "", f"계정 대조 정책을 읽지 못했습니다. {error}"
+    if saved is not None:
+        return saved, ""
+    try:
+        return _connector_value(iam_c_01.POLICY_KEY), ""
     except ConnectorError as error:
-        policy_error = f"계정 대조 정책을 읽지 못했습니다. {error}"
+        return "", f"계정 대조 정책을 읽지 못했습니다. {error}"
+
+
+def iam_c_01_identity_join() -> list[dict[str, str]]:
+    """IAM-C-01: join Entra ID, AWS IAM and GitHub accounts under the approved policy.
+
+    Each provider read fails independently and stays inconclusive; accounts
+    are judged only against the approved policy (see ``iam_c_01``).
+    """
+
+    sources = iam_c_01_sources()
+    policy_raw, policy_error = iam_c_01_policy()
     return iam_c_01.evaluate(
         observation,
         policy_raw=policy_raw,
         policy_error=policy_error,
-        entra=entra,
-        providers={"aws": aws, "github": members},
+        entra=sources.entra,
+        providers={"aws": sources.aws, "github": sources.github},
         today=datetime.now(timezone.utc).date(),
-        github_target=github_target,
+        github_target=sources.github_target,
     )
+
 
 COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "SCF-C-01": (aws_s3_baseline,),

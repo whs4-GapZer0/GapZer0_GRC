@@ -16,7 +16,8 @@ const vite = await createServer({
 });
 const { LiveTestReview } = await vite.ssrLoadModule("/components/live-test-review.tsx");
 const { StatusBadge } = await vite.ssrLoadModule("/components/status-badge.tsx");
-const { IamComparisonRules, buildIamC01Policy } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
+const { IamComparisonRules, IdentityJoinBoard } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
+const identityRules = await vite.ssrLoadModule("/lib/identity-join.ts");
 const { NetBoxNetworkBaselineSummary } = await vite.ssrLoadModule("/components/netbox-network-baseline-summary.tsx");
 
 after(async () => {
@@ -171,46 +172,106 @@ test("NetBox 기준선 요약은 저장된 값이 없을 때 임의의 VPC 설�
   assert.doesNotMatch(markup, /vpc-0123/);
 });
 
-test("IAM-C-01 대조 규칙은 서버 정책 JSON을 만들고 브라우저 초안이 판정에 반영된다고 말하지 않는다", () => {
-  const markup = renderToStaticMarkup(React.createElement(IamComparisonRules));
-
-  assert.match(markup, /대조 규칙/);
-  assert.match(markup, /판정은 서버에 등록된 정책으로만 합니다/);
-  assert.match(markup, /IAM_C_01_POLICY_JSON/);
-  assert.match(markup, /승인된 별칭 매핑/);
-  assert.match(markup, /서비스 계정 대장/);
-  assert.match(markup, /승인된 예외/);
-  assert.match(markup, /&quot;schema&quot;: &quot;gapzero.iam-c-01\/v1&quot;/);
-  assert.match(markup, /초안은 현재 브라우저에만 저장되며 판정에는 영향을 주지 않습니다/);
-  assert.doesNotMatch(markup, /권장 규칙 한 번에 적용/);
+const identityWorkspace = (overrides = {}) => ({
+  instance_control_id: "090001000001",
+  control_key: "IAM-C-01",
+  policy: { schema: "gapzero.iam-c-01/v1", join_strategy: "entra-upn-login", aliases: [{ entra: "id-eunseo", aws: "6kitty", github: "6kitty" }], service_account_patterns: ["svc-*"], service_accounts: [], service_owner_rule: "owner-and-review", max_review_age_days: 90, exceptions: [] },
+  version: 2,
+  policy_source: "database",
+  policy_problem: null,
+  updated_by: "010001000001",
+  updated_at: "2026-10-04T02:51:00Z",
+  storage_ready: true,
+  github_target: "whs4-GapZer0",
+  today: "2026-10-04",
+  entra_users: [{ id: "id-eunseo", label: "육 은서", upn: "eunseo@tenant.example", enabled: true }],
+  accounts: [
+    { provider: "aws", name: "6kitty", group: "6kitty", kind: "person", has_access: true, judgment: "passed", summary: "사람 계정: Entra 육 은서에 별칭으로 연결.", entra_user_id: "id-eunseo", basis: "alias", suggestion: null },
+    { provider: "aws", name: "hkksi", group: "hkksi", kind: "person", has_access: true, judgment: "failed", summary: "사람 계정이 Entra 사용자와 연결되지 않았습니다.", entra_user_id: null, basis: null, suggestion: null },
+    { provider: "github", name: "Hkksi", group: "hkksi", kind: "person", has_access: true, judgment: "failed", summary: "사람 계정이 Entra 사용자와 연결되지 않았습니다.", entra_user_id: null, basis: null, suggestion: null },
+    { provider: "aws", name: "svc-deploy", group: "svcdeploy", kind: "service", has_access: true, judgment: "failed", summary: "서비스 계정 대장에 소유자·검토일이 등록되지 않았습니다.", entra_user_id: null, basis: null, suggestion: { action: "service", reason: "이름이 서비스 계정 패턴과 일치합니다.", entra_user_id: null } },
+  ],
+  source_errors: {},
+  permissions: { can_execute: true },
+  ...overrides,
 });
 
-test("IAM-C-01 정책 작성기는 행 형식을 검증하고 백엔드 스키마로 변환한다", () => {
-  const { policy, problems } = buildIamC01Policy({
-    joinStrategy: "entra-upn-login",
-    aliases: "alice@corp.example = alice.k = -\n# comment\nbob@corp.example = - = bob-gh",
-    serviceAccountPatterns: "svc-*, github-actions-*",
-    serviceAccounts: "aws:svc-deploy = alice@corp.example = 2026-10-01",
-    serviceOwnerRule: "owner-and-review",
-    maximumReviewAgeDays: "90",
-    exceptions: "github:contractor = 외부 감사 = 2026-12-31",
-  });
-  assert.deepEqual(problems, []);
-  assert.deepEqual(policy, {
-    schema: "gapzero.iam-c-01/v1",
-    join_strategy: "entra-upn-login",
-    aliases: [{ entra: "alice@corp.example", aws: "alice.k" }, { entra: "bob@corp.example", github: "bob-gh" }],
-    service_account_patterns: ["svc-*", "github-actions-*"],
-    service_accounts: [{ provider: "aws", name: "svc-deploy", owner: "alice@corp.example", reviewed_at: "2026-10-01" }],
-    service_owner_rule: "owner-and-review",
-    max_review_age_days: 90,
-    exceptions: [{ provider: "github", name: "contractor", reason: "외부 감사", expires_at: "2026-12-31" }],
-  });
-  const broken = buildIamC01Policy({
-    joinStrategy: "entra-upn-login", aliases: "alice@corp.example", serviceAccountPatterns: "", serviceAccounts: "svc-deploy = x",
-    serviceOwnerRule: "owner-only", maximumReviewAgeDays: "0", exceptions: "github:x = 사유 = 언젠가",
-  });
-  assert.equal(broken.problems.length, 4);
+const boardProps = (workspace, overrides = {}) => ({
+  workspace, decisions: {}, rules: identityRules.rulesFrom(workspace.policy), selected: [], saving: false, message: null,
+  onDecide() {}, onSelect() {}, onRules() {}, onApplySuggestions() {}, onExceptSelected() {}, onReset() {}, onSave() {}, onReload() {},
+  ...overrides,
+});
+
+test("IAM-C-01 계정 대조는 실제 계정을 사람 단위로 묶고 한 번에 고를 결정만 보여 준다", () => {
+  const markup = renderToStaticMarkup(React.createElement(IdentityJoinBoard, boardProps(identityWorkspace())));
+
+  assert.match(markup, /확인이 필요한 사람 2명/);
+  assert.match(markup, /확인 필요<\/dt><dd[^>]*>3개<\/dd>/);
+  assert.match(markup, /서비스 계정 대장에 소유자·검토일이 등록되지 않았습니다./);
+  assert.doesNotMatch(markup, /공통 사유/);
+  assert.match(markup, /hkksi/);
+  assert.match(markup, /Hkksi/);
+  assert.match(markup, /aria-label="hkksi 결정"/);
+  assert.match(markup, /서비스 계정/);
+  assert.match(markup, /예외 90일/);
+  assert.match(markup, /추천 1건 적용/);
+  assert.match(markup, /저장된 규칙 v2을 쓰고 있습니다/);
+  assert.match(markup, /저장하고 다시 수집/);
+  assert.doesNotMatch(markup, /IAM_C_01_POLICY_JSON/);
+  assert.doesNotMatch(markup, /<textarea/);
+});
+
+test("IAM-C-01 계정 대조는 담당자가 아니면 읽기 전용이고 원천 오류를 이유와 함께 보인다", () => {
+  const markup = renderToStaticMarkup(React.createElement(IdentityJoinBoard, boardProps(identityWorkspace({
+    permissions: { can_execute: false },
+    source_errors: { entra: "외부 API 읽기 권한 또는 토큰이 유효하지 않습니다." },
+  }))));
+
+  assert.match(markup, /통제 담당자만 결정을 저장할 수 있습니다/);
+  assert.match(markup, /일부 원천을 읽지 못했습니다/);
+  assert.match(markup, /Entra ID<\/span> 외부 API 읽기 권한/);
+  assert.doesNotMatch(markup, /저장하고 다시 수집/);
+  assert.doesNotMatch(markup, /aria-label="hkksi 결정"/);
+});
+
+test("IAM-C-01 계정 대조 화면은 서버에서 계정을 읽는 동안 상태를 안내한다", () => {
+  const markup = renderToStaticMarkup(React.createElement(IamComparisonRules, { instanceControlId: "090001000001" }));
+  assert.match(markup, /Entra ID, AWS IAM, GitHub 계정을 읽는 중입니다/);
+});
+
+test("IAM-C-01 결정은 다음 정책 버전으로만 바뀌고 이전 결정을 대체한다", () => {
+  const workspace = identityWorkspace();
+  const { attention } = identityRules.groupAccounts(workspace.accounts);
+  const hkksi = attention.find((item) => item.key === "hkksi");
+  const svc = attention.find((item) => item.key === "svcdeploy");
+  assert.deepEqual(hkksi.pending.map((account) => account.provider), ["aws", "github"]);
+  assert.equal(identityRules.suggestedDecision(hkksi, workspace), null);
+  assert.deepEqual(identityRules.suggestedDecision(svc, workspace), { kind: "service", owner: "id-eunseo" });
+
+  const rules = { ...identityRules.rulesFrom(workspace.policy), max_review_age_days: 180 };
+  const first = identityRules.applyDecisions(workspace.policy, rules, [
+    { accounts: hkksi.pending, decision: { kind: "exception", reason: "정리 계획 수립 중" } },
+    { accounts: svc.pending, decision: { kind: "service", owner: "id-eunseo" } },
+  ], workspace.today);
+  assert.deepEqual(first.exceptions, [
+    { provider: "aws", name: "hkksi", reason: "정리 계획 수립 중", expires_at: "2027-01-02" },
+    { provider: "github", name: "Hkksi", reason: "정리 계획 수립 중", expires_at: "2027-01-02" },
+  ]);
+  assert.deepEqual(first.service_accounts, [{ provider: "aws", name: "svc-deploy", owner: "id-eunseo", reviewed_at: "2026-10-04" }]);
+  assert.equal(first.max_review_age_days, 180);
+  assert.deepEqual(first.aliases, workspace.policy.aliases);
+
+  const second = identityRules.applyDecisions(first, rules, [{ accounts: hkksi.pending, decision: { kind: "link", entraUserId: "id-eunseo" } }], workspace.today);
+  assert.deepEqual(second.exceptions, []);
+  assert.deepEqual(second.aliases, [
+    { entra: "id-eunseo", aws: "6kitty", github: "6kitty" },
+    { entra: "id-eunseo", aws: "hkksi" },
+    { entra: "id-eunseo", github: "Hkksi" },
+  ]);
+  const relinked = identityRules.applyDecisions(second, rules, [{ accounts: [workspace.accounts[0]], decision: { kind: "exception", reason: "퇴사 처리 중" } }], workspace.today);
+  assert.deepEqual(relinked.aliases[0], { entra: "id-eunseo", github: "6kitty" });
+  assert.equal(identityRules.isComplete({ kind: "link", entraUserId: "" }), false);
+  assert.equal(identityRules.addDays("2026-12-31", 1), "2027-01-01");
 });
 
 test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {

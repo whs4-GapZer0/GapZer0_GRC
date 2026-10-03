@@ -1006,7 +1006,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertEqual(
             [(source.source, source.reference) for source in identity_profile.required_sources],
             [
-                ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,mail,accountEnabled"),
+                ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,mail,displayName,accountEnabled"),
                 ("AWS IAM Credential Report", "iam:GetCredentialReport"),
                 ("GitHub Organization Members", "/orgs/{owner}/members"),
             ],
@@ -1553,7 +1553,7 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         latest.assert_called_once_with(connection, INSTANCE_CONTROL_ID)
         self.assertEqual(result["definition"]["method"], "Entra ID·AWS IAM·GitHub 계정 일일 대조")
         self.assertEqual(result["definition"]["required_sources"], [
-            {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,mail,accountEnabled"},
+            {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,mail,displayName,accountEnabled"},
             {"source": "AWS IAM Credential Report", "reference": "iam:GetCredentialReport"},
             {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},
         ])
