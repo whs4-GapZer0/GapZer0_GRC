@@ -829,20 +829,21 @@ class SnapshotIntegrationTest(unittest.TestCase):
 
 
 class RetestIntegrationTest(unittest.TestCase):
-    def test_pending_retest_uses_instance_rules_only_for_their_instance(self):
+    def test_pending_retest_uses_document_freshness_only_for_its_instance(self):
         def answer(text, params):
             if "automated_retest_requests" in text:
-                return [{"test_run_id": "160001000001", "control_key": "GOV-C-06", "instance_id": COMPANY},
-                        {"test_run_id": "160001000002", "control_key": "GOV-C-06", "instance_id": "030001000009"}]
+                return [{"test_run_id": "160001000001", "control_key": "GOV-C-02", "instance_id": COMPANY},
+                        {"test_run_id": "160001000002", "control_key": "GOV-C-02", "instance_id": "030001000009"}]
             return []
 
+        freshness = {"source": "Google Drive", "kind": "drive_document_freshness", "finding_id": "GOV-C-02", "judgment": "passed"}
         seen = []
-        with patch.object(live, "instance_collector_targets", return_value={("GOV-C-06", COMPANY)}), \
+        with patch.object(live, "instance_collector_targets", return_value={("GOV-C-02", COMPANY)}), \
              patch.object(retests, "complete_automated", side_effect=lambda conn, run, observations, at: seen.append((run, observations)) or {"test_run_id": run}):
             results = retests.run_pending_automated_retests(ScriptedConnection(answer), collect=lambda key: [],
-                                                            instance_collect=lambda key, instance: [{"judgment": "passed", "instance": instance}])
+                                                            instance_collect=lambda key, instance: [freshness])
         self.assertEqual(results, [{"test_run_id": "160001000001"}])
-        self.assertEqual(seen, [("160001000001", [{"judgment": "passed", "instance": COMPANY}])])
+        self.assertEqual(seen, [("160001000001", [freshness])])
 
 
 class DefinitionConstraintTest(unittest.TestCase):
