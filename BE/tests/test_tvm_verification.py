@@ -406,5 +406,71 @@ class TVMHybridGateTests(unittest.TestCase):
                 self.assertEqual(docx_parser.called, docx_calls)
 
 
+class TVMBundledDriveTargetsTests(unittest.TestCase):
+    """The product targets carry the Chippo TVM exports in the evidence folder."""
+
+    COMPANY = "033957805657"
+    PLATFORM = "038485873836"
+    FOLDER = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
+    EXPECTED = {
+        ("TVM-C-06", PLATFORM): "11_TVM-C-06_변경·예외_검증원본",
+        ("TVM-C-06", COMPANY): "11_TVM-C-06_변경·예외_검증원본",
+        ("TVM-E-03", PLATFORM): "12_TVM-E-03_도입·무결성_검증원본",
+        ("TVM-E-04", PLATFORM): "13_TVM-E-04_보안이벤트_분석원본",
+    }
+
+    @staticmethod
+    def override(**payload):
+        base = {"files": {}, "instances": {"치뽀컴퍼니 주식회사": "033957805657"}}
+        return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps({**base, **payload}, ensure_ascii=False)}
+
+    def identities(self, targets):
+        return {(check.control_key, check.instance_id): {file for file, _ in check.sources.values()}
+                for check in tvm.checks(targets)}
+
+    def test_bundled_checks_name_one_folder_export_per_control(self):
+        targets = sheets.load_targets({})
+        self.assertEqual(self.identities(targets), {key: {file} for key, file in self.EXPECTED.items()})
+        for check in tvm.checks(targets):
+            self.assertEqual({tab for _, tab in check.sources.values()}, {*tvm.ROLES[check.control_key], "coverage"})
+            self.assertEqual((check.window_days, check.max_age_hours), (90, 24))
+        for file in set(self.EXPECTED.values()):
+            target = targets.file(file)
+            self.assertTrue(target.drive_id)
+            self.assertEqual(target.drive_folder_id, self.FOLDER)
+            self.assertEqual(target.local_file, f"{file}.xlsx")
+        # HR and asset-management systems are not configured: per the evidence
+        # list their system controls are linked only where evidence exists.
+        self.assertEqual({instance for _, instance in self.EXPECTED}, {self.COMPANY, self.PLATFORM})
+
+    def test_runtime_secret_without_tvm_checks_keeps_bundled_checks_files_and_instances(self):
+        targets = sheets.load_targets(self.override())
+        self.assertEqual(self.identities(targets), {key: {file} for key, file in self.EXPECTED.items()})
+        self.assertIn(self.PLATFORM, targets.configured_instance_ids())
+        self.assertEqual(targets.file(self.EXPECTED[("TVM-E-04", self.PLATFORM)]).drive_folder_id, self.FOLDER)
+
+    def test_runtime_check_for_same_target_wins_over_bundled_check(self):
+        file = "운영자 TVM 원본"
+        runtime = {"schema": tvm.VERSION, "control_key": "TVM-E-03", "instance_id": self.PLATFORM,
+                   "sources": {role: {"file": file, "tab": role} for role in (*tvm.ROLES["TVM-E-03"], "coverage")}}
+        targets = sheets.load_targets(self.override(
+            files={file: {"drive_id": "operator-file"}},
+            instances={"치뽀컴퍼니 주식회사": self.COMPANY, "치뽀 채용관리 플랫폼 시스템": self.PLATFORM},
+            tvm_checks=[runtime],
+        ))
+        self.assertEqual(self.identities(targets)[("TVM-E-03", self.PLATFORM)], {file})
+        self.assertEqual(len(tvm.checks(targets)), 4)
+
+    def test_conflicting_runtime_instance_skips_bundled_check_instead_of_breaking_document_links(self):
+        other = "039999999999"
+        config = self.override(instances={"치뽀컴퍼니 주식회사": self.COMPANY, "치뽀 채용관리 플랫폼 시스템": other})
+        targets = sheets.load_targets(config)
+        self.assertEqual(set(self.identities(targets)), {("TVM-C-06", self.COMPANY)})
+        self.assertNotIn(self.PLATFORM, targets.configured_instance_ids())
+        links = sheets.document_links(config, Source({}), instance_id=self.COMPANY)
+        self.assertIn(("11_TVM-C-06_변경·예외_검증원본", self.COMPANY, ("TVM-C-06",), "judgment_basis"),
+                      [(link.file, link.instance_id, link.control_keys, link.role) for link in links])
+
+
 if __name__ == "__main__":
     unittest.main()
