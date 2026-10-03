@@ -1,0 +1,68 @@
+@startuml gapzero-live-infrastructure-current
+title GapZer0 현재 인프라와 실시간 검증 연동 경계 (ap-northeast-2)
+
+left to right direction
+skinparam shadowing false
+skinparam defaultFontName "Apple SD Gothic Neo"
+skinparam packageStyle rectangle
+skinparam ArrowColor #5A5A5A
+skinparam NoteBackgroundColor #FFF9C4
+skinparam NoteBorderColor #D6C26E
+
+actor "사용자" as User
+cloud "공개 DNS\nwhs4-gapzer0.kro.kr" as PublicDns #FFF3E0
+cloud "Microsoft Graph · GitHub\nWazuh(현재 보류)" as External #F3E5F5
+
+package "기존 GapZer0 공개 서비스\n(배포 구성은 저장소 설정 기준)" #E3F2FD {
+  rectangle "Nginx\nTLS 종료 · 인증 subrequest" as Nginx #E8F5E9
+  rectangle "FE · gapzero-grc\n:3000" as FE #E1F5FE
+  rectangle "BE · gapzero-api\n:8000" as API #F3E5F5
+  database "GapZer0 PostgreSQL\nGRC · Evidence · Workflow" as GrcDb #E8F5E9
+}
+
+package "AWS 관측 대상 · 읽기 전용" #F7FBFF {
+  rectangle "AWS API\nS3 · EC2/VPC · IAM\nSecrets Manager" as AwsApi #E1F5FE
+  rectangle "VPC Flow Log\nACTIVE · ALL · 600초" as FlowLog #FFFDE7
+  cloud "S3\nFlow Log 보관" as FlowS3 #FFF3E0
+}
+
+package "NetBox 전용 비공개 서비스 · gapzero-netbox\nAWS CLI로 CREATE_COMPLETE 확인" #F1F8E9 {
+  rectangle "Route 53 Private Hosted Zone\nnetbox.gapzero.internal" as PrivateDns #E8F5E9
+  node "NetBox EC2 · t3.medium\nprivate IP만 · IMDSv2\nNginx · NetBox · RQ · Valkey" as NetBox #E1F5FE
+  database "NetBox RDS PostgreSQL\ndb.t4g.medium · gp3 40GiB\n암호화 · private · Single-AZ" as NetBoxDb #E8F5E9
+  rectangle "NAT Gateway + EIP\nprivate subnet의 HTTPS egress" as Nat #FFF3E0
+  rectangle "SSM · Secrets Manager\n최소 권한 instance role" as Ops #FCE4EC
+}
+
+User --> PublicDns : HTTPS
+PublicDns --> Nginx : :443
+Nginx --> FE : /
+Nginx --> API : /api · /api/auth
+FE --> API : same-origin API
+API --> GrcDb : PostgreSQL
+API ..> AwsApi : runtime role\n실시간 읽기 수집
+API ..> External : HTTPS API\n실시간 읽기 수집
+AwsApi --> FlowLog : VPC 관측
+FlowLog --> FlowS3 : 로그 전달
+
+API ..> PrivateDns : HTTPS/443\nNetBox 기준선 조회\n로컬 코드, 아직 미배포
+PrivateDns --> NetBox : private DNS
+NetBox --> NetBoxDb : TCP/5432\nNetBox SG만 허용
+NetBox --> Nat : private default route
+Nat --> Ops : HTTPS만 허용
+
+note right of NetBox
+  외부 공인 IP와 SSH 인바운드 없음.
+  인바운드는 기존 GapZer0 web SG의 HTTPS/443만 허용.
+end note
+
+note bottom of API
+  실패 관측은 명시적 POST로만 Evidence Version + Test Run으로 고정한다.
+  GET/새로고침은 read-only다.
+end note
+
+note bottom of PrivateDns
+  NetBox 연동 코드와 실패→경고 POST는 이 작업트리에만 있다.
+  아직 push·배포하지 않았으므로 공개 서버의 현재 동작으로 해석하지 않는다.
+end note
+@enduml

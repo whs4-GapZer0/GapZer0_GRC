@@ -1,0 +1,90 @@
+@startuml scrum-implementation-map
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Apple SD Gothic Neo"
+skinparam defaultFontSize 13
+skinparam ArrowColor #59636E
+skinparam packageBorderColor #B7C1CC
+skinparam packageBackgroundColor #FAFBFC
+skinparam rectangleBorderColor #8A96A3
+
+title GapZer0 — Test & Review, Evidence, Retest 통합 구현 지도
+
+frame "1. Test & Review: 현재 관측은 읽기 전용" {
+  rectangle "통제 상세\nTest & Review 탭" as ReviewPage #E1F5FF
+  rectangle "Verification API\nGET /verification" as VerificationApi #F3E5F5
+  rectangle "응답 조합\n저장된 시험 이력 +\n현재 관측값" as VerificationResponse #F3E5F5
+  cloud "AWS APIs\nS3 · EC2 · IAM" as AWS #FFF3E0
+  cloud "Microsoft Graph" as Graph #E3F2FD
+  cloud "GitHub REST / Actions" as GitHub #E3F2FD
+
+  ReviewPage --> VerificationApi : 새로고침
+  VerificationApi --> AWS : live 4개 도메인
+  VerificationApi --> Graph : live 4개 도메인
+  VerificationApi --> GitHub : live 4개 도메인
+  VerificationApi --> VerificationResponse : 읽기 결과
+  VerificationResponse --> ReviewPage : Pass / Fail / inconclusive
+  note right of VerificationResponse
+  화면을 열어도 Evidence나 Test Run을 쓰지 않는다.
+  제공자 오류·권한 거부는 Pass가 아닌 inconclusive다.
+  end note
+}
+
+frame "2. 증적과 Prowler: 파일은 먼저 불변 버전으로 보관" {
+  rectangle "Evidence 업로드\nProwler JSON / OCSF 선택" as EvidencePage #E1F5FF
+  rectangle "Evidence Asset\nEvidence Version\nSHA-256" as EvidenceVersion #E8F5E9
+  cloud "Private S3 object\nversioned bytes" as EvidenceStore #FFF3E0
+  rectangle "Prowler Import API\nobject · digest · scope 검증" as ProwlerApi #F3E5F5
+  rectangle "허용 check의\nTest Run 생성" as ProwlerRun #E8F5E9
+
+  EvidencePage --> EvidenceVersion : version 생성·선택
+  EvidenceVersion --> EvidenceStore : 원본 bytes 저장
+  EvidencePage --> ProwlerApi : 명시적 import
+  ProwlerApi --> EvidenceVersion : SHA-256·통제 연결 검증
+  ProwlerApi --> ProwlerRun : 정확한 version을 근거로 기록
+}
+
+frame "3. 개선과제 재시험: 방식은 통제별 템플릿이 결정" {
+  rectangle "개선과제\n재시험 화면" as RetestPage #E1F5FF
+  rectangle "Retest context API\nIssue → Instance Control →\nactive template" as RetestContext #F3E5F5
+  rectangle "manual_upload\n승인된 Evidence Version으로\n결과 기록" as ManualRetest #E8F5E9
+  rectangle "automated_collection\nhybrid_collection\n자동 검증 대기 요청" as AutomatedRequest #E8F5E9
+  rectangle "자동 evaluator / collector\n요청 소비는 아직 미연결" as Evaluator #F5F5F5
+
+  RetestPage --> RetestContext : 대상 통제·템플릿 자동 조회
+  RetestContext --> ManualRetest : manual / hybrid
+  RetestContext --> AutomatedRequest : automated / hybrid
+  AutomatedRequest --> Evaluator : planned Test Run
+  note right of AutomatedRequest
+  자동은 최종 Pass/Fail을 만들지 않는다.
+  화면 문구: 자동 검증 대기
+  end note
+}
+
+frame "4. RDS 관계 계보: 클래스 상속이 아닌 외래키와 불변 버전" {
+  rectangle "Common Control\n+ Common Control Revision" as CommonControl #E8F5E9
+  rectangle "Instance Control\n인스턴스별 적용 통제" as InstanceControl #E8F5E9
+  rectangle "Test Definition\n+ Definition Revision\ncollection_mode" as TestTemplate #E8F5E9
+  rectangle "Test Run" as TestRun #E8F5E9
+  rectangle "Test Run Evidence\n특정 version 고정" as RunEvidence #E8F5E9
+  rectangle "Evidence Version\nAsset의 불변 버전" as Version #E8F5E9
+  rectangle "Issue → Retest /\nAutomated request" as IssueWorkflow #E8F5E9
+  rectangle "Snapshot worker\n코드·migration 있음\n운영 스케줄 미구성" as SnapshotWorker #FFF8E1
+
+  CommonControl --> InstanceControl : 조직 범위에 적용
+  CommonControl --> TestTemplate : 통제별 시험 기준
+  InstanceControl --> TestRun : 시험 대상
+  TestTemplate --> TestRun : revision 고정
+  TestRun --> RunEvidence
+  RunEvidence --> Version : 정확한 근거
+  InstanceControl --> IssueWorkflow : 개선과제의 대상
+  IssueWorkflow --> TestRun : 재시험 결과 / 요청
+  SnapshotWorker --> Version : JSON snapshot version
+  SnapshotWorker --> TestRun : immutable 실행 이력
+  note bottom of Version
+  rolling link는 최신 유효 version을 찾는다.
+  snapshot link와 Test Run Evidence는 특정 version을 고정한다.
+  end note
+}
+@enduml

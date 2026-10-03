@@ -422,7 +422,9 @@ Resources:
                 # The connector secret predates this stack and must remain
                 # independently managed: stack updates must never replace or
                 # initialize its live provider credentials.
-                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'
 
   WebInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -537,6 +539,10 @@ Resources:
                   - ecr:PutImage
                   - ecr:UploadLayerPart
                 Resource: !GetAtt EcrRepository.Arn
+              - Sid: PublishOnlyTrivySecretReport
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/secret/latest.json'
               - Sid: StartAndInspectOnlyGapZer0Compute
                 Effect: Allow
                 Action:

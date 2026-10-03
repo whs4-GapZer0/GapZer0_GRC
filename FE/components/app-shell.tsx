@@ -5,6 +5,8 @@ import {
   Boxes,
   FileCheck2,
   LayoutDashboard,
+  Network,
+  Search,
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
@@ -38,7 +40,7 @@ import {
 
 type AppShellProps = {
   children: ReactNode;
-  current: "overview" | "common-controls" | "instances" | "evidence" | "improvements";
+  current: "overview" | "common-controls" | "instances" | "evidence" | "internal-management" | "improvements";
   title: string;
 };
 
@@ -47,6 +49,7 @@ const programNavigation = [
   { id: "common-controls", href: "/controls", label: "프레임워크 항목", icon: BookOpenCheck },
   { id: "instances", href: "/instances", label: "통제 항목", icon: Boxes },
   { id: "evidence", href: "/evidence", label: "증적 관리", icon: FileCheck2 },
+  { id: "internal-management", href: "/internal-management", label: "사내 관리", icon: Network },
   { id: "improvements", href: "/improvements", label: "개선·예외", icon: AlertTriangle },
 ] as const;
 

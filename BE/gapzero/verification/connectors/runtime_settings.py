@@ -29,8 +29,8 @@ class RuntimeSettingsError(Exception):
     """A display-safe configuration lookup failure."""
 
 
-def _secret_values() -> Mapping[str, str]:
-    secret_id = os.environ.get("SECURITY_CONNECTOR_SECRET_ID", "").strip()
+def _secret_values(secret_id_variable: str = "SECURITY_CONNECTOR_SECRET_ID") -> Mapping[str, str]:
+    secret_id = os.environ.get(secret_id_variable, "").strip()
     if not secret_id:
         return {}
     region = os.environ.get("AWS_REGION", "").strip()
@@ -49,16 +49,20 @@ def _secret_values() -> Mapping[str, str]:
 
 
 def values(config: Mapping[str, str] | None = None) -> Mapping[str, str]:
-    """Return explicit test config or environment values over one secret read.
+    """Return explicit test config or environment values over connector secrets.
 
     Empty environment values do not mask a non-empty secret value.  This keeps
     direct local development overrides possible while letting deployed API and
     worker containers share the existing ``gapzero/security-connectors``
-    contract.
+    contract.  Wazuh is kept in its own secret because its private CA and
+    indexer credential have a shorter, independent lifecycle.  Only
+    ``WAZUH_*`` values may be imported from that additional secret.
     """
 
     if config is not None:
         return config
     merged = dict(_secret_values())
+    wazuh_values = _secret_values("WAZUH_CONNECTOR_SECRET_ID")
+    merged.update({name: value for name, value in wazuh_values.items() if name.startswith("WAZUH_")})
     merged.update({name: value.strip() for name, value in os.environ.items() if isinstance(value, str) and value.strip()})
     return merged

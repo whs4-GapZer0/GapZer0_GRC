@@ -1,0 +1,259 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Private Wazuh 4.14 single-node collector for GapZer0 SCF-C-02 and IEM-C-06/C-07.
+  The stack creates no public listener and writes only Wazuh's dedicated connector
+  secret; an approved SCF-C-02 baseline remains a separate operational decision.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC containing the GapZer0 runtime and managed endpoints.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private, NAT-enabled subnet for the Wazuh central node.
+  GapZeroRuntimeSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Only this security group may read the Wazuh API and alert indexer.
+  AgentIngressCidr:
+    Type: String
+    Description: CIDR of endpoints permitted to enroll with and send events to Wazuh.
+  InstanceType:
+    Type: String
+    Default: t3.xlarge
+    AllowedValues:
+      - t3.xlarge
+      - t3.2xlarge
+    Description: Wazuh Docker single-node needs at least four vCPUs and 8 GiB RAM.
+  WazuhDockerTag:
+    Type: String
+    Default: v4.14.8
+    AllowedPattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+    ConstraintDescription: Use a Wazuh Docker release tag such as v4.14.8.
+
+Resources:
+  WazuhConnectorSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: gapzero/wazuh-connector
+      Description: Runtime-only Wazuh API and indexer settings for GapZer0. Populated by the Wazuh node bootstrap.
+      SecretString: '{}'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Wazuh connector credentials and private CA bundles
+
+  WazuhSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private Wazuh API, indexer, and agent enrollment ingress.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: GapZer0 reads Wazuh manager API only.
+          IpProtocol: tcp
+          FromPort: 55000
+          ToPort: 55000
+          SourceSecurityGroupId: !Ref GapZeroRuntimeSecurityGroupId
+        - Description: GapZer0 reads Wazuh alert indexer only.
+          IpProtocol: tcp
+          FromPort: 9200
+          ToPort: 9200
+          SourceSecurityGroupId: !Ref GapZeroRuntimeSecurityGroupId
+        - Description: Managed agents send encrypted event traffic over TCP.
+          IpProtocol: tcp
+          FromPort: 1514
+          ToPort: 1514
+          CidrIp: !Ref AgentIngressCidr
+        - Description: Managed agents send encrypted event traffic over UDP.
+          IpProtocol: udp
+          FromPort: 1514
+          ToPort: 1514
+          CidrIp: !Ref AgentIngressCidr
+        - Description: Managed agents enroll through the Wazuh authentication service.
+          IpProtocol: tcp
+          FromPort: 1515
+          ToPort: 1515
+          CidrIp: !Ref AgentIngressCidr
+      SecurityGroupEgress:
+        - Description: OS packages, Docker images, and Wazuh release artifacts.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over UDP.
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over TCP.
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: gapzero-wazuh-sg
+        - Key: Project
+          Value: GapZer0
+
+  WazuhRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: gapzero-wazuh-runtime
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: WriteOnlyWazuhConnectorBootstrap
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:PutSecretValue
+                Resource: !Ref WazuhConnectorSecret
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  WazuhInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: gapzero-wazuh-runtime
+      Roles:
+        - !Ref WazuhRuntimeRole
+
+  WazuhInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref WazuhInstanceProfile
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref WazuhSecurityGroup
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeSize: 80
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: gapzero-wazuh
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Private Wazuh central node for SCF-C-02 and IEM controls
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+
+          dnf install -y docker git jq openssl
+          systemctl enable --now docker
+          sysctl -w vm.max_map_count=262144
+          printf '%s\n' 'vm.max_map_count=262144' >/etc/sysctl.d/99-gapzero-wazuh.conf
+
+          install -d -m 700 /opt/wazuh
+          git clone --depth 1 --branch '${WazuhDockerTag}' https://github.com/wazuh/wazuh-docker.git /opt/wazuh/wazuh-docker
+          cd /opt/wazuh/wazuh-docker/single-node
+
+          token="$(curl --fail --silent --show-error -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
+          private_ip="$(curl --fail --silent --show-error -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/local-ipv4)"
+          password() { printf 'Gz!%s9a' "$(openssl rand -hex 24)"; }
+          indexer_admin_password="$(password)"
+          indexer_reader_password="$(password)"
+          api_admin_password="$(password)"
+          api_reader_password="$(password)"
+
+          # The generated indexer certificates retain their internal Docker DNS
+          # names and also contain the private EC2 IP as a SAN. GapZer0 can
+          # therefore verify TLS when it connects through the VPC address.
+          sed -i "s/ip: wazuh.indexer/ip: $private_ip/; s/ip: wazuh.manager/ip: $private_ip/" config/certs.yml
+          docker compose -f generate-indexer-certs.yml run --rm generator
+
+          wazuh_image_tag="$(printf '%s' '${WazuhDockerTag}' | sed 's/^v//')"
+          indexer_admin_hash="$(docker run --rm --entrypoint bash "wazuh/wazuh-indexer:$wazuh_image_tag" /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$indexer_admin_password" | tail -n 1)"
+          indexer_reader_hash="$(docker run --rm --entrypoint bash "wazuh/wazuh-indexer:$wazuh_image_tag" /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$indexer_reader_password" | tail -n 1)"
+          python3 - config/wazuh_indexer/internal_users.yml "$indexer_admin_hash" <<'PY'
+          from pathlib import Path
+          import re
+          path, password_hash = Path(__import__('sys').argv[1]), __import__('sys').argv[2]
+          contents = path.read_text()
+          updated, count = re.subn(r'(admin:\n  hash: )"[^"]+"', r'\1"' + password_hash + '"', contents, count=1)
+          if count != 1:
+              raise SystemExit('Could not update the Wazuh indexer administrator hash')
+          path.write_text(updated)
+          PY
+          printf '%s\n' '' 'gapzero-reader:' "  hash: \"$indexer_reader_hash\"" '  reserved: false' '  backend_roles:' '  - "gapzero_alert_reader"' '  description: "GapZer0 alert index reader"' >>config/wazuh_indexer/internal_users.yml
+          cp build-docker-images/wazuh-indexer/config/roles.yml config/wazuh_indexer/roles.yml
+          cp build-docker-images/wazuh-indexer/config/roles_mapping.yml config/wazuh_indexer/roles_mapping.yml
+          printf '%s\n' '' 'gapzero_alert_reader:' '  reserved: false' '  hidden: false' '  cluster_permissions: []' '  index_permissions:' '  - index_patterns:' '    - "wazuh-alerts-*"' '    dls: ""' '    fls: []' '    masked_fields: []' '    allowed_actions:' '    - "read"' '  tenant_permissions: []' '  static: false' >>config/wazuh_indexer/roles.yml
+          printf '%s\n' '' 'gapzero_alert_reader:' '  reserved: false' '  hidden: false' '  backend_roles:' '  - "gapzero_alert_reader"' '  hosts: []' '  users:' '  - "gapzero-reader"' '  and_backend_roles: []' >>config/wazuh_indexer/roles_mapping.yml
+          sed -i "s/INDEXER_PASSWORD=SecretPassword/INDEXER_PASSWORD=$indexer_admin_password/g; s/API_USERNAME=wazuh-wui/API_USERNAME=gapzero-bootstrap/g; s/API_PASSWORD=MyS3cr37P450r.\*-/API_PASSWORD=$api_admin_password/g" docker-compose.yml
+          printf '%s\n' 'services:' '  wazuh.indexer:' '    volumes:' '      - ./config/wazuh_indexer/roles.yml:/usr/share/wazuh-indexer/config/opensearch-security/roles.yml' '      - ./config/wazuh_indexer/roles_mapping.yml:/usr/share/wazuh-indexer/config/opensearch-security/roles_mapping.yml' >compose.gapzero.yml
+
+          docker compose -f docker-compose.yml -f compose.gapzero.yml up -d wazuh.indexer wazuh.manager
+          manager_container="$(docker compose -f docker-compose.yml -f compose.gapzero.yml ps -q wazuh.manager)"
+          test -n "$manager_container"
+
+          # Replace the default Wazuh API certificate with an IP-SAN certificate
+          # and keep hostname verification on in the GapZer0 connector.
+          install -d -m 700 /opt/wazuh/api-tls
+          openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 \
+            -subj "/CN=$private_ip" -addext "subjectAltName=IP:$private_ip" \
+            -keyout /opt/wazuh/api-tls/server.key -out /opt/wazuh/api-tls/server.crt
+          chmod 600 /opt/wazuh/api-tls/server.key
+          docker cp /opt/wazuh/api-tls/server.key "$manager_container":/var/ossec/api/configuration/ssl/server.key
+          docker cp /opt/wazuh/api-tls/server.crt "$manager_container":/var/ossec/api/configuration/ssl/server.crt
+          docker exec "$manager_container" chown wazuh:wazuh /var/ossec/api/configuration/ssl/server.key /var/ossec/api/configuration/ssl/server.crt
+          docker compose -f docker-compose.yml -f compose.gapzero.yml restart wazuh.manager
+
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-bootstrap:$api_admin_password" -X POST "https://$private_ip:55000/security/user/authenticate?raw=true" >/tmp/wazuh-bootstrap-token; then break; fi
+            sleep 5
+          done
+          api_token="$(cat /tmp/wazuh-bootstrap-token)"
+          test -n "$api_token"
+          reader_user_id="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -X POST "https://$private_ip:55000/security/users" -H "Authorization: Bearer $api_token" -H 'Content-Type: application/json' --data "{\"username\":\"gapzero-reader\",\"password\":\"$api_reader_password\"}" | jq -er '.data.affected_items[0].id')"
+          readonly_role_id="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt "https://$private_ip:55000/security/roles" -H "Authorization: Bearer $api_token" | jq -er '.data.affected_items[] | select(.name == "readonly") | .id')"
+          curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -X POST "https://$private_ip:55000/security/users/$reader_user_id/roles?role_ids=$readonly_role_id" -H "Authorization: Bearer $api_token" >/dev/null
+          curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-reader:$api_reader_password" "https://$private_ip:55000/agents?limit=1" >/dev/null
+
+          jq -n \
+            --arg api_url "https://$private_ip:55000" \
+            --arg api_password "$api_reader_password" \
+            --rawfile api_ca /opt/wazuh/api-tls/server.crt \
+            --arg indexer_url "https://$private_ip:9200" \
+            --arg indexer_password "$indexer_reader_password" \
+            --rawfile indexer_ca config/wazuh_indexer_ssl_certs/root-ca.pem \
+            '{WAZUH_API_URL:$api_url,WAZUH_API_USERNAME:"gapzero-reader",WAZUH_API_PASSWORD:$api_password,WAZUH_CA_BUNDLE:$api_ca,WAZUH_INDEXER_URL:$indexer_url,WAZUH_INDEXER_USERNAME:"gapzero-reader",WAZUH_INDEXER_PASSWORD:$indexer_password,WAZUH_INDEXER_CA_BUNDLE:$indexer_ca}' >/opt/wazuh/connector-secret.json
+          aws secretsmanager put-secret-value --secret-id '${WazuhConnectorSecret}' --secret-string file:///opt/wazuh/connector-secret.json >/dev/null
+          rm -f /tmp/wazuh-bootstrap-token /opt/wazuh/connector-secret.json
+
+Outputs:
+  InstanceId:
+    Description: SSM-managed Wazuh central node.
+    Value: !Ref WazuhInstance
+  PrivateIp:
+    Description: Private Wazuh API and indexer address. Do not expose it publicly.
+    Value: !GetAtt WazuhInstance.PrivateIp
+  ConnectorSecretArn:
+    Description: Dedicated Wazuh setting secret read by the GapZer0 runtime after deployment.
+    Value: !Ref WazuhConnectorSecret
+  SecurityGroupId:
+    Description: Private Wazuh security group.
+    Value: !Ref WazuhSecurityGroup

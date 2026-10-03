@@ -372,6 +372,13 @@ class LiveVerificationCollectorTest(unittest.TestCase):
 
         self.assertTrue(all(item["judgment"] == "passed" for item in observations))
         self.assertIn("NetBox network baseline", [item["source"] for item in observations])
+        baseline = [item for item in observations if item.get("kind") == "network_baseline"]
+        self.assertEqual(len(baseline), 1)
+        self.assertEqual(baseline[0]["target"], "vpc-123")
+        self.assertIn("인터넷 게이트웨이 허용", baseline[0]["summary"])
+        self.assertIn("공개 TCP 80, 443", baseline[0]["summary"])
+        self.assertIn("공개 UDP 없음", baseline[0]["summary"])
+        self.assertIn("VPC Flow Log(ACTIVE·ALL) 필수", baseline[0]["summary"])
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
     @patch("gapzero.verification.live.boto3.client")
@@ -582,6 +589,31 @@ class LiveVerificationCollectorTest(unittest.TestCase):
 
         self.assertEqual(observations[0]["judgment"], "passed")
 
+    def test_graph_conditional_access_without_a_global_mfa_policy_fails(self):
+        policy = {
+            "state": "enabled",
+            "grantControls": {"builtInControls": ["mfa"]},
+            "conditions": {
+                "users": {"includeUsers": ["All"], "excludeUsers": ["breakglass-user-id"]},
+                "applications": {"includeApplications": ["All"]},
+            },
+        }
+        with patch.object(live, "_graph_token", return_value=("fixture-token", "https://graph.microsoft.com/v1.0")), patch.object(
+            live, "_json_request", return_value={"value": [policy]},
+        ):
+            observations = live.graph_conditional_access()
+
+        self.assertEqual(observations[0]["judgment"], "failed")
+        self.assertIn("정책이 없습니다", observations[0]["summary"])
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_graph_missing_configuration_identifies_only_required_setting_names(self):
+        observation = live.graph_mfa()[0]
+
+        self.assertEqual(observation["judgment"], "inconclusive")
+        self.assertIn("ENTRA_TENANT_ID, ENTRA_CLIENT_ID, ENTRA_CLIENT_SECRET", observation["summary"])
+        self.assertNotIn("client_secret=", observation["summary"])
+
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True)
     @patch("gapzero.verification.live._direct_aws_client", return_value=_ConnectorSecretClient())
     def test_connector_credentials_can_be_loaded_from_the_dedicated_secret(self, client):
@@ -589,6 +621,15 @@ class LiveVerificationCollectorTest(unittest.TestCase):
             live._configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN"),
             ("whs4-GapZer0", "GapZer0_GRC", "fixture-token"),
         )
+        client.assert_called_once_with("secretsmanager")
+
+    @patch.dict(os.environ, {
+        "AWS_REGION": "ap-northeast-2",
+        "WAZUH_CONNECTOR_SECRET_ID": "gapzero/wazuh-connector",
+    }, clear=True)
+    @patch("gapzero.verification.live._direct_aws_client", return_value=_ConnectorSecretClient('{"WAZUH_API_URL":"https://wazuh.internal"}'))
+    def test_wazuh_connector_value_uses_the_dedicated_wazuh_secret(self, client):
+        self.assertEqual(live._connector_value("WAZUH_API_URL"), "https://wazuh.internal")
         client.assert_called_once_with("secretsmanager")
 
     @patch.dict(os.environ, {
@@ -691,7 +732,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
                             self.assert_inconclusive(collector())
 
         for condition in ("connection failure", "permission denied"):
-            with self.subTest(control_key="IAM-C-01", condition=condition, source="Frappe HR"):
+            with self.subTest(control_key="IAM-E-01", condition=condition, source="Frappe HR"):
                 failure = live.ConnectorError(f"fixture-only {condition}")
                 with patch.object(live, "_configured", return_value=("https://fixture.invalid", "fixture-token")), patch.object(live, "_json_request", side_effect=failure):
                     self.assert_inconclusive(live.frappe_hr_employees())
@@ -699,22 +740,26 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
     def test_real_provider_collectors_are_registered_for_target_controls(self) -> None:
         expected = {
             "SCF-C-01": (live.aws_s3_baseline,),
-            "SCF-C-02": (live.wazuh_agents, live.wazuh_endpoint_collection),
+            "SCF-C-02": (live.wazuh_agents, live.wazuh_scf_c_02_inventory),
             "SNS-C-01": (live.aws_network_baseline,),
-            "IAM-C-01": (live.frappe_hr_employees, live.graph_directory_users, live.aws_iam_identity_inventory, live.github_organization_members),
+            "IAM-C-01": (live.graph_directory_users, live.aws_iam_identity_inventory, live.github_organization_members),
             "IAM-C-02": (live.aws_iam_mfa, live.graph_mfa, live.graph_conditional_access),
             "IAM-E-01": (live.frappe_hr_employees, live.graph_directory_users),
             "IAM-E-02": (live.graph_applications,),
             "IAM-L-01": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "APP-E-01": (live.github_release_gate,),
+            "IEM-C-04": (live.aws_iem_c_04_flow_log_insights, live.information_event.collect_azure_iem_c_04_flow_logs),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
         self.assertEqual(live.COLLECTORS["CON-C-07"], (live.continuity_physical.collect_con_c_07,))
+        self.assertEqual(live.COLLECTORS["INF-E-02"], (live.information_event.collect_inf_e_02,))
 
     def test_published_live_profiles_are_item_level_and_keep_import_only_controls_out_of_collectors(self) -> None:
         self.assertTrue(set(live.COLLECTORS).issubset(live.CONTROL_PROFILES))
         self.assertIn("INF-E-01", live.CONTROL_PROFILES)
         self.assertIn("CON-C-07", live.CONTROL_PROFILES)
+        self.assertIn("INF-E-02", live.CONTROL_PROFILES)
+        self.assertIn("IEM-C-04", live.CONTROL_PROFILES)
         self.assertNotIn("INF-E-01", live.COLLECTORS)
         self.assertNotIn("IAM-C-03", live.CONTROL_PROFILES)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
@@ -724,27 +769,94 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertEqual(
             [(source.source, source.reference) for source in identity_profile.required_sources],
             [
-                ("Frappe HR", "/api/resource/Employee"),
                 ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
                 ("AWS IAM Credential Report", "iam:GetCredentialReport"),
                 ("GitHub Organization Members", "/orgs/{owner}/members"),
             ],
         )
 
-    def test_wazuh_endpoint_collection_reads_published_package_and_last_scan_paths_without_a_false_pass(self) -> None:
+        network_event_profile = live.control_profile("IEM-C-04")
+        self.assertIsNotNone(network_event_profile)
+        self.assertEqual(
+            [(source.source, source.reference) for source in network_event_profile.required_sources],
+            [
+                ("CloudWatch Logs Insights", "logs:StartQuery"),
+                ("Azure Flow Logs", "/v1/workspaces/{workspaceId}/query"),
+            ],
+        )
+
+    def test_iem_c_04_cloudwatch_collector_turns_threshold_breach_into_a_failed_observation(self) -> None:
+        current = datetime.now(timezone.utc).isoformat()
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Complete", "results": [[{"field": "@timestamp", "value": current}]]},
+            {"status": "Complete", "results": [[{"field": "rejected", "value": "2"}]]},
+        ]
+        settings = {
+            "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/aws/vpc/flow"]',
+            "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
+            "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
+        }
+
+        with patch.object(live, "_connector_value", side_effect=lambda name: settings.get(name, "")), \
+             patch.object(live, "_aws_client", return_value=client):
+            result = live.aws_iem_c_04_flow_log_insights()
+
+        self.assertEqual(result[0]["judgment"], "failed")
+        self.assertIn("임계값 1건을 초과", result[0]["summary"])
+        self.assertEqual(client.start_query.call_count, 2)
+        self.assertEqual(client.get_query_results.call_count, 2)
+
+    def test_wazuh_endpoint_collection_reads_complete_inventory_and_a_recent_fim_scan(self) -> None:
+        completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with patch.object(
             live,
             "_wazuh_agents",
             return_value=("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}]),
-        ), patch.object(live, "_json_request", return_value={"data": {"affected_items": []}}) as request:
+        ), patch.object(live, "_json_request", side_effect=[
+            {"data": {"affected_items": [{"name": "wazuh-agent"}], "total_affected_items": 1}},
+            {"data": {"affected_items": [{"start": completed_at, "end": completed_at}]}},
+        ]) as request:
             observations = live.wazuh_endpoint_collection()
 
-        self.assertEqual([item["reference"] for item in observations], ["/syscollector/001/packages?limit=1", "/syscheck/001/last_scan"])
-        self.assertTrue(all(item["judgment"] == "inconclusive" for item in observations))
+        self.assertEqual([item["reference"] for item in observations], ["/syscollector/001/packages?limit=500&offset=0", "/syscheck/001/last_scan"])
+        self.assertTrue(all(item["judgment"] == "passed" for item in observations))
         self.assertEqual([call.args[0] for call in request.call_args_list], [
-            "https://wazuh.fixture.invalid/syscollector/001/packages?limit=1",
+            "https://wazuh.fixture.invalid/syscollector/001/packages?limit=500&offset=0",
             "https://wazuh.fixture.invalid/syscheck/001/last_scan",
         ])
+
+    def test_scf_c_02_uses_an_approved_wazuh_policy_for_pass_and_fail(self) -> None:
+        completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        policy = json.dumps({
+            "schema": live.WAZUH_SCF_C02_POLICY_SCHEMA,
+            "agents": {"fixture-agent": {"allowed_packages": ["wazuh-agent"], "fim_max_age_hours": 24}},
+        })
+        agents = ("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}])
+        successful_reads = [
+            {"data": {"affected_items": [{"name": "wazuh-agent"}], "total_affected_items": 1}},
+            {"data": {"affected_items": [{"start": completed_at, "end": completed_at}]}},
+        ]
+        with patch.object(live, "_wazuh_agents", return_value=agents), patch.object(live, "_connector_value", return_value=policy), patch.object(live, "_json_request", side_effect=successful_reads):
+            passed = live.wazuh_scf_c_02_inventory()
+        self.assertTrue(all(item["judgment"] == "passed" for item in passed))
+
+        unapproved_reads = [
+            {"data": {"affected_items": [{"name": "wazuh-agent"}, {"name": "telnet"}], "total_affected_items": 2}},
+            {"data": {"affected_items": [{"start": completed_at, "end": completed_at}]}},
+        ]
+        with patch.object(live, "_wazuh_agents", return_value=agents), patch.object(live, "_connector_value", return_value=policy), patch.object(live, "_json_request", side_effect=unapproved_reads):
+            failed = live.wazuh_scf_c_02_inventory()
+        self.assertEqual(failed[0]["judgment"], "failed")
+        self.assertIn("승인 목록 밖 패키지 1건", failed[0]["summary"])
+
+    def test_scf_c_02_missing_baseline_is_failed_not_inconclusive(self) -> None:
+        agents = ("https://wazuh.fixture.invalid", {"Authorization": "Bearer fixture"}, sentinel.context, [{"id": "001", "name": "fixture-agent", "status": "active"}])
+        with patch.object(live, "_wazuh_agents", return_value=agents), patch.object(live, "_connector_value", return_value=""):
+            observations = live.wazuh_scf_c_02_inventory()
+        self.assertEqual(observations[0]["judgment"], "failed")
+        self.assertIn(live.WAZUH_SCF_C02_POLICY_KEY, observations[0]["summary"])
 
 
 class ManualVerificationChecklistTest(unittest.TestCase):
@@ -1100,9 +1212,8 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         self.assertEqual(result["live_observations"], [])
         self.assertEqual(result["live_observation_state"], "pending")
         latest.assert_called_once_with(connection, INSTANCE_CONTROL_ID)
-        self.assertEqual(result["definition"]["method"], "Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조")
+        self.assertEqual(result["definition"]["method"], "Entra ID·AWS IAM·GitHub 계정 일일 대조")
         self.assertEqual(result["definition"]["required_sources"], [
-            {"source": "Frappe HR", "reference": "/api/resource/Employee"},
             {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,employeeId,accountEnabled"},
             {"source": "AWS IAM Credential Report", "reference": "iam:GetCredentialReport"},
             {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},

@@ -64,6 +64,16 @@ The deployment starts three containers on an internal Docker network:
 - `gapzero-proxy`: the public TLS endpoint. It forwards `/api/*` to Flask and
   all other requests to the frontend.
 
+## Private Wazuh connector
+
+`wazuh.yml` is a separate Seoul-region stack for SCF-C-02 and IEM-C-06/C-07.
+It deploys a private Wazuh 4.14 Manager/Indexer node without Dashboard or a
+public listener, and creates `gapzero/wazuh-connector` for only `WAZUH_*`
+runtime values. Update this bootstrap stack first so the API/worker role can
+read that dedicated secret, then deploy `wazuh.yml` into a NAT-enabled private
+subnet. Full operational sequencing and the required human-approved SCF-C-02
+package/FIM baseline are in `docs/wazuh-scf-iem-integration.md`.
+
 ## Continuity verification schedule
 
 `continuity-verification-schedule.yml` is deliberately a separate, small

@@ -25,14 +25,14 @@ type ControlVerificationProfile = {
 type VerificationStatus = "통과" | "개선 필요" | "평가 불가" | "운영 중" | "재시험 필요";
 
 const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, "mode">> = {
-  "IAM-C-01": { schedule: "일일 대조", sources: "HRIS · Microsoft Entra ID · AWS IAM · GitHub", trigger: "퇴직·이동 발생 시 즉시 재검증", cadence: "daily" },
+  "IAM-C-01": { schedule: "일일 대조", sources: "Microsoft Entra ID · AWS IAM · GitHub", trigger: "계정·권한 변경 시 즉시 재검증", cadence: "daily" },
   "IAM-C-02": { schedule: "일일", sources: "Microsoft Entra ID · AWS IAM", trigger: "인증 정책 변경 시 즉시 재검증", cadence: "daily" },
   "IAM-E-01": { schedule: "일일", sources: "HRIS · Microsoft Entra ID", trigger: "입·이동·퇴직 발생 시 즉시 재검증", cadence: "daily" },
   "IAM-E-02": { schedule: "일일", sources: "Microsoft Graph Applications", cadence: "daily" },
   "SCF-C-01": { schedule: "일일", sources: "Prowler", trigger: "구성 변경 직후 재실행", cadence: "daily" },
   "SCF-C-02": { schedule: "일일", sources: "Wazuh", trigger: "패키지·파일 변경 시 재실행", cadence: "daily" },
   "APP-E-01": { schedule: "PR·빌드·릴리스마다 + 일일 경보 동기화", sources: "GitHub · Trivy · Semgrep · Syft · Dependency-Track", cadence: "event" },
-  "SNS-C-01": { schedule: "일일", sources: "AWS Security Group · Azure NSG · Flow Logs", cadence: "daily" },
+  "SNS-C-01": { schedule: "일일", sources: "AWS VPC · NetBox Config Context · Flow Logs", cadence: "daily" },
   "IEM-C-01": { schedule: "일 1회", sources: "Microsoft Graph · Wazuh", cadence: "daily" },
   "IEM-C-04": { schedule: "일일", sources: "CloudWatch Logs Insights · Azure Flow Logs", cadence: "daily" },
   "IEM-C-05": { schedule: "일일", sources: "Microsoft Graph Sign-ins · Directory Audits", cadence: "daily" },
@@ -133,10 +133,10 @@ function EvidenceMatrix({ columns, issuesFirst = true, problem, rows, title }: {
 }
 
 function IdentityVerificationBoard() {
-  return <EvidenceMatrix columns={["HRIS 재직 상태", "Entra ID 계정", "AWS IAM 추가 인증", "GitHub 조직 소속"]} issuesFirst rows={[
-    { label: "EMP-0142", cells: [{ value: "재직", source: "HRIS.employee_status", status: "통과" }, { value: "연결됨", source: "Entra.employeeId", status: "통과" }, { value: "등록됨", source: "IAM.mfa_active", status: "통과" }, { value: "소속", source: "GitHub.membership", status: "통과" }] },
-    { label: "EMP-0189", cells: [{ value: "퇴직", source: "HRIS.employee_status", status: "통과" }, { value: "사용 중", source: "Entra.accountEnabled", status: "개선 필요" }, { value: "해당 없음", source: "IAM.user_name", status: "통과" }, { value: "소속", source: "GitHub.membership", status: "개선 필요" }] },
-  ]} problem={{ rule: "퇴직자 계정 비활성화", target: "EMP-0189", observed: "Entra ID=사용 중 · GitHub=소속", expected: "퇴직 후 내부 SLA 내 비활성", source: "HRIS · Entra ID · GitHub" }} title="계정 연결 검증 매트릭스" />;
+  return <EvidenceMatrix columns={["Entra ID 계정", "AWS IAM 계정", "GitHub 조직 소속"]} issuesFirst rows={[
+    { label: "min.ji@demo.example", cells: [{ value: "사용 중", source: "Entra.userPrincipalName", status: "통과" }, { value: "min.ji", source: "IAM.user_name", status: "통과" }, { value: "min-ji", source: "GitHub.login", status: "통과" }] },
+    { label: "service-payment", cells: [{ value: "해당 없음", source: "Entra.userPrincipalName", status: "통과" }, { value: "svc-payment", source: "IAM.user_name", status: "개선 필요" }, { value: "payment-bot", source: "GitHub.login", status: "개선 필요" }] },
+  ]} problem={{ rule: "사람 계정의 정규화 식별자 일치, 서비스 계정의 소유자·검토일 확인", target: "service-payment", observed: "owner·reviewed_at 없음", expected: "승인된 별칭 또는 서비스 계정 소유자·최근 검토일", source: "Microsoft Graph Users · AWS IAM Credential Report · GitHub Organization Members" }} title="계정 연결 검증 매트릭스" />;
 }
 
 function MfaVerificationBoard() {
@@ -204,13 +204,6 @@ function EventCorrelationBoard() {
   ]} problem={{ rule: "동일 계정의 위치 이상 로그인·AWS 접근·권한 변경", target: "e.park · app-01", observed: "3개 기록 · 5분 이내", expected: "상관 규칙 미일치", source: "Entra ID · CloudTrail · Wazuh" }} title="보안 사건·원본 기록 매트릭스" />;
 }
 
-function NetworkEventBoard() {
-  return <EvidenceMatrix columns={["최신 Flow Log", "기준 초과 흐름", "경보 상태"]} rows={[
-    { label: "vpc-prod", cells: [{ value: "5분 전", source: "CloudWatch.last_event_time", status: "통과" }, { value: "0건", source: "LogsInsights.query", status: "통과" }, { value: "없음", source: "GapZer0.alert", status: "통과" }] },
-    { label: "vnet-customer", cells: [{ value: "48분 전", source: "AzureFlowLogs.last_event_time", status: "개선 필요" }, { value: "1건", source: "AzureFlowLogs.query", status: "개선 필요" }, { value: "미처리", source: "GapZer0.alert", status: "개선 필요" }] },
-  ]} problem={{ rule: "Flow Log 수집 공백 및 기준 초과 통신", target: "vnet-customer", observed: "48분 수집 공백 · 미처리 경보 1건", expected: "최신 로그 수집 및 경보 처리", source: "CloudWatch Logs Insights · Azure Flow Logs" }} title="네트워크 이상 탐지 검증 매트릭스" />;
-}
-
 function IdentityEventBoard() {
   return <EvidenceMatrix columns={["로그 최신성", "이상 로그인 규칙", "권한 상승 규칙"]} rows={[
     { label: "Microsoft Entra ID", cells: [{ value: "3분 전", source: "Graph.signIns.createdDateTime", status: "통과" }, { value: "실행됨", source: "GapZer0.rule.IAM-ANOM-01", status: "통과" }, { value: "실행됨", source: "GapZer0.rule.IAM-ANOM-04", status: "통과" }] },
@@ -262,7 +255,7 @@ export type LiveDefinitionData = {
 // Controls in the existing (non-live) domains whose boards render live_observations.
 export const LIVE_BOARD_CONTROL_IDS = new Set([
   "AST-C-01", "AST-C-02", "AST-C-06", "AST-E-01", "HRS-C-01", "HRS-C-02",
-  "CON-C-01", "INF-C-01", "INF-E-01", "IEM-C-01", "IEM-C-05", "IEM-C-06", "IEM-C-07",
+  "CON-C-01", "INF-C-01", "INF-E-01", "IEM-C-01", "IEM-C-04", "IEM-C-05", "IEM-C-06", "IEM-C-07",
   "PHY-C-01", "TVM-C-01", "SUP-C-02", "SUP-C-06", "SUP-E-04",
 ]);
 
@@ -338,6 +331,7 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
       "SUP-C-06": { finding: "공급자 저장소 보안 검사 결과", title: "공급자 저장소 보안 검증 매트릭스", rule: "공개 공급자 저장소와 package 악성 징후 검토", expected: "Scorecard 검토 및 명시적 OSM 악성 match 없음", source: "OpenSSF Scorecard · OpenSourceMalware" },
       "SUP-E-04": { finding: "공급자 위험 관측 결과", title: "공급자 위험 검증 매트릭스", rule: "공급자 위험의 추적 및 조치", expected: "Dependency-Track·Scorecard 검토 및 명시적 OSM 악성 match 없음", source: "Dependency-Track · OpenSSF Scorecard · OpenSourceMalware" },
       "IEM-C-01": { finding: "보안 사건 상관 결과", title: "보안 사건·원본 기록 매트릭스", rule: "동일 식별자의 Graph sign-in·Wazuh alert 상관", expected: "상관 규칙 미일치 또는 검토 완료", source: "Microsoft Graph · Wazuh" },
+      "IEM-C-04": { finding: "네트워크 이상 탐지 결과", title: "네트워크 이상 탐지 검증 매트릭스", rule: "Flow Log 수집 공백 및 승인 임계값 초과 거부 흐름", expected: "두 Flow Log source의 최신성 기준 충족 및 거부 흐름 임계값 이내", source: "CloudWatch Logs Insights · Azure Flow Logs" },
       "IEM-C-05": { finding: "사용자·권한 이상 탐지 결과", title: "사용자·권한 이상 탐지 검증 매트릭스", rule: "불가능한 이동·권한 상승·의심 로그인 탐지", expected: "규칙 실행 및 High 경보 검토", source: "Microsoft Graph" },
       "IEM-C-06": { finding: "엔드포인트 이상 탐지 결과", title: "엔드포인트 이상 탐지 검증 매트릭스", rule: "엔드포인트 Agent·High 경보 수집", expected: "Agent 활성 및 High 경보 수집", source: "Wazuh" },
       "IEM-C-07": { finding: "로그 생성·가용성 결과", title: "로그 생성·가용성 검증 매트릭스", rule: "필수 수집원 로그 최신성", expected: "조직이 정한 최신성 기준 이내", source: "Microsoft Graph · CloudTrail · Wazuh" },
@@ -360,10 +354,7 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
   if (domain === "application") return <ReleaseSecurityGateBoard />;
   if (domain === "network") return <NetworkPolicyBoard />;
   if (domain === "assurance") return <AssuranceClosureBoard />;
-  if (domain === "event") {
-    if (controlId === "IEM-C-04") return <NetworkEventBoard />;
-    return <EventCorrelationBoard />;
-  }
+  if (domain === "event") return <EventCorrelationBoard />;
   return <RiskPrioritizationBoard />;
 }
 
