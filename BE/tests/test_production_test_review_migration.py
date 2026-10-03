@@ -18,8 +18,8 @@ IEM_C_04_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iem_c_04_f
 IAM_C_03_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iam_c_03_personnel_iam_lifecycle.sql"
 INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
 IAM_LIVE_IDENTITY_MIGRATION = ROOT / "database" / "migrations" / "0031_reconcile_iam_live_identity_definitions.sql"
-IEM_C_04_AWS_MIGRATION = ROOT / "database" / "migrations" / "0033_publish_iem_c_04_aws_flow_log_only.sql"
-IEM_ENTRA_FREE_MIGRATION = ROOT / "database" / "migrations" / "0034_publish_iem_entra_free_definitions.sql"
+IEM_C_04_AWS_MIGRATION = ROOT / "database" / "migrations" / "0034_publish_iem_c_04_aws_flow_log_only.sql"
+IEM_ENTRA_FREE_MIGRATION = ROOT / "database" / "migrations" / "0035_publish_iem_entra_free_definitions.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -171,6 +171,13 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("디렉터리 감사", plan)
         self.assertNotIn("sign-in", plan)
         self.assertIn("FROM testing.test_runs AS run", sql)
+
+    def test_supplier_live_collectors_are_scheduled_daily(self) -> None:
+        sql = (ROOT / "database" / "migrations" / "0033_schedule_supplier_live_collectors_daily.sql").read_text(encoding="utf-8")
+
+        self.assertIn("control.control_key IN ('SUP-C-02', 'SUP-E-04')", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
 
     def test_iam_c_03_and_iem_c_04_use_distinct_test_definition_ids(self) -> None:
         iem_sql = IEM_C_04_MIGRATION.read_text(encoding="utf-8")

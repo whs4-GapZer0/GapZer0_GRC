@@ -505,10 +505,12 @@ PUBLISHED_CONTROL_FREQUENCIES = {
     "IEM-C-12": "ad_hoc", "IEM-C-13": "ad_hoc", "IEM-C-14": "ad_hoc", "IEM-C-15": "ad_hoc",
     "IEM-C-16": "ad_hoc", "IEM-C-17": "ad_hoc", "IEM-C-18": "ad_hoc",
     "IEM-E-01": "monthly", "IEM-E-02": "ad_hoc", "IEM-E-03": "ad_hoc", "IEM-E-04": "ad_hoc",
-    # Supplier relationships
-    "SUP-C-01": "semiannual", "SUP-C-02": "event_driven", "SUP-C-03": "event_driven",
+    # Supplier relationships.  SUP-C-02 and SUP-E-04 have live supply-chain
+    # collectors, so they are collected daily like SUP-C-05; supplier
+    # onboarding and change reviews remain separate evidence paths.
+    "SUP-C-01": "semiannual", "SUP-C-02": "daily", "SUP-C-03": "event_driven",
     "SUP-C-04": "event_driven", "SUP-C-05": "daily", "SUP-C-06": "monthly",
-    "SUP-C-07": "event_driven",
+    "SUP-C-07": "event_driven", "SUP-E-04": "daily",
     # Threat and vulnerability management.  TVM-C-01's daily timer is the
     # Prowler component; CI/image and Greenbone-weekly work remain distinct
     # triggers in its published schedule text.
