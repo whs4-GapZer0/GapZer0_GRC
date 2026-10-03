@@ -65,6 +65,21 @@ WAZUH_PAGE_SIZE = 500
 WAZUH_MAX_PACKAGE_ITEMS = 5_000
 WAZUH_SCF_C02_POLICY_KEY = "WAZUH_SCF_C_02_POLICY_JSON"
 WAZUH_SCF_C02_POLICY_SCHEMA = "gapzero.wazuh-scf-c-02/v1"
+PROVIDER_ERROR_BODY_MAX_BYTES = 64 * 1024
+# Microsoft Graph returns this code for reports that require Entra ID P1/P2.
+GRAPH_NON_PREMIUM_TENANT_ERROR = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
+GRAPH_MAX_PRIVILEGED_USERS = 200
+# Authentication methods that satisfy a second factor. Password, e-mail (SSPR
+# only) and temporary access passes are intentionally excluded.
+GRAPH_MFA_METHOD_TYPES = frozenset({
+    "#microsoft.graph.microsoftAuthenticatorAuthenticationMethod",
+    "#microsoft.graph.phoneAuthenticationMethod",
+    "#microsoft.graph.fido2AuthenticationMethod",
+    "#microsoft.graph.softwareOathAuthenticationMethod",
+    "#microsoft.graph.hardwareOathAuthenticationMethod",
+    "#microsoft.graph.windowsHelloForBusinessAuthenticationMethod",
+    "#microsoft.graph.platformCredentialAuthenticationMethod",
+})
 
 
 # The data payload of the read-only NetBox Config Context used as the network
@@ -417,10 +432,16 @@ class ConnectorError(Exception):
 
 
 class ConnectorHTTPError(ConnectorError):
-    """A provider HTTP error whose status may have a documented meaning."""
+    """A provider HTTP error whose status may have a documented meaning.
 
-    def __init__(self, status_code: int):
+    ``provider_code`` keeps only a provider's machine-readable error code
+    (for example Microsoft Graph's ``error.code``). Error messages and bodies
+    are never surfaced because they can contain tenant or request details.
+    """
+
+    def __init__(self, status_code: int, provider_code: str | None = None):
         self.status_code = status_code
+        self.provider_code = provider_code
         super().__init__(
             "외부 API 읽기 권한 또는 토큰이 유효하지 않습니다."
             if status_code in {401, 403}
@@ -1464,13 +1485,31 @@ def _personnel_iam_lifecycle_observations(
     return results
 
 
+def _provider_error_code(error: HTTPError) -> str | None:
+    """Return a bounded, machine-readable provider error code if present."""
+
+    try:
+        body = error.read(PROVIDER_ERROR_BODY_MAX_BYTES + 1)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(body, bytes) or len(body) > PROVIDER_ERROR_BODY_MAX_BYTES:
+        return None
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    detail = payload.get("error") if isinstance(payload, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return code if isinstance(code, str) and 0 < len(code) <= 128 and code.replace("_", "").isalnum() else None
+
+
 def _json_request(url: str, *, headers: dict[str, str] | None = None, data: bytes | None = None, context: ssl.SSLContext | None = None) -> Any:
     request = Request(url, headers=headers or {}, data=data, method="POST" if data is not None else "GET")
     try:
         with urlopen(request, timeout=15, context=context) as response:
             return json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
-        raise ConnectorHTTPError(error.code) from error
+        raise ConnectorHTTPError(error.code, _provider_error_code(error)) from error
     except (URLError, TimeoutError, json.JSONDecodeError) as error:
         raise ConnectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
 
@@ -1733,9 +1772,13 @@ def wazuh_scf_c_02_inventory() -> list[dict[str, str]]:
             continue
         try:
             package_path, packages = _wazuh_packages(base_url, headers, context, agent_id)
-            names = {package.get("name") for package in packages if isinstance(package.get("name"), str) and package["name"].strip()}
-            if len(names) != len(packages):
+            # RPM/DEB inventories legitimately repeat a name for several
+            # installed versions or architectures (kernel, gpg-pubkey). The
+            # approval baseline is name-based, so compare the name set; only a
+            # row without a usable name makes the inventory incomplete.
+            if any(not isinstance(package.get("name"), str) or not package["name"].strip() for package in packages):
                 raise ConnectorError("Wazuh package inventory에 이름이 없는 항목이 있습니다.")
+            names = {package["name"].strip() for package in packages}
             unexpected = sorted(names - policy.allowed_packages)
             missing = sorted(policy.allowed_packages - names)
             results.append(observation(
@@ -1842,22 +1885,96 @@ def graph_identity_binding_accounts() -> list[dict[str, str]]:
         return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
 
 
-def graph_mfa() -> list[dict[str, str]]:
-    try:
-        token, endpoint = _graph_token()
-        users = _graph_items(
-            endpoint + "/reports/authenticationMethods/userRegistrationDetails?$select=userPrincipalName,isMfaRegistered,isAdmin&$top=100",
+def _graph_requires_premium(error: ConnectorError) -> bool:
+    return (
+        isinstance(error, ConnectorHTTPError)
+        and error.status_code == 403
+        and error.provider_code == GRAPH_NON_PREMIUM_TENANT_ERROR
+    )
+
+
+def _graph_privileged_users(token: str, endpoint: str) -> dict[str, str]:
+    """Return active directory-role members that are users, keyed by object id.
+
+    ``/directoryRoles`` lists only activated roles, which is where active
+    assignments live. Members are read per role with complete pagination
+    instead of ``$expand`` because an expansion is capped by Microsoft Graph.
+    """
+
+    users: dict[str, str] = {}
+    for role in _graph_items(endpoint + "/directoryRoles?$select=id,displayName", token):
+        role_id = role.get("id")
+        if not isinstance(role_id, str) or not role_id:
+            raise ConnectorError("Microsoft Graph directory role 응답 형식이 올바르지 않습니다.")
+        members = _graph_items(
+            endpoint + f"/directoryRoles/{quote(role_id, safe='')}/members?$select=id,userPrincipalName",
             token,
         )
+        for member in members:
+            if member.get("@odata.type") != "#microsoft.graph.user":
+                continue
+            member_id = member.get("id")
+            if not isinstance(member_id, str) or not member_id:
+                raise ConnectorError("Microsoft Graph directory role member 응답 형식이 올바르지 않습니다.")
+            users[member_id] = str(member.get("userPrincipalName") or member_id)
+            if len(users) > GRAPH_MAX_PRIVILEGED_USERS:
+                raise ConnectorError("Microsoft Graph 관리자 역할 구성원 수가 허용 범위를 초과했습니다.")
+    return users
+
+
+def _graph_admin_mfa_methods(token: str, endpoint: str) -> list[dict[str, str]]:
+    """Entra ID Free fallback for IAM-C-02's administrator MFA check.
+
+    ``userRegistrationDetails`` is an Entra ID P1/P2 report. Free tenants can
+    still read each privileged user's registered authentication methods, so
+    the same question is answered from the authoritative method objects.
+    """
+
+    users = _graph_privileged_users(token, endpoint)
+    if not users:
+        return [observation(
+            "Microsoft Graph", "Entra tenant", "/directoryRoles", "failed",
+            "활성 관리자 역할 구성원을 찾지 못했습니다.",
+        )]
+    results = []
+    for user_id, principal in sorted(users.items(), key=lambda item: item[1].lower()):
+        reference = f"/users/{user_id}/authentication/methods"
+        methods = _graph_items(endpoint + f"/users/{quote(user_id, safe='')}/authentication/methods", token)
+        registered = {method.get("@odata.type") for method in methods}
+        passed = bool(registered & GRAPH_MFA_METHOD_TYPES)
+        results.append(observation(
+            "Microsoft Graph authentication methods", principal, reference,
+            "passed" if passed else "failed",
+            "관리자 계정에 MFA 인증 수단이 등록되어 있습니다." if passed else
+            "관리자 계정에 MFA 인증 수단(Authenticator·전화·FIDO2·OATH 등)이 등록되어 있지 않습니다.",
+        ))
+    return results
+
+
+def graph_mfa() -> list[dict[str, str]]:
+    reference = "/reports/authenticationMethods/userRegistrationDetails"
+    try:
+        token, endpoint = _graph_token()
+        try:
+            users = _graph_items(
+                endpoint + reference + "?$select=userPrincipalName,isMfaRegistered,isAdmin&$top=100",
+                token,
+            )
+        except ConnectorError as error:
+            if not _graph_requires_premium(error):
+                raise
+            # Entra ID Free: the registration report is licensed, the
+            # per-user authentication method objects are not.
+            return _graph_admin_mfa_methods(token, endpoint)
         results = []
         for user in users:
             if not user.get("isAdmin"):
                 continue
             passed = user.get("isMfaRegistered") is True
-            results.append(observation("Microsoft Graph", user.get("userPrincipalName", "unknown"), "/reports/authenticationMethods/userRegistrationDetails", "passed" if passed else "failed", "관리자 MFA가 등록되었습니다." if passed else "관리자 MFA가 등록되지 않았습니다."))
-        return results or [observation("Microsoft Graph", "Entra tenant", "/reports/authenticationMethods/userRegistrationDetails", "inconclusive", "조회된 관리자 MFA 등록 정보가 없습니다.")]
+            results.append(observation("Microsoft Graph", user.get("userPrincipalName", "unknown"), reference, "passed" if passed else "failed", "관리자 MFA가 등록되었습니다." if passed else "관리자 MFA가 등록되지 않았습니다."))
+        return results or [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", "조회된 관리자 MFA 등록 정보가 없습니다.")]
     except ConnectorError as error:
-        return [observation("Microsoft Graph", "Entra tenant", "/reports/authenticationMethods/userRegistrationDetails", "inconclusive", str(error))]
+        return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
 
 
 def graph_applications() -> list[dict[str, str]]:
@@ -1897,18 +2014,51 @@ def _conditional_access_covers_all_users(policy: dict[str, Any]) -> bool:
     return included_users == ["All"] and not excluded_users and included_apps == ["All"]
 
 
+def _graph_security_defaults(token: str, endpoint: str, *, reason: str) -> list[dict[str, str]]:
+    """Evaluate Entra security defaults as the tenant-wide MFA enforcement.
+
+    Security defaults and Conditional Access are mutually exclusive. When no
+    global Conditional Access MFA policy is available, an enabled security
+    defaults policy is the platform's tenant-wide MFA requirement.
+    """
+
+    reference = "/policies/identitySecurityDefaultsEnforcementPolicy"
+    policy = _json_request(endpoint + reference, headers={"Authorization": f"Bearer {token}"})
+    enabled = policy.get("isEnabled") if isinstance(policy, dict) else None
+    if not isinstance(enabled, bool):
+        raise ConnectorError("Microsoft Graph 보안 기본값 응답 형식이 올바르지 않습니다.")
+    if enabled:
+        return [observation(
+            "Microsoft Graph security defaults", "Entra tenant", reference, "passed",
+            f"{reason} 보안 기본값이 활성화되어 모든 사용자에게 MFA가 강제됩니다.",
+        )]
+    return [observation(
+        "Microsoft Graph security defaults", "Entra tenant", reference, "failed",
+        f"{reason} 보안 기본값도 비활성화되어 전역 MFA 강제 정책이 없습니다.",
+    )]
+
+
 def graph_conditional_access() -> list[dict[str, str]]:
-    """Check whether an enabled all-user/all-app Conditional Access MFA policy exists."""
+    """Check tenant-wide MFA enforcement via Conditional Access or security defaults."""
 
     reference = "/identity/conditionalAccess/policies"
     try:
         token, endpoint = _graph_token()
-        policies = _graph_items(
-            endpoint + "/identity/conditionalAccess/policies?$select=id,displayName,state,conditions,grantControls&$top=100",
-            token,
-        )
+        try:
+            policies = _graph_items(
+                endpoint + "/identity/conditionalAccess/policies?$select=id,displayName,state,conditions,grantControls&$top=100",
+                token,
+            )
+        except ConnectorError as error:
+            if not _graph_requires_premium(error):
+                raise
+            return _graph_security_defaults(token, endpoint, reason="Entra ID Free 테넌트라 Conditional Access를 사용할 수 없어,")
         if any(_conditional_access_covers_all_users(policy) for policy in policies):
             return [observation("Microsoft Graph", "Entra tenant", reference, "passed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 있습니다.")]
+        if not policies:
+            # A tenant without any Conditional Access policy may still enforce
+            # MFA globally through security defaults.
+            return _graph_security_defaults(token, endpoint, reason="Conditional Access 정책이 없어,")
         return [observation("Microsoft Graph", "Entra tenant", reference, "failed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 없습니다.")]
     except ConnectorError as error:
         return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
