@@ -15,6 +15,7 @@ CON_C_07_MIGRATION = ROOT / "database" / "migrations" / "0024_publish_con_c_07_a
 ISA_CHECKLIST_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_isa_test_review_checklists.sql"
 CHIBBO_POLICY_PRESENCE_RETARGET_MIGRATION = ROOT / "database" / "migrations" / "0028_retarget_chibbo_gov_c_02_policy_presence.sql"
 IEM_C_04_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iem_c_04_flow_log_verification.sql"
+IAM_C_03_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iam_c_03_personnel_iam_lifecycle.sql"
 INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
 
 
@@ -139,6 +140,14 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("FROM testing.test_runs AS run", sql)
         self.assertIn("SET frequency = 'daily'", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_iam_c_03_and_iem_c_04_use_distinct_test_definition_ids(self) -> None:
+        iem_sql = IEM_C_04_MIGRATION.read_text(encoding="utf-8")
+        iam_sql = IAM_C_03_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("'150002700014'", iem_sql)
+        self.assertIn("'150002700016'", iam_sql)
+        self.assertNotIn("'150002700014'", iam_sql)
 
     def test_inf_e_02_is_published_as_a_daily_google_drive_document_check(self) -> None:
         sql = INF_E_02_MIGRATION.read_text(encoding="utf-8")
