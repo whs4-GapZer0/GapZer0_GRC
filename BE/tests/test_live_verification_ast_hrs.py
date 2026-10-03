@@ -40,8 +40,10 @@ class _TrivyS3Client:
 class _Paginator:
     def __init__(self, pages):
         self.pages = pages
+        self.kwargs = None
 
-    def paginate(self):
+    def paginate(self, **kwargs):
+        self.kwargs = kwargs
         return self.pages
 
 
@@ -64,14 +66,19 @@ class _NetworkEc2Client:
         "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-a"}, {"VpcId": "vpc-b", "Tags": [{"Key": "Name", "Value": "batch"}]}]}],
         "describe_instances": [{"Reservations": [{"Instances": [
             {"InstanceId": "i-db", "VpcId": "vpc-a", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-db"}],
-             "Tags": [{"Key": "Name", "Value": "rds-proxy"}]},
-            {"InstanceId": "i-batch", "VpcId": "vpc-b", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-public"}]},
-            {"InstanceId": "i-old", "VpcId": "vpc-a", "State": {"Name": "terminated"}, "SecurityGroups": []},
+             "Tags": [{"Key": "Name", "Value": "rds-proxy"}, {"Key": "gapzero:asset-scope", "Value": "chibbo"}]},
+            {"InstanceId": "i-batch", "VpcId": "vpc-b", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-public"}],
+             "Tags": [{"Key": "gapzero:asset-scope", "Value": "chibbo"}]},
+            {"InstanceId": "i-old", "VpcId": "vpc-a", "State": {"Name": "terminated"}, "SecurityGroups": [],
+             "Tags": [{"Key": "gapzero:asset-scope", "Value": "chibbo"}]},
         ]}]}],
     }
 
+    def __init__(self):
+        self.paginators = {}
+
     def get_paginator(self, name):
-        return _Paginator(self.PAGES[name])
+        return self.paginators.setdefault(name, _Paginator(self.PAGES[name]))
 
 
 class TrivyEolScanTest(unittest.TestCase):
@@ -108,7 +115,8 @@ class TrivyEolScanTest(unittest.TestCase):
 
 class AwsNetworkConfigCheckTest(unittest.TestCase):
     def run_check(self, machines, *, token="fixture-token", context=sentinel.netbox_context):
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=(NETBOX[0], token)), \
                 patch.object(live, "_netbox_context", return_value=context), \
                 patch.object(live, "_json_request", return_value={"results": machines, "next": None}) as request:
@@ -119,15 +127,16 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
 
     def test_nacl_flow_logs_and_register_comparison(self):
         observations, request = self.run_check([
-            {"custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": "sg-db"}},
-            {"custom_fields": {"aws_instance_id": "i-batch", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-internal"]}},
-            {"custom_fields": {"aws_instance_id": "i-gone", "aws_vpc_id": "vpc-a", "aws_security_group_ids": "sg-db"}},
-            {"custom_fields": {}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-batch", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-internal"]}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-gone", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"name": "invalid-vm", "tenant": {"slug": "chibbo"}, "custom_fields": {}},
         ])
         result = self.by_target(observations)
 
         self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Token fixture-token")
         self.assertIs(request.call_args.kwargs["context"], sentinel.netbox_context)
+        self.assertEqual(parse_qs(request.call_args.args[0].split("?", 1)[1])["tenant"], ["chibbo"])
         # NACLs are evaluated in rule order, so a lower-numbered deny wins over the broad allow.
         self.assertEqual(result["acl-default"]["judgment"], "failed")
         self.assertEqual(result["acl-guarded"]["judgment"], "passed")
@@ -153,6 +162,37 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertIs(request.call_args.kwargs["context"], sentinel.private_ca)
         self.assertEqual(self.by_target(observations)["rds-proxy"]["judgment"], "failed")
 
+    def test_register_requests_only_the_approved_asset_scope(self):
+        client = _NetworkEc2Client()
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=client), \
+                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
+                patch.object(live, "_json_request", return_value={"results": [], "next": None}):
+            live.aws_network_config_check()
+
+        self.assertEqual(client.paginators["describe_instances"].kwargs, {
+            "Filters": [{"Name": "tag:gapzero:asset-scope", "Values": ["chibbo"]}],
+        })
+
+    def test_duplicate_or_invalid_netbox_records_are_failed(self):
+        observations, _ = self.run_check([
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"name": "invalid-vm", "tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-x", "aws_vpc_id": "vpc-a", "aws_security_group_ids": "sg-db"}},
+        ])
+        result = self.by_target(observations)
+        self.assertEqual(result["i-db"]["judgment"], "failed")
+        self.assertEqual(result["invalid-vm"]["judgment"], "failed")
+
+    def test_missing_scope_is_inconclusive(self):
+        with patch.dict(os.environ, {"NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=NETBOX):
+            observations = live.aws_network_config_check()
+        register = [item for item in observations if item["source"] == "AWS EC2 · NetBox"]
+        self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+
     def test_malformed_vm_pages_are_inconclusive_not_uncaught(self):
         malformed_pages = (
             [],
@@ -162,6 +202,7 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         )
         for page in malformed_pages:
             with self.subTest(page=page), \
+                    patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
                     patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                     patch.object(live, "_configured", return_value=NETBOX), \
                     patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
@@ -170,7 +211,8 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
             self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
 
     def test_ca_error_is_inconclusive_while_aws_results_remain(self):
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=NETBOX), \
                 patch.object(live, "_netbox_context", side_effect=live.ConnectorError("NetBox CA 번들을 검증할 수 없습니다.")):
             observations = live.aws_network_config_check()
@@ -180,7 +222,8 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
 
     def test_transport_error_is_inconclusive_while_aws_results_remain(self):
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=NETBOX), \
                 patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
                 patch.object(live, "_json_request", side_effect=live.ConnectorHTTPError(401)):
@@ -201,14 +244,17 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
 
     def test_netbox_must_use_https_and_same_host_pagination(self):
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=("http://netbox.fixture.invalid", "fixture-token")):
             register = [item for item in live.aws_network_config_check() if item["source"] == "AWS EC2 · NetBox"]
         self.assertEqual(register[0]["judgment"], "inconclusive")
         self.assertIn("HTTPS", register[0]["summary"])
 
-        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+        with patch.dict(os.environ, {"AWS_ASSET_SCOPE": "chibbo", "NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
+                patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
                 patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
                 patch.object(live, "_json_request", return_value={"results": [], "next": "https://evil.invalid/api/"}):
             register = [item for item in live.aws_network_config_check() if item["source"] == "AWS EC2 · NetBox"]
         self.assertEqual(register[0]["judgment"], "inconclusive")

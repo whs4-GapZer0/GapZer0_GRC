@@ -48,6 +48,10 @@ NETBOX_NETWORK_BASELINE_FIELDS = {
     "require_vpc_flow_logs",
 }
 
+# AST-E-01 has an explicit tenant boundary.  The fixed AWS tag key prevents a
+# missing or arbitrary filter from silently widening the Chibbo PoC inventory.
+AWS_ASSET_SCOPE_TAG_KEY = "gapzero:asset-scope"
+
 
 @dataclass(frozen=True)
 class RequiredSource:
@@ -170,7 +174,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     ),
     "AST-E-01": ControlProfile(
         method="AWS 네트워크 구성·NetBox 자산대장 대조 + 승인된 구성도 수동 검토",
-        sample="NACL·VPC·EC2 인스턴스 전체",
+        sample="승인된 AWS 자산 범위의 NACL·VPC·EC2 인스턴스 전체",
         pass_criteria="자산대장 등록 구성과 실제 구성이 일치하고, NACL이 인터넷 전체의 SSH/RDP를 허용하지 않으며 VPC Flow Logs가 활성이어야 합니다.",
         required_sources=(
             RequiredSource("AWS EC2 Network ACL", "ec2:DescribeNetworkAcls"),
@@ -1428,10 +1432,18 @@ def _aws_network_observations(client: Any) -> list[dict[str, str]]:
     return results
 
 
-def _netbox_virtual_machines(base_url: str, token: str) -> list[dict[str, Any]]:
+def _netbox_virtual_machines(
+    base_url: str,
+    token: str,
+    *,
+    tenant_slug: str,
+    context: ssl.SSLContext,
+) -> list[dict[str, Any]]:
+    """Read only the configured tenant's VM register with verified TLS."""
+
     headers = _netbox_headers(token)
-    context = _netbox_context()
-    url: str | None = f"{base_url}/api/virtualization/virtual-machines/?limit=1000"
+    query = urlencode({"limit": 1000, "tenant": tenant_slug})
+    url: str | None = f"{base_url}/api/virtualization/virtual-machines/?{query}"
     machines: list[dict[str, Any]] = []
     while url:
         page = _json_request(url, headers=headers, context=context)
@@ -1440,7 +1452,14 @@ def _netbox_virtual_machines(base_url: str, token: str) -> list[dict[str, Any]]:
         results = page.get("results")
         if not isinstance(results, list) or any(not isinstance(machine, dict) for machine in results):
             raise ConnectorError("NetBox VM 목록 항목 형식이 올바르지 않습니다.")
-        machines.extend(results)
+        # Preserve the server-side tenant filter in the URL, but apply the
+        # boundary locally as well if a server ignores an over-broad filter.
+        machines.extend(
+            machine
+            for machine in results
+            if isinstance(machine.get("tenant"), dict)
+            and machine["tenant"].get("slug") == tenant_slug
+        )
         next_url = page.get("next")
         if next_url is not None and not isinstance(next_url, str):
             raise ConnectorError("NetBox VM 다음 페이지 주소 형식이 올바르지 않습니다.")
@@ -1450,9 +1469,45 @@ def _netbox_virtual_machines(base_url: str, token: str) -> list[dict[str, Any]]:
     return machines
 
 
-def _security_group_ids(value: Any) -> frozenset[str]:
-    items = value if isinstance(value, list) else str(value or "").split(",")
-    return frozenset(str(item).strip() for item in items if str(item).strip())
+def _security_group_ids(value: Any) -> frozenset[str] | None:
+    """Validate the JSON-array custom-field contract for EC2 security groups."""
+
+    if not isinstance(value, list) or not value:
+        return None
+    if any(not isinstance(item, str) or not item.startswith("sg-") for item in value):
+        return None
+    groups = frozenset(value)
+    return groups if len(groups) == len(value) else None
+
+
+def _netbox_asset_scope() -> tuple[str, str]:
+    """Return the reviewed AWS tag value and NetBox tenant slug for AST-E-01."""
+
+    aws_scope = _optional_configured("AWS_ASSET_SCOPE")
+    tenant_slug = _optional_configured("NETBOX_VM_TENANT_SLUG")
+    if not aws_scope or not tenant_slug:
+        raise ConnectorError("AST-E-01 자산 범위(AWS_ASSET_SCOPE 및 NETBOX_VM_TENANT_SLUG)가 구성되지 않았습니다.")
+    return aws_scope, tenant_slug
+
+
+def _netbox_vm_record(machine: dict[str, Any]) -> tuple[str, str, frozenset[str]] | None:
+    """Return the required VM identity fields, or ``None`` for bad registry data."""
+
+    fields = machine.get("custom_fields")
+    if not isinstance(fields, dict):
+        return None
+    instance_id = fields.get("aws_instance_id")
+    vpc_id = fields.get("aws_vpc_id")
+    groups = _security_group_ids(fields.get("aws_security_group_ids"))
+    if (
+        not isinstance(instance_id, str)
+        or not instance_id.startswith("i-")
+        or not isinstance(vpc_id, str)
+        or not vpc_id.startswith("vpc-")
+        or groups is None
+    ):
+        return None
+    return instance_id, vpc_id, groups
 
 
 def _netbox_register_observations(client: Any) -> list[dict[str, str]]:
@@ -1464,40 +1519,86 @@ def _netbox_register_observations(client: Any) -> list[dict[str, str]]:
 
     base_url, token = _configured("NETBOX_API_URL", "NETBOX_API_TOKEN")
     base_url = _https_base(base_url, "NetBox")
-    registered = {}
-    for machine in _netbox_virtual_machines(base_url, token):
-        fields = machine.get("custom_fields") or {}
-        if fields.get("aws_instance_id"):
-            registered[fields["aws_instance_id"]] = fields
-    results = []
-    running = set()
-    for reservation in _paginate(client, "describe_instances", "Reservations"):
-        for instance in reservation.get("Instances", []):
-            if instance.get("State", {}).get("Name") == "terminated":
-                continue
-            instance_id = instance["InstanceId"]
-            running.add(instance_id)
-            target = _tag_name(instance) or instance_id
-            reference = f"ec2:instance/{instance_id}"
-            actual_groups = frozenset(group["GroupId"] for group in instance.get("SecurityGroups", []))
-            actual = f"{instance.get('VpcId', '-')} · {', '.join(sorted(actual_groups)) or '-'}"
-            record = registered.get(instance_id)
-            if record is None:
-                results.append(observation("AWS EC2 · NetBox", target, reference, "failed", f"자산대장(NetBox)에 등록되지 않은 인스턴스입니다. 실제 구성: {actual}"))
-                continue
-            expected_groups = _security_group_ids(record.get("aws_security_group_ids"))
-            expected = f"{record.get('aws_vpc_id') or '-'} · {', '.join(sorted(expected_groups)) or '-'}"
-            matches = record.get("aws_vpc_id") == instance.get("VpcId") and expected_groups == actual_groups
+    aws_scope, tenant_slug = _netbox_asset_scope()
+    registered: dict[str, list[tuple[str, frozenset[str]]]] = {}
+    results: list[dict[str, str]] = []
+    for machine in _netbox_virtual_machines(
+        base_url,
+        token,
+        tenant_slug=tenant_slug,
+        context=_netbox_context(),
+    ):
+        record = _netbox_vm_record(machine)
+        reference = f"netbox:virtual-machine/{machine.get('id', 'unknown')}"
+        target = str(machine.get("name") or machine.get("display") or "NetBox VM")
+        if record is None:
             results.append(observation(
                 "AWS EC2 · NetBox",
                 target,
                 reference,
-                "passed" if matches else "failed",
-                f"자산대장과 실제 구성이 일치합니다: {actual}" if matches else f"자산대장 구성({expected})과 실제 구성({actual})이 다릅니다.",
+                "failed",
+                "NetBox VM의 필수 AWS custom field 형식이 올바르지 않습니다.",
             ))
-    for instance_id in sorted(set(registered) - running):
+            continue
+        instance_id, vpc_id, group_ids = record
+        registered.setdefault(instance_id, []).append((vpc_id, group_ids))
+
+    duplicates = {instance_id for instance_id, records in registered.items() if len(records) > 1}
+    for instance_id in sorted(duplicates):
+        results.append(observation(
+            "AWS EC2 · NetBox",
+            instance_id,
+            f"netbox:virtual-machine/aws-instance/{instance_id}",
+            "failed",
+            "같은 aws_instance_id를 가진 NetBox VM이 둘 이상 있습니다.",
+        ))
+
+    running = set()
+    paginator = client.get_paginator("describe_instances")
+    filters = [{"Name": f"tag:{AWS_ASSET_SCOPE_TAG_KEY}", "Values": [aws_scope]}]
+    for page in paginator.paginate(Filters=filters):
+        for reservation in page.get("Reservations", []):
+            for instance in reservation.get("Instances", []):
+                if instance.get("State", {}).get("Name") == "terminated":
+                    continue
+                instance_id = instance["InstanceId"]
+                running.add(instance_id)
+                target = _tag_name(instance) or instance_id
+                reference = f"ec2:instance/{instance_id}"
+                actual_groups = frozenset(
+                    group["GroupId"]
+                    for interface in instance.get("NetworkInterfaces", [])
+                    for group in interface.get("Groups", [])
+                    if isinstance(group.get("GroupId"), str)
+                )
+                if not actual_groups:
+                    actual_groups = frozenset(
+                        group["GroupId"]
+                        for group in instance.get("SecurityGroups", [])
+                        if isinstance(group.get("GroupId"), str)
+                    )
+                actual = f"{instance.get('VpcId', '-')} · {', '.join(sorted(actual_groups)) or '-'}"
+                records = registered.get(instance_id)
+                if records is None:
+                    results.append(observation("AWS EC2 · NetBox", target, reference, "failed", f"자산대장(NetBox)에 등록되지 않은 인스턴스입니다. 실제 구성: {actual}"))
+                    continue
+                if instance_id in duplicates:
+                    continue
+                expected_vpc, expected_groups = records[0]
+                expected = f"{expected_vpc} · {', '.join(sorted(expected_groups))}"
+                matches = expected_vpc == instance.get("VpcId") and expected_groups == actual_groups
+                results.append(observation(
+                    "AWS EC2 · NetBox",
+                    target,
+                    reference,
+                    "passed" if matches else "failed",
+                    f"자산대장과 실제 구성이 일치합니다: {actual}" if matches else f"자산대장 구성({expected})과 실제 구성({actual})이 다릅니다.",
+                ))
+    for instance_id in sorted(set(registered) - running - duplicates):
         results.append(observation("AWS EC2 · NetBox", instance_id, f"ec2:instance/{instance_id}", "failed", "자산대장에는 있으나 AWS에서 찾을 수 없는 인스턴스입니다."))
-    return results or [observation("AWS EC2 · NetBox", "AWS account", "ec2:DescribeInstances", "passed", "대조할 EC2 인스턴스와 자산대장 항목이 없습니다.")]
+    if not results and not running and not registered:
+        return [observation("AWS EC2 · NetBox", "Asset scope", "ec2:DescribeInstances", "inconclusive", "승인된 자산 범위에서 대조할 EC2와 NetBox VM을 찾지 못했습니다.")]
+    return results
 
 
 def aws_network_config_check() -> list[dict[str, str]]:
