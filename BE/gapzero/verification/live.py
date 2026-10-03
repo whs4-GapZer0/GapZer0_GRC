@@ -1135,43 +1135,47 @@ def _cloudwatch_insights_results(
     """
 
     query_ids: dict[str, str] = {}
-    for name, query in queries.items():
-        started = client.start_query(
-            logGroupNames=groups,
-            startTime=int(start.timestamp()),
-            endTime=int(end.timestamp()),
-            queryString=query,
-        )
-        query_id = started.get("queryId") if isinstance(started, dict) else None
-        if not isinstance(query_id, str) or not query_id:
-            raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
-        query_ids[name] = query_id
-
     results: dict[str, list[list[dict[str, str]]]] = {}
-    deadline = time.monotonic() + IEM_C04_QUERY_TIMEOUT_SECONDS
-    while True:
-        for name, query_id in query_ids.items():
-            if name in results:
-                continue
-            result = client.get_query_results(queryId=query_id)
-            if not isinstance(result, dict):
-                raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
-            status = result.get("status")
-            if status == "Complete":
-                results[name] = _cloudwatch_insights_rows(result.get("results"))
-            elif status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
-                raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
-        if len(results) == len(query_ids):
-            return results
-        if time.monotonic() >= deadline:
+    try:
+        for name, query in queries.items():
+            started = client.start_query(
+                logGroupNames=groups,
+                startTime=int(start.timestamp()),
+                endTime=int(end.timestamp()),
+                queryString=query,
+            )
+            query_id = started.get("queryId") if isinstance(started, dict) else None
+            if not isinstance(query_id, str) or not query_id:
+                raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
+            query_ids[name] = query_id
+
+        deadline = time.monotonic() + IEM_C04_QUERY_TIMEOUT_SECONDS
+        while True:
             for name, query_id in query_ids.items():
-                if name not in results:
-                    try:
-                        client.stop_query(queryId=query_id)
-                    except Exception:
-                        pass
-            raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
-        time.sleep(IEM_C04_QUERY_POLL_SECONDS)
+                if name in results:
+                    continue
+                result = client.get_query_results(queryId=query_id)
+                if not isinstance(result, dict):
+                    raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
+                status = result.get("status")
+                if status == "Complete":
+                    results[name] = _cloudwatch_insights_rows(result.get("results"))
+                elif status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
+                    raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
+            if len(results) == len(query_ids):
+                return results
+            if time.monotonic() >= deadline:
+                raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
+            time.sleep(IEM_C04_QUERY_POLL_SECONDS)
+    except Exception:
+        # Do not leave a started query running after any failure.
+        for name, query_id in query_ids.items():
+            if name not in results:
+                try:
+                    client.stop_query(queryId=query_id)
+                except Exception:
+                    pass
+        raise
 
 
 def _cloudwatch_field(row: list[dict[str, str]], field: str) -> str | None:
@@ -1270,31 +1274,35 @@ IEM_C01_MAX_LOOKUP_PAGES = 20
 IEM_C01_MAX_FINDINGS = 100
 # CloudTrail LookupEvents allows two requests per second per account and region.
 IEM_C01_LOOKUP_INTERVAL_SECONDS = 0.5
-IEM_C01_SIGN_IN_EVENTS = {
-    "signin.amazonaws.com": frozenset({"ConsoleLogin", "UserAuthentication", "CredentialChallenge", "CredentialVerification"}),
-    "sso.amazonaws.com": frozenset({"Authenticate", "Federate"}),
-}
+# Stay well inside the synchronous API timeout (gunicorn --timeout 120).
+IEM_C01_TIME_BUDGET_SECONDS = 60.0
+# Console sign-ins through the global endpoint are recorded in us-east-1
+# (no account-alias cookie) or the lowest-latency of us-east-2, eu-north-1
+# and ap-southeast-2 (alias cookie); root sign-ins in us-east-1, us-east-2 or
+# us-west-2.  Regional sign-in endpoints record in their own Region.
+IEM_C01_GLOBAL_CONSOLE_REGIONS = ("us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2")
+# IAM Identity Center records sign-ins in its own Region; the user name is in
+# additionalEventData.UserName of one of these events per successful sign-in.
+IEM_C01_IDENTITY_CENTER_EVENTS = ("CredentialChallenge", "UserAuthentication")
 # Shared local account names are not personal identities and would correlate
 # every privileged shell alert with any AWS sign-in.
-IEM_C01_GENERIC_USERS = frozenset({"root", "admin", "administrator", "ubuntu", "ec2-user", "unknown", "system"})
+IEM_C01_GENERIC_USERS = frozenset({"root", "admin", "administrator", "ubuntu", "ec2-user", "unknown", "system", "hidden_due_to_security_reasons"})
 
 
-def _iem_c_01_regions() -> list[str]:
-    raw = _connector_value("IEM_C01_CLOUDTRAIL_REGIONS")
+def _iem_c_01_region_list(name: str, default: list[str]) -> list[str]:
+    raw = _connector_value(name)
     if not raw:
-        home = os.environ.get("AWS_REGION", "").strip()
-        # IAM console sign-ins through the global endpoint are recorded in us-east-1.
-        return list(dict.fromkeys(region for region in (home, "us-east-1") if region))
+        return list(dict.fromkeys(region for region in default if region))
     try:
         regions = json.loads(raw)
     except json.JSONDecodeError as error:
-        raise ConnectorError("IEM_C01_CLOUDTRAIL_REGIONS는 JSON 배열로 설정해야 합니다.") from error
+        raise ConnectorError(f"{name}는 JSON 배열로 설정해야 합니다.") from error
     if (
         not isinstance(regions, list)
-        or not 1 <= len(regions) <= 5
+        or not 1 <= len(regions) <= 20
         or any(not isinstance(region, str) or not region.replace("-", "").isalnum() or not 1 <= len(region) <= 32 for region in regions)
     ):
-        raise ConnectorError("IEM_C01_CLOUDTRAIL_REGIONS에 1~5개의 AWS 리전을 설정해야 합니다.")
+        raise ConnectorError(f"{name}에 1~20개의 AWS 리전을 설정해야 합니다.")
     return list(dict.fromkeys(regions))
 
 
@@ -1327,17 +1335,57 @@ def _iem_c_01_user(value: Any) -> str | None:
     return name if name and name not in IEM_C01_GENERIC_USERS else None
 
 
-def _cloudtrail_sign_ins(region: str, since: datetime, until: datetime) -> list[dict[str, Any]]:
-    """Read AWS console and IAM Identity Center sign-in events for one region."""
+def _iem_c_01_sign_in(event: dict[str, Any]) -> dict[str, Any]:
+    try:
+        detail = json.loads(event.get("CloudTrailEvent") or "{}")
+    except (TypeError, json.JSONDecodeError) as error:
+        raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.") from error
+    if not isinstance(detail, dict):
+        raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.")
+    identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+    additional = detail.get("additionalEventData") if isinstance(detail.get("additionalEventData"), dict) else {}
+    response = detail.get("responseElements") if isinstance(detail.get("responseElements"), dict) else {}
+    service = detail.get("serviceEventDetails") if isinstance(detail.get("serviceEventDetails"), dict) else {}
+    users = {
+        name for name in (
+            _iem_c_01_user(identity.get("userName")) if identity.get("type") == "IAMUser" else None,
+            _iem_c_01_user(additional.get("UserName")),
+        ) if name
+    }
+    failed = (
+        response.get("ConsoleLogin") == "Failure"
+        or any(value == "Failure" for value in service.values())
+        or bool(detail.get("errorMessage") or detail.get("errorCode"))
+    )
+    return {
+        "event_id": str(event.get("EventId") or detail.get("eventID") or "unknown"),
+        "event_name": str(event.get("EventName")),
+        "ip": _iem_c_01_ip(detail.get("sourceIPAddress")),
+        "users": frozenset(users),
+        "label": next(iter(sorted(users)), None) or str(identity.get("type") or "AWS identity"),
+        "failed": failed,
+    }
 
-    client = _aws_client("cloudtrail", region=region)
+
+def _cloudtrail_sign_ins(lookups: list[tuple[str, str]], since: datetime, until: datetime) -> list[dict[str, Any]]:
+    """Read sign-in events by event name for each (region, event name) pair.
+
+    Looking up by event name keeps the read small: an event-source lookup
+    would also page through every portal and administration API call.
+    """
+
+    deadline = time.monotonic() + IEM_C01_TIME_BUDGET_SECONDS
+    clients: dict[str, Any] = {}
     sign_ins: list[dict[str, Any]] = []
     calls = 0
-    for event_source, event_names in IEM_C01_SIGN_IN_EVENTS.items():
+    for region, event_name in lookups:
+        client = clients.get(region) or clients.setdefault(region, _aws_client("cloudtrail", region=region))
         next_token: str | None = None
         for _page in range(IEM_C01_MAX_LOOKUP_PAGES):
+            if time.monotonic() >= deadline:
+                raise ConnectorError("AWS CloudTrail 로그인 기록을 제한 시간 안에 모두 읽지 못했습니다.")
             arguments: dict[str, Any] = {
-                "LookupAttributes": [{"AttributeKey": "EventSource", "AttributeValue": event_source}],
+                "LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": event_name}],
                 "StartTime": since,
                 "EndTime": until,
                 "MaxResults": 50,
@@ -1351,34 +1399,7 @@ def _cloudtrail_sign_ins(region: str, since: datetime, until: datetime) -> list[
             events = page.get("Events") if isinstance(page, dict) else None
             if not isinstance(events, list):
                 raise ConnectorError("AWS CloudTrail 조회 결과 형식이 올바르지 않습니다.")
-            for event in events:
-                if not isinstance(event, dict) or event.get("EventName") not in event_names:
-                    continue
-                try:
-                    detail = json.loads(event.get("CloudTrailEvent") or "{}")
-                except (TypeError, json.JSONDecodeError) as error:
-                    raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.") from error
-                if not isinstance(detail, dict):
-                    raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.")
-                identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
-                arn = identity.get("arn") if isinstance(identity.get("arn"), str) else ""
-                users = {
-                    name for name in (
-                        _iem_c_01_user(identity.get("userName")),
-                        _iem_c_01_user(event.get("Username")),
-                        _iem_c_01_user(arn.rsplit("/", 1)[-1]) if identity.get("type") in {"IAMUser", "AssumedRole"} and "/" in arn else None,
-                    ) if name
-                }
-                response = detail.get("responseElements") if isinstance(detail.get("responseElements"), dict) else {}
-                failed = response.get("ConsoleLogin") == "Failure" or bool(detail.get("errorMessage") or detail.get("errorCode"))
-                sign_ins.append({
-                    "event_id": str(event.get("EventId") or detail.get("eventID") or "unknown"),
-                    "event_name": str(event.get("EventName")),
-                    "ip": _iem_c_01_ip(detail.get("sourceIPAddress")),
-                    "users": users,
-                    "label": next(iter(sorted(users)), None) or str(identity.get("type") or "AWS identity"),
-                    "failed": failed,
-                })
+            sign_ins.extend(_iem_c_01_sign_in(event) for event in events if isinstance(event, dict) and event.get("EventName") == event_name)
             token = page.get("NextToken")
             if not token:
                 break
@@ -1404,50 +1425,65 @@ def aws_cloudtrail_wazuh_correlation(*, now: datetime | None = None) -> list[dic
         until = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         since = until - IEM_C01_WINDOW
         min_level = _iem_c_01_min_level()
-        sign_ins = [item for region in _iem_c_01_regions() for item in _cloudtrail_sign_ins(region, since, until)]
+        home = os.environ.get("AWS_REGION", "").strip()
+        console_regions = _iem_c_01_region_list("IEM_C01_CONSOLE_LOGIN_REGIONS", [home, *IEM_C01_GLOBAL_CONSOLE_REGIONS])
+        identity_center_regions = _iem_c_01_region_list("IEM_C01_IDENTITY_CENTER_REGIONS", [home])
+        lookups = [(region, "ConsoleLogin") for region in console_regions] + [
+            (region, event_name) for region in identity_center_regions for event_name in IEM_C01_IDENTITY_CENTER_EVENTS
+        ]
+        sign_ins = _cloudtrail_sign_ins(lookups, since, until)
         try:
             _url, alerts = information_event.wazuh_alert_window(since=since, min_level=min_level)
         except information_event.CollectorError as error:
             raise ConnectorError(str(error)) from error
+        seen: set[tuple[str, str, str]] = set()
         findings: list[dict[str, str]] = []
+        total = 0
         for alert in alerts:
             data = alert.get("data") if isinstance(alert.get("data"), dict) else {}
             alert_ip = _iem_c_01_ip(data.get("srcip"))
             alert_users = {name for name in (_iem_c_01_user(data.get("srcuser")), _iem_c_01_user(data.get("dstuser"))) if name}
             rule = alert.get("rule") if isinstance(alert.get("rule"), dict) else {}
             agent = alert.get("agent") if isinstance(alert.get("agent"), dict) else {}
+            alert_id = str(alert.get("id") or alert.get("timestamp") or "unknown")
             for sign_in in sign_ins:
                 same_ip = alert_ip is not None and alert_ip == sign_in["ip"]
                 same_user = bool(alert_users & sign_in["users"])
                 if not (same_ip or same_user):
                     continue
                 matched = "IP와 사용자" if same_ip and same_user else ("IP" if same_ip else "사용자")
+                key = (alert_id, sign_in["label"], matched)
+                if key in seen:
+                    continue
+                seen.add(key)
+                total += 1
+                if len(findings) >= IEM_C01_MAX_FINDINGS:
+                    continue
                 outcome = "실패한 " if sign_in["failed"] else ""
                 findings.append(observation(
                     "AWS CloudTrail + Wazuh",
                     sign_in["label"],
-                    f"cloudtrail:{sign_in['event_id']}|wazuh:{alert.get('id') or alert.get('timestamp') or 'unknown'}",
+                    f"cloudtrail:{sign_in['event_id']}|wazuh:{alert_id}",
                     "failed",
                     f"AWS {outcome}로그인({sign_in['event_name']})과 같은 {matched}의 Wazuh alert(레벨 {rule.get('level', '?')}, rule {rule.get('id', '?')}, {agent.get('name', 'endpoint')})가 같은 시간창에 있습니다.",
-                    finding_id=str(alert.get("id") or sign_in["event_id"]),
+                    finding_id=alert_id,
                     kind="correlation",
                 ))
         if findings:
-            shown = findings[:IEM_C01_MAX_FINDINGS]
-            if len(findings) > len(shown):
-                shown.insert(0, observation(
+            if total > len(findings):
+                findings.insert(0, observation(
                     "AWS CloudTrail + Wazuh", "event time window", reference, "failed",
-                    f"상관된 AWS 로그인·Wazuh alert {len(findings)}건 중 {len(shown)}건만 개별 기록했습니다.",
+                    f"상관된 AWS 로그인·Wazuh alert {total}건 중 {len(findings)}건만 개별 기록했습니다.",
                     kind="correlation",
                 ))
-            return shown
+            return findings
         failed_sign_ins = sum(1 for item in sign_ins if item["failed"])
         return [observation(
             "AWS CloudTrail + Wazuh",
             "event time window",
             reference,
             "passed",
-            f"최근 24시간 AWS 로그인 {len(sign_ins)}건(실패 {failed_sign_ins}건)과 레벨 {min_level} 이상 Wazuh alert {len(alerts)}건을 모두 읽었고, 같은 IP·사용자로 상관된 기록이 없습니다.",
+            f"최근 24시간 AWS 로그인 기록 {len(sign_ins)}건(실패 {failed_sign_ins}건)과 레벨 {min_level} 이상 Wazuh alert {len(alerts)}건을 모두 읽었고, 같은 IP·사용자로 상관된 기록이 없습니다.",
             kind="correlation",
         )]
     except ConnectorError as error:
@@ -2207,8 +2243,32 @@ def _iem_c_05_activity(value: Any) -> str:
     return " ".join(text.replace("\u2013", "-").replace("\u2014", "-").lower().split())
 
 
+def _iem_c_05_modified_true(audit: dict[str, Any], names: frozenset[str]) -> bool:
+    for target in audit.get("targetResources") or []:
+        if not isinstance(target, dict):
+            continue
+        for prop in target.get("modifiedProperties") or []:
+            if not isinstance(prop, dict) or prop.get("displayName") not in names:
+                continue
+            value = prop.get("newValue")
+            if isinstance(value, str) and value.strip().strip('"').lower() in {"true", "allprincipals"}:
+                return True
+    return False
+
+
+# A user consenting for themselves is allowed by Entra's default user-consent
+# setting; only tenant-wide (admin) consent is a high-risk change.
+IEM_C05_TENANT_WIDE_CONSENT = frozenset({
+    "ConsentContext.IsAdminConsent",
+    "ConsentContext.OnBehalfOfAll",
+    "DelegatedPermissionGrant.ConsentType",
+})
+
+
 def _iem_c_05_high_risk_rule(audit: dict[str, Any]) -> str | None:
     activity = _iem_c_05_activity(audit.get("activityDisplayName"))
+    if activity in {"consent to application", "add delegated permission grant"}:
+        return "앱 권한 동의" if _iem_c_05_modified_true(audit, IEM_C05_TENANT_WIDE_CONSENT) else None
     if activity in IEM_C05_HIGH_RISK_ACTIVITIES:
         return IEM_C05_HIGH_RISK_ACTIVITIES[activity]
     if audit.get("category") == "Policy" and activity in IEM_C05_POLICY_ACTIVITIES:
@@ -2219,8 +2279,10 @@ def _iem_c_05_high_risk_rule(audit: dict[str, Any]) -> str | None:
 def _graph_admin_role_members(token: str, endpoint: str) -> dict[str, str]:
     """Return users and service principals holding an activated admin role.
 
-    Reader roles (Global Reader, Directory Readers, ...) cannot authorize a
-    directory change, so their members are not treated as administrators.
+    Only "... Administrator" roles authorize directory changes.  Reader roles,
+    Guest Inviter, Directory Synchronization Accounts and the device-local
+    administrator role are not treated as administrators.  Membership is the
+    current one, not the one at the time of each audited action.
     """
 
     members_by_id: dict[str, str] = {}
@@ -2229,7 +2291,7 @@ def _graph_admin_role_members(token: str, endpoint: str) -> dict[str, str]:
         name = role.get("displayName")
         if not isinstance(role_id, str) or not role_id or not isinstance(name, str):
             raise ConnectorError("Microsoft Graph directory role 응답 형식이 올바르지 않습니다.")
-        if name.rstrip("s").endswith("Reader"):
+        if "Administrator" not in name or "Device Local Administrator" in name:
             continue
         members = _graph_items(
             endpoint + f"/directoryRoles/{quote(role_id, safe='')}/members?$select=id,userPrincipalName,displayName",
@@ -2247,15 +2309,43 @@ def _graph_admin_role_members(token: str, endpoint: str) -> dict[str, str]:
     return members_by_id
 
 
-def _iem_c_05_actor(audit: dict[str, Any]) -> tuple[str | None, str]:
+def _iem_c_05_actor(audit: dict[str, Any]) -> tuple[str | None, str, set[str]]:
+    """Return (directory object id, display name, identifiers for the allowlist)."""
+
     initiated = audit.get("initiatedBy") if isinstance(audit.get("initiatedBy"), dict) else {}
     user = initiated.get("user") if isinstance(initiated.get("user"), dict) else None
     if user and isinstance(user.get("id"), str) and user["id"]:
-        return user["id"], str(user.get("userPrincipalName") or user["id"])
+        upn = user.get("userPrincipalName") if isinstance(user.get("userPrincipalName"), str) else ""
+        return user["id"], upn or user["id"], {user["id"].lower(), upn.lower()} - {""}
     app = initiated.get("app") if isinstance(initiated.get("app"), dict) else None
     if app and isinstance(app.get("servicePrincipalId"), str) and app["servicePrincipalId"]:
-        return app["servicePrincipalId"], str(app.get("displayName") or app.get("appId") or app["servicePrincipalId"])
-    return None, "주체 미상"
+        app_id = app.get("appId") if isinstance(app.get("appId"), str) else ""
+        return (
+            app["servicePrincipalId"],
+            str(app.get("displayName") or app_id or app["servicePrincipalId"]),
+            {app["servicePrincipalId"].lower(), app_id.lower()} - {""},
+        )
+    return None, "주체 미상", set()
+
+
+def _iem_c_05_approved_actors() -> set[str]:
+    """Optional approved automation or break-glass identities.
+
+    Service principals are usually authorized with Graph application
+    permissions rather than directory roles, so approved automation is listed
+    explicitly by object id, UPN, service principal id or app id.
+    """
+
+    raw = _connector_value("IEM_C05_APPROVED_ACTORS")
+    if not raw:
+        return set()
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConnectorError("IEM_C05_APPROVED_ACTORS는 JSON 배열로 설정해야 합니다.") from error
+    if not isinstance(values, list) or len(values) > 200 or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 256 for value in values):
+        raise ConnectorError("IEM_C05_APPROVED_ACTORS에 최대 200개의 식별자 문자열을 설정해야 합니다.")
+    return {value.strip().lower() for value in values}
 
 
 def graph_iem_c_05_directory_audit_review(*, now: datetime | None = None) -> list[dict[str, str]]:
@@ -2278,15 +2368,20 @@ def graph_iem_c_05_directory_audit_review(*, now: datetime | None = None) -> lis
             token,
         )
         administrators = _graph_admin_role_members(token, endpoint)
+        approved = _iem_c_05_approved_actors()
         high_risk = 0
+        unknown_actor = 0
         findings: list[dict[str, str]] = []
         for audit in audits:
             rule = _iem_c_05_high_risk_rule(audit)
             if rule is None:
                 continue
             high_risk += 1
-            actor_id, actor = _iem_c_05_actor(audit)
-            if actor_id is not None and actor_id in administrators:
+            actor_id, actor, identifiers = _iem_c_05_actor(audit)
+            if actor_id is None:
+                unknown_actor += 1
+                continue
+            if actor_id in administrators or identifiers & approved:
                 continue
             audit_id = str(audit.get("id") or "unknown")
             attempted = " 시도" if audit.get("result") == "failure" else ""
@@ -2308,16 +2403,27 @@ def graph_iem_c_05_directory_audit_review(*, now: datetime | None = None) -> lis
                     kind="directory_audit",
                 ))
             return shown
+        if unknown_actor:
+            return [observation(
+                "Microsoft Graph directory audits",
+                "Entra tenant",
+                reference,
+                "inconclusive",
+                f"고위험 디렉터리 작업 {unknown_actor}건의 수행 주체를 감사 기록에서 확인할 수 없어 판정하지 않았습니다.",
+                kind="directory_audit",
+            )]
         return [observation(
             "Microsoft Graph directory audits",
             "Entra tenant",
             reference,
             "passed",
-            f"최근 24시간 디렉터리 감사 기록 {len(audits)}건을 모두 읽었고, 고위험 작업 {high_risk}건은 모두 관리자 역할 보유자가 수행했습니다.",
+            f"최근 24시간 디렉터리 감사 기록 {len(audits)}건을 모두 읽었고, 고위험 작업 {high_risk}건은 모두 관리자 역할 보유자 또는 승인된 주체가 수행했습니다.",
             kind="directory_audit",
         )]
     except ConnectorError as error:
         return [observation("Microsoft Graph directory audits", "Entra tenant", reference, "inconclusive", str(error))]
+    except Exception:
+        return [observation("Microsoft Graph directory audits", "Entra tenant", reference, "inconclusive", "Microsoft Graph 디렉터리 감사 기록을 끝까지 읽지 못했습니다.")]
 
 
 def _graph_admin_mfa_methods(token: str, endpoint: str) -> list[dict[str, str]]:

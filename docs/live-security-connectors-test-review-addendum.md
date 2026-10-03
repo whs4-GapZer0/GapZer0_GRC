@@ -164,25 +164,36 @@ Entra ID Free에서는 Graph `/auditLogs/signIns`가 403이므로 두 통제를 
 있는 수집원으로 판정한다.
 
 **IEM-C-05.** 최근 24시간 `/auditLogs/directoryAudits` 전체와 활성 관리자 역할 구성원
-(`/directoryRoles`, 이름이 Reader로 끝나는 읽기 전용 역할 제외)을 읽는다. 다음 작업을
-고위험으로 본다: 관리자 역할 부여(`Add member to role` 등), 앱 비밀키·인증서 추가,
-앱 권한 동의·위임 권한·앱 역할 부여, 보안 정책 변경(`Policy` 범주의 정책 추가·변경·삭제,
-권한 부여 정책, Conditional Access, 도메인 페더레이션), 사용자 삭제. 관리자 역할이 없는
+(`/directoryRoles` 중 이름에 Administrator가 들어간 역할, 기기 로컬 관리자 역할 제외)을
+읽는다. 다음 작업을 고위험으로 본다: 관리자 역할 부여(`Add member to role` 등), 앱
+비밀키·인증서 추가, 테넌트 전체 권한 동의(`ConsentContext.IsAdminConsent`/`OnBehalfOfAll`이
+True이거나 위임 권한 `ConsentType`이 AllPrincipals인 경우, 사용자 본인 동의는 제외), 앱
+역할(애플리케이션 권한) 부여, 보안 정책 변경(`Policy` 범주의 정책 추가·변경·삭제, 권한
+부여 정책, Conditional Access, 도메인 페더레이션), 사용자 삭제. 관리자 역할도 없고
+`IEM_C05_APPROVED_ACTORS`(선택, 객체 ID·UPN·서비스 주체 ID·앱 ID의 JSON 배열)에도 없는
 사용자나 서비스 주체가 이 작업을 수행했거나 시도했으면 `개선 필요`, 아니면 `통과`다.
-읽기 실패나 페이지 상한(500건 × 20페이지) 초과는 `평가 불가`다. 증적에는 주체 이름,
-작업 이름, 감사 ID만 남고 IP는 남지 않는다.
+Graph 애플리케이션 권한으로 동작하는 자동화 서비스 주체는 이 목록에 넣는다. 수행 주체가
+없는 고위험 기록, 읽기 실패, 페이지 상한(500건 × 20페이지) 초과는 `평가 불가`다. 역할
+보유 여부는 작업 시점이 아니라 수집 시점 기준이다. 증적에는 주체 이름, 작업 이름, 감사
+ID만 남고 IP는 남지 않는다.
 
-**IEM-C-01.** AWS CloudTrail 이벤트 기록(`cloudtrail:LookupEvents`)에서 최근 24시간의
-콘솔 로그인(`signin.amazonaws.com`: `ConsoleLogin`, `UserAuthentication`,
-`CredentialChallenge`, `CredentialVerification`)과 Identity Center 로그인
-(`sso.amazonaws.com`: `Authenticate`, `Federate`)을 성공·실패 모두 읽는다. 기본 리전은
-`AWS_REGION`과 `us-east-1`(전역 콘솔 로그인 기록 위치)이며 `IEM_C01_CLOUDTRAIL_REGIONS`
-(JSON 배열)로 바꿀 수 있다. Wazuh indexer에서는 같은 시간창의 `rule.level` ≥
-`IEM_C01_MIN_ALERT_LEVEL`(기본 7) alert를 모두 읽는다. alert의 `data.srcip`가 로그인 IP와
-같거나 `data.srcuser`/`data.dstuser`가 로그인 사용자와 같으면 `개선 필요`다. `root`,
-`ubuntu`, `ec2-user` 같은 공용 계정 이름으로는 상관하지 않는다. 두 수집원 중 하나라도
-시간창 전체를 읽지 못하면 `평가 불가`다. AWS 호출은 `GapZeroReadOnlyRole`의
-`cloudtrail:LookupEvents`를 쓰며 LookupEvents 한도(초당 2회)에 맞춰 0.5초 간격으로 호출한다.
+**IEM-C-01.** AWS CloudTrail 이벤트 기록(`cloudtrail:LookupEvents`, 이벤트 이름별 조회)에서
+최근 24시간 로그인을 성공·실패 모두 읽는다.
+
+- 콘솔 로그인 `ConsoleLogin`: 전역 로그인 기록이 남는 `us-east-1`, `us-east-2`,
+  `us-west-2`, `eu-north-1`, `ap-southeast-2`와 `AWS_REGION`. `IEM_C01_CONSOLE_LOGIN_REGIONS`
+  (JSON 배열)로 바꿀 수 있다.
+- IAM Identity Center 로그인 `CredentialChallenge`·`UserAuthentication`: `AWS_REGION`.
+  `IEM_C01_IDENTITY_CENTER_REGIONS`로 바꿀 수 있다. 사용자 이름은
+  `additionalEventData.UserName`에서 읽는다. Identity Center가 대상 역할과 다른 계정에
+  있으면 그 계정의 로그인은 보이지 않는다.
+
+Wazuh indexer에서는 같은 시간창의 `rule.level` ≥ `IEM_C01_MIN_ALERT_LEVEL`(기본 7) alert를
+모두 읽는다. alert의 `data.srcip`가 로그인 IP와 같거나 `data.srcuser`/`data.dstuser`가
+로그인 사용자와 같으면 `개선 필요`다. `root`, `ubuntu`, `ec2-user` 같은 공용 계정 이름으로는
+상관하지 않는다. 두 수집원 중 하나라도 시간창 전체를 읽지 못하거나 CloudTrail 조회가 60초를
+넘기면 `평가 불가`다. AWS 호출은 `GapZeroReadOnlyRole`의 `cloudtrail:LookupEvents`를 쓰며
+초당 2회 한도에 맞춰 0.5초 간격으로 호출한다.
 
 ### IEM-C-04 AWS VPC Flow Log 판정
 

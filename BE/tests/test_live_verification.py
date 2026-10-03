@@ -684,6 +684,8 @@ class LiveVerificationCollectorTest(unittest.TestCase):
             graph + "/directoryRoles?$select=id,displayName": {"value": [
                 {"id": "role-admin", "displayName": "Global Administrator"},
                 {"id": "role-reader", "displayName": "Global Reader"},
+                {"id": "role-device", "displayName": "Microsoft Entra Joined Device Local Administrator"},
+                {"id": "role-guest", "displayName": "Guest Inviter"},
             ]},
             graph + "/directoryRoles/role-admin/members?$select=id,userPrincipalName,displayName": {"value": [
                 {"@odata.type": "#microsoft.graph.user", "id": "admin-1", "userPrincipalName": "admin@example.test"},
@@ -691,12 +693,65 @@ class LiveVerificationCollectorTest(unittest.TestCase):
             ]},
         }
 
-    def _iem_c_05(self, audits: list[dict[str, object]]) -> list[dict[str, str]]:
+    def _iem_c_05(self, audits: list[dict[str, object]], settings: dict[str, str] | None = None) -> list[dict[str, str]]:
         graph = "https://graph.microsoft.com/v1.0"
+        values = settings or {}
         with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
             live, "_json_request", side_effect=_route_response(self._iem_c_05_routes(audits)),
-        ):
+        ), patch.object(live, "_connector_value", side_effect=lambda name: values.get(name, "")):
             return live.graph_iem_c_05_directory_audit_review(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+    @staticmethod
+    def _consent(audit_id: str, user_id: str, upn: str, *, admin_consent: bool) -> dict[str, object]:
+        return {
+            "id": audit_id, "category": "ApplicationManagement", "activityDisplayName": "Consent to application", "result": "success",
+            "initiatedBy": {"user": {"id": user_id, "userPrincipalName": upn}},
+            "targetResources": [{"modifiedProperties": [
+                {"displayName": "ConsentContext.IsAdminConsent", "newValue": '"True"' if admin_consent else '"False"'},
+                {"displayName": "ConsentContext.OnBehalfOfAll", "newValue": '"False"'},
+            ]}],
+        }
+
+    def test_iem_c_05_ignores_self_consent_and_honours_approved_actors(self):
+        audits = [
+            self._consent("c1", "user-9", "dev@example.test", admin_consent=False),
+            self._consent("c2", "user-9", "dev@example.test", admin_consent=True),
+            {"id": "c3", "category": "ApplicationManagement", "activityDisplayName": "Add delegated permission grant", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test"}},
+             "targetResources": [{"modifiedProperties": [{"displayName": "DelegatedPermissionGrant.ConsentType", "newValue": '"Principal"'}]}]},
+            {"id": "c4", "category": "ApplicationManagement", "activityDisplayName": "Add service principal credentials", "result": "success",
+             "initiatedBy": {"app": {"servicePrincipalId": "sp-ci", "appId": "app-ci", "displayName": "deploy-automation"}}},
+            {"id": "c5", "category": "UserManagement", "activityDisplayName": "Delete user", "result": "success",
+             "initiatedBy": {"user": {"id": "device-admin", "userPrincipalName": "device@example.test"}}},
+        ]
+        routes_extra = {"https://graph.microsoft.com/v1.0/directoryRoles/role-device/members?$select=id,userPrincipalName,displayName": {"value": [
+            {"@odata.type": "#microsoft.graph.user", "id": "device-admin", "userPrincipalName": "device@example.test"},
+        ]}}
+        graph = "https://graph.microsoft.com/v1.0"
+        routes = {**self._iem_c_05_routes(audits), **routes_extra}
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=_route_response(routes),
+        ), patch.object(live, "_connector_value", side_effect=lambda name: {"IEM_C05_APPROVED_ACTORS": '["APP-CI"]'}.get(name, "")):
+            observations = live.graph_iem_c_05_directory_audit_review(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+        self.assertEqual(
+            [(item["target"], item["finding_id"]) for item in observations],
+            [("dev@example.test", "c2"), ("device@example.test", "c5")],
+        )
+
+    def test_iem_c_05_actorless_high_risk_records_are_inconclusive(self):
+        audits = [{"id": "x1", "category": "RoleManagement", "activityDisplayName": "Add member to role", "result": "success", "initiatedBy": {}}]
+        observations = self._iem_c_05(audits)
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+        self.assertIn("수행 주체", observations[0]["summary"])
+
+    def test_iem_c_05_unexpected_read_errors_are_inconclusive(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=ConnectionResetError("reset"),
+        ), patch.object(live, "_connector_value", return_value=""):
+            observations = live.graph_iem_c_05_directory_audit_review()
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
 
     def test_iem_c_05_flags_high_risk_directory_changes_by_non_administrators(self):
         audits = [
@@ -1186,6 +1241,18 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIn("제한 시간", result[0]["summary"])
         self.assertEqual(client.stop_query.call_count, 2)
 
+    def test_iem_c_04_failed_query_stops_the_other_query_and_stays_inconclusive(self) -> None:
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Failed", "results": []},
+        ]
+
+        result = self._iem_c_04(client)
+
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertEqual(sorted(call.kwargs["queryId"] for call in client.stop_query.call_args_list), ["latest", "rejected"])
+
     def test_iem_c_04_unset_flow_log_groups_are_reported_as_unconnected(self) -> None:
         result = self._iem_c_04(Mock(), {})
 
@@ -1194,25 +1261,44 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIn("IEM_C04_AWS_FLOW_LOG_GROUPS가 설정되지 않았습니다", result[0]["summary"])
 
     @staticmethod
-    def _cloudtrail_event(event_id: str, name: str, *, ip: str, user: str | None = None, identity_type: str = "IAMUser", failed: bool = False) -> dict[str, object]:
+    def _console_login(event_id: str, *, ip: str, user: str | None, failed: bool = False, identity_type: str = "IAMUser") -> dict[str, object]:
         detail: dict[str, object] = {
             "eventID": event_id,
             "sourceIPAddress": ip,
-            "userIdentity": {"type": identity_type, "arn": f"arn:aws:iam::992764023398:user/{user or 'unknown'}", **({"userName": user} if user else {})},
+            "userIdentity": {"type": identity_type, **({"userName": user} if user else {})},
             "responseElements": {"ConsoleLogin": "Failure" if failed else "Success"},
+            **({"errorMessage": "Failed authentication"} if failed else {}),
+        }
+        return {"EventId": event_id, "EventName": "ConsoleLogin", "CloudTrailEvent": json.dumps(detail)}
+
+    @staticmethod
+    def _identity_center_sign_in(event_id: str, name: str, *, ip: str, user: str | None, failed: bool = False) -> dict[str, object]:
+        # Current (2025+) IAM Identity Center shape: no userIdentity.userName;
+        # the user name is only in additionalEventData.UserName.
+        detail: dict[str, object] = {
+            "eventID": event_id,
+            "eventSource": "signin.amazonaws.com",
+            "sourceIPAddress": ip,
+            "userIdentity": {"type": "IdentityCenterUser", "accountId": "992764023398", "onBehalfOf": {"userId": "user-id"}},
+            "serviceEventDetails": {name: "Failure" if failed else "Success"},
+            **({"additionalEventData": {"UserName": user, "CredentialType": "PASSWORD"}} if user else {}),
         }
         return {"EventId": event_id, "EventName": name, "CloudTrailEvent": json.dumps(detail)}
 
-    def _iem_c_01(self, events_by_source: dict[str, list[dict[str, object]]], alerts: list[dict[str, object]] | Exception, settings: dict[str, str] | None = None):
-        clients: dict[str, Mock] = {}
+    def _iem_c_01(self, events: dict[tuple[str, str], list[dict[str, object]]], alerts: list[dict[str, object]] | Exception, settings: dict[str, str] | None = None):
+        lookups: list[tuple[str, str]] = []
 
         def client_for(service: str, region: str | None = None) -> Mock:
             self.assertEqual(service, "cloudtrail")
             client = Mock()
-            client.lookup_events.side_effect = lambda **arguments: {
-                "Events": events_by_source.get(arguments["LookupAttributes"][0]["AttributeValue"], []) if region == "ap-northeast-2" else [],
-            }
-            clients[str(region)] = client
+
+            def lookup_events(**arguments):
+                name = arguments["LookupAttributes"][0]["AttributeValue"]
+                self.assertEqual(arguments["LookupAttributes"][0]["AttributeKey"], "EventName")
+                lookups.append((str(region), name))
+                return {"Events": events.get((str(region), name), [])}
+
+            client.lookup_events.side_effect = lookup_events
             return client
 
         window = Mock(side_effect=alerts) if isinstance(alerts, Exception) else Mock(return_value=("https://wazuh-indexer.example/wazuh-alerts-*/_search", alerts))
@@ -1223,46 +1309,74 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
              patch.object(live.information_event, "wazuh_alert_window", window), \
              patch.object(live.time, "sleep"):
             result = live.aws_cloudtrail_wazuh_correlation(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
-        return result, clients, window
+        return result, lookups, window
+
+    def test_iem_c_01_reads_every_console_sign_in_region_and_identity_center(self) -> None:
+        _result, lookups, window = self._iem_c_01({}, [])
+
+        self.assertEqual(lookups, [
+            ("ap-northeast-2", "ConsoleLogin"),
+            ("us-east-1", "ConsoleLogin"),
+            ("us-east-2", "ConsoleLogin"),
+            ("us-west-2", "ConsoleLogin"),
+            ("eu-north-1", "ConsoleLogin"),
+            ("ap-southeast-2", "ConsoleLogin"),
+            ("ap-northeast-2", "CredentialChallenge"),
+            ("ap-northeast-2", "UserAuthentication"),
+        ])
+        self.assertEqual(window.call_args.kwargs["min_level"], 7)
 
     def test_iem_c_01_flags_wazuh_alerts_sharing_an_ip_or_user_with_an_aws_sign_in(self) -> None:
         events = {
-            "signin.amazonaws.com": [
-                self._cloudtrail_event("e1", "ConsoleLogin", ip="198.51.100.7", user="alice", failed=True),
-                self._cloudtrail_event("e2", "ConsoleLogin", ip="203.0.113.9", user="bob"),
-                self._cloudtrail_event("e3", "CheckMfa", ip="192.0.2.1", user="carol"),
+            ("ap-southeast-2", "ConsoleLogin"): [
+                self._console_login("e1", ip="198.51.100.7", user="alice", failed=True),
+                self._console_login("e2", ip="203.0.113.9", user="bob"),
+                self._console_login("e5", ip="192.0.2.99", user=None, identity_type="Root"),
             ],
-            "sso.amazonaws.com": [self._cloudtrail_event("e4", "Authenticate", ip="192.0.2.44", user="dave", identity_type="Unknown")],
+            ("ap-northeast-2", "CredentialChallenge"): [self._identity_center_sign_in("e4", "CredentialChallenge", ip="2001:db8::1", user="dave")],
+            ("ap-northeast-2", "UserAuthentication"): [self._identity_center_sign_in("e6", "UserAuthentication", ip="2001:db8::1", user=None)],
         }
         alerts = [
             {"id": "w1", "rule": {"id": "5712", "level": 10}, "agent": {"name": "app-01"}, "data": {"srcip": "198.51.100.7", "srcuser": "root"}},
-            {"id": "w2", "rule": {"id": "5503", "level": 8}, "agent": {"name": "app-02"}, "data": {"srcuser": "dave"}},
-            {"id": "w3", "rule": {"id": "5710", "level": 7}, "agent": {"name": "app-03"}, "data": {"srcip": "192.0.2.1", "srcuser": "carol"}},
+            {"id": "w2", "rule": {"id": "5503", "level": 8}, "agent": {"name": "app-02"}, "data": {"srcuser": "dave", "srcip": "2001:0db8:0000:0000:0000:0000:0000:0001"}},
+            {"id": "w3", "rule": {"id": "5710", "level": 7}, "agent": {"name": "app-03"}, "data": {"srcip": "192.0.2.1", "srcuser": "root"}},
         ]
 
-        result, clients, window = self._iem_c_01(events, alerts)
+        result, _lookups, _window = self._iem_c_01(events, alerts)
 
         self.assertEqual(
             [(item["target"], item["judgment"], item["finding_id"]) for item in result],
-            [("alice", "failed", "w1"), ("dave", "failed", "w2")],
+            [("alice", "failed", "w1"), ("dave", "failed", "w2"), ("IdentityCenterUser", "failed", "w2")],
         )
         self.assertIn("실패한 로그인(ConsoleLogin)과 같은 IP", result[0]["summary"])
-        self.assertIn("같은 사용자", result[1]["summary"])
-        self.assertEqual(sorted(clients), ["ap-northeast-2", "us-east-1"])
-        self.assertEqual(window.call_args.kwargs["min_level"], 7)
+        self.assertIn("같은 IP와 사용자", result[1]["summary"])
 
     def test_iem_c_01_passes_when_complete_windows_do_not_correlate(self) -> None:
-        events = {"signin.amazonaws.com": [self._cloudtrail_event("e1", "ConsoleLogin", ip="198.51.100.7", user="alice")]}
+        events = {("ap-northeast-2", "ConsoleLogin"): [self._console_login("e1", ip="198.51.100.7", user="alice")]}
         alerts = [{"id": "w1", "rule": {"id": "5712", "level": 10}, "data": {"srcip": "203.0.113.200", "srcuser": "root"}}]
 
-        result, _clients, _window = self._iem_c_01(events, alerts, {"IEM_C01_MIN_ALERT_LEVEL": "10", "IEM_C01_CLOUDTRAIL_REGIONS": '["ap-northeast-2"]'})
+        result, lookups, _window = self._iem_c_01(events, alerts, {
+            "IEM_C01_MIN_ALERT_LEVEL": "10",
+            "IEM_C01_CONSOLE_LOGIN_REGIONS": '["ap-northeast-2"]',
+            "IEM_C01_IDENTITY_CENTER_REGIONS": '["ap-northeast-2"]',
+        })
 
         self.assertEqual([item["judgment"] for item in result], ["passed"])
-        self.assertIn("AWS 로그인 1건", result[0]["summary"])
+        self.assertIn("AWS 로그인 기록 1건", result[0]["summary"])
         self.assertIn("레벨 10 이상 Wazuh alert 1건", result[0]["summary"])
+        self.assertEqual(len(lookups), 3)
+
+    def test_iem_c_01_caps_individual_findings(self) -> None:
+        events = {("ap-northeast-2", "ConsoleLogin"): [self._console_login("e1", ip="198.51.100.7", user="alice")]}
+        alerts = [{"id": f"w{index}", "rule": {"id": "5712", "level": 10}, "data": {"srcip": "198.51.100.7"}} for index in range(120)]
+
+        result, _lookups, _window = self._iem_c_01(events, alerts)
+
+        self.assertEqual(len(result), live.IEM_C01_MAX_FINDINGS + 1)
+        self.assertIn("120건 중 100건", result[0]["summary"])
 
     def test_iem_c_01_incomplete_sources_stay_inconclusive(self) -> None:
-        result, _clients, _window = self._iem_c_01({}, live.information_event.CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다."))
+        result, _lookups, _window = self._iem_c_01({}, live.information_event.CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다."))
         self.assertEqual([item["judgment"] for item in result], ["inconclusive"])
 
         endless = Mock()
@@ -1284,6 +1398,19 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             result = live.aws_cloudtrail_wazuh_correlation()
         self.assertEqual(result[0]["judgment"], "inconclusive")
         self.assertIn("권한", result[0]["summary"])
+
+    def test_iem_c_01_time_budget_keeps_the_request_inside_the_api_timeout(self) -> None:
+        clock = iter([0.0] + [float(second) * 10 for second in range(1, 100)])
+        slow = Mock()
+        slow.lookup_events.return_value = {"Events": []}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", return_value=""), \
+             patch.object(live, "_aws_client", return_value=slow), \
+             patch.object(live.time, "sleep"), \
+             patch.object(live.time, "monotonic", side_effect=lambda: next(clock)):
+            result = live.aws_cloudtrail_wazuh_correlation()
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("제한 시간", result[0]["summary"])
 
     def test_wazuh_endpoint_collection_reads_complete_inventory_and_a_recent_fim_scan(self) -> None:
         completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

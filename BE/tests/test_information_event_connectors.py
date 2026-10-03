@@ -201,6 +201,33 @@ class InformationEventConnectorTest(unittest.TestCase):
         fresh = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual(fresh[0]["judgment"], "passed")
 
+    def test_inconsistent_alert_page_is_inconclusive(self):
+        broken = {"hits": {"total": {"value": 3, "relation": "eq"}, "hits": [{"_source": {"id": "a"}}]}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(broken, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
+    def test_graph_token_scope_uses_the_graph_origin_not_the_versioned_path(self):
+        from urllib.parse import parse_qs
+
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        form = parse_qs(transport.requests[0].body.decode())
+        self.assertEqual(form["scope"], ["https://graph.example/.default"])
+
+    def test_graph_activity_other_forbidden_errors_stay_inconclusive(self):
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"error": {"code": "Authorization_RequestDenied"}}, "https://graph.example/v1.0/auditLogs/signIns", status=403),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
     def test_alert_window_for_correlation_filters_by_level_and_reads_source_ips(self):
         transport = Transport([response({"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": {"id": "a1", "data": {"srcip": "198.51.100.7"}}}]}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
         url, alerts = wazuh_alert_window(CONFIG, transport=transport, since=datetime(2026, 1, 1, tzinfo=UTC), min_level=7)
