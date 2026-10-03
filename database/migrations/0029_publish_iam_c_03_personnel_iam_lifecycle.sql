@@ -7,7 +7,7 @@
 -- repaired in place.
 
 INSERT INTO testing.test_definitions (id, common_control_id, title)
-SELECT '150002700014', control.id, control.control_key || ' · ' || control.title
+SELECT '150002700016', control.id, control.control_key || ' · ' || control.title
 FROM catalog.common_controls AS control
 WHERE control.control_key = 'IAM-C-03'
   AND NOT EXISTS (
