@@ -578,6 +578,9 @@ def _materialize(
                 pass
         raise
 
+    # ad_hoc/event_driven controls have no periodic cycle: a manual save is
+    # still valid, it just has no next scheduled test.
+    next_test_at = next_scheduled_at(control.frequency, collected_at)
     return {
         "instance_control_id": control.id,
         "test_run_id": test_run_id,
@@ -587,7 +590,7 @@ def _materialize(
         "source_evidence_version_ids": list(source_version_ids),
         "scheduled_for": iso(scheduled_for),
         "collected_at": iso(collected_at),
-        "next_test_at": iso(next_scheduled_at(control.frequency, collected_at)),
+        "next_test_at": iso(next_test_at) if next_test_at is not None else None,
     }
 
 

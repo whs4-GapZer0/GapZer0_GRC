@@ -1436,6 +1436,35 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         run_params = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
         self.assertIn("failed", run_params)
 
+    def test_explicit_save_of_an_ad_hoc_control_has_no_next_test(self) -> None:
+        from dataclasses import replace
+
+        connection = _SnapshotConnection(datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc))
+        at = datetime(2026, 10, 3, 16, 4, 57, tzinfo=timezone.utc)
+        allocated = {
+            snapshots.ids.TEST_DEFINITION: "150001000904",
+            snapshots.ids.EVIDENCE_ASSET: "110001000904",
+            snapshots.ids.EVIDENCE_VERSION: "120001000904",
+            snapshots.ids.EVIDENCE_LINK: "140001000904",
+            snapshots.ids.TEST_RUN: "160001000904",
+        }
+        passed = [{
+            "source": "Google Drive", "target": "08_침해사고대응_및_복구절차서.docx", "reference": "https://drive.example/08",
+            "observed_at": "2026-10-03T16:04:57Z", "judgment": "passed", "summary": "fixture-only present",
+        }]
+
+        for frequency in ("ad_hoc", "event_driven"):
+            with self.subTest(frequency=frequency), \
+                 patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
+                 patch.object(snapshots.storage, "put_bytes", return_value="fixture-s3-version"), \
+                 patch.object(snapshots.storage, "delete") as delete:
+                created = snapshots.materialize_control_now(
+                    connection, replace(self.control, frequency=frequency), collected_at=at, collect=lambda _key: passed,
+                )
+                self.assertEqual(created["judgment"], "passed")
+                self.assertIsNone(created["next_test_at"])
+                delete.assert_not_called()
+
     def test_missing_observation_keeps_an_empty_evidence_list_and_is_inconclusive(self) -> None:
         connection = _SnapshotConnection(datetime(2026, 8, 29, 0, 0, tzinfo=timezone.utc))
         allocated = {
