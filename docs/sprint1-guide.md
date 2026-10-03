@@ -84,7 +84,7 @@ PostgreSQL 통합 테스트는 별도 로컬 테스트 서버와 FRAMEWORK_TEST_
 
 `database/migrations/0005_workflow_api_integration.sql`은 실제 catalog/grc/workflow 테이블에 필요한 필드를 추가하고 `workflow_api` 호환 뷰로 업무 API를 연결한다. 운영 업무 테이블을 별도로 복제하지 않는다.
 SAML로 확인한 이메일을 `iam.users` 디렉터리에 연결한다. 로그인 사용자는 전체 업무를 조회하고, 실행은 앱의 현재 업무 담당자로 판단한다. 별도 관리자 우회 권한은 없다. 상세 정책과 migration 0026 적용 순서는 [SAML·담당자 권한 안내](saml-assignee-authorization.md)를 참고한다.
-현재 실제 스키마는 단일 workspace 구조다. 기존 화면의 workspace 선택 예시는 실제 테넌트 전환이 아니다.
+현재 실제 스키마는 단일 workspace 구조다. 실제 테넌트 전환에 연결되지 않았던 workspace 선택 예시 UI는 제거했다. 대시보드의 조회 대상은 인스턴스 선택으로 지정한다.
 운영에서는 새 migration과 업무 담당자 지정이 필요하다. 실제 SAML 왕복 로그인, RDS 적용, Docker 배포는 별도 검증 대상이다.
 재시험·승인·종결 API와 다른 담당자의 증적/시험 데이터 연동은 기존 담당 범위로 남긴다. 예외 요청 등록을 승인 완료로 취급하지 않는다.
 

@@ -6,13 +6,11 @@ import {
   FileCheck2,
   LayoutDashboard,
   Network,
-  Search,
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
 import { CurrentUserProfileLoader } from "@/components/current-user-profile";
 import { GlobalSearch } from "@/components/global-search";
-import { WorkspaceBreadcrumbName, WorkspaceSwitcher } from "@/components/workspace-switcher";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -65,7 +63,6 @@ export function AppShell({ children, current, title }: AppShellProps) {
               <span>GRC OPERATIONS</span>
             </div>
           </div>
-          <WorkspaceSwitcher />
         </SidebarHeader>
         <SidebarContent className="px-2">
           <SidebarGroup>
@@ -101,7 +98,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
             <SidebarTrigger className="md:hidden" aria-label="탐색 메뉴 열기" />
             <Breadcrumb>
               <BreadcrumbList>
-                <BreadcrumbItem><WorkspaceBreadcrumbName /></BreadcrumbItem>
+                <BreadcrumbItem>GapZer0</BreadcrumbItem>
                 <BreadcrumbSeparator />
                 <BreadcrumbItem>
                   <BreadcrumbPage>{title}</BreadcrumbPage>
