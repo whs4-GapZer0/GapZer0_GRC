@@ -563,11 +563,10 @@ def _netbox_network_baseline() -> tuple[dict[str, dict[str, Any]], str]:
     if not context_id.isdecimal() or int(context_id) <= 0:
         raise ConnectorError("NetBox network baseline context ID가 올바르지 않습니다.")
 
-    authorization_scheme = "Bearer" if token.startswith("nbt_") else "Token"
     context = _netbox_context()
     response = _json_request(
         f"{base_url.rstrip('/')}/api/extras/config-contexts/{quote(context_id, safe='')}/",
-        headers={"Accept": "application/json", "Authorization": f"{authorization_scheme} {token}"},
+        headers=_netbox_headers(token),
         context=context,
     )
     if not isinstance(response, dict) or response.get("is_active") is not True:
@@ -615,6 +614,13 @@ def _netbox_context() -> ssl.SSLContext:
         return ssl.create_default_context(cafile=bundle)
     except (OSError, ssl.SSLError) as error:
         raise ConnectorError("NetBox CA 번들을 검증할 수 없습니다.") from error
+
+
+def _netbox_headers(token: str) -> dict[str, str]:
+    """Use NetBox's token-prefix contract consistently for every read path."""
+
+    scheme = "Bearer" if token.startswith("nbt_") else "Token"
+    return {"Accept": "application/json", "Authorization": f"{scheme} {token}"}
 
 
 def _vpc_coverage_observations(client: Any, baseline: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
@@ -1423,15 +1429,24 @@ def _aws_network_observations(client: Any) -> list[dict[str, str]]:
 
 
 def _netbox_virtual_machines(base_url: str, token: str) -> list[dict[str, Any]]:
-    headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
+    headers = _netbox_headers(token)
+    context = _netbox_context()
     url: str | None = f"{base_url}/api/virtualization/virtual-machines/?limit=1000"
     machines: list[dict[str, Any]] = []
     while url:
-        page = _json_request(url, headers=headers)
-        machines.extend(page.get("results", []))
-        url = page.get("next")
-        if url and not url.startswith(base_url + "/"):
+        page = _json_request(url, headers=headers, context=context)
+        if not isinstance(page, dict):
+            raise ConnectorError("NetBox VM 목록 응답 형식이 올바르지 않습니다.")
+        results = page.get("results")
+        if not isinstance(results, list) or any(not isinstance(machine, dict) for machine in results):
+            raise ConnectorError("NetBox VM 목록 항목 형식이 올바르지 않습니다.")
+        machines.extend(results)
+        next_url = page.get("next")
+        if next_url is not None and not isinstance(next_url, str):
+            raise ConnectorError("NetBox VM 다음 페이지 주소 형식이 올바르지 않습니다.")
+        if next_url and not next_url.startswith(base_url + "/"):
             raise ConnectorError("NetBox가 다른 호스트의 다음 페이지 주소를 반환했습니다.")
+        url = next_url
     return machines
 
 
