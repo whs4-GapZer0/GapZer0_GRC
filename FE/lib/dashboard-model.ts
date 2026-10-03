@@ -42,7 +42,7 @@ export function buildDashboard(source: DashboardSource, issues: Issue[], today: 
   const tasks: DashboardTask[] = [];
   for (const row of rows.filter(row => row.latest_judgment === "failed")) tasks.push({
     id: `test:${row.instance_control_id}`, title: row.common_control.title, kind: "실패 결과 검토", owner: row.owner.display_name,
-    due: null, status: "원인·영향 검토 필요", href: `/control-items/${row.instance_control_id}`, priority: 2,
+    due: null, status: "원인·영향 검토 필요", href: `/control-items/${encodeURIComponent(row.instance_control_id)}?tab=test`, priority: 2,
   });
   for (const request of source.requests.filter(request => controls.has(request.instance_control_id) && !["accepted", "cancelled", "superseded"].includes(request.status))) tasks.push({
     id: `request:${request.id}`, title: request.title, kind: "증적 요청", owner: request.assignee?.display_name ?? "미지정", due: seoulDay(request.due_at),
@@ -67,7 +67,7 @@ export function buildDashboard(source: DashboardSource, issues: Issue[], today: 
     tasks.push({ id: `issue:${issue.id}`, title: issue.controlTitle, kind: exception ? "예외 재검토" : "개선과제", owner: issue.owner,
       due: exception?.expiresOn ?? issue.dueOn,
       status: exception ? "승인된 예외" : issue.exception?.status === "requested" ? "예외 승인 대기" : { open: "개선 진행", retest_pending: "재시험 대기", verified: "종결 검토", closed: "종결" }[issue.state],
-      href: `/improvements?instance=${encodeURIComponent(source.instanceId)}&issue=${encodeURIComponent(issue.id)}`, priority: 3 });
+      href: issue.controlId ? `/control-items/${encodeURIComponent(issue.controlId)}?tab=issue` : "/improvements", priority: 3 });
   }
   const uniqueTasks = [...new Map(tasks.map(task => [task.id, task])).values()].map(task => ({ ...task,
     priority: task.due && daysAway(task.due, today) < 0 ? 0 : task.due && daysAway(task.due, today) <= 7 ? 1 : task.priority,

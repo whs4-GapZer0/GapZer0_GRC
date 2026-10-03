@@ -49,3 +49,17 @@ test('mapping filters count controls with either or both mappings', () => {
   assert.equal(controls.filter(c => matchesMapping(c, 'csf')).length, 2);
   assert.equal(controls.filter(c => matchesMapping(c, 'both')).length, 1);
 });
+
+
+test('attention links open the matching control tab and preserve evidence selection', () => {
+  const issue = { id: 'local-one', instanceId: 'i1', controlId: 'c1', state: 'open', owner: 'owner', dueOn: '2026-10-01', controlTitle: 'task' };
+  const result = buildDashboard({ ...source, rows: [row('c1', 'failed')],
+    requests: [{ id: 'r1', instance_control_id: 'c1', title: 'request', due_at: at, status: 'open' }],
+    links: [link('c1')], assets: [{ id: 'a1', title: 'asset', latest_version: { ...version, review_status: 'pending_review' }, versions: [version] }]
+  }, [issue], '2026-09-27');
+  const href = id => result.tasks.find(task => task.id === id).href;
+  assert.equal(href('test:c1'), '/control-items/c1?tab=test');
+  assert.equal(href('issue:local-one'), '/control-items/c1?tab=issue');
+  assert.equal(href('request:r1'), '/control-items/c1?tab=evidence');
+  assert.equal(href('asset:a1'), '/evidence?evidence=a1&instance=i1');
+});
