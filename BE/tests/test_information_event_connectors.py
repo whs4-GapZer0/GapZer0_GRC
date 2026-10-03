@@ -194,6 +194,19 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z", transport.requests[2].url)
         self.assertNotIn("tenant detail", str(result))
 
+    def test_graph_token_scope_uses_the_graph_origin_not_the_versioned_path(self):
+        from urllib.parse import parse_qs
+
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        form = parse_qs(transport.requests[0].body.decode())
+        self.assertEqual(form["scope"], ["https://graph.example/.default"])
+
     def test_graph_activity_other_forbidden_errors_stay_inconclusive(self):
         transport = Transport([
             response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
