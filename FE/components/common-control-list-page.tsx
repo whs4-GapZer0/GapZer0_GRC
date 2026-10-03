@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ReleaseHistory } from "@/components/framework-navigation";
+import { FrameworkReleaseBadge, ReleaseHistory } from "@/components/framework-navigation";
 import type { FrameworkRelease } from "@/lib/api-framework-service";
 
 const classes = { common: "Common", enhancement: "Enhancement", local: "Local" } as const;
@@ -42,8 +42,7 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
       <div><p className="eyebrow">FRAMEWORK RELEASE · v{release.version}</p><h1 id="common-controls-title">Common Control 목록</h1><p>선택한 release의 Control ID와 운영 문장을 기준으로 통제를 탐색합니다.</p></div>
       <div className="flex shrink-0 flex-wrap items-center gap-2"><ReleaseHistory currentId={release.id} /></div>
     </section>
-    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><Badge variant="secondary">{{ published: "발행", superseded: "대체됨", archived: "보관" }[release.status]}</Badge><span>발행일 {release.source_published_at ?? "미등록"} · 시행일 {release.effective_at ?? "미등록"}</span><span className="break-all font-mono text-xs">{release.id}</span></div>
-    {release.change_summary && <p className="whitespace-pre-line text-sm">{release.change_summary}</p>}
+    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><FrameworkReleaseBadge releaseId={release.id} frameworkId={release.framework_id} status={release.status} /><span>발행일 {release.source_published_at ?? "미등록"} · 시행일 {release.effective_at ?? "미등록"}</span></div>
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Control Catalog 현황">{summary.map(item => <Button key={item.id} variant="outline" onClick={() => setSelectedClass(item.id)} className="h-auto flex-col items-start gap-2 rounded-xl p-4"><span>{item.label}</span><strong className="text-2xl">{item.count}</strong></Button>)}</section>
     <Card className="@container overflow-hidden border shadow-xs [&_[data-slot=table-container]]:overflow-x-auto">
       <div className="space-y-4 border-b p-4 sm:p-5"><div><h2 className="font-semibold">Framework v{release.version} · Control Catalog</h2><p className="mt-1 text-sm text-muted-foreground">원본 Catalog {release.common_control_count}개 · 검색 결과 {visible.length}개</p></div>
