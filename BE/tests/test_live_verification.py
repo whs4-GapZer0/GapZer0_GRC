@@ -242,8 +242,8 @@ class _SnapshotConnection:
     def execute(self, statement, params=None):
         statement_text = str(statement)
         self.executed.append((statement_text, params))
-        if "FROM testing.test_runs" in statement_text:
-            return _SnapshotQuery({"completed_at": self.latest_completed_at} if self.latest_completed_at else None)
+        if "FROM testing.live_verification_snapshots" in statement_text:
+            return _SnapshotQuery({"collected_at": self.latest_completed_at} if self.latest_completed_at else None)
         if "FROM testing.test_definitions" in statement_text:
             return _SnapshotQuery()
         if "RETURNING id" in statement_text:
@@ -872,6 +872,17 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
             snapshots.next_scheduled_at("monthly", latest),
             datetime(2026, 10, 29, 0, 0, tzinfo=timezone.utc),
         )
+
+    def test_monthly_schedule_uses_only_prior_snapshots_not_manual_test_runs(self) -> None:
+        prior_snapshot = datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc)
+        connection = _SnapshotConnection(prior_snapshot)
+
+        latest = snapshots._latest_completed_at(connection, self.control.id)
+
+        self.assertEqual(latest, prior_snapshot)
+        query = connection.executed[0][0]
+        self.assertIn("FROM testing.live_verification_snapshots", query)
+        self.assertNotIn("FROM testing.test_runs", query)
 
     def test_daily_cycle_preserves_the_scheduled_clock_time(self) -> None:
         latest = datetime(2026, 9, 30, 3, 45, tzinfo=timezone.utc)

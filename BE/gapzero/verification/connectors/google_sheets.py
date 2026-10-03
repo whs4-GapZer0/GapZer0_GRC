@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from calendar import monthrange
 import hashlib
 import json
 import re
@@ -83,6 +84,10 @@ CHIBBO_FAILED_CONTROL_KEYS = frozenset({"CON-C-05", "GOV-C-06", "GOV-C-09", "HRS
 
 class SheetsError(Exception):
     """화면에 그대로 보여도 되는(비밀값 없는) 수집 실패."""
+
+
+class DocumentMissingError(SheetsError):
+    """Configured Drive item was read but is not the required active document."""
 
 
 # ---------------------------------------------------------------------------
@@ -279,6 +284,16 @@ class FileTarget:
 
 
 @dataclass(frozen=True)
+class DocumentFreshnessCheck:
+    """A control whose configured Drive document must be recently modified."""
+
+    control_key: str
+    instance: str
+    file: str
+    max_age_months: int
+
+
+@dataclass(frozen=True)
 class Targets:
     files: dict[str, FileTarget]
     rules_file: str
@@ -286,6 +301,7 @@ class Targets:
     links_tab: str
     instances: dict[str, str]
     aliases: dict[str, str]
+    document_freshness_checks: tuple[DocumentFreshnessCheck, ...] = ()
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -324,6 +340,24 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         key: FileTarget(key, str(value.get("drive_id") or "").strip(), str(value.get("local_file") or key))
         for key, value in payload.get("files", {}).items()
     }
+    checks = payload.get("document_freshness_checks", [])
+    if not isinstance(checks, list):
+        raise SheetsError("문서 최신성 확인 설정(document_freshness_checks) 형식이 올바르지 않습니다.")
+    freshness_checks = []
+    for index, item in enumerate(checks, start=1):
+        if not isinstance(item, Mapping):
+            raise SheetsError(f"문서 최신성 확인 설정 {index}번 항목 형식이 올바르지 않습니다.")
+        control_key = _header(item.get("control_key")).upper()
+        instance = _header(item.get("instance"))
+        file = _header(item.get("file"))
+        max_age_months = item.get("max_age_months")
+        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key) or not instance or not file:
+            raise SheetsError(f"문서 최신성 확인 설정 {index}번 항목의 control_key, instance, file 값이 올바르지 않습니다.")
+        if file not in files:
+            raise SheetsError(f"문서 최신성 확인 설정 {index}번 항목의 파일 '{file}'이(가) files에 없습니다.")
+        if not isinstance(max_age_months, int) or isinstance(max_age_months, bool) or not 1 <= max_age_months <= 120:
+            raise SheetsError(f"문서 최신성 확인 설정 {index}번 항목의 max_age_months는 1~120 정수여야 합니다.")
+        freshness_checks.append(DocumentFreshnessCheck(control_key, instance, file, max_age_months))
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
@@ -331,6 +365,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         links_tab=str(rules.get("links_tab") or "control_links"),
         instances={_header(key): str(value or "") for key, value in payload.get("instances", {}).items()},
         aliases={_header(key): _header(value) for key, value in payload.get("instance_aliases", {}).items()},
+        document_freshness_checks=tuple(freshness_checks),
     )
 
 
@@ -650,9 +685,10 @@ def _violations(rule: SheetRule, table: Table, today: date, lookup: Lookup | Non
     return found, len(rows)
 
 
-def observation(target: str, reference: str, judgment: str, summary: str, **extra: str) -> dict[str, str]:
+def observation(target: str, reference: str, judgment: str, summary: str, *, source: str = SOURCE,
+                **extra: str) -> dict[str, str]:
     item = {
-        "source": SOURCE,
+        "source": source,
         "target": target,
         "reference": reference,
         "observed_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -705,11 +741,25 @@ class DocumentRef:
     fetch: Callable[[], bytes] = field(repr=False)
 
 
+@dataclass(frozen=True)
+class FilePresence:
+    """Read-only metadata used by a configured document-freshness check."""
+
+    key: str
+    filename: str
+    media_type: str
+    link: str
+    modified_at: datetime
+
+
 class Source:
     def table(self, file: str, tab: str) -> Table:
         raise NotImplementedError
 
     def document(self, file: str) -> DocumentRef:
+        raise NotImplementedError
+
+    def presence(self, file: str) -> FilePresence:
         raise NotImplementedError
 
 
@@ -732,6 +782,28 @@ def clear_cache() -> None:
 
 def _a1_range(tab: str) -> str:
     return "'" + tab.replace("'", "''") + "'"
+
+
+def _drive_modified_at(value: object) -> datetime:
+    """Parse a Drive RFC 3339 timestamp without accepting a naive timestamp."""
+
+    if not isinstance(value, str) or not value:
+        raise SheetsError("Google Drive 파일 최종 수정일 메타데이터 형식이 올바르지 않습니다.")
+    try:
+        modified_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise SheetsError("Google Drive 파일 최종 수정일 메타데이터 형식이 올바르지 않습니다.") from error
+    if modified_at.tzinfo is None or modified_at.utcoffset() is None:
+        raise SheetsError("Google Drive 파일 최종 수정일에 시간대가 없습니다.")
+    return modified_at.astimezone(timezone.utc)
+
+
+def _months_before(value: datetime, months: int) -> datetime:
+    """Return the inclusive calendar-month freshness cutoff in UTC."""
+
+    month_index = value.month - 1 - months
+    year, month = value.year + month_index // 12, month_index % 12 + 1
+    return value.replace(year=year, month=month, day=min(value.day, monthrange(year, month)[1]))
 
 
 class GoogleDriveSource(Source):
@@ -777,11 +849,20 @@ class GoogleDriveSource(Source):
         except Exception as error:  # 키 내용은 메시지에 넣지 않는다
             raise SheetsError("서비스 계정 키로 인증 토큰을 서명하지 못했습니다.") from error
         body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": f"{header}.{claims}.{b64(signature)}"}).encode()
-        payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        try:
+            payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        except json.JSONDecodeError as error:
+            raise SheetsError("Google 인증 토큰 응답 형식이 올바르지 않습니다.") from error
         token = payload.get("access_token") if isinstance(payload, dict) else None
-        if not token:
+        if not isinstance(token, str) or not token:
             raise SheetsError("Google 인증 토큰을 받지 못했습니다.")
-        self._token = (token, time.time() + float(payload.get("expires_in", 3600)))
+        try:
+            expires_in = float(payload.get("expires_in", 3600))
+        except (TypeError, ValueError) as error:
+            raise SheetsError("Google 인증 토큰 만료 시간이 올바르지 않습니다.") from error
+        if expires_in <= 0:
+            raise SheetsError("Google 인증 토큰 만료 시간이 올바르지 않습니다.")
+        self._token = (token, time.time() + expires_in)
         return token
 
     # -- HTTP --------------------------------------------------------------
@@ -822,10 +903,12 @@ class GoogleDriveSource(Source):
         def load() -> Mapping[str, Any]:
             meta = self._json(
                 f"{DRIVE_API}/{quoted}",
-                [("fields", "id,name,mimeType,size"), ("supportsAllDrives", "true")],
+                [("fields", "id,name,mimeType,size,trashed,modifiedTime"), ("supportsAllDrives", "true")],
             )
-            if not isinstance(meta, dict) or not isinstance(meta.get("mimeType"), str):
+            if not isinstance(meta, dict) or not isinstance(meta.get("mimeType"), str) or not isinstance(meta.get("name"), str):
                 raise SheetsError("Google Drive 파일 메타데이터 형식이 올바르지 않습니다.")
+            if not isinstance(meta.get("trashed", False), bool):
+                raise SheetsError("Google Drive 파일 휴지통 상태 형식이 올바르지 않습니다.")
             size = meta.get("size")
             try:
                 if size is not None and int(size) > MAX_BYTES:
@@ -883,6 +966,21 @@ class GoogleDriveSource(Source):
     def _document_bytes(self, target: FileTarget, quoted: str) -> bytes:
         return _cached(("doc", target.drive_id), lambda: self._get(f"{DRIVE_API}/{quoted}", [("alt", "media"), ("supportsAllDrives", "true")]))
 
+    def presence(self, file: str) -> FilePresence:
+        target, _ = self._drive_id(file)
+        meta = self._drive_meta(file)
+        if meta.get("trashed"):
+            raise DocumentMissingError(f"'{target.key}' 파일이 휴지통에 있습니다.")
+        if meta["name"] != target.local_file:
+            raise DocumentMissingError(f"설정된 파일 ID가 '{target.local_file}' 문서를 가리키지 않습니다.")
+        return FilePresence(
+            target.key,
+            meta["name"],
+            meta["mimeType"],
+            f"https://drive.google.com/file/d/{target.drive_id}/view",
+            _drive_modified_at(meta.get("modifiedTime")),
+        )
+
     def document(self, file: str) -> DocumentRef:
         target, quoted = self._drive_id(file)
         mime_type = self._drive_meta(file)["mimeType"]
@@ -931,6 +1029,11 @@ class LocalSource(Source):
         media = DOCX_MIME if target.is_document else XLSX_MIME
         return DocumentRef(target.key, path.name, media, hashlib.sha256(data).hexdigest(), path.name, lambda: data)
 
+    def presence(self, file: str) -> FilePresence:
+        target, path = self._path(file)
+        media = DOCX_MIME if target.is_document else XLSX_MIME
+        return FilePresence(target.key, path.name, media, path.name, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc))
+
 
 # ---------------------------------------------------------------------------
 # 수집 API (GRC에서 부르는 함수)
@@ -968,6 +1071,102 @@ def configured_targets(settings: Mapping[str, str] | None = None, source: Source
         return set()
     rules = load_rules(source or default_source(targets, settings), targets)
     return {(rule.control_key, instance_id) for rule in rules if (instance_id := targets.instance_id(rule.instance))}
+
+
+def document_freshness_targets(settings: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
+    """Configured (control, instance) pairs for Drive document-freshness checks.
+
+    Unlike sheet rules, these targets are available without reading the rule
+    workbook.  A malformed or unavailable ledger must not suppress an
+    independent policy-document freshness snapshot.
+    """
+
+    targets = load_targets(settings)
+    return {
+        (check.control_key, instance_id)
+        for check in targets.document_freshness_checks
+        if (instance_id := targets.instance_id(check.instance))
+    }
+
+
+def has_document_freshness_target(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None) -> bool:
+    return (control_key, instance_id) in document_freshness_targets(settings)
+
+
+def _document_reference(targets: Targets, file: str) -> str:
+    try:
+        target = targets.file(file)
+    except SheetsError:
+        return file
+    return f"https://drive.google.com/file/d/{target.drive_id}/view" if target.drive_id else target.key
+
+
+def collect_document_freshness_for_instance(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
+                                            source: Source | None = None, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Check configured, instance-scoped Drive documents without parsing them.
+
+    A readable active document whose modified time is on or after its
+    calendar-month cutoff passes. Transport, authentication, permission, and
+    malformed or future timestamps remain inconclusive. A file that Drive
+    confirms as trashed or mapped to a different name is a real failure.
+    """
+
+    try:
+        targets = load_targets(settings)
+    except SheetsError:
+        return []
+    checks = [
+        check for check in targets.document_freshness_checks
+        if check.control_key == control_key and targets.instance_id(check.instance) == instance_id
+    ]
+    if not checks:
+        return []
+    active = source or default_source(targets, settings)
+    checked_at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    observations = []
+    for check in checks:
+        reference = _document_reference(targets, check.file)
+        try:
+            present = active.presence(check.file)
+        except DocumentMissingError as error:
+            observations.append(observation(
+                check.file, reference, "failed", str(error), source="Google Drive",
+                kind="drive_document_freshness", finding_id=check.control_key,
+            ))
+        except SheetsError as error:
+            observations.append(observation(
+                check.file, reference, "inconclusive", str(error), source="Google Drive",
+                kind="drive_document_freshness", finding_id=check.control_key,
+            ))
+        else:
+            try:
+                if not isinstance(present.modified_at, datetime):
+                    raise SheetsError("Google Drive 파일 최종 수정일 메타데이터 형식이 올바르지 않습니다.")
+                if present.modified_at.tzinfo is None or present.modified_at.utcoffset() is None:
+                    raise SheetsError("Google Drive 파일 최종 수정일에 시간대가 없습니다.")
+                modified_at = present.modified_at.astimezone(timezone.utc)
+                if modified_at > checked_at:
+                    raise SheetsError("Google Drive 파일 최종 수정일이 검증 시각보다 미래입니다.")
+                cutoff = _months_before(checked_at, check.max_age_months)
+            except SheetsError as error:
+                observations.append(observation(
+                    present.filename, present.link, "inconclusive", str(error), source="Google Drive",
+                    kind="drive_document_freshness", finding_id=check.control_key,
+                ))
+                continue
+            judgment = "passed" if modified_at >= cutoff else "failed"
+            summary = (
+                f"정책서 최종 수정일 {modified_at.date().isoformat()}이(가) "
+                f"{check.max_age_months}개월 기준일 {cutoff.date().isoformat()} 이후입니다."
+                if judgment == "passed" else
+                f"정책서 최종 수정일 {modified_at.date().isoformat()}이(가) "
+                f"{check.max_age_months}개월 기준일 {cutoff.date().isoformat()}보다 이전입니다."
+            )
+            observations.append(observation(
+                present.filename, present.link, judgment, summary,
+                source="Google Drive", kind="drive_document_freshness", finding_id=check.control_key,
+            ))
+    return normalize_observations(observations)
 
 
 def instance_collection_mode(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,

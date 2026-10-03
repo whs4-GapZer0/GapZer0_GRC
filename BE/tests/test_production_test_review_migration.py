@@ -12,6 +12,7 @@ CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live
 PUBLISHED_CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0022_align_instance_control_cadences_to_published_plan.sql"
 CADENCE_FOLLOW_UP_MIGRATION = ROOT / "database" / "migrations" / "0023_reconcile_published_cadence_followups.sql"
 ISA_CHECKLIST_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_isa_test_review_checklists.sql"
+CHIBBO_POLICY_FRESHNESS_MIGRATION = ROOT / "database" / "migrations" / "0026_schedule_chibbo_gov_c_02_policy_freshness.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -100,6 +101,14 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("latest.revision_no + 1", sql)
         self.assertIn("ORDER BY definition.id, revision.revision_no DESC, revision.id DESC", sql)
         self.assertIn("jsonb_array_length(coalesce(revision.manual_checklist, '[]'::jsonb)) > 0", sql)
+
+    def test_chibbo_policy_freshness_migration_is_monthly_and_instance_scoped(self) -> None:
+        sql = CHIBBO_POLICY_FRESHNESS_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("instance_control.instance_id = '031662278927'", sql)
+        self.assertIn("common_control.control_key = 'GOV-C-02'", sql)
+        self.assertIn("SET frequency = 'monthly'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'monthly'", sql)
 
 
 if __name__ == "__main__":

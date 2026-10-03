@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import unittest
 import zipfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -78,9 +78,22 @@ def settings(**overrides):
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
+def document_freshness_settings(**overrides):
+    payload = json.loads(json.dumps(TARGETS))
+    payload["files"]["01_정보보호및개인정보보호_정책서.docx"] = {"drive_id": "policy-file-id"}
+    payload["document_freshness_checks"] = [{
+        "control_key": "GOV-C-02",
+        "instance": "치뽀컴퍼니 주식회사",
+        "file": "01_정보보호및개인정보보호_정책서.docx",
+        "max_age_months": 12,
+    }]
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
 class FakeSource(sheets.Source):
-    def __init__(self, tables, documents=None):
-        self.tables, self.documents, self.calls = tables, documents or {}, []
+    def __init__(self, tables, documents=None, presences=None):
+        self.tables, self.documents, self.presences, self.calls = tables, documents or {}, presences or {}, []
 
     def table(self, file, tab):
         self.calls.append((file, tab))
@@ -92,6 +105,15 @@ class FakeSource(sheets.Source):
         self.calls.append((file, "document"))
         data = self.documents[file]
         return sheets.DocumentRef(file, file, sheets.DOCX_MIME, sheets.hashlib.sha256(data).hexdigest(), f"https://drive.example/{file}", lambda: data)
+
+    def presence(self, file):
+        self.calls.append((file, "presence"))
+        result = self.presences.get(file)
+        if isinstance(result, Exception):
+            raise result
+        if result is None:
+            raise sheets.SheetsError(f"{file} 없음")
+        return result
 
 
 def docx_bytes(*tables):
@@ -349,6 +371,94 @@ class InstanceScopeTest(unittest.TestCase):
             sheets.document_links(settings(), source)
 
 
+class DocumentFreshnessTest(unittest.TestCase):
+    file = "01_정보보호및개인정보보호_정책서.docx"
+    checked_at = datetime(2026, 10, 3, 12, tzinfo=timezone.utc)
+
+    def source(self, result):
+        return FakeSource({}, presences={self.file: result})
+
+    def presence(self, modified_at):
+        return sheets.FilePresence(
+            self.file, self.file, "application/haansoftdocx", "https://drive.google.com/file/d/policy-file-id/view", modified_at,
+        )
+
+    def test_document_freshness_runs_without_reading_the_rule_workbook(self):
+        source = self.source(sheets.FilePresence(
+            self.file, self.file, "application/haansoftdocx", "https://drive.google.com/file/d/policy-file-id/view", self.checked_at,
+        ))
+        result = sheets.collect_document_freshness_for_instance(
+            "GOV-C-02", COMPANY, settings=document_freshness_settings(), source=source, now=self.checked_at,
+        )
+
+        self.assertEqual(sheets.document_freshness_targets(document_freshness_settings()), {("GOV-C-02", COMPANY)})
+        self.assertEqual([item["judgment"] for item in result], ["passed"])
+        self.assertEqual(result[0]["source"], "Google Drive")
+        self.assertEqual(result[0]["reference"], "https://drive.google.com/file/d/policy-file-id/view")
+        self.assertEqual(source.calls, [(self.file, "presence")])
+
+    def test_document_freshness_keeps_provider_failures_inconclusive_and_confirmed_mismatch_failed(self):
+        scenarios = [
+            (sheets.SheetsError("Google API가 HTTP 403을(를) 반환했습니다."), "inconclusive"),
+            (sheets.SheetsError("Google API가 HTTP 404을(를) 반환했습니다."), "inconclusive"),
+            (sheets.SheetsError("Google API에 연결하지 못했습니다."), "inconclusive"),
+            (sheets.SheetsError("Google Drive 파일 메타데이터 형식이 올바르지 않습니다."), "inconclusive"),
+            (sheets.DocumentMissingError("정책서가 휴지통에 있습니다."), "failed"),
+        ]
+        for item, judgment in scenarios:
+            with self.subTest(item=type(item).__name__):
+                result = sheets.collect_document_freshness_for_instance(
+                    "GOV-C-02", COMPANY, settings=document_freshness_settings(), source=self.source(item), now=self.checked_at,
+                )
+                self.assertEqual([item["judgment"] for item in result], [judgment])
+
+    def test_document_freshness_uses_an_inclusive_calendar_month_cutoff(self):
+        cutoff = datetime(2025, 10, 3, 12, tzinfo=timezone.utc)
+        for modified_at, judgment in ((cutoff, "passed"), (cutoff - timedelta(seconds=1), "failed")):
+            with self.subTest(modified_at=modified_at):
+                result = sheets.collect_document_freshness_for_instance(
+                    "GOV-C-02", COMPANY, settings=document_freshness_settings(), source=self.source(self.presence(modified_at)), now=self.checked_at,
+                )
+                self.assertEqual(result[0]["judgment"], judgment)
+
+    def test_document_freshness_calendar_cutoff_clamps_month_end(self):
+        self.assertEqual(
+            sheets._months_before(datetime(2025, 3, 31, 9, tzinfo=timezone.utc), 1),
+            datetime(2025, 2, 28, 9, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            sheets._months_before(datetime(2025, 2, 28, 9, tzinfo=timezone.utc), 12),
+            datetime(2024, 2, 28, 9, tzinfo=timezone.utc),
+        )
+
+    def test_document_freshness_keeps_bad_or_future_time_inconclusive(self):
+        for modified_at in (datetime(2026, 10, 3, 12, 0, 1, tzinfo=timezone.utc), datetime(2025, 10, 3, 12), "bad-time"):
+            with self.subTest(modified_at=modified_at):
+                result = sheets.collect_document_freshness_for_instance(
+                    "GOV-C-02", COMPANY, settings=document_freshness_settings(), source=self.source(self.presence(modified_at)), now=self.checked_at,
+                )
+                self.assertEqual(result[0]["judgment"], "inconclusive")
+
+    def test_live_routes_exclusive_document_freshness_without_sheet_rule_noise(self):
+        observation = [{"source": "Google Drive", "target": self.file, "reference": "drive", "observed_at": "2026-10-03T00:00:00Z",
+                        "judgment": "passed", "summary": "fixture"}]
+        with patch.object(live.google_sheets, "has_document_freshness_target", return_value=True), \
+             patch.object(live.google_sheets, "collect_document_freshness_for_instance", return_value=observation) as collect_freshness, \
+             patch.object(live.google_sheets, "collect_for_instance") as collect_rules:
+            self.assertEqual(live.collect_for_instance("GOV-C-02", COMPANY), observation)
+        collect_freshness.assert_called_once_with("GOV-C-02", COMPANY)
+        collect_rules.assert_not_called()
+
+    def test_live_discovers_document_freshness_when_rule_manifest_is_unavailable(self):
+        with patch.object(live.google_sheets, "configured_targets", side_effect=sheets.SheetsError("sheet_rules 없음")), \
+             patch.object(live.google_sheets, "document_freshness_targets", return_value={("GOV-C-02", COMPANY)}):
+            self.assertEqual(live.instance_collector_targets(), {("GOV-C-02", COMPANY)})
+
+    def test_document_freshness_marks_the_instance_control_as_automated(self):
+        with patch.object(live.google_sheets, "has_document_freshness_target", return_value=True):
+            self.assertEqual(live.instance_collection_mode("GOV-C-02", COMPANY), "automated_collection")
+
+
 class InstanceModeTest(unittest.TestCase):
     def source(self):
         return FakeSource({("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
@@ -403,7 +513,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
 
     def test_reads_sheet_values_and_builds_row_links(self):
         responses = [
-            {"id": "sheet-02", "name": "02_통제운영대장", "mimeType": sheets.GOOGLE_SHEETS_MIME, "size": "123"},
+            {"id": "sheet-02", "name": "02_통제운영대장", "mimeType": sheets.GOOGLE_SHEETS_MIME, "size": "123", "modifiedTime": "2026-10-01T00:00:00Z"},
             {"properties": {"title": "02_통제운영대장"}, "sheets": [{"properties": {"title": "risk_register", "sheetId": 77}}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", "2026. 9. 30"]]}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", 46295]]}]},
@@ -422,7 +532,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
         data = docx_bytes([["대상", "기한", "담당", "근거"], ["고객사", "24시간", "칠은서", "계약"]])
         source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
         responses = [
-            json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.DOCX_MIME, "size": str(len(data))}).encode(),
+            json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.DOCX_MIME, "size": str(len(data)), "modifiedTime": "2026-10-01T00:00:00Z"}).encode(),
             data,
         ]
         with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
@@ -436,7 +546,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
         data = xlsx_bytes([["위험ID", "기한"], ["R-1", datetime(2026, 9, 30)]])
         source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
         responses = [
-            json.dumps({"id": "sheet-02", "name": "02.xlsx", "mimeType": sheets.XLSX_MIME, "size": str(len(data))}).encode(),
+            json.dumps({"id": "sheet-02", "name": "02.xlsx", "mimeType": sheets.XLSX_MIME, "size": str(len(data)), "modifiedTime": "2026-10-01T00:00:00Z"}).encode(),
             data,
         ]
         with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
@@ -446,6 +556,51 @@ class GoogleDriveSourceTest(unittest.TestCase):
         self.assertEqual(sheets.as_date(risk.rows[0][1]["기한"]), date(2026, 9, 30))
         self.assertEqual(ref.media_type, sheets.XLSX_MIME)
         self.assertIn("sheet-02?alt=media", request.call_args_list[1].args[0])
+
+    def test_document_freshness_reads_modified_time_from_active_file_metadata(self):
+        source = sheets.GoogleDriveSource(sheets.load_targets(document_freshness_settings()), document_freshness_settings())
+        response = json.dumps({
+            "id": "policy-file-id",
+            "name": "01_정보보호및개인정보보호_정책서.docx",
+            "mimeType": "application/haansoftdocx",
+            "size": "123",
+            "trashed": False,
+            "modifiedTime": "2026-10-01T01:02:03Z",
+        }).encode()
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", return_value=response) as request:
+            present = source.presence("01_정보보호및개인정보보호_정책서.docx")
+        self.assertEqual(present.media_type, "application/haansoftdocx")
+        self.assertEqual(present.filename, "01_정보보호및개인정보보호_정책서.docx")
+        self.assertEqual(present.modified_at, datetime(2026, 10, 1, 1, 2, 3, tzinfo=timezone.utc))
+        self.assertIn("modifiedTime", request.call_args.args[0])
+        self.assertNotIn("alt=media", request.call_args.args[0])
+
+    def test_document_freshness_marks_trashed_or_wrongly_named_file_as_missing(self):
+        source = sheets.GoogleDriveSource(sheets.load_targets(document_freshness_settings()), document_freshness_settings())
+        for metadata in (
+            {"name": "01_정보보호및개인정보보호_정책서.docx", "mimeType": "application/haansoftdocx", "trashed": True},
+            {"name": "다른문서.docx", "mimeType": "application/haansoftdocx", "trashed": False},
+            {"name": "01_정보보호및개인정보보호_정책서.docx", "mimeType": "application/haansoftdocx", "trashed": True, "modifiedTime": "not-a-time"},
+        ):
+            with self.subTest(metadata=metadata):
+                with patch.object(source, "_drive_meta", return_value=metadata):
+                    with self.assertRaises(sheets.DocumentMissingError):
+                        source.presence("01_정보보호및개인정보보호_정책서.docx")
+
+    def test_document_freshness_rejects_missing_or_malformed_modified_time(self):
+        source = sheets.GoogleDriveSource(sheets.load_targets(document_freshness_settings()), document_freshness_settings())
+        for modified_time in (None, "not-a-time", "2026-10-01T01:02:03"):
+            with self.subTest(modified_time=modified_time):
+                metadata = {
+                    "name": "01_정보보호및개인정보보호_정책서.docx",
+                    "mimeType": "application/haansoftdocx",
+                    "trashed": False,
+                    "modifiedTime": modified_time,
+                }
+                with patch.object(source, "_drive_meta", return_value=metadata):
+                    with self.assertRaises(sheets.SheetsError):
+                        source.presence("01_정보보호및개인정보보호_정책서.docx")
 
     def test_xlsx_with_an_uncalculated_formula_is_not_a_false_rule_failure(self):
         import openpyxl
@@ -625,11 +780,31 @@ class SnapshotIntegrationTest(unittest.TestCase):
         self.assertEqual([control.id for control in controls], ["090001000001", "090001000002"])
         self.assertEqual(len(snapshots.due_controls(ScriptedConnection(answer), targets=set())), 1)
 
-    def test_snapshot_combines_control_and_instance_observations(self):
+    def test_due_controls_preserves_the_monthly_cadence_of_document_freshness_target(self):
+        def answer(text, params):
+            if "control.instance_id = ANY" in text:
+                return [self.row("090001000002", "GOV-C-02", COMPANY, "monthly")]
+            return []
+
+        controls = snapshots.due_controls(ScriptedConnection(answer), targets={("GOV-C-02", COMPANY)})
+
+        self.assertEqual([(control.control_key, control.instance_id, control.frequency) for control in controls], [
+            ("GOV-C-02", COMPANY, "monthly"),
+        ])
+
+    def test_policy_freshness_snapshot_stores_google_drive_failed_observation(self):
         control = snapshots.ScheduledControl(id="090001000002", instance_id=COMPANY, common_control_id="080001000001",
-                                             control_key="GOV-C-06", title="위험 대응", frequency="daily",
+                                             control_key="GOV-C-02", title="정책서", frequency="monthly",
                                              created_at=datetime(2026, 9, 1, tzinfo=timezone.utc))
-        observation = sheets.observation("02 · risk_register · 9행", "https://docs.google.com/x", "failed", "[규칙 4] 9행: 담당자 공란")
+        observation = sheets.observation(
+            "01_정보보호및개인정보보호_정책서.docx",
+            "https://drive.google.com/file/d/policy-file-id/view",
+            "failed",
+            "정책서 최종 수정일 2025-10-02이(가) 12개월 기준일 2025-10-03보다 이전입니다.",
+            source="Google Drive",
+            kind="drive_document_freshness",
+            finding_id="GOV-C-02",
+        )
 
         def answer(text, params):
             if "control_evidence_links" in text:
@@ -646,7 +821,8 @@ class SnapshotIntegrationTest(unittest.TestCase):
                                                        collect=lambda key: [], instance_collect=lambda key, instance: [observation])
         payload = json.loads(stored["body"])
         self.assertEqual(result["judgment"], "failed")
-        self.assertEqual(payload["live_observations"][0]["reference"], "https://docs.google.com/x")
+        self.assertEqual(payload["live_observations"][0]["source"], "Google Drive")
+        self.assertEqual(payload["live_observations"][0]["judgment"], "failed")
 
     def test_default_instance_collector_ignores_unconfigured_instances(self):
         self.assertEqual(live.collect_for_instance("GOV-C-06", "030001000001"), [])

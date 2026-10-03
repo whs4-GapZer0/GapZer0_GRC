@@ -97,6 +97,14 @@ class ControlProfile:
 # not infer a control's source from its domain: each control can have a
 # different collection path and cadence.
 CONTROL_PROFILES: dict[str, ControlProfile] = {
+    "GOV-C-02": ControlProfile(
+        method="Google Drive 정책서 수정일 최신성 확인",
+        sample="치뽀컴퍼니 법인에 지정된 정보보호 및 개인정보보호 정책서 1건",
+        pass_criteria="지정된 Google Drive 정책서가 활성 상태이고, 최종 수정일이 검증 시각 기준 12개월 이내여야 합니다.",
+        required_sources=(
+            RequiredSource("Google Drive", "01_정보보호및개인정보보호_정책서.docx"),
+        ),
+    ),
     "IAM-C-01": ControlProfile(
         method="Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조",
         sample="재직·이동·퇴직 원장과 연결된 계정 전체",
@@ -2046,19 +2054,26 @@ def collect(control_key: str) -> list[dict[str, Any]]:
 
 
 # Instance-scoped collectors.  COLLECTORS above are keyed by control only and
-# therefore apply to every instance that owns the control.  The Google Sheets
-# ledger rules instead name the instance they judge (sheet_rules '인스턴스'),
-# so they are resolved per (control_key, instance_id) and never fan out to
-# other instances.  Without configured instance IDs nothing is read.
+# therefore apply to every instance that owns the control.  Google Sheets
+# ledger rules and explicitly configured Drive document-freshness checks name
+# the instance they judge, so they never fan out to other instances.
 
 
 def instance_collector_targets() -> set[tuple[str, str]]:
-    """(control_key, instance_id) pairs that have instance-scoped rules."""
+    """(control_key, instance_id) pairs with instance-scoped evidence checks."""
 
+    targets: set[tuple[str, str]] = set()
     try:
-        return google_sheets.configured_targets()
+        targets.update(google_sheets.configured_targets())
     except google_sheets.SheetsError:
-        return set()
+        # An unavailable rule workbook must not suppress an independent
+        # configured Drive document-freshness check.
+        pass
+    try:
+        targets.update(google_sheets.document_freshness_targets())
+    except google_sheets.SheetsError:
+        pass
+    return targets
 
 
 def has_instance_collector(control_key: str, instance_id: str, targets: set[tuple[str, str]] | None = None) -> bool:
@@ -2066,8 +2081,15 @@ def has_instance_collector(control_key: str, instance_id: str, targets: set[tupl
 
 
 def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
-    """Return instance-scoped observations (Google Sheets ledger rules)."""
+    """Return observations for the one configured instance-scoped evidence path."""
 
+    try:
+        if google_sheets.has_document_freshness_target(control_key, instance_id):
+            # Freshness-only contracts must not be diluted by an unrelated or
+            # currently unavailable sheet_rules workbook.
+            return google_sheets.collect_document_freshness_for_instance(control_key, instance_id)
+    except google_sheets.SheetsError:
+        return []
     return google_sheets.collect_for_instance(control_key, instance_id)
 
 
@@ -2075,6 +2097,8 @@ def instance_collection_mode(control_key: str, instance_id: str) -> str | None:
     """Collection mode the instance-scoped rules declare for this instance control (None = none)."""
 
     try:
+        if google_sheets.has_document_freshness_target(control_key, instance_id):
+            return "automated_collection"
         return google_sheets.instance_collection_mode(control_key, instance_id)
     except google_sheets.SheetsError:
         return None
