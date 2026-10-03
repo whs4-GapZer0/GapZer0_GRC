@@ -2245,6 +2245,30 @@ class LedgerRuleCheckTest(unittest.TestCase):
         # The snapshot judgment is an AND over observations: never a pass here.
         self.assertEqual(snapshots.judgment_for(observations), "inconclusive")
 
+    def test_an_unexpected_value_error_is_inconclusive_for_that_rule_only(self):
+        values = rule_settings(
+            ledger_rule("GOV-C-04.1", columns=["위험ID"]),
+            ledger_rule("GOV-C-04.2", columns=["담당자"], condition="대응방식 != 활용"),
+        )
+        source = FakeSource({("02_통제운영대장", "risk_register"): self.register()})
+        real = sheets._violations
+
+        def flaky(rule, *args):
+            if rule.number == "GOV-C-04.1":
+                raise OverflowError("date value out of range")
+            return real(rule, *args)
+
+        with patch.object(sheets, "_violations", side_effect=flaky):
+            observations = sheets.collect_for_instance("GOV-C-04", COMPANY, settings=values, source=source, today=TODAY)
+
+        self.assertEqual([(item["judgment"], item["finding_id"]) for item in observations], [
+            ("inconclusive", "GOV-C-04.1"),
+            ("failed", "GOV-C-04.2:3"),
+        ])
+        self.assertIn("OverflowError", observations[0]["summary"])
+        # A date typed as a plain number is "not a date", never an exception.
+        self.assertIsNone(sheets.as_date(sheets.Cell("20260315", 20260315)))
+
     def test_docx_table_rules_and_cross_file_lookup(self):
         contacts = table("표: 역할, 담당, 대리", ["역할", "담당", "대리"],
                          ["지휘", "칠은서", "정세일"], ["실무", "정세일", "정세일"], ["연락", "외부인", "정세일"],
@@ -2380,13 +2404,54 @@ class ProductLedgerRuleTest(unittest.TestCase):
         self.assertNotIn(("CON-C-02", PRODUCT_ASSET), pairs)
         self.assertEqual(sheets.all_active_instance_ledger_controls({}), {"IAM-E-01"})
         self.assertEqual(sheets.instance_collection_mode("AST-C-06", PRODUCT_PLATFORM, settings={}), "hybrid_collection")
-        self.assertEqual(sheets.instance_collection_mode("GOV-C-06", PRODUCT_COMPANY, settings={}), "automated_collection")
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-06", PRODUCT_COMPANY, settings={}), "hybrid_collection")
+        self.assertEqual(sheets.instance_collection_mode("CON-C-05", PRODUCT_COMPANY, settings={}), "automated_collection")
         self.assertEqual(sheets.instance_collection_mode("IAM-C-03", PRODUCT_HR, settings={}), "hybrid_collection")
         # Ledgers resolve through the evidence folder, never the 백업 copy.
         for key in ("02_통제운영대장", "04_개인정보_처리현황표", "05_인원·권한_관리대장", "06_자산·공급자_관리대장",
                     "07_변경·취약점_관리대장"):
             self.assertEqual(targets.file(key).drive_folder_id, POLICY_FOLDER_ID, key)
         self.assertNotEqual(targets.file("05_인원·권한_관리대장").drive_id, DEVICE_LEDGER_FILE_ID)
+
+    def test_rules_never_drop_a_published_manual_checklist(self):
+        """A control published with Test & Review questions stays hybrid.
+
+        An automated rule mode would replace the published mode on the
+        snapshot and hide the checklist (and refuse manual results).
+        """
+
+        import re
+        from pathlib import Path
+
+        migrations = Path(__file__).resolve().parents[2] / "database" / "migrations"
+        published = set()
+        for path in migrations.glob("*.sql"):
+            published |= set(re.findall(r"'question_id', '([A-Z]{3}-[A-Z]-\d{2})-", path.read_text(encoding="utf-8")))
+        targets = sheets.load_targets({})
+        ruled = {check.control_key: check for check in targets.ledger_rule_checks}
+        covered = sorted(set(ruled) & published)
+
+        self.assertGreaterEqual(len(covered), 38)
+        for control in covered:
+            instance = (ruled[control].instance_ids or (PRODUCT_PLATFORM,))[0]
+            self.assertEqual(sheets.instance_collection_mode(control, instance, settings={}), "hybrid_collection", control)
+
+    def test_blank_dates_fail_instead_of_passing_a_one_year_check(self):
+        revision = table("표: 버전, 일자, 내용, 승인", ["버전", "일자", "내용", "승인"],
+                         ["1.0", "2026-03-27", "최초 제정", "칠은서"], ["1.1", "", "개정", "칠은서"],
+                         title="01_정보보호및개인정보보호_정책서.docx")
+        signature = table("표: 구분, 성명, 직위, 서명, 일자", ["구분", "성명", "직위", "서명", "일자"],
+                          ["승인", "칠은서", "대표", "칠은서 (서명)", "2026-09-25"],
+                          title="01_정보보호및개인정보보호_정책서.docx")
+        source = FakeSource({
+            ("01_정보보호및개인정보보호_정책서.docx", "표: 버전, 일자, 내용, 승인"): revision,
+            ("01_정보보호및개인정보보호_정책서.docx", "표: 구분, 성명, 직위, 서명, 일자"): signature,
+        })
+
+        observations = sheets.collect_for_instance("GOV-C-03", PRODUCT_COMPANY, settings={}, source=source, today=TODAY)
+
+        self.assertIn(("failed", "GOV-C-03.3:3"), [(item["judgment"], item["finding_id"]) for item in observations])
+        self.assertEqual(snapshots.judgment_for(observations), "failed")
 
     def test_runtime_override_cannot_drop_or_replace_a_shipped_rule(self):
         bundled = {check.rule_id: check for check in sheets.load_targets({}).ledger_rule_checks}

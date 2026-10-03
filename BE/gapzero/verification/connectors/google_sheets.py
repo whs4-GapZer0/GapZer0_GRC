@@ -176,7 +176,11 @@ def as_date(cell: Cell) -> date | None:
     if isinstance(value, date):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return SERIAL_EPOCH + timedelta(days=int(value))
+        try:
+            return SERIAL_EPOCH + timedelta(days=int(value))
+        except (OverflowError, ValueError):
+            # e.g. 20260315 typed as a number: not a date, never a crash.
+            return None
     for text in (value if isinstance(value, str) else None, cell.text):
         if not text:
             continue
@@ -2031,6 +2035,15 @@ def ledger_rule_observations(checks: Sequence[LedgerRuleCheck], active: Source, 
         except SheetsError as error:
             observations.append(observation(
                 label, check.file, "inconclusive", f"{prefix}: 원본을 읽거나 검사하지 못했습니다. {error}",
+                source="Google Drive", kind="drive_ledger_rule", finding_id=check.rule_id,
+            ))
+            continue
+        except Exception as error:  # noqa: BLE001 - isolate one malformed cell to its own rule
+            # One malformed cell must not discard the control's other rules or
+            # providers (Trivy, Entra) judged in the same Test Run.
+            observations.append(observation(
+                label, check.file, "inconclusive",
+                f"{prefix}: 원본 값을 해석하지 못했습니다 ({type(error).__name__}).",
                 source="Google Drive", kind="drive_ledger_rule", finding_id=check.rule_id,
             ))
             continue
