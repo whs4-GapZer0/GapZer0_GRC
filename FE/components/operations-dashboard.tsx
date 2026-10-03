@@ -88,14 +88,14 @@ function InstanceDashboard({ instance }: { instance: Instance }) {
       <p className="text-xs text-muted-foreground">시험 통과율은 법적 준수 판정이 아닙니다. 증적 확보율은 검토 승인·보관·유효기간을 만족하는 연결 버전 기준입니다.</p>
       {!model.total && <p className="rounded-lg border p-4 text-sm">적용된 통제가 없습니다. 통제를 등록한 뒤 운영 현황을 확인하세요.</p>}
     </section>
-    <div className="grid items-start gap-5 xl:grid-cols-2">
+    <div className="grid items-stretch gap-5 xl:grid-cols-2">
       <Card className={panel}>
         <div><p className="eyebrow">NEEDS ATTENTION</p><h2 className="mt-1 text-lg font-semibold">우선 확인 항목</h2></div>
         <p className="text-sm text-muted-foreground">기한 초과 → 7일 이내 → 실패 검토 → 그 외 순서. 전체 {model.tasks.length}건 중 최대 5건을 표시합니다.</p>
-        <ul className="divide-y">{model.tasks.slice(0, 5).map(task => <li key={task.id}><Link href={task.href} className="block space-y-1 rounded-md py-3 focus-visible:outline-ring hover:text-primary"><span className="text-xs text-muted-foreground">{task.kind} · {task.owner}</span><strong className="block text-sm wrap-anywhere">{task.title}</strong><span className="block text-xs"><TaskStatus task={task} today={today} /> · {task.due ?? "기한 미지정"}</span></Link></li>)}</ul>
+        <ul className="min-w-0 flex-1 divide-y">{model.tasks.slice(0, 5).map(task => <li key={task.id}><a href={task.href} className="block space-y-1 rounded-md py-3 focus-visible:outline-ring hover:text-primary"><span className="text-xs text-muted-foreground">{task.kind} · {task.owner}</span><strong className="block text-sm wrap-anywhere">{task.title}</strong><span className="block text-xs"><TaskStatus task={task} today={today} /> · {task.due ?? "기한 미지정"}</span></a></li>)}</ul>
         {!model.tasks.length && <p className="text-sm text-muted-foreground">현재 확인할 작업이 없습니다.</p>}
         <p className="text-xs text-muted-foreground">실패 결과 검토와 등록된 개선과제는 별도 작업입니다. 실패로 개선과제가 자동 생성되지는 않습니다.</p>
-        <Button asChild variant="outline" className="self-start"><a href="#dashboard-tasks" onClick={() => { setFilter("all"); setKind("all"); }}>전체 작업 보기</a></Button>
+        <Button asChild variant="outline" className="mt-auto self-start"><a href="#dashboard-tasks" onClick={() => { setFilter("all"); setKind("all"); }}>전체 작업 보기</a></Button>
       </Card>
       <Card className={panel}>
         <div><p className="eyebrow">DOMAIN STATUS</p><h2 className="mt-1 text-lg font-semibold">도메인별 운영 현황</h2></div>
@@ -113,7 +113,7 @@ function InstanceDashboard({ instance }: { instance: Instance }) {
         <div className="flex flex-wrap gap-2"><label className="text-xs">기한<select aria-label="작업 기한 필터" className="dashboard-select mt-1" value={filter} onChange={event => setFilter(event.target.value as TaskFilter)}><option value="all">전체</option><option value="overdue">기한 초과</option><option value="week">7일 이내 (오늘 포함)</option></select></label>
         <label className="text-xs">유형<select aria-label="작업 유형 필터" className="dashboard-select mt-1" value={kind} onChange={event => setKind(event.target.value)}><option value="all">전체 유형</option>{[...new Set(model.tasks.map(task => task.kind))].map(value => <option key={value}>{value}</option>)}</select></label></div>
       </div>
-      <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[620px] text-left text-sm"><thead className="bg-muted/50"><tr>{["작업 / 대상", "담당자", "기한", "상태"].map(title => <th className="p-3 font-medium" key={title}>{title}</th>)}</tr></thead><tbody>{tasks.map(task => <tr className="border-t" key={task.id}><td className="max-w-80 p-3"><span className="block text-xs text-muted-foreground">{task.kind}</span><Link className="font-medium underline underline-offset-4 wrap-anywhere" href={task.href}>{task.title}</Link></td><td className="p-3">{task.owner}</td><td className="whitespace-nowrap p-3">{task.due ?? "미지정"}</td><td className="p-3"><TaskStatus task={task} today={today} /></td></tr>)}</tbody></table></div>
+      <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[620px] text-left text-sm"><thead className="bg-muted/50"><tr>{["작업 / 대상", "담당자", "기한", "상태"].map(title => <th className="p-3 font-medium" key={title}>{title}</th>)}</tr></thead><tbody>{tasks.map(task => <tr className="border-t" key={task.id}><td className="max-w-80 p-3"><span className="block text-xs text-muted-foreground">{task.kind}</span><a className="font-medium underline underline-offset-4 wrap-anywhere" href={task.href}>{task.title}</a></td><td className="p-3">{task.owner}</td><td className="whitespace-nowrap p-3">{task.due ?? "미지정"}</td><td className="p-3"><TaskStatus task={task} today={today} /></td></tr>)}</tbody></table></div>
       {!tasks.length && <p role="status" className="py-4 text-center text-sm text-muted-foreground">조건에 해당하는 작업이 없습니다.</p>}
       <details id="dashboard-coverage" className="scroll-mt-20 text-sm" open={coverageOpen} onToggle={event => setCoverageOpen(event.currentTarget.open)}><summary className="cursor-pointer">유효 증적 확보 상세 · {model.covered} / {model.total}개 통제</summary><ul className="mt-3 grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">{source.rows.map(row => <li key={row.instance_control_id}><span className="mr-2 text-xs text-muted-foreground">{model.coveredIds.has(row.instance_control_id) ? "확보" : "미확보"}</span><Link className="underline" href={`/control-items/${row.instance_control_id}`}>{row.common_control.control_key} · {row.common_control.title}</Link></li>)}</ul><p className="mt-2 text-xs text-muted-foreground">통제 상세의 증적 탭에서 연결 버전과 검토 상태를 확인하세요.</p></details>
     </Card>
@@ -151,9 +151,8 @@ export function OperationsDashboard() {
       </div>
       <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border bg-card p-4">
         <label className="grid w-full max-w-md gap-2 text-sm font-medium">조회 인스턴스<select aria-label="조회 인스턴스" className="dashboard-select" value={selected} disabled={!instances} onChange={event => selectInstance(event.target.value)}><option value="">인스턴스를 선택하세요</option>{instances?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <Badge variant="outline">데모 데이터 · 운영 DB 미연결</Badge>
       </div>
-      <p className="text-xs text-muted-foreground">상단 워크스페이스 전환과 별개인 데모 인스턴스 목록입니다. 마지막으로 선택한 인스턴스를 이 브라우저에 기억합니다.</p>
+      <p className="text-xs text-muted-foreground">조회할 인스턴스를 선택하세요. 마지막으로 선택한 인스턴스를 이 브라우저에 기억합니다.</p>
       {notice && <p role="status" className="text-sm text-amber-800">{notice}</p>}
     </section>
     {error ? <Card className={panel}><p role="alert">{error}</p><Button className="self-start" onClick={() => { setError(""); setAttempt(value => value + 1); }}>다시 불러오기</Button></Card>
