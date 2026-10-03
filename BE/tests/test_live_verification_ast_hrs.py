@@ -91,7 +91,7 @@ class _NetworkEc2Client:
 class TrivyEolScanTest(unittest.TestCase):
     def run_scan(self, report):
         client = _TrivyS3Client(report)
-        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_aws_client", return_value=client):
+        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_direct_aws_client", return_value=client):
             return live.trivy_eol_scan(), client
 
     def test_eosl_os_is_failed_and_supported_os_is_passed(self):
@@ -117,7 +117,7 @@ class TrivyEolScanTest(unittest.TestCase):
             {"ArtifactName": "api:1.4", "Metadata": {"OS": {"Family": "debian", "Name": "12"}}},
             last_modified=datetime.now(timezone.utc) - timedelta(hours=49),
         )
-        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_aws_client", return_value=client):
+        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_direct_aws_client", return_value=client):
             observations = live.trivy_eol_scan()
 
         self.assertEqual(observations[0]["judgment"], "inconclusive")
@@ -129,7 +129,7 @@ class TrivyEolScanTest(unittest.TestCase):
             self.assertEqual(live.trivy_eol_scan()[0]["judgment"], "inconclusive")
         client = Mock()
         client.get_object.return_value = {"Body": io.BytesIO(b"not json")}
-        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_aws_client", return_value=client):
+        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_direct_aws_client", return_value=client):
             self.assertEqual(live.trivy_eol_scan()[0]["judgment"], "inconclusive")
 
 
@@ -305,11 +305,11 @@ class AssetHrFailureRegressionTest(unittest.TestCase):
 
     def test_aws_connectivity_and_access_denials_are_never_passed(self):
         with patch.object(live, "_configured", return_value=(TRIVY_URI,)), \
-                patch.object(live, "_aws_client", side_effect=EndpointConnectionError(endpoint_url="https://fixture.invalid")):
+                patch.object(live, "_direct_aws_client", side_effect=EndpointConnectionError(endpoint_url="https://fixture.invalid")):
             self.assert_inconclusive(live.trivy_eol_scan())
         client = Mock()
         client.get_object.side_effect = _access_denied("GetObject")
-        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_aws_client", return_value=client):
+        with patch.object(live, "_configured", return_value=(TRIVY_URI,)), patch.object(live, "_direct_aws_client", return_value=client):
             self.assert_inconclusive(live.trivy_eol_scan())
 
         client = Mock()

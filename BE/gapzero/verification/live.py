@@ -2372,7 +2372,10 @@ def trivy_eol_scan() -> list[dict[str, str]]:
         (uri,) = _configured("TRIVY_REPORT_S3_URI")
         bucket, key = _s3_location(uri)
         try:
-            client = _aws_client("s3")
+            # The report is GapZer0-owned evidence, not target-account posture
+            # data.  Target roles intentionally cannot read the connector's
+            # private evidence bucket, so this must use the runtime role.
+            client = _direct_aws_client("s3")
             head = client.head_object(Bucket=bucket, Key=key)
             last_modified = head.get("LastModified")
             if not isinstance(last_modified, datetime):
