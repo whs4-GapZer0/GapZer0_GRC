@@ -233,6 +233,8 @@ class FakeSource(sheets.Source):
     def document(self, file):
         self.calls.append((file, "document"))
         data = self.documents[file]
+        if isinstance(data, sheets.DocumentRef):
+            return data
         return sheets.DocumentRef(file, file, sheets.DOCX_MIME, sheets.hashlib.sha256(data).hexdigest(), f"https://drive.example/{file}", lambda: data)
 
     def presence(self, file):
@@ -252,6 +254,41 @@ def docx_bytes(*tables):
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {ns}><w:body>{body}</w:body></w:document>')
     return buffer.getvalue()
+
+
+def rewritten_zip(data, replace=None, *, flags=None, method=None):
+    """Copy an Office ZIP, optionally replacing members or corrupting the first member's headers."""
+
+    replace = replace or {}
+    source, buffer = zipfile.ZipFile(BytesIO(data)), BytesIO()
+    with source, zipfile.ZipFile(buffer, "w") as target:
+        for item in source.infolist():
+            target.writestr(zipfile.ZipInfo(item.filename, item.date_time), replace.get(item.filename, source.read(item.filename)))
+    payload = bytearray(buffer.getvalue())
+    for value, local_offset, central_offset in ((flags, 6, 8), (method, 8, 10)):
+        if value is None:
+            continue
+        for signature, offset in ((b"PK\x03\x04", local_offset), (b"PK\x01\x02", central_offset)):
+            start = payload.find(signature)
+            payload[start + offset:start + offset + 2] = value.to_bytes(2, "little")
+    return bytes(payload)
+
+
+def docx_with(method, document):
+    """A one-member DOCX compressed with ``method`` whose payload is ``document``."""
+
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=method) as archive:
+        archive.writestr("word/document.xml", document)
+    return buffer.getvalue()
+
+
+def corrupt_first_member(data):
+    payload = bytearray(data)
+    start = 30 + int.from_bytes(payload[26:28], "little") + int.from_bytes(payload[28:30], "little")
+    for index in range(start + 12, start + 40):
+        payload[index] ^= 0x5A
+    return bytes(payload)
 
 
 def xlsx_bytes(rows, *, tab="risk_register"):
@@ -612,6 +649,19 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
         ])
         self.assertEqual(source.calls, [(self.file, "presence")])
 
+    def test_pdf_presence_is_supporting_only_and_never_an_automatic_pass(self):
+        source = self.source(sheets.FilePresence(
+            self.file, "01_정보보호및개인정보보호_정책서.pdf", sheets.PDF_MIME, "https://drive.example/policy.pdf",
+        ))
+
+        observations = sheets.collect_document_presence_for_instance(
+            "GOV-C-02", COMPANY, settings=presence_settings(), source=source,
+        )
+
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+        self.assertIn("보조 증적", observations[0]["summary"])
+        self.assertEqual(source.calls, [(self.file, "presence")])
+
     def test_all_active_scope_applies_to_each_instance_control_without_static_ids(self):
         presence = sheets.FilePresence(self.file, self.file, "application/haansoftdocx", "https://drive.example/policy")
         settings = all_active_presence_settings()
@@ -957,6 +1007,58 @@ class GoogleDriveSourceTest(unittest.TestCase):
         self.assertEqual(notice.link(2), "https://drive.google.com/file/d/doc-08/view")
         self.assertEqual(ref.fingerprint, sheets.hashlib.sha256(data).hexdigest())
 
+    def test_haansoft_docx_is_parsed_and_copied_as_evidence(self):
+        data = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
+        values = settings(files={
+            **TARGETS["files"],
+            "fixture-procedure.docx": {"drive_id": "doc-08", "local_file": "fixture-procedure.docx"},
+        })
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        responses = [
+            json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.HAANSOFT_DOCX_MIME, "size": str(len(data)), "trashed": False}).encode(),
+            data,
+        ]
+        with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses):
+            notice = source.table("fixture-procedure.docx", "표: 대상, 기한")
+            ref = source.document("fixture-procedure.docx")
+
+        self.assertEqual(notice.rows[0][1]["대상"].text, "고객사")
+        self.assertEqual(ref.media_type, sheets.HAANSOFT_DOCX_MIME)
+        self.assertEqual(ref.filename, "fixture-procedure.docx")
+        self.assertEqual(ref.fetch(), data)
+
+        sheets.clear_cache()
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        bad_metadata = json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.HAANSOFT_DOCX_MIME, "size": "13", "trashed": False}).encode()
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", side_effect=[bad_metadata, b"not a docx"]), \
+             self.assertRaisesRegex(sheets.SheetsError, "docx 파일을 읽지 못했습니다"):
+            source.table("fixture-procedure.docx", "표: 대상, 기한")
+
+    def test_pdf_is_copied_as_evidence_but_not_used_for_table_rules(self):
+        data = b"%PDF-1.7\\nfixture\\n%%EOF"
+        values = settings(files={
+            **TARGETS["files"],
+            "fixture-report.pdf": {"drive_id": "report-09", "local_file": "fixture-report.pdf"},
+        })
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        metadata = json.dumps({"id": "report-09", "name": "09.pdf", "mimeType": sheets.PDF_MIME, "size": str(len(data)), "trashed": False}).encode()
+        with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=[metadata, data]) as request:
+            ref = source.document("fixture-report.pdf")
+
+        self.assertEqual(ref.media_type, sheets.PDF_MIME)
+        self.assertEqual(ref.filename, "fixture-report.pdf")
+        self.assertEqual(ref.fetch(), data)
+        self.assertIn("report-09?alt=media", request.call_args_list[1].args[0])
+
+        sheets.clear_cache()
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", return_value=metadata) as request, \
+             self.assertRaisesRegex(sheets.SheetsError, "PDF는 표 규칙"):
+            source.table("fixture-report.pdf", "표: 대상")
+        request.assert_called_once()
+
     def test_raw_xlsx_is_downloaded_and_parsed_from_drive(self):
         data = xlsx_bytes([["위험ID", "기한"], ["R-1", datetime(2026, 9, 30)]])
         source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
@@ -1080,6 +1182,71 @@ class GoogleDriveSourceTest(unittest.TestCase):
              self.assertRaisesRegex(sheets.SheetsError, "압축 해제 크기"):
             sheets.xlsx_table(data, "02_통제운영대장", "risk_register", lambda row: "link")
 
+    def test_docx_archive_limits_are_safe_source_failures(self):
+        data = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
+
+        with patch.object(sheets, "MAX_DOCX_UNCOMPRESSED_BYTES", 1), \
+             self.assertRaisesRegex(sheets.SheetsError, "docx 압축 해제 크기"):
+            sheets.docx_table(data, "08.docx", "표: 대상, 기한", lambda row: "doc")
+        with patch.object(sheets, "MAX_OFFICE_ARCHIVE_ENTRIES", 0), \
+             self.assertRaisesRegex(sheets.SheetsError, "docx 압축 항목 수"):
+            sheets.docx_table(data, "08.docx", "표: 대상, 기한", lambda row: "doc")
+        with patch.object(sheets, "MAX_OFFICE_ARCHIVE_ENTRIES", 0), \
+             self.assertRaisesRegex(sheets.SheetsError, "xlsx 압축 항목 수"):
+            sheets.xlsx_table(xlsx_bytes([["위험ID"], ["R-1"]]), "02_통제운영대장", "risk_register", lambda row: "link")
+
+    def test_malformed_docx_and_haansoft_payloads_are_normalized_to_sheets_errors(self):
+        data = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
+        cases = {
+            "encrypted": rewritten_zip(data, flags=0x1),
+            "unsupported compression": rewritten_zip(data, method=99),
+            "missing document": rewritten_zip(data, {"word/document.xml": b""}).replace(b"word/document.xml", b"word/documenX.xml"),
+            "malformed xml": rewritten_zip(data, {"word/document.xml": b"<w:document"}),
+            "not a zip": b"native-haansoft-payload",
+            "corrupt lzma": corrupt_first_member(docx_with(zipfile.ZIP_LZMA, data)),
+            "unknown xml encoding": docx_with(zipfile.ZIP_DEFLATED, b'<?xml version="1.0" encoding="x-unknown"?><w:document/>'),
+        }
+        if hasattr(zipfile, "ZIP_ZSTANDARD"):  # Python 3.14+, as in the production image
+            cases["corrupt zstandard"] = corrupt_first_member(docx_with(zipfile.ZIP_ZSTANDARD, data))
+        for name, payload in cases.items():
+            for media_type in sorted(sheets.DOCX_MIMES):
+                with self.subTest(case=name, media_type=media_type), \
+                     self.assertRaisesRegex(sheets.SheetsError, "docx 파일을 읽지 못했습니다"):
+                    sheets.document_table(payload, media_type, "08.docx", "표: 대상, 기한", lambda row: "doc")
+
+    def test_lazy_xlsx_worksheet_corruption_is_a_safe_source_failure(self):
+        # The dimension header parses at load time; the truncated row fails only
+        # once the read-only worksheet is iterated.
+        truncated = (b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                     b'<dimension ref="A1:A2"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row><row')
+        data = rewritten_zip(xlsx_bytes([["위험ID"], ["R-1"]]), {"xl/worksheets/sheet1.xml": truncated})
+
+        with self.assertRaisesRegex(sheets.SheetsError, "xlsx 파일을 읽지 못했습니다"):
+            sheets.xlsx_table(data, "02_통제운영대장", "risk_register", lambda row: "link")
+
+    def test_recorded_media_type_selects_the_parser(self):
+        docx = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
+        xlsx = xlsx_bytes([["위험ID"], ["R-1"]])
+
+        with patch.object(sheets, "xlsx_table", wraps=sheets.xlsx_table) as xlsx_parser:
+            parsed = sheets.document_table(docx, sheets.HAANSOFT_DOCX_MIME, "08.docx", "표: 대상, 기한", lambda row: "doc")
+            # A HaanDocX label never falls back to the XLSX parser, even for XLSX bytes.
+            with self.assertRaisesRegex(sheets.SheetsError, "docx 파일을 읽지 못했습니다"):
+                sheets.document_table(xlsx, sheets.HAANSOFT_DOCX_MIME, "08.docx", "표: 위험ID", lambda row: "doc")
+        self.assertEqual(parsed.rows[0][1]["대상"].text, "고객사")
+        xlsx_parser.assert_not_called()
+        self.assertEqual(
+            sheets.document_table(xlsx, sheets.XLSX_MIME, "02", "risk_register", lambda row: "link").rows[0][1]["위험ID"].text,
+            "R-1",
+        )
+        with patch.object(sheets, "docx_table") as docx_parser, patch.object(sheets, "xlsx_table") as xlsx_parser:
+            with self.assertRaisesRegex(sheets.SheetsError, "PDF는 표 규칙"):
+                sheets.document_table(b"%PDF-1.7", sheets.PDF_MIME, "09.pdf", "표: 대상", lambda row: "doc")
+            with self.assertRaisesRegex(sheets.SheetsError, "지원하지 않습니다"):
+                sheets.document_table(xlsx, "application/x-hwp", "09.hwp", "risk_register", lambda row: "doc")
+        docx_parser.assert_not_called()
+        xlsx_parser.assert_not_called()
+
     def test_local_xlsx_and_docx_are_read_as_binary_files(self):
         docx = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
         xlsx = xlsx_bytes([["위험ID", "담당자"], ["R-1", "담당자"]])
@@ -1094,6 +1261,23 @@ class GoogleDriveSourceTest(unittest.TestCase):
             source = sheets.LocalSource(directory, sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload)}))
             self.assertEqual(source.table("02_통제운영대장", "risk_register").rows[0][1]["위험ID"].text, "R-1")
             self.assertEqual(source.table("fixture-procedure.docx", "표: 대상, 기한").rows[0][1]["대상"].text, "고객사")
+
+    def test_local_pdf_is_retained_as_evidence_but_cannot_be_a_table_rule(self):
+        payload = json.loads(settings()["GOOGLE_SHEETS_TARGETS_JSON"])
+        payload["files"]["fixture-report.pdf"] = {"drive_id": "report-09", "local_file": "report.pdf"}
+        with TemporaryDirectory() as directory:
+            from pathlib import Path
+
+            data = b"%PDF-1.7\\nfixture\\n%%EOF"
+            Path(directory, "report.pdf").write_bytes(data)
+            source = sheets.LocalSource(directory, sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload)}))
+            self.assertEqual(source.document("fixture-report.pdf").media_type, sheets.PDF_MIME)
+            self.assertEqual(source.document("fixture-report.pdf").fetch(), data)
+            with self.assertRaisesRegex(sheets.SheetsError, "PDF는 표 규칙"):
+                source.table("fixture-report.pdf", "표: 대상")
+
+        self.assertEqual(sheet_documents.EXTENSIONS[sheets.HAANSOFT_DOCX_MIME], ".docx")
+        self.assertEqual(sheet_documents.EXTENSIONS[sheets.PDF_MIME], ".pdf")
 
     def test_local_directory_setting_replaces_google_drive(self):
         targets = sheets.load_targets(settings())
@@ -1183,6 +1367,73 @@ class ScriptedConnection:
 
 
 class DriveDocumentSyncTest(unittest.TestCase):
+    def test_google_drive_supported_document_mimes_sync_once_and_keep_extensions(self):
+        for filename, media_type, data, extension in (
+            # A HaanDocX document is retained as its original bytes.  Rules that
+            # need a table still use the separate DOCX parser and become
+            # inconclusive if the native payload is not DOCX-compatible.
+            ("fixture-procedure.docx", sheets.HAANSOFT_DOCX_MIME, b"native-haansoft-payload", ".docx"),
+            ("fixture-report.pdf", sheets.PDF_MIME, b"%PDF-1.7\\nfixture\\n%%EOF", ".pdf"),
+        ):
+            with self.subTest(media_type=media_type):
+                # Each payload is its own Drive object; never reuse cached metadata.
+                sheets.clear_cache()
+                values = settings(files={
+                    **TARGETS["files"],
+                    filename: {"drive_id": "fixture-file", "local_file": filename},
+                })
+                source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+                state = {"asset": None, "fingerprint": None, "links": set()}
+
+                def answer(text, params, state=state):
+                    if "FROM evidence.evidence_assets WHERE asset_key" in text:
+                        return [{"id": state["asset"]}] if state["asset"] else []
+                    if "INSERT INTO evidence.evidence_assets" in text:
+                        state["asset"] = params[0]
+                    if "FROM evidence.evidence_versions WHERE evidence_asset_id" in text:
+                        return [{"id": "120001000001", "version_no": 1, "fingerprint": state["fingerprint"]}] if state["fingerprint"] else []
+                    if "INSERT INTO evidence.evidence_versions" in text:
+                        state["fingerprint"] = json.loads(params[-1])["content_fingerprint"]
+                    if "FROM evidence.control_evidence_links" in text:
+                        return [{"?column?": 1}] if (params[0], params[1]) in state["links"] else []
+                    if "INSERT INTO evidence.control_evidence_links" in text:
+                        state["links"].add((params[1], params[2]))
+                    return []
+
+                connection = ScriptedConnection(answer)
+                link = sheets.DocumentLink(filename, COMPANY, ("CON-C-02",), "judgment_basis", "instance")
+                controls = [{"id": "090001000001", "control_key": "CON-C-02"}]
+                metadata = json.dumps({"id": "fixture-file", "name": filename, "mimeType": media_type, "size": str(len(data)), "trashed": False}).encode()
+                with patch.object(source, "_access_token", return_value="token"), \
+                     patch.object(source, "_request", side_effect=[metadata, data]) as request, \
+                     patch.object(sheets, "document_links", return_value=[link]), \
+                     patch.object(sheet_documents, "_controls_for_link", return_value={COMPANY: controls}), \
+                     patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
+                    first = sheet_documents.sync_documents(
+                        connection, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc), settings=values, source=source,
+                    )
+                    second = sheet_documents.sync_documents(
+                        connection, collected_at=datetime(2026, 10, 4, tzinfo=timezone.utc), settings=values, source=source,
+                    )
+
+                self.assertEqual([item["status"] for item in first], ["stored"])
+                self.assertEqual([item["status"] for item in second], ["unchanged"])
+                self.assertEqual(put.call_count, 1)
+                self.assertTrue(put.call_args.args[0].endswith(extension))
+                self.assertEqual(put.call_args.args[3], media_type)
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual({item["media_type"] for item in first + second}, {media_type})
+                versions, errors = sheet_documents.source_evidence_context(first + second)
+                self.assertEqual(errors, {})
+                if media_type == sheets.PDF_MIME:
+                    # Retained and linked for a reviewer, never pinned as a judgment source.
+                    self.assertEqual({item["link_role"] for item in first + second}, {"supporting"})
+                    self.assertEqual({item["judgment_excluded"] for item in first + second}, {"pdf_supporting_only"})
+                    self.assertEqual(versions, {})
+                else:
+                    self.assertEqual({item["link_role"] for item in first + second}, {"judgment_basis"})
+                    self.assertEqual(set(versions), {("CON-C-02", COMPANY)})
+
     def test_changed_document_is_stored_once_and_linked_to_every_control(self):
         data = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
         source = FakeSource({

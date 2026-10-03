@@ -438,8 +438,9 @@ def collect_saved(connection: Any, control_key: str, instance_id: str, version_i
         class SavedSource(sheets.Source):
             def table(self, file: str, tab: str) -> sheets.Table:
                 content, media_type, reference = data[file]
-                parser = sheets.docx_table if media_type == sheets.DOCX_MIME else sheets.xlsx_table
-                return parser(content, file, tab, lambda number: reference)
+                # The pinned version's media type selects the parser: HaanDocX
+                # is DOCX, PDF is never judged, anything else is inconclusive.
+                return sheets.document_table(content, media_type or "", file, tab, lambda number: reference)
 
         return normalize_observations(Evaluation(selected, SavedSource(), now).run())
     except (sheets.SheetsError, OSError, ValueError, BotoCoreError, ClientError):

@@ -63,6 +63,8 @@ SCOPES = (
 TIMEOUT_SECONDS = 15
 MAX_BYTES = 20_000_000
 MAX_XLSX_UNCOMPRESSED_BYTES = 100_000_000
+MAX_DOCX_UNCOMPRESSED_BYTES = 100_000_000
+MAX_OFFICE_ARCHIVE_ENTRIES = 2_000
 CACHE_SECONDS = 300
 KST = timezone(timedelta(hours=9))
 TARGETS_FILE = Path(__file__).with_name("google_sheets_targets.json")
@@ -71,6 +73,15 @@ DATE_FORMATS = ("%Y-%m-%d", "%Y. %m. %d", "%Y. %m. %d.", "%Y.%m.%d", "%Y/%m/%d",
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet"
+HAANSOFT_DOCX_MIME = "application/haansoftdocx"
+PDF_MIME = "application/pdf"
+DOCUMENT_MIME_EXTENSIONS = {
+    DOCX_MIME: ".docx",
+    HAANSOFT_DOCX_MIME: ".docx",
+    XLSX_MIME: ".xlsx",
+    PDF_MIME: ".pdf",
+}
+DOCX_MIMES = frozenset((DOCX_MIME, HAANSOFT_DOCX_MIME))
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 RULE_KINDS = ("필수칸", "값", "값아님", "값포함", "비교", "최근갱신", "행없음", "두열같음", "행에값필요", "다른탭대조")
 RULE_HEADERS = ("통제 코드", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열")
@@ -194,13 +205,37 @@ def text_of(value: Any) -> str:
     return str(value)
 
 
+def _check_office_archive(archive: zipfile.ZipFile, kind: str, maximum_bytes: int) -> None:
+    """Reject ZIP bombs before any member is decompressed.
+
+    ``zipfile`` never inflates a member beyond its declared size, so bounding
+    the declared sizes and entry count bounds the parser's memory as well.
+    """
+
+    entries = archive.infolist()
+    if len(entries) > MAX_OFFICE_ARCHIVE_ENTRIES:
+        raise SheetsError(f"{kind} 압축 항목 수가 허용치({MAX_OFFICE_ARCHIVE_ENTRIES}개)를 초과했습니다.")
+    if sum(entry.file_size for entry in entries) > maximum_bytes:
+        raise SheetsError(f"{kind} 압축 해제 크기가 허용치({maximum_bytes} bytes)를 초과했습니다.")
+
+
 def docx_tables(data: bytes) -> list[list[list[str]]]:
-    """docx 안의 표를 [표][행][칸] 문자열로 꺼낸다 (외부 라이브러리 없이)."""
+    """docx(HaanDocX 포함) 안의 표를 [표][행][칸] 문자열로 꺼낸다 (외부 라이브러리 없이).
+
+    압축 해제 크기·항목 수를 먼저 제한하고, 손상·암호화·비 OOXML 페이로드는
+    모두 ``SheetsError``로 정규화해 판정이 아닌 원본 읽기 실패로 남긴다.
+    """
 
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
+            _check_office_archive(archive, "docx", MAX_DOCX_UNCOMPRESSED_BYTES)
             root = ET.fromstring(archive.read("word/document.xml"))
-    except (zipfile.BadZipFile, KeyError, ET.ParseError) as error:
+    except SheetsError:
+        raise
+    except Exception as error:
+        # Untrusted ZIP/XML fails in codec-specific ways (zlib, LZMA, Zstandard,
+        # encryption, unknown XML encodings, ...).  Every one of them is a
+        # source-read failure (inconclusive), never a crash or a verdict.
         raise SheetsError("docx 파일을 읽지 못했습니다.") from error
     tables = []
     for table in root.iter(f"{WORD_NS}tbl"):
@@ -240,9 +275,10 @@ def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
 
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
-            if sum(entry.file_size for entry in archive.infolist()) > MAX_XLSX_UNCOMPRESSED_BYTES:
-                raise SheetsError(f"xlsx 압축 해제 크기가 허용치({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)를 초과했습니다.")
-    except zipfile.BadZipFile as error:
+            _check_office_archive(archive, "xlsx", MAX_XLSX_UNCOMPRESSED_BYTES)
+    except SheetsError:
+        raise
+    except Exception as error:
         raise SheetsError("xlsx 파일을 읽지 못했습니다.") from error
     try:
         import openpyxl
@@ -262,11 +298,39 @@ def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
             for cached_value, formula_cell in zip(cached_row, formula_row):
                 if formula_cell.data_type == "f" and cached_value is None:
                     raise SheetsError(f"'{title}'의 {tab}!{formula_cell.coordinate} 수식 결과가 계산되어 저장되지 않았습니다.")
+    except SheetsError:
+        raise
+    except Exception as error:
+        # read_only workbooks parse lazily: a corrupt worksheet surfaces only
+        # while iterating, after load_workbook() already succeeded.
+        raise SheetsError("xlsx 파일을 읽지 못했습니다.") from error
     finally:
         cached.close()
         formulas.close()
     text = [[text_of(value) for value in row] for row in raw]
     return build_table(title, tab, text, raw, link)
+
+
+def pdf_table_error(title: str) -> SheetsError:
+    return SheetsError(f"'{title}'의 PDF는 표 규칙 검사에 사용할 수 없습니다 (보조 증적 전용).")
+
+
+def document_table(data: bytes, media_type: str, title: str, tab: str, link: Callable[[int | None], str]) -> Table:
+    """Parse downloaded or GRC-saved bytes by their recorded media type.
+
+    The Drive/Evidence Version media type, not a filename or a fallback,
+    selects the parser: a HaanDocX payload is always read as DOCX and never as
+    XLSX.  PDF is retained only as supporting evidence and is never parsed
+    into an automatic judgment.
+    """
+
+    if media_type in DOCX_MIMES:
+        return docx_table(data, title, tab, link)
+    if media_type == XLSX_MIME:
+        return xlsx_table(data, title, tab, link)
+    if media_type == PDF_MIME:
+        raise pdf_table_error(title)
+    raise SheetsError(f"'{title}'의 형식 '{media_type}'은(는) 표 규칙 검사에 지원하지 않습니다.")
 
 
 # ---------------------------------------------------------------------------
@@ -282,8 +346,12 @@ class FileTarget:
     drive_folder_id: str = ""  # 존재 확인 때만 사용할 Drive 부모 폴더 ID
 
     @property
-    def is_document(self) -> bool:
-        return self.key.lower().endswith(".docx")
+    def local_media_type(self) -> str:
+        extension = Path(self.local_file).suffix.lower()
+        for media_type, supported_extension in DOCUMENT_MIME_EXTENSIONS.items():
+            if extension == supported_extension:
+                return media_type
+        raise SheetsError(f"'{self.local_file}'의 파일 형식은 지원하지 않습니다.")
 
 
 @dataclass(frozen=True)
@@ -1342,14 +1410,13 @@ class GoogleDriveSource(Source):
     def table(self, file: str, tab: str) -> Table:
         target, quoted = self._drive_id(file)
         mime_type = self._drive_meta(file)["mimeType"]
-        if mime_type == DOCX_MIME:
+        if mime_type == PDF_MIME:
+            # Decided from metadata alone: a PDF is never downloaded for a rule.
+            raise pdf_table_error(target.key)
+        if mime_type in DOCX_MIMES or mime_type == XLSX_MIME:
             data = self._document_bytes(target, quoted)
             view = f"https://drive.google.com/file/d/{target.drive_id}/view"
-            return docx_table(data, target.key, tab, lambda row: view)
-        if mime_type == XLSX_MIME:
-            data = self._document_bytes(target, quoted)
-            view = f"https://drive.google.com/file/d/{target.drive_id}/view"
-            return xlsx_table(data, target.key, tab, lambda row: view)
+            return document_table(data, mime_type, target.key, tab, lambda row: view)
         if mime_type != GOOGLE_SHEETS_MIME:
             raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 지원하지 않습니다.")
 
@@ -1386,10 +1453,10 @@ class GoogleDriveSource(Source):
         target, meta = self._document_target(file)
         quoted = quote(target.drive_id, safe="")
         mime_type = meta["mimeType"]
-        if mime_type in (DOCX_MIME, XLSX_MIME):
+        if mime_type in DOCUMENT_MIME_EXTENSIONS:
             data = self._document_bytes(target, quoted)
-            extension = ".docx" if mime_type == DOCX_MIME else ".xlsx"
-            filename = target.key if target.key.lower().endswith(extension) else f"{target.key}{extension}"
+            extension = DOCUMENT_MIME_EXTENSIONS[mime_type]
+            filename = target.key if target.key.lower().endswith(extension) else f"{file_stem(target.key)}{extension}"
             return DocumentRef(target.key, filename, mime_type, hashlib.sha256(data).hexdigest(),
                                f"https://drive.google.com/file/d/{target.drive_id}/view", lambda: data)
         if mime_type != GOOGLE_SHEETS_MIME:
@@ -1418,7 +1485,7 @@ class GoogleDriveSource(Source):
 
 
 class LocalSource(Source):
-    """로컬 시험용: 증적 폴더의 xlsx·docx를 그대로 읽는다 (수식 값은 엑셀이 저장해 둔 값)."""
+    """로컬 시험용: 증적 폴더의 xlsx·docx·pdf를 그대로 읽는다."""
 
     def __init__(self, directory: str | Path, targets: Targets):
         self.directory, self.targets = Path(directory), targets
@@ -1432,22 +1499,26 @@ class LocalSource(Source):
 
     def table(self, file: str, tab: str) -> Table:
         target, path = self._path(file)
-        if target.is_document:
-            return docx_table(path.read_bytes(), target.key, tab, lambda row: target.local_file)
-        return xlsx_table(
-            path.read_bytes(), target.key, tab,
-            lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}"),
-        )
+        media_type = target.local_media_type
+        if media_type == PDF_MIME:
+            raise pdf_table_error(target.local_file)
+        if media_type == XLSX_MIME:
+            link: Callable[[int | None], str] = (
+                lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}")
+            )
+        else:
+            link = lambda row: target.local_file
+        return document_table(path.read_bytes(), media_type, target.key, tab, link)
 
     def document(self, file: str) -> DocumentRef:
         target, path = self._path(file)
         data = path.read_bytes()
-        media = DOCX_MIME if target.is_document else XLSX_MIME
+        media = target.local_media_type
         return DocumentRef(target.key, path.name, media, hashlib.sha256(data).hexdigest(), path.name, lambda: data)
 
     def presence(self, file: str) -> FilePresence:
         target, path = self._path(file)
-        media = DOCX_MIME if target.is_document else XLSX_MIME
+        media = target.local_media_type
         return FilePresence(target.key, path.name, media, path.name)
 
 
@@ -1768,11 +1839,15 @@ def collect_document_presence_for_instance(
                 finding_id=check.control_key,
             ))
         else:
+            # A PDF exists, so it is not a failure; but PDF is supporting
+            # evidence only and can never attest an automatic pass.
+            supporting_only = present.media_type == PDF_MIME
             results.append(observation(
                 present.filename,
                 present.link,
-                "passed",
-                "필수 Drive 증적 파일이 활성 상태로 존재합니다.",
+                "inconclusive" if supporting_only else "passed",
+                "필수 Drive 증적이 PDF입니다. PDF는 보조 증적으로만 보관하며 자동 판정 근거로 사용할 수 없습니다."
+                if supporting_only else "필수 Drive 증적 파일이 활성 상태로 존재합니다.",
                 source="Google Drive",
                 kind="drive_document_presence",
                 finding_id=check.control_key,
