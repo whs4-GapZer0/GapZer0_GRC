@@ -34,6 +34,7 @@ from gapzero.verification.connectors import (
     information_event,
     prowler,
     vulnerability_supplier,
+    tvm,
 )
 
 
@@ -338,6 +339,35 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
             RequiredSource("Greenbone", "GREENBONE_COMPLETED_REPORT_URL"),
             RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
             RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),
+        ),
+    ),
+    "TVM-C-06": ControlProfile(
+        method="변경·예외 대장과 실제 실행 증적 대조 + 위험평가 적절성 검토",
+        sample="설정된 인스턴스의 완료된 KST 검사 기간 실행 이력과 예외 전체",
+        pass_criteria="변경 전 위험평가·승인, 실제 실행 이력 일치, 예외 기한·보완조치·종결 기록을 확인하고 수동 검토를 통과해야 합니다.",
+        required_sources=(
+            RequiredSource("Google Drive 변경·예외 대장", "tvm_checks:changes,exceptions"),
+            RequiredSource("GitHub·운영 시스템 실행 증적", "tvm_checks:executions,coverage"),
+        ),
+    ),
+    "TVM-E-03": ControlProfile(
+        method="인수검사·승인 공급자·서명/해시 검증 보고서·배포 증적 대조 + HW 실물 검토",
+        sample="설정된 인스턴스의 완료된 KST 검사 기간 최초 사용·배포 대상 전체",
+        pass_criteria="동일 산출물이 신뢰된 출처에서 검증되어 최초 사용 전에 검사됐고 공급경로·HW 실물 증빙의 수동 검토를 통과해야 합니다.",
+        required_sources=(
+            RequiredSource("Google Drive 도입·공급자·HW 검사 기록", "tvm_checks:intakes,suppliers,hardware"),
+            RequiredSource("CI 서명/해시·SBOM 검증 보고서", "tvm_checks:verifications"),
+            RequiredSource("GitHub·ECR 배포 증적", "tvm_checks:deployments,coverage"),
+        ),
+    ),
+    "TVM-E-04": ControlProfile(
+        method="보안 이벤트·CTI·자산/취약점 맥락·우선순위 규칙·튜닝 기록 대조 + 분석 품질 검토",
+        sample="설정된 인스턴스의 완료된 KST 검사 기간 분석 이벤트 전체",
+        pass_criteria="분석 시점에 유효한 CTI와 자산·취약점·업무 맥락으로 우선순위·대응 수준이 결정되고 오탐·미탐 개선과 수동 분석 검토를 통과해야 합니다.",
+        required_sources=(
+            RequiredSource("Wazuh·분석 기록", "tvm_checks:events"),
+            RequiredSource("CTI·NetBox·취약점 증적", "tvm_checks:cti,assets"),
+            RequiredSource("승인 규칙·개선 검토 기록", "tvm_checks:rules,tuning,coverage"),
         ),
     ),
     "SUP-C-02": ControlProfile(
@@ -2459,10 +2489,16 @@ def collect(control_key: str) -> list[dict[str, Any]]:
 def instance_collector_targets() -> set[tuple[str, str]]:
     """Explicit (control_key, instance_id) Drive collector pairs."""
 
+    targets: set[tuple[str, str]] = set()
     try:
-        return google_sheets.document_presence_targets() | google_sheets.configured_targets()
+        targets |= google_sheets.document_presence_targets() | google_sheets.configured_targets()
     except google_sheets.SheetsError:
-        return set()
+        pass
+    try:
+        targets |= tvm.configured_targets()
+    except google_sheets.SheetsError:
+        pass
+    return targets
 
 
 def all_active_instance_collector_controls() -> set[str]:
@@ -2482,6 +2518,8 @@ def has_instance_collector(control_key: str, instance_id: str, targets: set[tupl
 def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
     """Return an active instance-scoped Drive observation, if configured."""
 
+    if control_key in tvm.ROLES:
+        return tvm.collect(control_key, instance_id)
     try:
         observations: list[dict[str, Any]] = []
         if google_sheets.has_document_presence_target(control_key, instance_id):
@@ -2500,6 +2538,8 @@ def instance_collection_mode(control_key: str, instance_id: str) -> str | None:
     """Collection mode for the active instance-scoped Drive control, if any."""
 
     try:
+        if (control_key, instance_id) in tvm.configured_targets():
+            return "hybrid_collection"
         return google_sheets.instance_collection_mode(control_key, instance_id)
     except google_sheets.SheetsError:
         return None

@@ -1,0 +1,82 @@
+# TVM 변경·도입·이벤트 하이브리드 검증
+
+`TVM-C-06`, `TVM-E-03`, `TVM-E-04`는 자동 원본 대조와 수동 검토를 함께 수행한다. 기존 Drive/XLSX 읽기, 증적 버전 보관, 일일 스냅샷, 수동 체크리스트 및 하이브리드 재시험을 재사용한다. `sheet_rules`는 실행하지 않는다.
+
+## 자동 검증 범위
+
+| 항목 | 자동 확인 | 수동 확인 |
+|---|---|---|
+| TVM-C-06 | 실제 실행과 변경대장의 자산·시각 일치, 평가→승인→실행 순서, 승인되지 않은 실행, 예외 필수 항목·기한·종결 | 위험 영향평가·보완조치의 적절성, 승인권한, 실행 범위의 완전성 |
+| TVM-E-03 | 승인 공급자, 동일 산출물의 SHA-256 또는 CI 서명 검증 결과, SBOM 근거, 검증→인수검사→최초 사용 순서, 배포 누락·불일치, HW 자산·시리얼·봉인 검사 기록 | 제조사·배포처·서명자 신뢰, 검증 보고서 원본, HW 실물·봉인·유통 경로 |
+| TVM-E-04 | 분석 당시 유효한 CTI, 자산·취약점·업무 영향·위협 수준에 따른 규칙 매칭, 실제 우선순위·대응 수준, 오탐·미탐 개선 검토 기록 | CTI 품질, 조사·대응 판단, 규칙·플레이북 개선의 적절성 |
+
+이 수집기는 **기존 시스템의 내보낸 기록 또는 관리대장**을 자동 대조한다. GitHub·ECR·Wazuh·NetBox·Greenbone·Dependency-Track API를 새로 직접 호출하거나 서명 검증 프로그램을 실행하는 기능은 포함하지 않는다. 공급원별 내보내기 결과는 원본 참조와 수집 범위 증명을 함께 제공해야 한다. `signature` 방식은 신뢰할 수 있는 CI 검증기의 결과를 읽으며, 보고서의 진위와 서명자 신뢰는 수동 검토한다. SBOM 존재만으로 진위·무결성을 통과시키지 않는다.
+
+## 대상 설정
+
+기존 `GOOGLE_SHEETS_TARGETS_JSON`의 `files`, `instances`에 실제 파일·GRC 인스턴스 ID를 등록하고 `tvm_checks`를 추가한다. [설정 예시](tvm-targets.example.json)는 배포 설정에 병합할 템플릿이며 자동으로 활성화되지 않는다. `INSTANCE_ID`와 `DRIVE_FILE_ID`는 실제 값으로 교체한다. 사용자에게 제공된 `/control-items/...` ID는 **Instance Control ID**이며 설정의 `instance_id`와 다르다.
+
+`schema`는 `gapzero.tvm/v1`, `window_days`는 1~365일(기본 30), `max_age_hours`는 1~168시간(기본 24)이다. 같은 `(control_key, instance_id)`를 중복 등록할 수 없다. 모든 sources의 file은 기존 files 설정에 있어야 하며, instance_id는 instances에 등록된 12자리 ID여야 한다. 대상이 없는 다른 인스턴스는 읽거나 연결하지 않는다.
+
+검사 기간은 **당일 00:00 KST 이전의 완료된 N일**이다. 당일 진행 중인 이벤트는 다음 일일 수집에서 검사한다. 예외의 만료·재검토는 현재 실행 시각으로 판단한다. 기존 공식 주기 C-06/E-04 `ad_hoc`, E-03 `event_driven`은 유지하며, 설정된 대상의 스냅샷은 기존 워커가 매일 수집한다.
+
+## 원본 표 계약
+
+모든 표는 `instance_id` 머리글을 포함한다. 한 파일에 여러 인스턴스가 있어도 동일 instance_id의 행끼리만 연결한다. 행의 instance_id가 없거나 형식이 잘못되면 판정 불가다. 표는 native Google Sheet 또는 raw XLSX의 탭을 사용한다.
+
+아래 영문 머리글은 수집 계약이다. 머리글 누락·중복 식별자·날짜 형식 오류는 `inconclusive`, 필수 값 누락·실제 불일치는 `failed`이다. 날짜/시각은 ISO 8601을 권장한다. 시간대 없는 Excel 시각은 KST로 해석하며 같은 날 안의 순서도 시각으로 비교한다. SHA-256은 접두사 없는 64자리 hex다.
+
+### 공통 coverage
+
+각 수집원 역할마다 한 행을 둔다. `source`는 설정의 역할 이름(`changes`, `events` 등), `period_start`, `period_end`는 완전히 수집한 범위, `collected_at`은 실제 수집 시각, `status`는 `complete`, `source_ref`는 원본 내보내기 작업 참조다.
+
+검사 기간 전체를 포함해야 하며 수집 시각은 period_end 이상, 현재 시각 이하, max_age_hours 이내여야 한다. 누락·부분 수집·오래된 내보내기는 통과하지 않는다. 과거 도입·평가·자산 같은 참조 정보도 검사 기간에 발생한 사건을 해석할 수 있도록 포함한다. 자동 검증 대상이 0건이면 `inconclusive`다. 실제 운영에서 경보가 없었다는 사실과 분석 통제의 유효성을 입증하는 것은 구분한다.
+
+### TVM-C-06
+
+- `changes`: change_id, asset_id, risk_ref, assessed_at, approver, approved_at, executed_at, result_ref
+- `executions`: execution_id, change_id, asset_id, executed_at, source_ref
+- `exceptions`: exception_id, asset_id, risk_ref, approver, approved_at, expires_at, compensating_control, review_at, status, closure_ref
+
+changes/executions는 양방향으로 대조한다. 예외 status는 승인된 `active` 또는 `closed`를 사용한다. 활성 예외는 만료·재검토 기한을 넘기면 실패하며, 재검토일은 만료일 이하여야 한다. 종결 예외는 closure_ref가 필요하다. 아직 실행하지 않은 변경은 운영 효과성 표본으로 세지 않는다. GitHub 밖에서 수행한 변경도 executions에 포함해야 한다.
+
+### TVM-E-03
+
+- `intakes`: intake_id, kind, asset_id, supplier_id, artifact_id, inspected_at, first_used_at, inspection_ref
+- `suppliers`: supplier_id, status, source_ref
+- `verifications`: intake_id, artifact_id, verified_at, method, expected_sha256, actual_sha256, trusted_source_ref, report_ref, result, sbom_ref
+- `hardware`: intake_id, asset_id, serial, expected_serial, manufacturer_ref, seal_result, inspected_at, inspection_ref
+- `deployments`: deployment_id, intake_id, artifact_id, deployed_at, source_ref
+
+kind는 `SW` 또는 `HW`, 공급자 status는 `approved`다. SW method는 `sha256` 또는 `signature`, result는 `passed`여야 한다. `sha256` 방식에서는 expected_sha256과 actual_sha256을 직접 비교한다. `signature` 방식에서는 CI 검증 보고서가 정확한 artifact_id에 대해 통과했는지 확인한다. 동일 산출물의 report_ref·신뢰된 출처·SBOM 근거가 모두 필요하다. 서명 방식의 해시 칸은 빈 값이어도 된다.
+
+SW 최초 사용 시각은 제공된 최초 배포 이력과 일치해야 한다. HW는 실제 serial과 제조사 expected_serial, 자산 ID를 대조하며 seal_result는 `passed`여야 한다. 검사 기간에 HW/SW 중 하나가 없으면 해당 표는 머리글만 있는 빈 표로 제공한다. 빈 표를 만들어 실제 검증 보고서가 있는 것처럼 간주하지 않는다.
+
+### TVM-E-04
+
+- `events`: event_id, asset_id, cti_id, rule_id, analyzed_at, priority, response_level, analysis_ref, response_ref, outcome
+- `cti`: cti_id, source_ref, approved_by, valid_from, expires_at, indicator_ref, threat_level
+- `assets`: asset_id, criticality, business_impact, vulnerability_level, vulnerability_ref, context_ref
+- `rules`: rule_id, criticality, business_impact, vulnerability_level, threat_level, priority, response_level, version, rule_ref, approved_by, approved_at
+- `tuning`: event_id, rule_id, reviewed_at, disposition, rule_version, evidence_ref
+
+rules는 `(rule_id, criticality, business_impact, vulnerability_level, threat_level)`마다 한 행인 승인된 우선순위 매트릭스다. 분석 전에 승인되어야 한다. 자산 맥락과 CTI의 조합에 대응하는 행의 priority/response_level을 실제 이벤트와 비교한다. 취약점이 없는 자산도 vulnerability_level과 최신 진단 결과 참조를 명시한다.
+
+outcome은 `true_positive`, `false_positive`, `false_negative`, `investigating`이다. 오탐·미탐은 분석 이후의 tuning 기록이 필요하며 disposition은 `updated` 또는 `retained_with_reason`이다. evidence_ref에는 규칙·플레이북 변경 또는 유지 근거를 연결한다. 미탐은 사후 발견한 사건을 events에도 포함하여 검토한다.
+
+## 증적과 전체 판정
+
+모든 설정된 원본 파일은 기존 `judgment_basis` 경로로 GRC에 복사하고, 정확한 Evidence Version을 해당 자동 Test Run의 `source_document`로 연결한다. 스냅샷의 자동 판정은 복사한 바이트와 SHA-256을 확인한 뒤 그 고정 원본에서 수행한다. native Sheet도 보관한 XLSX를 읽으므로 복사 이후 편집이 시험 입력을 바꾸지 않는다. 원본 보관 실패도 판정 불가 관측으로 남긴다. 스냅샷은 원본 참조·기간·검사 건수·위반 관측과 `rule_version`을 보존한다.
+
+자동 대조가 통과해도 **전체 시험은 수동 검토 대기(`inconclusive`)**다. Test & Review에서 **최신 자동 스냅샷 Evidence Version**을 선택하고, 그 스냅샷에 고정된 원본을 검토한 뒤 발행된 체크리스트를 저장한다. 해당 스냅샷의 자동 대조가 통과했고 원본이 연결되어 있으며 체크리스트 전체가 확인된 경우에만 전체 `passed`가 된다. 오래된 스냅샷이나 원본 파일만 검토한 결과는 새로운 자동 실패를 덮어쓰지 못한다. 새 일일 스냅샷은 해당 기간의 검토를 다시 기다린다.
+
+기존 시험 정의가 없으면 migration 0030이 발행한다. 기존 정의가 있으면 새 revision을 추가하고 이전 revision·시험 이력을 보존한다. 기존 비어 있지 않은 수동 체크리스트는 유지한다. 개발 seed도 hybrid_collection과 일치한다.
+
+## 검증 및 운영 반영
+
+```powershell
+$env:PYTHONPATH = 'BE'
+BE/.venv/Scripts/python.exe -m unittest discover -s BE/tests -p 'test_tvm_verification.py' -v
+```
+
+운영에서는 실제 source 파일 및 instance_id 설정과 원본 내보내기가 필요하다. 자격증명·실제 검사 결과·가짜 대상 ID는 코드에 넣지 않는다. 설정 후 기존 워커의 `--only-instance-rules --instance-id <실제 ID>`로 canary를 실행하고 원본 Evidence Version 연결·자동 결과·수동 체크리스트·다른 인스턴스 미영향을 확인한다. main 배포는 기존 workflow의 migration 경로로 시험 정의를 반영한다.

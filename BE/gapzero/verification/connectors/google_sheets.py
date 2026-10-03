@@ -297,6 +297,7 @@ class Targets:
     document_presence_checks: tuple["DocumentPresenceCheck", ...] = ()
     ledger_due_date_checks: tuple["LedgerDueDateCheck", ...] = ()
     global_supporting_documents: tuple["GlobalSupportingDocument", ...] = ()
+    tvm_checks: tuple[dict[str, Any], ...] = ()
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -600,6 +601,9 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         if file not in files:
             raise SheetsError(f"global_supporting_documents의 파일 '{file}'이(가) targets files 설정에 없습니다.")
         supporting_documents.append(GlobalSupportingDocument(file, control_keys))
+    raw_tvm_checks = payload.get("tvm_checks", [])
+    if not isinstance(raw_tvm_checks, list) or any(not isinstance(item, dict) for item in raw_tvm_checks):
+        raise SheetsError("tvm_checks 형식이 올바르지 않습니다.")
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
@@ -610,6 +614,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         document_presence_checks=tuple(checks),
         ledger_due_date_checks=tuple(due_checks),
         global_supporting_documents=tuple(supporting_documents),
+        tvm_checks=tuple(raw_tvm_checks),
     )
 
 
@@ -1641,6 +1646,11 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
     for document in targets.global_supporting_documents:
         for control_key in document.control_keys:
             add(document.file, None, control_key, "supporting", scope="all_matching_instances", require_known_file=True)
+    # TVM uses the same read-only Drive source and exact-version evidence path.
+    from gapzero.verification.connectors import tvm
+    for check in tvm.checks(targets):
+        for file, _ in check.sources.values():
+            add(file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
 
     try:
         rules_target = targets.file(targets.rules_file)
