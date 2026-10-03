@@ -16,7 +16,8 @@ from gapzero.retests import service as retests
 TODAY = date(2026, 10, 3)
 COMPANY = "031662278927"
 SERVICE = "031662278928"
-POLICY_FILE_ID = "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44"
+POLICY_FILE_ID = "1Uk2kmWP9leWuTqFLp0I9qCtHEHfO1kOW"
+POLICY_FOLDER_ID = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
 
 
 def table(tab, headers, *rows, title="시험시트"):
@@ -82,7 +83,11 @@ def settings(**overrides):
 def presence_settings(**overrides):
     payload = json.loads(json.dumps(TARGETS))
     policy = "01_정보보호및개인정보보호_정책서.docx"
-    payload["files"][policy] = {"drive_id": POLICY_FILE_ID, "local_file": policy}
+    payload["files"][policy] = {
+        "drive_id": POLICY_FILE_ID,
+        "drive_folder_id": POLICY_FOLDER_ID,
+        "local_file": policy,
+    }
     payload["document_presence_checks"] = [{
         "control_key": "GOV-C-02",
         "instance_id": COMPANY,
@@ -90,6 +95,41 @@ def presence_settings(**overrides):
     }]
     payload.update(overrides)
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
+def wif_settings(**overrides):
+    config = {
+        "type": "external_account",
+        "audience": "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/gapzero/providers/aws",
+        "subject_token_type": "urn:ietf:params:aws:token-type:aws4_request",
+        "token_url": "https://sts.googleapis.com/v1/token",
+        "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/gapzero-drive@example.iam.gserviceaccount.com:generateAccessToken",
+        "credential_source": {
+            "environment_id": "aws1",
+            "region_url": "http://169.254.169.254/latest/meta-data/placement/availability-zone",
+            "url": "http://169.254.169.254/latest/meta-data/iam/security-credentials",
+            "regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15",
+            "imdsv2_session_token_url": "http://169.254.169.254/latest/api/token",
+        },
+    }
+    config.update(overrides)
+    return {"GOOGLE_WIF_CREDENTIAL_CONFIG_JSON": json.dumps(config)}
+
+
+def policy_search(*files):
+    return {"files": list(files)}
+
+
+def policy_file(file_id=POLICY_FILE_ID, *, modified="2026-10-03T04:49:13.093Z", **overrides):
+    return {
+        "id": file_id,
+        "name": "01_정보보호및개인정보보호_정책서.docx",
+        "mimeType": "application/haansoftdocx",
+        "trashed": False,
+        "modifiedTime": modified,
+        "parents": [POLICY_FOLDER_ID],
+        **overrides,
+    }
 
 
 class FakeSource(sheets.Source):
@@ -459,6 +499,20 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
                 )
                 self.assertEqual([item["judgment"] for item in observations], [judgment])
 
+    def test_missing_folder_evidence_uses_the_folder_reference_not_a_stale_file_id(self):
+        values = presence_settings()
+        payload = json.loads(values["GOOGLE_SHEETS_TARGETS_JSON"])
+        payload["files"][self.file]["drive_id"] = ""
+        values["GOOGLE_SHEETS_TARGETS_JSON"] = json.dumps(payload, ensure_ascii=False)
+
+        observation = sheets.collect_document_presence_for_instance(
+            "GOV-C-02", COMPANY, settings=values,
+            source=self.source(sheets.DocumentMissingError("파일 없음")),
+        )[0]
+
+        self.assertEqual(observation["judgment"], "failed")
+        self.assertEqual(observation["reference"], f"https://drive.google.com/drive/folders/{POLICY_FOLDER_ID}")
+
     def test_live_dispatch_uses_presence_collector_exclusively_and_target_discovery_survives_rule_read_failure(self):
         expected = [{"source": "Google Drive", "target": self.file, "reference": "drive", "observed_at": "2026-10-03T00:00:00Z", "judgment": "passed", "summary": "fixture"}]
         with patch.object(live.google_sheets, "has_document_presence_target", return_value=True), \
@@ -480,6 +534,65 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
 class GoogleDriveSourceTest(unittest.TestCase):
     def setUp(self):
         sheets.clear_cache()
+
+    def test_access_token_uses_aws_wif_external_account_without_a_service_account_key(self):
+        class Credentials:
+            token = "short-lived-google-token"
+            expiry = datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+            def __init__(self):
+                self.refresh_calls = []
+
+            def refresh(self, request):
+                self.refresh_calls.append(request)
+
+        values = {**presence_settings(), **wif_settings()}
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        credentials = Credentials()
+        with patch.object(sheets, "load_credentials_from_dict", return_value=(credentials, None)) as load, \
+             patch.object(sheets, "GoogleAuthRequest", return_value="request") as request:
+            self.assertEqual(source._access_token(), "short-lived-google-token")
+            self.assertEqual(source._access_token(), "short-lived-google-token")
+
+        config = load.call_args.args[0]
+        self.assertEqual(config["type"], "external_account")
+        self.assertNotIn("private_key", config)
+        self.assertEqual(load.call_args.kwargs["scopes"], sheets.SCOPES.split())
+        request.assert_called_once_with()
+        self.assertEqual(credentials.refresh_calls, ["request"])
+
+    def test_rejects_non_wif_google_credential_config_without_using_its_contents(self):
+        source = sheets.GoogleDriveSource(
+            sheets.load_targets(presence_settings()),
+            {"GOOGLE_WIF_CREDENTIAL_CONFIG_JSON": json.dumps({"type": "service_account"})},
+        )
+        with self.assertRaisesRegex(sheets.SheetsError, "AWS WIF credential config"):
+            source._access_token()
+
+    def test_rejects_legacy_service_account_key_setting_without_calling_google_auth(self):
+        values = {**presence_settings(), **wif_settings(), "GOOGLE_SERVICE_ACCOUNT_JSON": "{}"}
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        with patch.object(sheets, "load_credentials_from_dict") as load, \
+             self.assertRaisesRegex(sheets.SheetsError, "JSON 키는 지원되지 않습니다"):
+            source._access_token()
+        load.assert_not_called()
+
+    def test_rejects_wif_config_with_non_google_or_non_aws_endpoints(self):
+        base = json.loads(wif_settings()["GOOGLE_WIF_CREDENTIAL_CONFIG_JSON"])
+        variants = (
+            {**base, "token_url": "https://token.example.invalid/v1/token"},
+            {**base, "credential_source": {**base["credential_source"], "url": "http://metadata.example.invalid/role"}},
+            {**base, "credential_source": {**base["credential_source"], "regional_cred_verification_url": "https://sts.example.invalid/"}},
+            {**base, "credential_source": {**base["credential_source"], "executable": {"command": "/bin/false"}}},
+        )
+        for config in variants:
+            with self.subTest(config=config):
+                source = sheets.GoogleDriveSource(
+                    sheets.load_targets(presence_settings()),
+                    {"GOOGLE_WIF_CREDENTIAL_CONFIG_JSON": json.dumps(config)},
+                )
+                with self.assertRaisesRegex(sheets.SheetsError, "AWS WIF credential config"):
+                    source._access_token()
 
     def test_reads_sheet_values_and_builds_row_links(self):
         responses = [
@@ -529,41 +642,69 @@ class GoogleDriveSourceTest(unittest.TestCase):
 
     def test_policy_presence_accepts_native_drive_mime_without_content_download(self):
         source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
-        meta = {"id": POLICY_FILE_ID, "name": "01_정보보호및개인정보보호_정책서.docx",
-                "mimeType": "application/haansoftdocx", "size": "123", "trashed": False}
         with patch.object(source, "_access_token", return_value="token"), \
-             patch.object(source, "_request", return_value=json.dumps(meta).encode()) as request:
+             patch.object(source, "_request", return_value=json.dumps(policy_search(
+                 policy_file(size=str(sheets.MAX_BYTES + 1)),
+             )).encode()) as request:
             found = source.presence("01_정보보호및개인정보보호_정책서.docx")
         self.assertEqual(found.media_type, "application/haansoftdocx")
         self.assertEqual(found.link, f"https://drive.google.com/file/d/{POLICY_FILE_ID}/view")
         request.assert_called_once()
         metadata_url = request.call_args.args[0]
-        self.assertIn(f"/drive/v3/files/{POLICY_FILE_ID}?", metadata_url)
-        self.assertIn("fields=id%2Cname%2CmimeType%2Csize%2Ctrashed", metadata_url)
+        self.assertIn("/drive/v3/files?", metadata_url)
+        self.assertIn("orderBy=modifiedTime+desc", metadata_url)
+        self.assertIn("includeItemsFromAllDrives=true", metadata_url)
+        self.assertIn("fields=files%28id%2Cname%2CmimeType%2Ctrashed%2CmodifiedTime%2Cparents%29", metadata_url)
+        self.assertNotIn("size", metadata_url)
         self.assertNotIn("alt=media", metadata_url)
 
-    def test_policy_presence_does_not_apply_download_size_limit(self):
-        source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
-        meta = {"id": POLICY_FILE_ID, "name": "01_정보보호및개인정보보호_정책서.docx",
-                "mimeType": "application/haansoftdocx", "size": str(sheets.MAX_BYTES + 1), "trashed": False}
+    def test_policy_presence_follows_the_newest_same_name_upload_in_the_evidence_folder(self):
+        values = presence_settings()
+        payload = json.loads(values["GOOGLE_SHEETS_TARGETS_JSON"])
+        # A replacement upload changes its Drive ID.  Folder-name mode must not
+        # retain the previous direct ID as a hidden prerequisite.
+        payload["files"]["01_정보보호및개인정보보호_정책서.docx"]["drive_id"] = ""
+        values["GOOGLE_SHEETS_TARGETS_JSON"] = json.dumps(payload, ensure_ascii=False)
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
         with patch.object(source, "_access_token", return_value="token"), \
-             patch.object(source, "_request", return_value=json.dumps(meta).encode()):
+             patch.object(source, "_request", return_value=json.dumps(policy_search(
+                 policy_file(POLICY_FILE_ID, modified="2026-10-02T00:00:00Z"),
+                 policy_file("replacement-upload-id", modified="2026-10-03T00:00:00Z"),
+             )).encode()) as request:
             found = source.presence("01_정보보호및개인정보보호_정책서.docx")
         self.assertEqual(found.filename, "01_정보보호및개인정보보호_정책서.docx")
+        self.assertEqual(found.link, "https://drive.google.com/file/d/replacement-upload-id/view")
+        self.assertNotIn("alt=media", request.call_args.args[0])
 
-    def test_policy_presence_distinguishes_confirmed_absence_from_malformed_metadata(self):
-        for meta, expected in (
-            ({"id": POLICY_FILE_ID, "name": "01_정보보호및개인정보보호_정책서.docx", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": True}, sheets.DocumentMissingError),
-            ({"id": POLICY_FILE_ID, "name": "renamed.docx", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.DocumentMissingError),
-            ({"id": "other-id", "name": "01_정보보호및개인정보보호_정책서.docx", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.SheetsError),
-            ({"id": POLICY_FILE_ID, "name": "", "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.SheetsError),
-            ({"id": POLICY_FILE_ID, "mimeType": sheets.DOCX_MIME, "size": "1", "trashed": False}, sheets.SheetsError),
+    def test_policy_presence_rejects_malformed_or_ambiguous_latest_timestamp(self):
+        for payload in (
+            policy_search(policy_file(modified="not-a-timestamp")),
+            policy_search(
+                policy_file("first-upload", modified="2026-10-03T00:00:00Z"),
+                policy_file("second-upload", modified="2026-10-03T00:00:00+00:00"),
+            ),
         ):
-            with self.subTest(meta=meta):
+            with self.subTest(payload=payload):
                 sheets.clear_cache()
                 source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
                 with patch.object(source, "_access_token", return_value="token"), \
-                     patch.object(source, "_request", return_value=json.dumps(meta).encode()), \
+                     patch.object(source, "_request", return_value=json.dumps(payload).encode()), \
+                     self.assertRaises(sheets.SheetsError):
+                    source.presence("01_정보보호및개인정보보호_정책서.docx")
+
+    def test_policy_presence_distinguishes_confirmed_absence_from_malformed_metadata(self):
+        for payload, expected in (
+            (policy_search(), sheets.DocumentMissingError),
+            (policy_search(policy_file(trashed=True)), sheets.SheetsError),
+            (policy_search(policy_file(name="renamed.docx")), sheets.SheetsError),
+            (policy_search(policy_file(parents=[])), sheets.SheetsError),
+            ({"files": {}}, sheets.SheetsError),
+        ):
+            with self.subTest(payload=payload):
+                sheets.clear_cache()
+                source = sheets.GoogleDriveSource(sheets.load_targets(presence_settings()), presence_settings())
+                with patch.object(source, "_access_token", return_value="token"), \
+                     patch.object(source, "_request", return_value=json.dumps(payload).encode()), \
                      self.assertRaises(expected):
                     source.presence("01_정보보호및개인정보보호_정책서.docx")
 
@@ -614,7 +755,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
         source = sheets.GoogleDriveSource(sheets.load_targets(missing), missing)
         with self.assertRaisesRegex(sheets.SheetsError, "드라이브 ID"):
             source.table("02_통제운영대장", "risk_register")
-        with self.assertRaisesRegex(sheets.SheetsError, "GOOGLE_SERVICE_ACCOUNT_JSON"):
+        with self.assertRaisesRegex(sheets.SheetsError, "GOOGLE_WIF_CREDENTIAL_CONFIG_JSON"):
             source._access_token()
 
     def test_runtime_sheet_target_override_cannot_remove_mandatory_policy_presence_target(self):
@@ -628,6 +769,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
 
         self.assertEqual(sheets.document_presence_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)}), {("GOV-C-02", COMPANY)})
         self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_id, POLICY_FILE_ID)
+        self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_folder_id, POLICY_FOLDER_ID)
 
     def test_runtime_presence_override_for_another_instance_does_not_replace_chibbo_policy_target(self):
         override = {

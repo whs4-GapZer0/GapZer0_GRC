@@ -17,8 +17,10 @@
 
 서버 설정(환경변수 또는 ``gapzero/security-connectors`` secret)
 
-* ``GOOGLE_SERVICE_ACCOUNT_JSON``: 읽기 전용 서비스 계정 키 JSON 문자열
-  (spreadsheets.readonly + drive.readonly).  파일은 이 계정에 '뷰어'로만 공유한다.
+* ``GOOGLE_WIF_CREDENTIAL_CONFIG_JSON``: ``gcloud iam workload-identity-pools
+  create-cred-config --aws``가 생성한 external-account credential config. 개인 키는
+  넣지 않으며, EC2 instance profile의 단기 AWS 자격증명으로 Google service account를
+  impersonate한다. Drive 폴더는 그 Google service account에 '뷰어'로만 공유한다.
 * ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 Sheet targets 파일 대신 쓸 JSON.
   제품에 고정된 Drive 존재 확인 대상은 이 override로 제거되지 않는다.
 * ``GOOGLE_SHEETS_LOCAL_DIR`` (로컬 개발 전용): 구글 대신 이 폴더의 xlsx·docx를 읽는다.
@@ -33,7 +35,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
 import re
@@ -49,6 +50,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from google.auth import load_credentials_from_dict
+from google.auth.transport.requests import Request as GoogleAuthRequest
+
 from gapzero.verification.connector_contract import normalize_observations
 from gapzero.verification.connectors import runtime_settings
 
@@ -57,7 +61,11 @@ SOURCE = "Google Sheets"
 SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
 SCOPES = "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly"
-DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+GOOGLE_STS_TOKEN_URL = "https://sts.googleapis.com/v1/token"
+AWS_IMDS_REGION_URL = "http://169.254.169.254/latest/meta-data/placement/availability-zone"
+AWS_IMDS_CREDENTIALS_URL = "http://169.254.169.254/latest/meta-data/iam/security-credentials"
+AWS_IMDSV2_TOKEN_URL = "http://169.254.169.254/latest/api/token"
+AWS_REGIONAL_STS_URL = "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"
 TIMEOUT_SECONDS = 15
 MAX_BYTES = 20_000_000
 MAX_XLSX_UNCOMPRESSED_BYTES = 100_000_000
@@ -275,8 +283,9 @@ def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
 @dataclass(frozen=True)
 class FileTarget:
     key: str  # 규칙의 '파일' 칸과 같은 이름 (예: 02_통제운영대장, 08_...절차서.docx)
-    drive_id: str  # 구글 시트 ID 또는 드라이브 파일 ID
+    drive_id: str  # 구글 시트/Drive 파일 ID (drive_folder_id 존재 확인에는 선택)
     local_file: str  # 로컬 시험용 파일 이름
+    drive_folder_id: str = ""  # 존재 확인 때만 사용할 Drive 부모 폴더 ID
 
     @property
     def is_document(self) -> bool:
@@ -375,7 +384,12 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     for key, value in raw_files.items():
         if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
             raise SheetsError("구글 시트 수집 설정(targets)의 files 형식이 올바르지 않습니다.")
-        files[key] = FileTarget(key, str(value.get("drive_id") or "").strip(), str(value.get("local_file") or key))
+        files[key] = FileTarget(
+            key,
+            str(value.get("drive_id") or "").strip(),
+            str(value.get("local_file") or key),
+            str(value.get("drive_folder_id") or "").strip(),
+        )
     raw_instances = payload.get("instances", {})
     raw_aliases = payload.get("instance_aliases", {})
     if not isinstance(raw_instances, dict) or not isinstance(raw_aliases, dict):
@@ -826,7 +840,7 @@ def _a1_range(tab: str) -> str:
 
 
 class GoogleDriveSource(Source):
-    """Sheets API v4 + Drive API v3를 서비스 계정(읽기 전용)으로 읽는다."""
+    """Sheets API v4 + Drive API v3를 AWS WIF 읽기 전용 자격증명으로 읽는다."""
 
     def __init__(self, targets: Targets, settings: Mapping[str, str] | None = None):
         self.targets = targets
@@ -834,54 +848,84 @@ class GoogleDriveSource(Source):
         self._token: tuple[str, float] | None = None
 
     # -- 인증 --------------------------------------------------------------
-    def _service_account(self) -> dict[str, str]:
-        raw = self.settings.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    def _wif_config(self) -> dict[str, Any]:
+        # Refuse a legacy JSON key even if a WIF config is also supplied.  This
+        # keeps a copied production secret from silently retaining a long-lived
+        # authentication path that this collector never needs.
+        if self.settings.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip():
+            raise SheetsError("서비스 계정 JSON 키는 지원되지 않습니다. AWS WIF 설정만 사용하세요.")
+        raw = self.settings.get("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON", "").strip()
         if not raw:
-            raise SheetsError("GOOGLE_SERVICE_ACCOUNT_JSON이 구성되지 않았습니다.")
+            raise SheetsError("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON이 구성되지 않았습니다.")
         try:
-            account = json.loads(raw)
+            config = json.loads(raw)
         except json.JSONDecodeError as error:
-            raise SheetsError("GOOGLE_SERVICE_ACCOUNT_JSON 형식이 올바르지 않습니다.") from error
-        if not isinstance(account, dict) or not account.get("client_email") or not account.get("private_key"):
-            raise SheetsError("서비스 계정 키에 client_email 또는 private_key가 없습니다.")
-        return account
+            raise SheetsError("GOOGLE_WIF_CREDENTIAL_CONFIG_JSON 형식이 올바르지 않습니다.") from error
+        credential_source = config.get("credential_source") if isinstance(config, dict) else None
+        valid_impersonation_url = (
+            isinstance(config, dict)
+            and isinstance(config.get("service_account_impersonation_url"), str)
+            and re.fullmatch(
+                r"https://iamcredentials\.googleapis\.com/v1/projects/-/serviceAccounts/"
+                r"[^/?#:]+@[^/?#:]+\.iam\.gserviceaccount\.com:generateAccessToken",
+                config["service_account_impersonation_url"],
+            ) is not None
+        )
+        valid_audience = (
+            isinstance(config, dict)
+            and isinstance(config.get("audience"), str)
+            and re.fullmatch(
+                r"//iam\.googleapis\.com/projects/\d+/locations/global/"
+                r"workloadIdentityPools/[A-Za-z0-9._-]+/providers/[A-Za-z0-9._-]+",
+                config["audience"],
+            ) is not None
+        )
+        # google-auth follows the endpoint values in an external-account file.
+        # Pin the generated AWS-WIF endpoints so a poisoned connector secret
+        # cannot redirect AWS metadata or exchanged credentials to another host.
+        valid_source = (
+            isinstance(credential_source, dict)
+            and set(credential_source) == {
+                "environment_id", "region_url", "url",
+                "regional_cred_verification_url", "imdsv2_session_token_url",
+            }
+            and credential_source.get("environment_id") == "aws1"
+            and credential_source.get("region_url") == AWS_IMDS_REGION_URL
+            and credential_source.get("url") == AWS_IMDS_CREDENTIALS_URL
+            and credential_source.get("regional_cred_verification_url") == AWS_REGIONAL_STS_URL
+            and credential_source.get("imdsv2_session_token_url") == AWS_IMDSV2_TOKEN_URL
+        )
+        if (
+            not isinstance(config, dict)
+            or config.get("type") != "external_account"
+            or config.get("subject_token_type") != "urn:ietf:params:aws:token-type:aws4_request"
+            or config.get("token_url") != GOOGLE_STS_TOKEN_URL
+            or not valid_audience
+            or not valid_impersonation_url
+            or not valid_source
+            or "private_key" in config
+        ):
+            raise SheetsError("AWS WIF credential config 형식이 올바르지 않습니다.")
+        return config
 
     def _access_token(self) -> str:
         if self._token and self._token[1] - 60 > time.time():
             return self._token[0]
-        account = self._service_account()
-        token_uri = account.get("token_uri") or DEFAULT_TOKEN_URI
-        now = int(time.time())
-
-        def b64(data: bytes) -> str:
-            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-        header = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-        claims = b64(json.dumps({"iss": account["client_email"], "scope": SCOPES, "aud": token_uri, "iat": now, "exp": now + 3600}).encode())
-        signing_input = f"{header}.{claims}".encode()
+        config = self._wif_config()
         try:
-            from cryptography.hazmat.primitives import hashes, serialization
-            from cryptography.hazmat.primitives.asymmetric import padding
-
-            key = serialization.load_pem_private_key(account["private_key"].encode(), password=None)
-            signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-        except Exception as error:  # 키 내용은 메시지에 넣지 않는다
-            raise SheetsError("서비스 계정 키로 인증 토큰을 서명하지 못했습니다.") from error
-        body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": f"{header}.{claims}.{b64(signature)}"}).encode()
-        try:
-            payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
-        except json.JSONDecodeError as error:
-            raise SheetsError("Google 인증 토큰 응답 형식이 올바르지 않습니다.") from error
-        token = payload.get("access_token") if isinstance(payload, dict) else None
+            credentials, _ = load_credentials_from_dict(config, scopes=SCOPES.split())
+            credentials.refresh(GoogleAuthRequest())
+        except Exception as error:  # AWS/Google 응답이나 자격증명은 절대 화면에 노출하지 않는다
+            raise SheetsError("AWS WIF로 Google 액세스 토큰을 받지 못했습니다.") from error
+        token = getattr(credentials, "token", None)
         if not isinstance(token, str) or not token.strip():
-            raise SheetsError("Google 인증 토큰을 받지 못했습니다.")
+            raise SheetsError("AWS WIF로 Google 액세스 토큰을 받지 못했습니다.")
+        expires_at = getattr(credentials, "expiry", None)
         try:
-            expires_in = float(payload.get("expires_in", 3600))
-        except (TypeError, ValueError) as error:
-            raise SheetsError("Google 인증 토큰 만료 시간 형식이 올바르지 않습니다.") from error
-        if expires_in <= 0:
-            raise SheetsError("Google 인증 토큰 만료 시간이 올바르지 않습니다.")
-        self._token = (token, time.time() + expires_in)
+            expires = expires_at.timestamp() if isinstance(expires_at, datetime) else time.time() + 300
+        except (OSError, OverflowError, ValueError):
+            expires = time.time() + 300
+        self._token = (token, expires)
         return token
 
     # -- HTTP --------------------------------------------------------------
@@ -894,7 +938,7 @@ class GoogleDriveSource(Source):
                     raise SheetsError(f"Google Drive 파일이 허용 크기({MAX_BYTES} bytes)를 초과했습니다.")
                 return payload
         except HTTPError as error:
-            hint = {403: "서비스 계정에 파일이 '뷰어'로 공유됐는지 확인하세요.", 404: "파일 ID를 확인하세요.",
+            hint = {403: "WIF가 impersonate한 서비스 계정에 폴더가 '뷰어'로 공유됐는지 확인하세요.", 404: "파일 ID 또는 폴더 범위를 확인하세요.",
                     400: "파일 ID와 요청 형식을 확인하세요."}.get(error.code, "")
             raise SheetsError(f"Google API가 HTTP {error.code}을(를) 반환했습니다. {hint}".strip()) from error
         except (URLError, TimeoutError, OSError) as error:
@@ -943,6 +987,77 @@ class GoogleDriveSource(Source):
             except (TypeError, ValueError) as error:
                 raise SheetsError("Google Drive 파일 크기 메타데이터 형식이 올바르지 않습니다.") from error
         return meta
+
+    @staticmethod
+    def _drive_query_literal(value: str) -> str:
+        """Escape a literal for the Google Drive v3 ``q`` parameter."""
+
+        return value.replace("\\", "\\\\").replace("'", "\\'")
+
+    def _presence_meta(self, file: str) -> Mapping[str, Any]:
+        """Find the newest active exact-name file within its configured folder.
+
+        Uploading a replacement through the Drive UI creates a new ID.  A
+        presence control is intentionally bound to the evidence folder and
+        exact filename instead of a stale previous upload ID.  The direct-ID
+        lookup remains the safe legacy path for targets without a folder.
+        """
+
+        target = self.targets.file(file)
+        if not target.drive_folder_id:
+            return self._drive_meta(file, enforce_download_size=False)
+
+        folder = quote(target.drive_folder_id, safe="")
+        query = " and ".join((
+            f"name = '{self._drive_query_literal(target.local_file)}'",
+            "trashed = false",
+            f"'{self._drive_query_literal(target.drive_folder_id)}' in parents",
+        ))
+
+        def load() -> Mapping[str, Any]:
+            payload = self._json(
+                DRIVE_API,
+                (
+                    ("q", query),
+                    ("orderBy", "modifiedTime desc"),
+                    ("pageSize", "100"),
+                    ("fields", "files(id,name,mimeType,trashed,modifiedTime,parents)"),
+                    ("supportsAllDrives", "true"),
+                    ("includeItemsFromAllDrives", "true"),
+                ),
+            )
+            candidates = payload.get("files") if isinstance(payload, dict) else None
+            if not isinstance(candidates, list):
+                raise SheetsError("Google Drive 파일 검색 응답 형식이 올바르지 않습니다.")
+            if not candidates:
+                raise DocumentMissingError(f"증적 폴더에서 필수 파일명 '{target.local_file}'을(를) 찾지 못했습니다.")
+            validated: list[tuple[datetime, Mapping[str, Any]]] = []
+            for item in candidates:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("id"), str) or not item["id"].strip()
+                    or item.get("name") != target.local_file
+                    or not isinstance(item.get("mimeType"), str) or not item["mimeType"].strip()
+                    or item.get("trashed") is not False
+                    or not isinstance(item.get("modifiedTime"), str) or not item["modifiedTime"].strip()
+                    or not isinstance(item.get("parents"), list)
+                    or target.drive_folder_id not in item["parents"]
+                ):
+                    raise SheetsError("Google Drive 파일 검색 응답 형식이 올바르지 않습니다.")
+                try:
+                    modified = datetime.fromisoformat(item["modifiedTime"].replace("Z", "+00:00"))
+                except (TypeError, ValueError) as error:
+                    raise SheetsError("Google Drive 파일 수정 시간 형식이 올바르지 않습니다.") from error
+                if modified.tzinfo is None:
+                    raise SheetsError("Google Drive 파일 수정 시간 형식이 올바르지 않습니다.")
+                validated.append((modified, item))
+            newest = max(modified for modified, _ in validated)
+            matches = [item for modified, item in validated if modified == newest]
+            if len(matches) != 1:
+                raise SheetsError("동일한 최신 수정 시간의 정책서가 여러 개여서 선택할 수 없습니다.")
+            return matches[0]
+
+        return _cached(("drive-presence", folder, target.local_file), load)
 
     # -- 시트 --------------------------------------------------------------
     def _sheet_meta(self, file: str) -> tuple[str, dict[str, int]]:
@@ -1011,8 +1126,8 @@ class GoogleDriveSource(Source):
                            f"https://docs.google.com/spreadsheets/d/{target.drive_id}/edit", export)
 
     def presence(self, file: str) -> FilePresence:
-        target, _ = self._drive_id(file)
-        meta = self._drive_meta(file, enforce_download_size=False)
+        target = self.targets.file(file)
+        meta = self._presence_meta(file)
         if meta["trashed"]:
             raise DocumentMissingError(f"'{target.key}' 파일이 휴지통에 있습니다.")
         if meta["name"] != target.local_file:
@@ -1021,7 +1136,7 @@ class GoogleDriveSource(Source):
             target.key,
             meta["name"],
             meta["mimeType"],
-            f"https://drive.google.com/file/d/{target.drive_id}/view",
+            f"https://drive.google.com/file/d/{meta['id']}/view",
         )
 
 
@@ -1207,9 +1322,16 @@ def collect_document_presence_for_instance(
             file = targets.file(check.file)
             present = active.presence(file.key)
         except DocumentMissingError as error:
+            target = targets.file(check.file)
+            reference = (
+                f"https://drive.google.com/drive/folders/{target.drive_folder_id}"
+                if target.drive_folder_id else
+                f"https://drive.google.com/file/d/{target.drive_id}/view"
+                if target.drive_id else check.file
+            )
             results.append(observation(
                 check.file,
-                f"https://drive.google.com/file/d/{targets.file(check.file).drive_id}/view",
+                reference,
                 "failed",
                 f"필수 정책서가 존재하지 않습니다: {error}",
                 source="Google Drive",

@@ -32,9 +32,9 @@
 ## 운영 설정 순서
 
 1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽는다. raw XLSX는 Google Sheet로 변환할 필요가 없다. PDF는 표 판정 입력이 아니다.
-2. **서비스 계정**: Google Cloud에서 서비스 계정을 만들고 Sheets API·Drive API를 켠 뒤 JSON 키를 발급한다. 키는 저장소에 넣지 않고 Secrets Manager `gapzero/security-connectors`에 `GOOGLE_SERVICE_ACCOUNT_JSON`(JSON 문자열)으로 넣는다.
-3. **공유**: 각 파일(또는 폴더)을 서비스 계정 이메일에 **뷰어**로 공유한다.
-4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`(native Sheet URL의 `/d/`와 `/edit` 사이 값 또는 raw `.xlsx`/`.docx` Drive 파일 ID)와 `instances`의 instance_id를 채운다. 저장소를 고치지 않으려면 같은 JSON을 secret의 `GOOGLE_SHEETS_TARGETS_JSON`에 넣어도 된다.
+2. **AWS WIF**: Google Cloud에 Workload Identity Pool과 AWS provider를 만들고, 전용 Google 서비스 계정에 해당 provider principal의 `roles/iam.workloadIdentityUser`만 부여한다. `gcloud iam workload-identity-pools create-cred-config --aws --enable-imdsv2 --service-account=<서비스 계정>`으로 만든 external-account config를 Secrets Manager `gapzero/security-connectors`의 `GOOGLE_WIF_CREDENTIAL_CONFIG_JSON`에 넣는다. 서비스 계정 JSON 키·access token은 만들거나 저장하지 않는다.
+3. **공유**: 증적 폴더를 WIF가 impersonate하는 Google 서비스 계정 이메일에 **뷰어**로 공유한다. EC2는 IMDSv2를 요구하며, Docker에서 metadata를 읽으려면 IMDS hop limit이 2 이상이어야 한다.
+4. **targets 설정**: 일반 Sheet/XLSX는 `google_sheets_targets.json`의 `files.*.drive_id`(native Google Sheet URL의 `/d/`와 `/edit` 사이 값 또는 raw `.xlsx` Drive 파일 ID)와 `instances`의 instance_id를 채운다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. 저장소를 고치지 않으려면 같은 JSON을 secret의 `GOOGLE_SHEETS_TARGETS_JSON`에 넣어도 된다.
 
 ## 로컬 확인
 
