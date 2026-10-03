@@ -20,8 +20,10 @@ Control 상세의 **검증·재시험** 탭이며, 사용자는 각 행에서 �
 Prowler는 독립된 원본 결과물(JSON/CSV)을 생성하는 스캐너다. 실행 결과가 이미
 배치되면 해당 원본을 수집해 통제 결과로 보관한다. 반면 위 AWS SDK 조회는
 Prowler가 아직 설치되지 않은 환경에서도 동일한 실제 AWS 설정을 읽는 보완
-경로다. Prowler 또는 Wazuh가 구성되지 않았다고 통과로 바꾸지 않으며, 화면에는
-`평가 불가`와 구성 방법을 표시한다.
+경로다. Prowler 또는 Wazuh가 구성되지 않았다고 통과로 바꾸지 않는다. 단, Wazuh가 연결되어
+있고 SCF-C-02의 승인 기준선·관리 대상 agent가 빠진 경우는 **수집 불가**가 아니라
+검증 가능한 통제 결함이므로 `개선 필요`로 표시한다. 인증·권한·TLS·네트워크 때문에
+원본을 읽지 못한 경우에만 `평가 불가`와 구성 방법을 표시한다.
 
 ## 2. 자격증명 원칙
 
@@ -33,26 +35,90 @@ AWS 이외의 비밀은 Secrets Manager에서 주입된 환경 변수로만 읽�
 | 통합 | 런타임 설정 | 발급 방식 | 최소한의 범위 |
 | --- | --- | --- | --- |
 | AWS | `AWS_REGION`, 인스턴스 역할, 선택 `AWS_TARGET_ROLE_ARN` | 장기 Access Key 대신 instance role, 대상 계정은 STS AssumeRole | 대상 역할에는 읽기 API만 부여하고 GapZer0 시크릿은 원래 런타임 역할만 읽음 |
-| Wazuh | `WAZUH_API_URL`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, 선택 `WAZUH_CA_BUNDLE` | Wazuh의 읽기 전용 서비스 계정 | JWT는 요청마다 획득하고 보관하지 않음 |
-| Microsoft Graph | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | Entra 앱 등록의 client-credentials | 읽기 전용 application permission과 admin consent |
+| Wazuh API (SCF-C-02) | `WAZUH_API_URL`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, 선택 `WAZUH_CA_BUNDLE` | Wazuh의 읽기 전용 서비스 계정 | JWT는 요청마다 획득하고 보관하지 않음 |
+| Wazuh Indexer (IEM-C-06/C-07) | `WAZUH_INDEXER_URL`, `WAZUH_INDEXER_USERNAME`, `WAZUH_INDEXER_PASSWORD`, 선택 `WAZUH_INDEXER_CA_BUNDLE` | `wazuh-alerts-*` 읽기 전용 계정 | Indexer credential은 서버에만 두고 TLS를 검증함 |
+| Microsoft Graph | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | Entra 앱 등록의 client-credentials | IAM-C-02는 `AuditLog.Read.All`, `Policy.Read.All` application permission과 tenant admin consent |
 | GitHub | `GITHUB_OWNER`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN` | 선택 저장소만 설치한 GitHub App 또는 만료일이 있는 fine-grained PAT | Metadata·Contents·Pull requests·Administration·Actions·Code/Secret/Dependabot alerts 및 조직 Members 읽기 |
 
 배포 환경에서는 위 값을 컨테이너 환경변수로 직접 전달하지 않는다. EC2 런타임은
-`SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors`만 받고, 해당 AWS Secrets
-Manager JSON 시크릿에서 필요한 키를 요청 시 읽는다. 런타임 역할에는 이 시크릿 한
-개에 대한 `secretsmanager:GetSecretValue`만 부여한다. 대상 AWS가 분리됐거나 논리적
+`SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors`와
+`WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector`만 받고, 해당 AWS Secrets Manager
+JSON 시크릿에서 필요한 키를 요청 시 읽는다. Wazuh 전용 시크릿에는 `WAZUH_*` 키만
+병합되며 런타임 역할은 두 시크릿에 대한 `secretsmanager:GetSecretValue`만 부여한다.
+대상 AWS가 분리됐거나 논리적
 분리 역할을 사용하는 경우에는 `AWS_TARGET_ROLE_ARN`과 선택
 `AWS_TARGET_ROLE_EXTERNAL_ID`를 같은 JSON에 두며, 이 값으로 단기 STS 세션을 만든다.
 대상 역할에는 이 시크릿을 읽는 권한을 주지 않는다.
 이 시크릿은 CloudFormation이 생성·초기화하지 않는 독립 운영 시크릿이며, 배포로
 기존 제공자 자격증명이 덮어써지는 것을 막는다.
+
+### IAM-C-02 Microsoft Graph 수집 설정
+
+`gapzero/security-connectors`의 JSON에 아래 세 키를 추가한다. 로컬 개발에서는
+동일한 이름을 `BE/.env`에만 둔다. 값은 API 응답·로그·증적에 저장하지 않는다.
+
+```json
+{
+  "ENTRA_TENANT_ID": "<tenant-id>",
+  "ENTRA_CLIENT_ID": "<app-client-id>",
+  "ENTRA_CLIENT_SECRET": "<client-secret>"
+}
+```
+
+앱 등록에는 **application** 권한 `AuditLog.Read.All`과 `Policy.Read.All`을 추가하고
+각 권한에 tenant admin consent를 부여한다. 전자는 관리자 MFA 등록 정보,
+후자는 Conditional Access 정책을 읽는 데 필요하다. 자격증명 또는 권한이 없으면
+IAM-C-02는 의도적으로 `평가 불가`를 유지한다. 반대로 조회가 성공했지만 전역 MFA
+Conditional Access 정책이 없거나 사용자 제외가 있으면 `개선 필요`로 판정한다.
 별도 AWS 계정을 대상으로 지정할 경우에는 GapZer0 bootstrap의
 `ChibboTargetReadRoleArn`에 정확히 같은 Role ARN을 설정하고, 대상 Role trust에는
 GapZer0 런타임 Role과 `AWS_TARGET_ROLE_EXTERNAL_ID` 조건을 함께 둔다. 기본값은
 같은 계정의 `GapZeroReadOnlyRole`이며, 이는 계정 분리가 아닌 역할 기반 논리 분리다.
 
-TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh만 `WAZUH_CA_BUNDLE`으로
-명시적으로 신뢰한다. 인증서 검증을 끄는 설정은 제공하지 않는다.
+### INF-C-01 Trivy secret report
+
+`INF-C-01`은 임시 presigned URL이나 공개 artifact를 읽지 않는다. main push 및 매주
+월요일 09:17 KST에 실행되는 `trivy-secret-report.yml`이 Trivy filesystem secret scan을
+수행한 뒤, matched text를 제거한 JSON만 private evidence bucket의
+`evidence/trivy/secret/latest.json`에 저장한다. 버전 관리된 S3 객체이므로 snapshot은
+판정에 사용한 정확한 object version을 reference로 남긴다.
+
+`gapzero/security-connectors` JSON에 다음 중 **하나만** 설정한다. 운영 환경에서는
+첫 번째 private S3 source를 사용한다. 두 키가 모두 없거나 함께 있으면 INF-C-01은
+명시적으로 `평가 불가`가 된다.
+
+```json
+{
+  "TRIVY_SECRET_REPORT_S3_URI": "s3://gapzero-evidence-<account>-ap-northeast-2/evidence/trivy/secret/latest.json"
+}
+```
+
+대체 경로인 `TRIVY_SECRET_REPORT_URL`은 HTTPS JSON endpoint에만 사용한다. 보고서의
+`Match`, `Code`, `CauseMetadata` 등 secret 값을 포함할 수 있는 필드는 업로드하거나
+API/스냅샷에 기록하지 않는다.
+
+운영 반영은 bootstrap stack에 추가된 report-publisher의 S3 쓰기 권한을 먼저 적용한
+뒤, 위 source key를 connector secret에 넣고 workflow를 한 번 실행하는 순서다. 첫
+보고서가 저장되면 다음 INF-C-01 snapshot은 `평가 불가` 대신 실제 Trivy 결과를 기록한다.
+
+TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZUH_CA_BUNDLE` 및
+`WAZUH_INDEXER_CA_BUNDLE`으로 명시적으로 신뢰한다. 로컬에서는 PEM 파일 경로,
+전용 Secret에서는 PEM 본문을 사용한다. 인증서 검증을 끄는 설정은 제공하지 않는다.
+
+### SCF-C-02 / IEM-C-06 / IEM-C-07 Wazuh 판정
+
+`SCF-C-02`는 Wazuh API에서 활성 agent의 전체 Syscollector package inventory와 FIM
+마지막 완료 시각을 읽는다. 각 활성 agent의 package 이름 전체와 FIM 최대 허용 시간을
+`WAZUH_SCF_C_02_POLICY_JSON`의 승인 기준선에 명시적으로 넣어야 한다. 기준선이
+누락되거나 agent가 없거나 package 차이가 있거나 FIM이 오래되면 `개선 필요`다. API
+연결·인증·TLS 오류만 `평가 불가`다. 이 수집은 탐지와 대조이며 endpoint의 실제 실행
+차단을 증명하지는 않는다.
+
+`IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창의 endpoint
+alert를 조회한다. alert가 있으면 `개선 필요`, 빈 결과면 `통과`, 읽기 오류면 `평가 불가`다.
+`IEM-C-07`은 같은 Indexer와 Microsoft Graph를 함께 조회해 두 수집원의 최신성을
+판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
+사용하지 않는다.
 
 ## 3. APP-E-01 Actions 증적 계약
 

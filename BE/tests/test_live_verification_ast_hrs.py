@@ -205,6 +205,14 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         self.assertEqual(result["i-db"]["judgment"], "failed")
         self.assertEqual(result["invalid-vm"]["judgment"], "failed")
 
+    def test_register_comparison_ignores_virtual_machines_outside_configured_tenant(self):
+        observations, _ = self.run_check([
+            {"tenant": {"slug": "chibbo"}, "custom_fields": {"aws_instance_id": "i-db", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+            {"tenant": {"slug": "platform"}, "custom_fields": {"aws_instance_id": "i-platform", "aws_vpc_id": "vpc-a", "aws_security_group_ids": ["sg-db"]}},
+        ])
+
+        self.assertNotIn("i-platform", self.by_target(observations))
+
     def test_missing_scope_is_inconclusive(self):
         with patch.dict(os.environ, {"NETBOX_VM_TENANT_SLUG": "chibbo"}, clear=True), \
                 patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \

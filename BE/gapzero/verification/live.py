@@ -14,6 +14,7 @@ import io
 import json
 import os
 import ssl
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,7 +28,13 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from gapzero.verification.connectors import continuity_physical, google_sheets, information_event, vulnerability_supplier
+from gapzero.verification.connectors import (
+    continuity_physical,
+    google_sheets,
+    information_event,
+    prowler,
+    vulnerability_supplier,
+)
 
 
 AWS_CONFIG = Config(
@@ -52,6 +59,11 @@ APP_E01_REPORT_KINDS = ("trivy", "semgrep", "sbom")
 GITHUB_PULL_REQUEST_PAGE_SIZE = 100
 GITHUB_PULL_REQUEST_PAGE_LIMIT = 10
 TRIVY_REPORT_MAX_AGE = timedelta(hours=48)
+IEM_C04_MAX_RESULT_ROWS = 500
+WAZUH_PAGE_SIZE = 500
+WAZUH_MAX_PACKAGE_ITEMS = 5_000
+WAZUH_SCF_C02_POLICY_KEY = "WAZUH_SCF_C_02_POLICY_JSON"
+WAZUH_SCF_C02_POLICY_SCHEMA = "gapzero.wazuh-scf-c-02/v1"
 
 
 # The data payload of the read-only NetBox Config Context used as the network
@@ -94,16 +106,23 @@ class ControlProfile:
     required_sources: tuple[RequiredSource, ...]
 
 
+@dataclass(frozen=True)
+class WazuhScfC02AgentPolicy:
+    """Approved SCF-C-02 package and FIM baseline for one named endpoint."""
+
+    allowed_packages: frozenset[str]
+    fim_max_age_hours: int
+
+
 # The published Notion plan is the source for these item-level contracts.  Do
 # not infer a control's source from its domain: each control can have a
 # different collection path and cadence.
 CONTROL_PROFILES: dict[str, ControlProfile] = {
     "IAM-C-01": ControlProfile(
-        method="Frappe HR·Entra ID·AWS IAM·GitHub 계정 일일 대조",
-        sample="재직·이동·퇴직 원장과 연결된 계정 전체",
-        pass_criteria="모든 사람 계정이 직원 ID로 연결되고, 퇴직 계정은 SLA 안에 비활성화되며 서비스 계정에는 소유자와 최근 검토일이 있어야 합니다.",
+        method="Entra ID·AWS IAM·GitHub 계정 일일 대조",
+        sample="Entra ID·AWS IAM·GitHub의 활성 사람·서비스 계정 전체",
+        pass_criteria="모든 사람 계정이 승인된 식별자 또는 별칭으로 연결되고, 비활성 Entra 계정에는 AWS IAM·GitHub 접근이 없으며 서비스 계정에는 소유자와 최근 검토일이 있어야 합니다.",
         required_sources=(
-            RequiredSource("Frappe HR", "/api/resource/Employee"),
             RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
             RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
             RequiredSource("GitHub Organization Members", "/orgs/{owner}/members"),
@@ -163,13 +182,15 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "SNS-C-01": ControlProfile(
-        method="AWS·Azure 네트워크 규칙과 승인 기준선 대조",
-        sample="네트워크 보안그룹·NACL·경로·NSG 전체",
-        pass_criteria="외부 공개 SSH/RDP·DB 관리 포트와 기준선 밖 인바운드 규칙이 없어야 합니다.",
+        method="AWS VPC 네트워크 규칙과 NetBox 승인 기준선 대조",
+        sample="NetBox 기준선에 등록된 AWS VPC의 보안그룹·NACL·경로·Flow Log 전체",
+        pass_criteria="외부 공개 SSH/RDP·DB 관리 포트와 NetBox 기준선 밖 인바운드 규칙이 없고, 요구된 VPC Flow Log가 활성 상태여야 합니다.",
         required_sources=(
+            RequiredSource("NetBox Config Context", "/api/extras/config-contexts/{id}/"),
             RequiredSource("AWS EC2 Security Groups", "ec2:DescribeSecurityGroups"),
-            RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),
-            RequiredSource("Azure Network Security Groups", "azure:network-nsg"),
+            RequiredSource("AWS VPC Network ACLs", "ec2:DescribeNetworkAcls"),
+            RequiredSource("AWS VPC Route Tables", "ec2:DescribeRouteTables"),
+            RequiredSource("AWS VPC Flow Logs", "ec2:DescribeFlowLogs"),
         ),
     ),
     "APP-E-01": ControlProfile(
@@ -245,7 +266,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="배포 대상 코드·이미지의 최신 Trivy secret report와 연결된 Prowler 증적",
         pass_criteria="Trivy secret finding이 없고, 허용된 Prowler check의 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
         required_sources=(
-            RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL"),
+            RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI"),
             RequiredSource("Prowler OSS", "evidence:prowler-import"),
         ),
     ),
@@ -255,6 +276,12 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         pass_criteria="허용된 Prowler check 결과가 불변 Evidence Version에서 materialize되고 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
         required_sources=(RequiredSource("Prowler OSS", "evidence:prowler-import"),),
     ),
+    "INF-E-02": ControlProfile(
+        method="Google Drive 개인정보 처리현황표·정책서 존재 여부 대조",
+        sample="연결된 Google Drive 증적 범위의 활성 파일 전체",
+        pass_criteria="개인정보_처리현황표와 정보보호및개인정보보호_정책서가 모두 존재해야 합니다.",
+        required_sources=(RequiredSource("Google Drive Files", "/drive/v3/files"),),
+    ),
     "IEM-C-01": ControlProfile(
         method="Microsoft Graph sign-in과 Wazuh alert의 제한된 시간창 상관 분석",
         sample="최근 24시간의 Entra sign-in 및 Wazuh event",
@@ -262,6 +289,15 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(
             RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
             RequiredSource("Wazuh", "/security/events"),
+        ),
+    ),
+    "IEM-C-04": ControlProfile(
+        method="CloudWatch Logs Insights와 Azure Flow Log의 최신성·차단 흐름 수 대조",
+        sample="구성된 AWS Flow Log group과 Azure Log Analytics workspace의 최근 수집 시간창",
+        pass_criteria="두 Flow Log source가 구성된 최신성 기준 안에 있고, 차단 또는 거부 흐름 수가 승인된 임계값을 넘지 않아야 합니다.",
+        required_sources=(
+            RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),
+            RequiredSource("Azure Flow Logs", "/v1/workspaces/{workspaceId}/query"),
         ),
     ),
     "IEM-C-05": ControlProfile(
@@ -295,13 +331,13 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "TVM-C-01": ControlProfile(
-        method="Greenbone 완료 report·Dependency-Track 읽기 + 허용된 Prowler 불변 증적 import",
+        method="Greenbone 완료 report·Dependency-Track 읽기 + private S3 Prowler OCSF report",
         sample="구성된 Greenbone completed report와 Dependency-Track project",
         pass_criteria="High·Critical 취약점이 없거나 모두 승인된 처리·재시험과 연결되어야 합니다.",
         required_sources=(
             RequiredSource("Greenbone", "GREENBONE_COMPLETED_REPORT_URL"),
             RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
-            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+            RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),
         ),
     ),
     "SUP-C-02": ControlProfile(
@@ -373,14 +409,19 @@ def observation(source: str, target: str, reference: str, judgment: str, summary
 def _configured(*names: str) -> tuple[str, ...]:
     values = tuple(os.environ.get(name, "").strip() for name in names)
     if not all(values):
-        secret_values = _connector_secret_values()
+        secret_variable = "WAZUH_CONNECTOR_SECRET_ID" if all(name.startswith("WAZUH_") for name in names) else "SECURITY_CONNECTOR_SECRET_ID"
+        secret_values = _connector_secret_values(secret_variable)
         values = tuple(value or str(secret_values.get(name, "")).strip() for name, value in zip(names, values, strict=True))
     if not all(values):
-        raise ConnectorError("연동 자격증명이 아직 구성되지 않았습니다.")
+        required = ", ".join(names)
+        raise ConnectorError(
+            f"연동 자격증명이 아직 구성되지 않았습니다. {required}를 런타임 환경 변수 또는 "
+            "SECURITY_CONNECTOR_SECRET_ID의 JSON에 설정하세요."
+        )
     return values
 
 
-def _connector_secret_values() -> dict[str, Any]:
+def _connector_secret_values(secret_id_variable: str = "SECURITY_CONNECTOR_SECRET_ID") -> dict[str, Any]:
     """Load external-connector configuration with the runtime's own role.
 
     The target-account role is deliberately not used here: it can read only
@@ -389,7 +430,7 @@ def _connector_secret_values() -> dict[str, Any]:
     the target role's ARN.
     """
 
-    secret_id = os.environ.get("SECURITY_CONNECTOR_SECRET_ID", "").strip()
+    secret_id = os.environ.get(secret_id_variable, "").strip()
     if not secret_id:
         return {}
     try:
@@ -410,7 +451,8 @@ def _connector_value(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if value:
         return value
-    configured = _connector_secret_values().get(name, "")
+    secret_variable = "WAZUH_CONNECTOR_SECRET_ID" if name.startswith("WAZUH_") else "SECURITY_CONNECTOR_SECRET_ID"
+    configured = _connector_secret_values(secret_variable).get(name, "")
     return configured.strip() if isinstance(configured, str) else ""
 
 
@@ -578,6 +620,7 @@ def aws_network_baseline() -> list[dict[str, str]]:
             "passed",
             f"NetBox 승인 기준선이 AWS VPC {len(baseline)}개를 대상으로 활성화되어 있습니다.",
         )]
+        results.extend(_netbox_network_baseline_observations(baseline, context_id))
         results.extend(_vpc_coverage_observations(client, baseline))
         results.extend(_security_group_observations(client, baseline))
         results.extend(_network_acl_observations(client, baseline))
@@ -663,6 +706,35 @@ def _netbox_network_baseline() -> tuple[dict[str, dict[str, Any]], str]:
             "require_vpc_flow_logs": policy["require_vpc_flow_logs"],
         }
     return baseline, context_id
+
+
+def _netbox_network_baseline_observations(baseline: dict[str, dict[str, Any]], context_id: str) -> list[dict[str, str]]:
+    """Expose the approved, non-secret per-VPC baseline in the saved snapshot.
+
+    The verification screen must show operators the exact values that the AWS
+    observations were compared against.  These values are approval metadata,
+    not NetBox credentials; the API token and the full Config Context payload
+    still never leave the connector process.
+    """
+
+    def ports(values: frozenset[int]) -> str:
+        return ", ".join(str(port) for port in sorted(values)) or "없음"
+
+    return [
+        observation(
+            "NetBox network baseline",
+            vpc_id,
+            f"netbox:config-context/{context_id}",
+            "passed",
+            "현재 승인 설정: "
+            f"인터넷 게이트웨이 {'허용' if policy['allow_internet_gateway'] else '금지'} · "
+            f"공개 TCP {ports(policy['allowed_public_tcp_ports'])} · "
+            f"공개 UDP {ports(policy['allowed_public_udp_ports'])} · "
+            f"VPC Flow Log(ACTIVE·ALL) {'필수' if policy['require_vpc_flow_logs'] else '예외 승인'}.",
+            kind="network_baseline",
+        )
+        for vpc_id, policy in sorted(baseline.items())
+    ]
 
 
 def _netbox_context() -> ssl.SSLContext:
@@ -934,6 +1006,141 @@ def _flow_log_observation(client: Any) -> dict[str, str]:
         return observation("AWS VPC Flow Logs", "AWS account", "ec2:DescribeFlowLogs", "inconclusive", str(safe))
 
 
+def _iem_c_04_integer(name: str, *, minimum: int, maximum: int) -> int:
+    """Read a bounded IEM-C-04 threshold without exposing its raw setting."""
+
+    raw = _connector_value(name)
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ConnectorError(f"{name}에 {minimum}~{maximum} 범위의 정수를 설정해야 합니다.") from error
+    if not minimum <= value <= maximum:
+        raise ConnectorError(f"{name}에 {minimum}~{maximum} 범위의 정수를 설정해야 합니다.")
+    return value
+
+
+def _iem_c_04_log_groups() -> list[str]:
+    raw = _connector_value("IEM_C04_AWS_FLOW_LOG_GROUPS")
+    try:
+        groups = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS는 JSON 배열이어야 합니다.") from error
+    allowed = set("._-/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+    if (
+        not isinstance(groups, list)
+        or not 1 <= len(groups) <= 50
+        or any(not isinstance(group, str) or not 1 <= len(group) <= 512 or set(group) - allowed for group in groups)
+    ):
+        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS에 1~50개의 유효한 CloudWatch Log group을 설정해야 합니다.")
+    return list(dict.fromkeys(groups))
+
+
+def _cloudwatch_insights_result(client: Any, *, groups: list[str], query: str, start: datetime, end: datetime) -> list[list[dict[str, str]]]:
+    started = client.start_query(
+        logGroupNames=groups,
+        startTime=int(start.timestamp()),
+        endTime=int(end.timestamp()),
+        queryString=query,
+    )
+    query_id = started.get("queryId") if isinstance(started, dict) else None
+    if not isinstance(query_id, str) or not query_id:
+        raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
+    result: Any = None
+    for attempt in range(5):
+        result = client.get_query_results(queryId=query_id)
+        if not isinstance(result, dict):
+            raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
+        status = result.get("status")
+        if status == "Complete":
+            rows = result.get("results")
+            if (
+                not isinstance(rows, list)
+                or len(rows) > IEM_C04_MAX_RESULT_ROWS
+                or any(
+                    not isinstance(row, list)
+                    or any(
+                        not isinstance(cell, dict)
+                        or not isinstance(cell.get("field"), str)
+                        or not isinstance(cell.get("value"), str)
+                        for cell in row
+                    )
+                    for row in rows
+                )
+            ):
+                raise ConnectorError("CloudWatch Logs Insights 결과 형식 또는 항목 제한이 올바르지 않습니다.")
+            return rows
+        if status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
+            raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
+        if attempt < 4:
+            time.sleep(0.25)
+    raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
+
+
+def _cloudwatch_field(row: list[dict[str, str]], field: str) -> str | None:
+    return next((cell["value"] for cell in row if cell["field"] == field), None)
+
+
+def _cloudwatch_timestamp(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
+    """IEM-C-04: keep bounded CloudWatch Flow Log checks on the alertable path.
+
+    The collector records counts and timestamps only.  It never snapshots raw
+    flow records, source/destination addresses, or query IDs into GRC evidence.
+    """
+
+    reference = "logs:StartQuery"
+    try:
+        groups = _iem_c_04_log_groups()
+        max_age_minutes = _iem_c_04_integer("IEM_C04_MAX_LOG_AGE_MINUTES", minimum=1, maximum=24 * 60)
+        rejected_threshold = _iem_c_04_integer("IEM_C04_REJECT_FLOW_THRESHOLD", minimum=0, maximum=500_000)
+        observed_at = datetime.now(timezone.utc)
+        client = _aws_client("logs")
+        latest_rows = _cloudwatch_insights_result(
+            client,
+            groups=groups,
+            query="fields @timestamp | sort @timestamp desc | limit 1",
+            start=observed_at - timedelta(minutes=max_age_minutes),
+            end=observed_at,
+        )
+        rejected_rows = _cloudwatch_insights_result(
+            client,
+            groups=groups,
+            query="filter @message like /REJECT/ | stats count() as rejected",
+            start=observed_at - timedelta(minutes=max_age_minutes),
+            end=observed_at,
+        )
+        latest_value = _cloudwatch_field(latest_rows[0], "@timestamp") if latest_rows else None
+        latest = _cloudwatch_timestamp(latest_value) if latest_value else None
+        rejected_value = _cloudwatch_field(rejected_rows[0], "rejected") if rejected_rows else None
+        try:
+            rejected = int(rejected_value or "0")
+        except ValueError as error:
+            raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.") from error
+        if rejected < 0:
+            raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.")
+        if latest is None:
+            judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 CloudWatch Flow Log를 찾지 못했습니다."
+        elif observed_at - latest > timedelta(minutes=max_age_minutes):
+            judgment, summary = "failed", f"최신 CloudWatch Flow Log가 {max_age_minutes}분 최신성 기준을 초과했습니다."
+        elif rejected > rejected_threshold:
+            judgment, summary = "failed", f"거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
+        else:
+            judgment, summary = "passed", f"CloudWatch Flow Log 최신성과 거부 흐름 {rejected}건이 승인 기준 안에 있습니다."
+        return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, judgment, summary, kind="flow_log")]
+    except ConnectorError as error:
+        return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(error), connection_state="unconnected")]
+    except Exception as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(safe), connection_state="unavailable")]
+
+
 def aws_iam_mfa() -> list[dict[str, str]]:
     try:
         client = _aws_client("iam")
@@ -961,13 +1168,13 @@ def aws_iam_mfa() -> list[dict[str, str]]:
 
 
 def aws_iam_identity_inventory() -> list[dict[str, str]]:
-    """Read the IAM identity inventory without pretending it proves HR linkage.
+    """Read the IAM inventory without pretending it proves account linkage.
 
-    IAM-C-01 needs to join HR, Entra, AWS and GitHub identities.  The
-    Credential Report provides one of those actual source sets, but an IAM
-    username alone is not evidence that a person is linked to an employee
-    record.  Therefore a successful source read is deliberately
-    ``inconclusive`` until a cross-source evaluator is configured.
+    IAM-C-01 needs to join Entra, AWS and GitHub identities. The Credential
+    Report provides one source set, but an IAM username alone is not evidence
+    that it is linked to a person or an approved service-account owner.
+    Therefore a successful source read is deliberately ``inconclusive`` until
+    a cross-source evaluator is configured.
     """
 
     try:
@@ -988,7 +1195,7 @@ def aws_iam_identity_inventory() -> list[dict[str, str]]:
             "AWS account",
             "iam:GetCredentialReport",
             "inconclusive",
-            f"IAM 자격증명 보고서에서 ID {len(identities)}건을 읽었습니다. 직원 ID·서비스 계정 소유자 대조 규칙이 구성되어야 IAM-C-01을 판정할 수 있습니다.",
+            f"IAM 자격증명 보고서에서 ID {len(identities)}건을 읽었습니다. Entra·GitHub 식별자·별칭과 서비스 계정 소유자 대조 규칙이 구성되어야 IAM-C-01을 판정할 수 있습니다.",
         )]
     except Exception as error:
         safe = error if isinstance(error, ConnectorError) else _aws_error(error)
@@ -1035,8 +1242,13 @@ def _bytes_request(url: str, *, headers: dict[str, str] | None = None) -> bytes:
 
 
 def _wazuh_context() -> ssl.SSLContext:
-    bundle = os.environ.get("WAZUH_CA_BUNDLE", "").strip()
-    return ssl.create_default_context(cafile=bundle or None)
+    """Keep Wazuh TLS verification enabled with an optional private CA."""
+
+    bundle = _optional_configured("WAZUH_CA_BUNDLE")
+    try:
+        return ssl.create_default_context(cadata=bundle if "-----BEGIN CERTIFICATE-----" in bundle else None, cafile=None if "-----BEGIN CERTIFICATE-----" in bundle else bundle or None)
+    except OSError as error:
+        raise ConnectorError("Wazuh API CA bundle을 읽지 못했습니다.") from error
 
 
 def _wazuh_session() -> tuple[str, dict[str, str], ssl.SSLContext]:
@@ -1081,42 +1293,209 @@ def wazuh_agents() -> list[dict[str, str]]:
             f"wazuh:agent/{agent.get('id', 'unknown')}",
             "passed" if agent.get("status") == "active" else "failed",
             "Wazuh agent가 활성 상태입니다." if agent.get("status") == "active" else "Wazuh agent가 활성 상태가 아닙니다.",
-        ) for agent in agents] or [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", "조회된 Wazuh agent가 없습니다.")]
+        ) for agent in agents] or [observation("Wazuh API", "Wazuh manager", "/agents", "failed", "관리 범위에 등록된 Wazuh agent가 없습니다.")]
     except ConnectorError as error:
         return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
 
 
-def wazuh_endpoint_collection() -> list[dict[str, str]]:
-    """Read the package and FIM endpoints named by the published plan.
+def _wazuh_affected_items(payload: Any, label: str) -> list[dict[str, Any]]:
+    items = payload.get("data", {}).get("affected_items") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else None
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise ConnectorError(f"Wazuh API가 {label} 응답을 반환하지 않았습니다.")
+    return items
 
-    A successful endpoint response does not establish that every package and
-    file change is approved; that needs the workspace allowlist.  We retain
-    the collection signal as inconclusive rather than declaring a pass.
+
+def _wazuh_scfc02_policies() -> dict[str, WazuhScfC02AgentPolicy]:
+    """Read the approved, endpoint-name keyed SCF-C-02 baseline.
+
+    This is an operational policy rather than a credential, but it is loaded
+    from the existing server-side connector configuration so the browser never
+    receives the complete package inventory or approval list.
+    """
+
+    raw = _connector_value(WAZUH_SCF_C02_POLICY_KEY)
+    if not raw:
+        raise ValueError(f"{WAZUH_SCF_C02_POLICY_KEY}가 구성되지 않았습니다.")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{WAZUH_SCF_C02_POLICY_KEY} JSON 형식이 올바르지 않습니다.") from error
+    if not isinstance(payload, dict) or payload.get("schema") != WAZUH_SCF_C02_POLICY_SCHEMA:
+        raise ValueError(f"{WAZUH_SCF_C02_POLICY_KEY} schema가 올바르지 않습니다.")
+    configured_agents = payload.get("agents")
+    if not isinstance(configured_agents, dict) or not configured_agents:
+        raise ValueError(f"{WAZUH_SCF_C02_POLICY_KEY} agents가 비어 있습니다.")
+    policies: dict[str, WazuhScfC02AgentPolicy] = {}
+    for agent_name, value in configured_agents.items():
+        if not isinstance(agent_name, str) or not agent_name.strip() or not isinstance(value, dict):
+            raise ValueError(f"{WAZUH_SCF_C02_POLICY_KEY} agent 항목이 올바르지 않습니다.")
+        packages = value.get("allowed_packages")
+        age = value.get("fim_max_age_hours")
+        if (
+            not isinstance(packages, list)
+            or not 1 <= len(packages) <= WAZUH_MAX_PACKAGE_ITEMS
+            or any(not isinstance(package, str) or not package.strip() for package in packages)
+            or len({package.strip() for package in packages}) != len(packages)
+            or isinstance(age, bool)
+            or not isinstance(age, int)
+            or not 1 <= age <= 168
+        ):
+            raise ValueError(f"{WAZUH_SCF_C02_POLICY_KEY} agent 기준선이 올바르지 않습니다.")
+        policies[agent_name.strip()] = WazuhScfC02AgentPolicy(
+            allowed_packages=frozenset(package.strip() for package in packages),
+            fim_max_age_hours=age,
+        )
+    return policies
+
+
+def _wazuh_packages(base_url: str, headers: dict[str, str], context: ssl.SSLContext, agent_id: str) -> tuple[str, list[dict[str, Any]]]:
+    """Read a complete, bounded package inventory without silent truncation."""
+
+    items: list[dict[str, Any]] = []
+    expected_total: int | None = None
+    for offset in range(0, WAZUH_MAX_PACKAGE_ITEMS, WAZUH_PAGE_SIZE):
+        path = f"/syscollector/{quote(agent_id)}/packages?limit={WAZUH_PAGE_SIZE}&offset={offset}"
+        payload = _json_request(base_url + path, headers=headers, context=context)
+        page = _wazuh_affected_items(payload, "Syscollector package")
+        data = payload["data"]
+        total = data.get("total_affected_items")
+        if isinstance(total, bool) or not isinstance(total, int) or total < 0 or total > WAZUH_MAX_PACKAGE_ITEMS:
+            raise ConnectorError("Wazuh package inventory 항목 수가 허용 범위를 벗어났습니다.")
+        if expected_total is None:
+            expected_total = total
+        elif total != expected_total:
+            raise ConnectorError("Wazuh package inventory 전체 수가 수집 중 변경되었습니다.")
+        items.extend(page)
+        if len(items) >= total:
+            if len(items) != total:
+                raise ConnectorError("Wazuh package inventory 응답 수가 일치하지 않습니다.")
+            return path, items
+        if len(page) != WAZUH_PAGE_SIZE:
+            raise ConnectorError("Wazuh package inventory가 전체 결과를 반환하지 않았습니다.")
+    raise ConnectorError("Wazuh package inventory 항목 제한을 초과했습니다.")
+
+
+def _wazuh_last_scan(base_url: str, headers: dict[str, str], context: ssl.SSLContext, agent_id: str) -> tuple[str, datetime | None]:
+    path = f"/syscheck/{quote(agent_id)}/last_scan"
+    payload = _json_request(base_url + path, headers=headers, context=context)
+    scans = _wazuh_affected_items(payload, "Syscheck last_scan")
+    if len(scans) != 1:
+        raise ConnectorError("Wazuh Syscheck last_scan 항목 수가 올바르지 않습니다.")
+    ended_at = scans[0].get("end")
+    if not isinstance(ended_at, str) or not ended_at:
+        return path, None
+    try:
+        parsed = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise ConnectorError("Wazuh Syscheck 완료 시각 형식이 올바르지 않습니다.") from None
+    if parsed.tzinfo is None:
+        raise ConnectorError("Wazuh Syscheck 완료 시각에 시간대가 없습니다.")
+    return path, parsed.astimezone(timezone.utc)
+
+
+def wazuh_endpoint_collection() -> list[dict[str, str]]:
+    """Verify active endpoints have current package and FIM collection data.
+
+    IAM-L-01 is a collection-health check.  SCF-C-02 performs its stricter
+    approved-package comparison in :func:`wazuh_scf_c_02_inventory`.
     """
 
     try:
         base_url, headers, context, agents = _wazuh_agents()
         active_agents = [agent for agent in agents if agent.get("status") == "active" and isinstance(agent.get("id"), str)]
         if not active_agents:
-            return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", "패키지·FIM 수집을 확인할 활성 Wazuh agent가 없습니다.")]
+            return [observation("Wazuh API", "Wazuh manager", "/agents", "failed", "패키지·FIM 수집을 확인할 활성 Wazuh agent가 없습니다.")]
         results: list[dict[str, str]] = []
         for agent in active_agents:
             agent_id = agent["id"]
             target = str(agent.get("name") or agent_id)
-            for source, path, description in (
-                ("Wazuh Syscollector", f"/syscollector/{quote(agent_id)}/packages?limit=1", "패키지 수집 endpoint 응답을 읽었습니다. 승인된 패키지 허용 목록을 구성해야 최종 판정할 수 있습니다."),
-                ("Wazuh Syscheck", f"/syscheck/{quote(agent_id)}/last_scan", "최근 파일 무결성 검사 endpoint 응답을 읽었습니다. 승인된 변경 기준을 구성해야 최종 판정할 수 있습니다."),
-            ):
-                try:
-                    payload = _json_request(base_url + path, headers=headers, context=context)
-                    if not isinstance(payload, dict):
-                        raise ConnectorError("Wazuh API가 수집 endpoint 응답을 반환하지 않았습니다.")
-                    results.append(observation(source, target, path, "inconclusive", description))
-                except ConnectorError as error:
-                    results.append(observation(source, target, path, "inconclusive", str(error)))
+            try:
+                path, packages = _wazuh_packages(base_url, headers, context, agent_id)
+                results.append(observation(
+                    "Wazuh Syscollector", target, path,
+                    "passed" if packages else "failed",
+                    f"패키지 inventory {len(packages)}건이 완전하게 수집되었습니다." if packages else "활성 agent의 패키지 inventory가 비어 있습니다.",
+                ))
+            except ConnectorError as error:
+                results.append(observation("Wazuh Syscollector", target, f"/syscollector/{quote(agent_id)}/packages", "inconclusive", str(error)))
+            try:
+                path, ended_at = _wazuh_last_scan(base_url, headers, context, agent_id)
+                fresh = ended_at is not None and datetime.now(timezone.utc) - ended_at <= timedelta(hours=48)
+                results.append(observation(
+                    "Wazuh Syscheck", target, path,
+                    "passed" if fresh else "failed",
+                    "최근 48시간 안에 완료된 파일 무결성 검사가 있습니다." if fresh else "최근 48시간 안에 완료된 파일 무결성 검사가 없습니다.",
+                ))
+            except ConnectorError as error:
+                results.append(observation("Wazuh Syscheck", target, f"/syscheck/{quote(agent_id)}/last_scan", "inconclusive", str(error)))
         return results
     except ConnectorError as error:
         return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
+
+
+def wazuh_scf_c_02_inventory() -> list[dict[str, str]]:
+    """Evaluate SCF-C-02 against an approved package baseline and FIM age."""
+
+    try:
+        base_url, headers, context, agents = _wazuh_agents()
+    except ConnectorError as error:
+        return [observation("Wazuh API", "Wazuh manager", "/agents", "inconclusive", str(error))]
+    try:
+        policies = _wazuh_scfc02_policies()
+    except ValueError as error:
+        # The provider is reachable but the required, organization-approved
+        # assessment baseline is absent or malformed. This is a control defect,
+        # not an unknown external-provider state.
+        return [observation("SCF-C-02 approved baseline", "Wazuh managed endpoints", WAZUH_SCF_C02_POLICY_KEY, "failed", str(error))]
+
+    active_agents = [agent for agent in agents if agent.get("status") == "active" and isinstance(agent.get("id"), str)]
+    if not active_agents:
+        return [observation("Wazuh API", "Wazuh manager", "/agents", "failed", "SCF-C-02 범위에 활성 Wazuh agent가 없습니다.")]
+
+    results: list[dict[str, str]] = []
+    active_names = {str(agent.get("name") or agent["id"]) for agent in active_agents}
+    for configured_name in sorted(set(policies) - active_names):
+        results.append(observation(
+            "SCF-C-02 approved baseline", configured_name, WAZUH_SCF_C02_POLICY_KEY, "failed",
+            "승인 기준선에 등록된 endpoint가 활성 Wazuh agent 목록에 없습니다.",
+        ))
+    for agent in active_agents:
+        agent_id = agent["id"]
+        target = str(agent.get("name") or agent_id)
+        policy = policies.get(target)
+        if policy is None:
+            results.append(observation(
+                "SCF-C-02 approved baseline", target, WAZUH_SCF_C02_POLICY_KEY, "failed",
+                "활성 Wazuh agent의 승인 패키지·FIM 기준선이 없습니다.",
+            ))
+            continue
+        try:
+            package_path, packages = _wazuh_packages(base_url, headers, context, agent_id)
+            names = {package.get("name") for package in packages if isinstance(package.get("name"), str) and package["name"].strip()}
+            if len(names) != len(packages):
+                raise ConnectorError("Wazuh package inventory에 이름이 없는 항목이 있습니다.")
+            unexpected = sorted(names - policy.allowed_packages)
+            missing = sorted(policy.allowed_packages - names)
+            results.append(observation(
+                "Wazuh Syscollector", target, package_path,
+                "passed" if not unexpected and not missing else "failed",
+                "설치 패키지가 승인 목록과 일치합니다." if not unexpected and not missing else
+                f"승인 목록 밖 패키지 {len(unexpected)}건, 승인 목록에서 누락된 패키지 {len(missing)}건이 있습니다.",
+            ))
+        except ConnectorError as error:
+            results.append(observation("Wazuh Syscollector", target, f"/syscollector/{quote(agent_id)}/packages", "inconclusive", str(error)))
+        try:
+            scan_path, ended_at = _wazuh_last_scan(base_url, headers, context, agent_id)
+            fresh = ended_at is not None and datetime.now(timezone.utc) - ended_at <= timedelta(hours=policy.fim_max_age_hours)
+            results.append(observation(
+                "Wazuh Syscheck", target, scan_path,
+                "passed" if fresh else "failed",
+                f"승인 기준 {policy.fim_max_age_hours}시간 안에 파일 무결성 검사가 완료되었습니다." if fresh else
+                f"승인 기준 {policy.fim_max_age_hours}시간 안에 완료된 파일 무결성 검사가 없습니다.",
+            ))
+        except ConnectorError as error:
+            results.append(observation("Wazuh Syscheck", target, f"/syscheck/{quote(agent_id)}/last_scan", "inconclusive", str(error)))
+    return results
 
 
 def _graph_token() -> tuple[str, str]:
@@ -1150,11 +1529,11 @@ def _graph_items(url: str, token: str, *, max_pages: int = 20) -> list[dict[str,
 
 
 def graph_directory_users() -> list[dict[str, str]]:
-    """Read the Entra fields needed for employee identity linkage.
+    """Read Entra fields without pretending they prove account linkage.
 
-    The Graph directory cannot by itself prove HR-to-account linkage.  Keep
-    the source read visible, but require the Frappe HR join before a control
-    verdict is recorded as passed or failed.
+    The Graph directory cannot by itself prove a cross-provider account
+    linkage. Keep the source read visible until approved join rules are
+    evaluated against AWS IAM and GitHub identities.
     """
 
     reference = "/users?$select=id,userPrincipalName,employeeId,accountEnabled"
@@ -1167,7 +1546,7 @@ def graph_directory_users() -> list[dict[str, str]]:
             "Entra tenant",
             reference,
             "inconclusive",
-            f"Entra 사용자 {len(users)}건 중 직원 ID가 있는 계정은 {with_employee_id}건입니다. Frappe HR 원장과의 일대일 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
+            f"Entra 사용자 {len(users)}건 중 직원 ID가 있는 계정은 {with_employee_id}건입니다. AWS IAM·GitHub 계정과의 식별자·별칭 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
         )]
     except ConnectorError as error:
         return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
@@ -1240,7 +1619,7 @@ def graph_conditional_access() -> list[dict[str, str]]:
         )
         if any(_conditional_access_covers_all_users(policy) for policy in policies):
             return [observation("Microsoft Graph", "Entra tenant", reference, "passed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 있습니다.")]
-        return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", "전역 MFA Conditional Access 적용 범위를 확인하지 못했습니다.")]
+        return [observation("Microsoft Graph", "Entra tenant", reference, "failed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 없습니다.")]
     except ConnectorError as error:
         return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
 
@@ -2027,7 +2406,7 @@ def github_organization_members() -> list[dict[str, str]]:
         if len(members) >= 100:
             summary = "GitHub 조직 구성원 결과가 100건 이상이어서 전체 계정 대조 범위를 확인하지 못했습니다."
         else:
-            summary = f"GitHub 조직 구성원 {len(members)}건을 읽었습니다. 직원 ID 연결과 서비스 계정 소유자 대조 규칙이 구성되어야 최종 판정할 수 있습니다."
+            summary = f"GitHub 조직 구성원 {len(members)}건을 읽었습니다. Entra·AWS IAM 식별자·별칭과 서비스 계정 소유자 대조 규칙이 구성되어야 최종 판정할 수 있습니다."
         return [observation("GitHub Organization Members", owner, reference, "inconclusive", summary)]
     except ConnectorError as error:
         return [observation("GitHub Organization Members", "GitHub organization", reference, "inconclusive", str(error))]
@@ -2035,9 +2414,9 @@ def github_organization_members() -> list[dict[str, str]]:
 
 COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "SCF-C-01": (aws_s3_baseline,),
-    "SCF-C-02": (wazuh_agents, wazuh_endpoint_collection),
+    "SCF-C-02": (wazuh_agents, wazuh_scf_c_02_inventory),
     "SNS-C-01": (aws_network_baseline,),
-    "IAM-C-01": (frappe_hr_employees, graph_directory_users, aws_iam_identity_inventory, github_organization_members),
+    "IAM-C-01": (graph_directory_users, aws_iam_identity_inventory, github_organization_members),
     "IAM-C-02": (aws_iam_mfa, graph_mfa, graph_conditional_access),
     "IAM-E-01": (frappe_hr_employees, graph_directory_users),
     "IAM-E-02": (graph_applications,),
@@ -2048,12 +2427,14 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "CON-C-01": (continuity_physical.collect_con_c_01,),
     "CON-C-07": (continuity_physical.collect_con_c_07,),
     "INF-C-01": (information_event.collect_trivy_secret_report,),
+    "INF-E-02": (information_event.collect_inf_e_02,),
     "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
+    "IEM-C-04": (aws_iem_c_04_flow_log_insights, information_event.collect_azure_iem_c_04_flow_logs),
     "IEM-C-05": (information_event.collect_graph_directory_activity,),
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
     "IEM-C-07": (information_event.collect_event_source_freshness,),
     "PHY-C-01": (continuity_physical.collect_phy_c_01,),
-    "TVM-C-01": (partial(vulnerability_supplier.collect, "TVM-C-01"),),
+    "TVM-C-01": (partial(vulnerability_supplier.collect, "TVM-C-01"), prowler.collect_tvm_c_01),
     "SUP-C-02": (partial(vulnerability_supplier.collect, "SUP-C-02"),),
     "SUP-C-06": (partial(vulnerability_supplier.collect, "SUP-C-06"),),
     "SUP-E-04": (partial(vulnerability_supplier.collect, "SUP-E-04"),),

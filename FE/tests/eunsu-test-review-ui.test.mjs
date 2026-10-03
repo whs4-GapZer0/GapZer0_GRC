@@ -28,7 +28,7 @@ function verification(overrides = {}) {
 }
 
 test("은서 대상 통제와 기존 실시간 보드만 라이브 관측을 사용한다", () => {
-  for (const id of ["CON-C-01", "INF-C-01", "INF-E-01", "IEM-C-01", "IEM-C-05", "IEM-C-06", "IEM-C-07", "PHY-C-01", "TVM-C-01", "SUP-C-02", "SUP-C-06", "SUP-E-04", "AST-C-06", "HRS-C-01"]) assert.ok(LIVE_BOARD_CONTROL_IDS.has(id), id);
+  for (const id of ["CON-C-01", "INF-C-01", "INF-E-01", "IEM-C-01", "IEM-C-04", "IEM-C-05", "IEM-C-06", "IEM-C-07", "PHY-C-01", "TVM-C-01", "SUP-C-02", "SUP-C-06", "SUP-E-04", "AST-C-06", "HRS-C-01"]) assert.ok(LIVE_BOARD_CONTROL_IDS.has(id), id);
   assert.ok(!LIVE_BOARD_CONTROL_IDS.has("SUP-C-01"));
 });
 
@@ -36,6 +36,20 @@ test("물리 보드가 실제 원천·참조·시각·상태와 시뮬레이션 
   const markup = renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control, verification: verification() }));
   for (const value of [observation.source, observation.target, observation.reference, observation.summary, "Finding TB-42", "high", "시뮬레이션", "개선 필요", "2026. 10. 1."]) assert.match(markup, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(markup, /door-hq-01|rds-customer-prod|SCAN-TVM|2 \/ 3|2026-09-27/);
+});
+
+test("IEM-C-04는 고정 예시 대신 저장된 Flow Log 관측과 실패 판정을 렌더링한다", () => {
+  const flowLog = {
+    source: "CloudWatch Logs Insights", target: "AWS Flow Logs", reference: "logs:StartQuery", observed_at: "2026-10-01T01:30:00Z",
+    judgment: "failed", summary: "거부 흐름 2건이 승인 임계값 1건을 초과했습니다.", kind: "flow_log",
+  };
+  const markup = renderToStaticMarkup(React.createElement(ExistingDomainTestReview, {
+    control: { id: "IEM-C-04", title: "네트워크 이상 탐지", domain: "Information security event management" },
+    verification: verification({ live_observations: [flowLog] }),
+  }));
+
+  for (const value of ["네트워크 이상 탐지 검증 매트릭스", flowLog.source, flowLog.reference, flowLog.summary, "개선 필요"]) assert.match(markup, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(markup, /vpc-prod|vnet-customer|48분 수집 공백/);
 });
 
 test("연결 미설정과 제공자 사용 불가 상태를 구분한다", () => {

@@ -15,6 +15,8 @@ const vite = await createServer({
   root: frontendRoot,
 });
 const { LiveTestReview } = await vite.ssrLoadModule("/components/live-test-review.tsx");
+const { IamComparisonRules } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
+const { NetBoxNetworkBaselineSummary } = await vite.ssrLoadModule("/components/netbox-network-baseline-summary.tsx");
 
 after(async () => {
   await vite.close();
@@ -132,6 +134,45 @@ test("자동 통제는 관측 결과와 분리해 발행된 검증 원천을 표
     assert.ok(markup.includes(source.source), `required source is missing: ${source.source}`);
     assert.ok(markup.includes(source.reference.replace("&", "&amp;")), `required reference is missing: ${source.reference}`);
   }
+});
+
+test("SNS-C-01의 NetBox 기준선 요약은 저장된 VPC별 승인값과 설정 방식을 표시한다", () => {
+  const baseline = observation(
+    "NetBox network baseline",
+    "vpc-0123",
+    "netbox:config-context/42",
+    "passed",
+    "현재 승인 설정: 인터넷 게이트웨이 허용 · 공개 TCP 80, 443 · 공개 UDP 없음 · VPC Flow Log(ACTIVE·ALL) 필수.",
+  );
+  baseline.kind = "network_baseline";
+  const markup = renderToStaticMarkup(React.createElement(NetBoxNetworkBaselineSummary, {
+    observations: [baseline],
+  }));
+
+  assert.match(markup, /NetBox 기준선 설정/);
+  assert.match(markup, /gapzero\.netbox-network-baseline\/v1/);
+  assert.match(markup, /allow_internet_gateway/);
+  assert.match(markup, /vpc-0123/);
+  assert.match(markup, /공개 TCP 80, 443/);
+  assert.match(markup, /netbox:config-context\/42/);
+});
+
+test("NetBox 기준선 요약은 저장된 값이 없을 때 임의의 VPC 설정을 표시하지 않는다", () => {
+  const markup = renderToStaticMarkup(React.createElement(NetBoxNetworkBaselineSummary, { observations: [] }));
+
+  assert.match(markup, /VPC별 승인값이 기록된 NetBox 기준선 스냅샷이 아직 없습니다/);
+  assert.doesNotMatch(markup, /vpc-0123/);
+});
+
+test("IAM-C-01 대조 규칙은 평가 불가 사유와 브라우저 저장 설정을 함께 제공한다", () => {
+  const markup = renderToStaticMarkup(React.createElement(IamComparisonRules));
+
+  assert.match(markup, /대조 규칙/);
+  assert.match(markup, /평가 불가가 남는 이유/);
+  assert.match(markup, /승인된 별칭 매핑/);
+  assert.match(markup, /서비스 계정 소유·검토/);
+  assert.match(markup, /이 규칙은 현재 브라우저에만 저장됩니다/);
+  assert.doesNotMatch(markup, /Frappe HR/);
 });
 
 test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {
@@ -252,5 +293,9 @@ test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면�
   assert.match(detailPage, /const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string\[\]>/);
   assert.match(detailPage, /const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS\[control\.id\]/);
   assert.match(detailPage, /<ProwlerEvidenceImport allowedCheckIds=\{prowlerAllowedCheckIds\} instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>/);
-  assert.match(detailPage, /<LiveTestReview afterOverview=\{prowlerImport\}.*onMaterializeFailure=\{materializeVerificationFailure\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
+  assert.match(detailPage, /"INF-C-01": \["s3_bucket_level_public_access_block"/);
+  assert.match(detailPage, /"INF-E-01": \["aws_elbv2_listeners_uses_https"/);
+  assert.doesNotMatch(detailPage, /"TVM-C-01": \[/);
+  assert.match(detailPage, /const testTabConfiguration = control\.id === "IAM-C-01"/);
+  assert.match(detailPage, /<LiveTestReview afterOverview=\{testTabConfiguration\}.*onMaterializeFailure=\{canExecute \? materializeVerificationFailure : undefined\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
 });

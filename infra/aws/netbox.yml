@@ -1,0 +1,518 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  GapZer0 internal NetBox 4.7 service: isolated private EC2, local Valkey,
+  encrypted PostgreSQL RDS, and private Route 53 DNS.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Existing GapZer0 network
+        Parameters:
+          - VpcId
+          - VpcCidr
+          - NatGatewayPublicSubnetId
+          - GapZeroWebSecurityGroupId
+      - Label:
+          default: New private network ranges
+        Parameters:
+          - PrivateSubnetACidr
+          - PrivateSubnetBCidr
+      - Label:
+          default: NetBox runtime
+        Parameters:
+          - NetBoxTlsSecretArn
+          - NetBoxImage
+          - NetBoxInstanceType
+          - DatabaseInstanceClass
+    ParameterLabels:
+      VpcId:
+        default: Existing default VPC ID
+      VpcCidr:
+        default: Existing VPC IPv4 CIDR
+      NatGatewayPublicSubnetId:
+        default: Existing public subnet for the NAT gateway
+      GapZeroWebSecurityGroupId:
+        default: Existing GapZer0 web security group ID
+      NetBoxTlsSecretArn:
+        default: Existing TLS secret ARN
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Existing default VPC. It must have DNS hostnames and DNS support enabled.
+  VpcCidr:
+    Type: String
+    AllowedPattern: ^([0-9]{1,3}\.){3}[0-9]{1,3}/(1[6-9]|2[0-8])$
+    ConstraintDescription: Supply the IPv4 CIDR currently associated with VpcId.
+    Description: Used only to allow NetBox to query the VPC DNS resolver on TCP/UDP 53.
+  NatGatewayPublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: An existing public subnet in VpcId with a route to an internet gateway.
+  GapZeroWebSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Existing GapZer0 web runtime SG. It is the only HTTPS caller allowed to reach NetBox.
+  PrivateSubnetACidr:
+    Type: String
+    Default: 172.31.64.0/20
+    AllowedPattern: ^([0-9]{1,3}\.){3}[0-9]{1,3}/(1[6-9]|2[0-8])$
+    ConstraintDescription: Supply an unused RFC1918 CIDR inside VpcId, with prefix /16 through /28.
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 172.31.80.0/20
+    AllowedPattern: ^([0-9]{1,3}\.){3}[0-9]{1,3}/(1[6-9]|2[0-8])$
+    ConstraintDescription: Supply a different unused RFC1918 CIDR inside VpcId, with prefix /16 through /28.
+  NetBoxTlsSecretArn:
+    Type: String
+    AllowedPattern: ^arn:[^:]+:secretsmanager:[^:]+:[0-9]{12}:secret:.+$
+    ConstraintDescription: Supply an existing Secrets Manager ARN containing certificate, private_key, and ca_chain.
+    Description: >-
+      Existing TLS secret for netbox.gapzero.internal. The private CA chain must
+      also be installed on the GapZer0 connector host; do not use a public or self-signed bypass.
+  NetBoxImage:
+    Type: String
+    Default: netboxcommunity/netbox:v4.7-5.1.1
+    AllowedPattern: ^netboxcommunity/netbox:v4\.7(\.[0-9]+)?-[0-9]+\.[0-9]+\.[0-9]+$
+    ConstraintDescription: Use a fixed NetBox v4.7 plus netbox-docker support release tag, never latest.
+    Description: Fixed NetBox container image. Review and update this value deliberately for patch upgrades.
+  NetBoxInstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.medium
+      - t3.large
+    Description: Dedicated private NetBox runtime host.
+  DatabaseInstanceClass:
+    Type: String
+    Default: db.t4g.medium
+    AllowedValues:
+      - db.t4g.medium
+      - db.t4g.large
+    Description: Dedicated NetBox PostgreSQL class.
+
+Resources:
+  NetBoxPrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VpcId
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: !Ref PrivateSubnetACidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-private-a'
+        - Key: Project
+          Value: GapZer0
+        - Key: Service
+          Value: NetBox
+
+  NetBoxPrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VpcId
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: !Ref PrivateSubnetBCidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-private-b'
+        - Key: Project
+          Value: GapZer0
+        - Key: Service
+          Value: NetBox
+
+  NetBoxNatEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-nat'
+        - Key: Project
+          Value: GapZer0
+
+  NetBoxNatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NetBoxNatEip.AllocationId
+      SubnetId: !Ref NatGatewayPublicSubnetId
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-nat'
+        - Key: Project
+          Value: GapZer0
+
+  NetBoxPrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-private'
+        - Key: Project
+          Value: GapZer0
+
+  NetBoxPrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: NetBoxNatGateway
+    Properties:
+      RouteTableId: !Ref NetBoxPrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NetBoxNatGateway
+
+  NetBoxPrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref NetBoxPrivateRouteTable
+      SubnetId: !Ref NetBoxPrivateSubnetA
+
+  NetBoxPrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref NetBoxPrivateRouteTable
+      SubnetId: !Ref NetBoxPrivateSubnetB
+
+  NetBoxInstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NetBox accepts HTTPS only from the GapZer0 web runtime; administration uses SSM.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTPS only from the GapZer0 web runtime SG.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref GapZeroWebSecurityGroupId
+      SecurityGroupEgress:
+        - Description: DNS over UDP to the VPC resolver.
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS over TCP to the VPC resolver.
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: HTTPS through NAT for SSM, Secrets Manager, package updates, and pinned images.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-sg'
+        - Key: Project
+          Value: GapZer0
+
+  NetBoxDatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NetBox PostgreSQL accepts TCP 5432 only from the dedicated NetBox runtime SG.
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-rds-sg'
+        - Key: Project
+          Value: GapZer0
+
+  NetBoxDatabaseIngressFromRuntime:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: PostgreSQL from the NetBox runtime.
+      GroupId: !GetAtt NetBoxDatabaseSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !GetAtt NetBoxInstanceSecurityGroup.GroupId
+
+  NetBoxRuntimePostgresEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      Description: PostgreSQL only to the dedicated NetBox database SG.
+      GroupId: !GetAtt NetBoxInstanceSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !GetAtt NetBoxDatabaseSecurityGroup.GroupId
+
+  NetBoxDatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets reserved for the NetBox PostgreSQL database.
+      SubnetIds:
+        - !Ref NetBoxPrivateSubnetA
+        - !Ref NetBoxPrivateSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-rds-subnets'
+        - Key: Project
+          Value: GapZer0
+
+  NetBoxDatabase:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub '${AWS::StackName}-netbox-rds'
+      DBName: netbox
+      Engine: postgres
+      DBInstanceClass: !Ref DatabaseInstanceClass
+      AllocatedStorage: 40
+      MaxAllocatedStorage: 100
+      StorageType: gp3
+      StorageEncrypted: true
+      MasterUsername: netbox
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref NetBoxDatabaseSubnetGroup
+      VPCSecurityGroups:
+        - !GetAtt NetBoxDatabaseSecurityGroup.GroupId
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 7
+      CopyTagsToSnapshot: true
+      AutoMinorVersionUpgrade: true
+      DeletionProtection: true
+      EnablePerformanceInsights: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox-rds'
+        - Key: Project
+          Value: GapZer0
+        - Key: Service
+          Value: NetBox
+
+  NetBoxApplicationSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '${AWS::StackName}/netbox-application'
+      Description: Generated NetBox Django secret. Runtime access is restricted to the NetBox EC2 role.
+      GenerateSecretString:
+        SecretStringTemplate: '{}'
+        GenerateStringKey: secret_key
+        PasswordLength: 64
+        ExcludePunctuation: true
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Service
+          Value: NetBox
+
+  NetBoxRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-netbox-runtime'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadOnlyNetBoxRuntimeSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlyApplicationSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref NetBoxApplicationSecret
+              - Sid: ReadOnlyRdsManagedMasterSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !GetAtt NetBoxDatabase.MasterUserSecret.SecretArn
+              - Sid: ReadOnlyTlsSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref NetBoxTlsSecretArn
+
+  NetBoxRuntimeInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${AWS::StackName}-netbox-runtime'
+      Roles:
+        - !Ref NetBoxRuntimeRole
+
+  NetBoxInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      # Pin the AMI used by the running service.  A dynamic “latest” SSM
+      # reference can turn an unrelated CloudFormation update into a
+      # replacement of this stateful host.
+      ImageId: ami-0d646dff0c3609377
+      InstanceType: !Ref NetBoxInstanceType
+      IamInstanceProfile: !Ref NetBoxRuntimeInstanceProfile
+      NetworkInterfaces:
+        - DeviceIndex: 0
+          AssociatePublicIpAddress: false
+          GroupSet:
+            - !GetAtt NetBoxInstanceSecurityGroup.GroupId
+          SubnetId: !Ref NetBoxPrivateSubnetA
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      PropagateTagsToVolumeOnCreation: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeSize: 40
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-netbox'
+        - Key: Project
+          Value: GapZer0
+        - Key: Service
+          Value: NetBox
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euo pipefail
+
+            dnf install -y docker
+            systemctl enable --now docker
+
+            install -d -m 0700 /opt/netbox/tls /opt/netbox/media
+            DB_SECRET_FILE=/run/netbox-rds-secret.json
+            APP_SECRET_FILE=/run/netbox-app-secret.json
+            TLS_SECRET_FILE=/run/netbox-tls-secret.json
+            /usr/bin/aws secretsmanager get-secret-value --region '${AWS::Region}' --secret-id '${DatabaseSecretArn}' --query SecretString --output text > "$DB_SECRET_FILE"
+            /usr/bin/aws secretsmanager get-secret-value --region '${AWS::Region}' --secret-id '${NetBoxApplicationSecret}' --query SecretString --output text > "$APP_SECRET_FILE"
+            /usr/bin/aws secretsmanager get-secret-value --region '${AWS::Region}' --secret-id '${NetBoxTlsSecretArn}' --query SecretString --output text > "$TLS_SECRET_FILE"
+
+            python3 - "$DB_SECRET_FILE" "$APP_SECRET_FILE" "$TLS_SECRET_FILE" <<'PY'
+            import json
+            import pathlib
+            import sys
+
+            database, application, tls = (json.loads(pathlib.Path(path).read_text()) for path in sys.argv[1:])
+            required = {
+                "database": (database, ("password",)),
+                "application": (application, ("secret_key",)),
+                "tls": (tls, ("certificate", "private_key", "ca_chain")),
+            }
+            for name, (value, keys) in required.items():
+                if not isinstance(value, dict) or any(not isinstance(value.get(key), str) or not value[key] for key in keys):
+                    raise SystemExit(f"invalid {name} secret shape")
+
+            pathlib.Path("/opt/netbox/runtime.env").write_text(
+                "DB_NAME=netbox\n"
+                "DB_USER=netbox\n"
+                f"DB_PASSWORD={database['password']}\n"
+                "DB_HOST=__DATABASE_HOST__\n"
+                "DB_PORT=5432\n"
+                "DB_SSLMODE=require\n"
+                f"SECRET_KEY={application['secret_key']}\n"
+                f"API_TOKEN_PEPPER_1={application['secret_key']}\n"
+                f"REDIS_PASSWORD={application['secret_key']}\n"
+                "REDIS_HOST=netbox-redis\n"
+                "REDIS_PORT=6379\n"
+                "REDIS_DATABASE=0\n"
+                f"REDIS_CACHE_PASSWORD={application['secret_key']}\n"
+                "REDIS_CACHE_HOST=netbox-cache\n"
+                "REDIS_CACHE_PORT=6379\n"
+                "REDIS_CACHE_DATABASE=1\n"
+                "ALLOWED_HOSTS=netbox.gapzero.internal\n"
+                "CORS_ORIGIN_ALLOW_ALL=false\n"
+                "CSRF_TRUSTED_ORIGINS=https://netbox.gapzero.internal\n"
+                "SECURE_SSL_REDIRECT=true\n"
+            )
+            pathlib.Path("/opt/netbox/tls/tls.crt").write_text(tls["certificate"] + "\n" + tls["ca_chain"])
+            pathlib.Path("/opt/netbox/tls/tls.key").write_text(tls["private_key"])
+            PY
+            chmod 0600 /opt/netbox/runtime.env /opt/netbox/tls/tls.key
+            chmod 0644 /opt/netbox/tls/tls.crt
+            rm -f "$DB_SECRET_FILE" "$APP_SECRET_FILE" "$TLS_SECRET_FILE"
+
+            # Write the database endpoint after secret parsing so it never appears in a secret value.
+            sed -i 's|__DATABASE_HOST__|${DatabaseHost}|' /opt/netbox/runtime.env
+
+            cat >/opt/netbox/nginx.conf <<'NGINX'
+            events {}
+            http {
+              server {
+                listen 443 ssl;
+                server_name netbox.gapzero.internal;
+                ssl_certificate /etc/nginx/tls/tls.crt;
+                ssl_certificate_key /etc/nginx/tls/tls.key;
+                ssl_protocols TLSv1.2 TLSv1.3;
+                client_max_body_size 25m;
+                location / {
+                  proxy_pass http://netbox:8080;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Forwarded-Proto https;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header X-Real-IP $remote_addr;
+                }
+              }
+            }
+            NGINX
+
+            # This bridge has no published workload ports. It must nevertheless
+            # retain outbound VPC routing so NetBox can reach its private RDS
+            # endpoint; ``--internal`` would break that database connection.
+            docker network inspect netbox-internal >/dev/null 2>&1 || docker network create netbox-internal
+            docker rm -f netbox-proxy netbox netbox-worker netbox-redis netbox-cache >/dev/null 2>&1 || true
+            docker pull '${NetBoxImage}'
+            docker pull valkey/valkey:9.1-alpine
+            docker pull nginx:1.27.5-alpine
+            docker run -d --name netbox-redis --restart unless-stopped --network netbox-internal --env-file /opt/netbox/runtime.env -v /opt/netbox/redis:/data valkey/valkey:9.1-alpine sh -c 'valkey-server --appendonly yes --requirepass "$REDIS_PASSWORD"'
+            docker run -d --name netbox-cache --restart unless-stopped --network netbox-internal --env-file /opt/netbox/runtime.env valkey/valkey:9.1-alpine sh -c 'valkey-server --requirepass "$REDIS_CACHE_PASSWORD"'
+            docker run -d --name netbox --restart unless-stopped --network netbox-internal --user netbox:root --env-file /opt/netbox/runtime.env -v /opt/netbox/media:/opt/netbox/netbox/media '${NetBoxImage}'
+            docker run -d --name netbox-worker --restart unless-stopped --network netbox-internal --user netbox:root --env-file /opt/netbox/runtime.env -v /opt/netbox/media:/opt/netbox/netbox/media '${NetBoxImage}' /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker
+            docker run -d --name netbox-proxy --restart unless-stopped --network netbox-internal -p 443:443 -v /opt/netbox/nginx.conf:/etc/nginx/nginx.conf:ro -v /opt/netbox/tls:/etc/nginx/tls:ro nginx:1.27.5-alpine
+          - DatabaseSecretArn: !GetAtt NetBoxDatabase.MasterUserSecret.SecretArn
+            DatabaseHost: !GetAtt NetBoxDatabase.Endpoint.Address
+
+  NetBoxPrivateHostedZone:
+    Type: AWS::Route53::HostedZone
+    Properties:
+      Name: gapzero.internal
+      HostedZoneConfig:
+        Comment: Private authoritative zone for GapZer0 internal services.
+      VPCs:
+        - VPCId: !Ref VpcId
+          VPCRegion: !Ref AWS::Region
+      HostedZoneTags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Service
+          Value: NetBox
+
+  NetBoxPrivateDnsRecord:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref NetBoxPrivateHostedZone
+      Name: netbox.gapzero.internal.
+      Type: A
+      TTL: '60'
+      ResourceRecords:
+        - !GetAtt NetBoxInstance.PrivateIp
+
+Outputs:
+  NetBoxPrivateUrl:
+    Description: Private NetBox HTTPS URL, resolvable only inside the associated VPC.
+    Value: https://netbox.gapzero.internal
+  NetBoxInstanceId:
+    Description: SSM-managed, private-only NetBox host.
+    Value: !Ref NetBoxInstance
+  NetBoxInstanceSecurityGroupId:
+    Description: Security group that permits HTTPS only from the supplied GapZer0 web SG.
+    Value: !GetAtt NetBoxInstanceSecurityGroup.GroupId
+  NetBoxDatabaseEndpoint:
+    Description: Private PostgreSQL endpoint. Do not use it from GapZer0 or external clients.
+    Value: !GetAtt NetBoxDatabase.Endpoint.Address
+  NetBoxRdsManagedSecretArn:
+    Description: RDS-managed credential ARN; never copy this secret into application configuration.
+    Value: !GetAtt NetBoxDatabase.MasterUserSecret.SecretArn
+  NetBoxApplicationSecretArn:
+    Description: Generated NetBox Django secret ARN.
+    Value: !Ref NetBoxApplicationSecret

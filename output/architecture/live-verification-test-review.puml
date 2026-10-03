@@ -1,0 +1,46 @@
+@startuml live-verification-test-review
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Arial Unicode MS"
+skinparam defaultFontSize 12
+skinparam roundcorner 12
+skinparam ArrowColor #64748B
+skinparam rectangleBorderColor #64748B
+skinparam databaseBorderColor #64748B
+skinparam cloudBorderColor #64748B
+skinparam nodeBorderColor #64748B
+
+rectangle "통제 상세 화면\nTest & Review 탭" as FE #E1F5FF
+rectangle "Verification API\nGET /api/v1/instance-controls/{id}/verification" as API #EDE9FE
+rectangle "검증 응답 조합\ndefinition · cycle · evidence_results" as SERVICE #F3E8FF
+rectangle "수집기 레지스트리\n통제 키 → 실제 collector" as COLLECTORS #FEF3C7
+
+cloud "보안 제공자\nAWS: S3 · Security Groups · IAM\nMicrosoft Graph · GitHub REST/Actions · Wazuh API" as PROVIDERS #FFF7ED
+
+node "플랫폼 스케줄러\n주기 실행" as SCHEDULER #E2E8F0
+node "live_verification_snapshot_worker" as WORKER #DBEAFE
+rectangle "스냅샷 구체화\n판정 · SHA-256 · 링크" as SNAPSHOT #DCFCE7
+cloud "증적 객체 저장소\nprivate S3 / MinIO\nJSON 버전" as OBJECT_STORE #ECFDF5
+database "PostgreSQL\ntest run · evidence version\nlink · audit · snapshot registry" as DB #ECFCE7
+
+FE --> API : 조회 / 새로고침
+API --> SERVICE : 요청 범위 확인
+SERVICE --> COLLECTORS : live.collect(control_key)
+COLLECTORS --> PROVIDERS
+DB --> SERVICE : 저장된 증적별 시험 결과
+
+SCHEDULER --> WORKER : due cycle 실행
+WORKER --> SNAPSHOT : run_due_snapshots()
+SNAPSHOT --> COLLECTORS : 같은 실제 provider 조회
+SNAPSHOT --> OBJECT_STORE : JSON + SHA-256
+SNAPSHOT --> DB : asset/version/run/link/audit
+
+note bottom of API
+화면 조회는 저장 상태를 변경하지 않는다.
+end note
+
+note bottom of SNAPSHOT
+수집 불가·권한 거부는 passed가 아니라 inconclusive로 저장한다.
+end note
+@enduml

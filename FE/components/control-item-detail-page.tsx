@@ -7,6 +7,7 @@ import { ExistingDomainTestReview } from "@/components/existing-domain-test-revi
 import { LiveTestReview } from "@/components/live-test-review";
 import { AssignmentEditor } from "@/components/assignment-editor";
 import { useAssignment } from "@/lib/business-permissions";
+import { IamComparisonRules } from "@/components/iam-comparison-rules";
 import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
 import { AiAssistToolbar, AiReferences, aiStamp } from "@/components/ai-assist";
 import { useAiAssist } from "@/hooks/use-ai-assist";
@@ -18,6 +19,7 @@ import { ArrowLeft, ArrowRight, Bot } from "lucide-react";
 
 import { getControlVerificationProfile, LIVE_BOARD_CONTROL_IDS } from "@/components/control-verification-dashboard";
 import { ControlEvidenceTab } from "@/components/evidence/control-evidence-tab";
+import { NetBoxNetworkBaselineSummary } from "@/components/netbox-network-baseline-summary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -47,7 +49,6 @@ const taskCards: TaskCard[] = [
 const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string[]> = {
   "INF-C-01": ["s3_bucket_level_public_access_block", "s3_bucket_default_encryption", "s3_bucket_secure_transport_policy"],
   "INF-E-01": ["aws_elbv2_listeners_uses_https", "aws_elbv2_listeners_uses_secure_ssl_cipher", "aws_cloudfront_distributions_uses_https"],
-  "TVM-C-01": ["aws_ec2_instance_older_than_specific_days", "aws_ec2_instance_uses_approved_ami", "aws_rds_instance_public_access"],
 };
 
 const donutColors: Record<TaskKey, { highlight: string; side: string; top: string }> = {
@@ -430,6 +431,11 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const prowlerImport = canExecute && prowlerAllowedCheckIds
     ? <ProwlerEvidenceImport allowedCheckIds={prowlerAllowedCheckIds} instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />
     : undefined;
+  const testTabConfiguration = control.id === "IAM-C-01"
+    ? <IamComparisonRules />
+    : control.id === "SNS-C-01"
+      ? <NetBoxNetworkBaselineSummary observations={verification?.live_observations ?? []} />
+    : prowlerImport;
 
   useEffect(() => {
     const navigateTo = (itemId: string) => {
@@ -479,7 +485,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab automatedCollection={verificationProfile.mode === "automatic"} instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
-        ? <LiveTestReview afterOverview={prowlerImport} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
+        ? <LiveTestReview afterOverview={testTabConfiguration} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
         : <ExistingDomainTestReview afterOverview={prowlerImport} control={control} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import ssl
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Mapping
@@ -17,13 +19,32 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
 from gapzero.verification.connector_contract import normalize_observations
+from gapzero.verification.connectors import google_identity
 from gapzero.verification.connectors.runtime_settings import RuntimeSettingsError, values as runtime_settings
 
 MAX_BYTES = 1_000_000
 MAX_ITEMS = 500
 MAX_PAGES = 5
 TIMEOUT_SECONDS = 10
+AWS_CONFIG = Config(
+    retries={"total_max_attempts": 2, "mode": "standard"},
+    connect_timeout=5,
+    read_timeout=15,
+    user_agent_appid="gapzero-grc-connectors",
+)
+GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
+GOOGLE_DRIVE_PAGE_SIZE = 1_000
+GOOGLE_DRIVE_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+GOOGLE_DRIVE_METADATA_SCOPE = "https://www.googleapis.com/auth/drive.metadata.readonly"
+INF_E_02_REQUIRED_DOCUMENTS = (
+    "개인정보_처리현황표",
+    "정보보호및개인정보보호_정책서",
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +53,7 @@ class HttpRequest:
     url: str
     headers: Mapping[str, str]
     body: bytes | None = None
+    context: ssl.SSLContext | None = None
 
 
 @dataclass(frozen=True)
@@ -58,7 +80,10 @@ def _default_transport(request: HttpRequest) -> HttpResponse:
     try:
         # build_opener() accepts handlers only; TLS verification is configured on
         # the HTTPS handler (a ``context=`` keyword raises TypeError).
-        opener = build_opener(_NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+        opener = build_opener(
+            _NoRedirect(),
+            HTTPSHandler(context=request.context or ssl.create_default_context()),
+        )
         response = opener.open(Request(request.url, data=request.body, headers=dict(request.headers), method=request.method), timeout=TIMEOUT_SECONDS)
         with response:
             body = response.read(MAX_BYTES + 1)
@@ -129,14 +154,75 @@ def _inconclusive(source: str, reference: str, error: Exception) -> list[dict[st
     return normalize_observations([_obs(source, source, reference, "inconclusive", message, state=state)])
 
 
-def collect_trivy_secret_report(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport) -> list[dict[str, Any]]:
+def _trivy_s3_location(uri: str) -> tuple[str, str]:
+    parsed = urlparse(uri)
+    key = parsed.path.lstrip("/")
+    if parsed.scheme != "s3" or not parsed.netloc or not key or parsed.params or parsed.query or parsed.fragment:
+        raise CollectorError("Trivy S3 보고서 위치는 s3://bucket/key 형식이어야 합니다.")
+    return parsed.netloc, key
+
+
+def _trivy_s3_client(settings: Mapping[str, str]) -> Any:
+    return boto3.client(
+        "s3",
+        region_name=settings.get("AWS_REGION") or None,
+        endpoint_url=settings.get("S3_ENDPOINT_URL") or None,
+        config=AWS_CONFIG,
+    )
+
+
+def _trivy_s3_report(uri: str, client: Any) -> tuple[Any, str]:
+    bucket, key = _trivy_s3_location(uri)
+    try:
+        response = client.get_object(Bucket=bucket, Key=key)
+        if not isinstance(response, Mapping):
+            raise CollectorError("Trivy S3 보고서 응답 형식이 올바르지 않습니다.")
+        stream = response.get("Body")
+        if stream is None or not callable(getattr(stream, "read", None)):
+            raise CollectorError("Trivy S3 보고서 응답 형식이 올바르지 않습니다.")
+        body = stream.read(MAX_BYTES + 1)
+        close = getattr(stream, "close", None)
+        if callable(close):
+            close()
+    except CollectorError:
+        raise
+    except (BotoCoreError, ClientError, OSError) as error:
+        raise CollectorError("Trivy S3 보고서를 읽지 못했습니다.") from error
+    if not isinstance(body, bytes) or len(body) > MAX_BYTES:
+        raise CollectorError("Trivy S3 보고서 크기 제한을 초과했거나 형식이 올바르지 않습니다.")
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CollectorError("Trivy S3 보고서 JSON 형식이 올바르지 않습니다.") from error
+    version = response.get("VersionId")
+    reference = f"{uri}?versionId={quote(version, safe='')}" if isinstance(version, str) and version else uri
+    return payload, reference
+
+
+def _trivy_report_source(settings: Mapping[str, str], transport: Transport, s3_client: Any | None) -> tuple[Any, str]:
+    url = (settings.get("TRIVY_SECRET_REPORT_URL", "") or "").strip()
+    s3_uri = (settings.get("TRIVY_SECRET_REPORT_S3_URI", "") or "").strip()
+    if url and s3_uri:
+        raise CollectorError("Trivy 보고서 위치는 TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI 중 하나만 설정해야 합니다.")
+    if not url and not s3_uri:
+        raise CollectorError("Trivy 보고서 위치 설정이 없습니다. TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI 중 하나를 설정하세요.")
+    if url:
+        return _response(HttpRequest("GET", url, {}), transport), url
+    return _trivy_s3_report(s3_uri, s3_client or _trivy_s3_client(settings))
+
+
+def collect_trivy_secret_report(
+    config: Mapping[str, str] | None = None,
+    *,
+    transport: Transport = _default_transport,
+    s3_client: Any | None = None,
+) -> list[dict[str, Any]]:
     """INF-C-01: parse only Trivy's JSON ``Results[].Secrets[]`` schema.
 
     Secret values and matched text are never copied into observations.
     """
     try:
-        (url,) = _config(_settings(config), "TRIVY_SECRET_REPORT_URL")
-        payload = _response(HttpRequest("GET", url, {}), transport)
+        payload, reference = _trivy_report_source(_settings(config), transport, s3_client)
         results = payload.get("Results") if isinstance(payload, dict) else None
         if not isinstance(results, list) or len(results) > MAX_ITEMS:
             raise CollectorError("Trivy secret 보고서 형식 또는 항목 제한이 올바르지 않습니다.")
@@ -152,10 +238,148 @@ def collect_trivy_secret_report(config: Mapping[str, str] | None = None, *, tran
                 if not isinstance(finding, dict) or not isinstance(finding.get("RuleID"), str):
                     raise CollectorError("Trivy secret finding 형식이 올바르지 않습니다.")
                 rule = finding["RuleID"]
-                observations.append(_obs("Trivy secret scan", target, f"{url}#{quote(target, safe='')}/{quote(rule, safe='')}", "failed", "검증된 Trivy secret finding이 발견되었습니다. 민감 값은 저장하지 않았습니다.", finding_id=rule, severity=str(finding.get("Severity") or "unknown"), kind="secret"))
-        return normalize_observations(observations or [_obs("Trivy secret scan", "Trivy report", url, "passed", "Trivy secret finding이 없습니다.", kind="secret")])
+                if len(observations) >= MAX_ITEMS:
+                    raise CollectorError("Trivy secret finding 항목 제한을 초과했습니다.")
+                observations.append(_obs("Trivy secret scan", target, f"{reference}#{quote(target, safe='')}/{quote(rule, safe='')}", "failed", "검증된 Trivy secret finding이 발견되었습니다. 민감 값은 저장하지 않았습니다.", finding_id=rule, severity=str(finding.get("Severity") or "unknown"), kind="secret"))
+        return normalize_observations(observations or [_obs("Trivy secret scan", "Trivy report", reference, "passed", "Trivy secret finding이 없습니다.", kind="secret")])
     except CollectorError as error:
-        return _inconclusive("Trivy secret scan", "TRIVY_SECRET_REPORT_URL", error)
+        return _inconclusive("Trivy secret scan", "TRIVY_SECRET_REPORT_URL|TRIVY_SECRET_REPORT_S3_URI", error)
+
+
+def _inf_e_02_document_name(value: str) -> str:
+    """Normalize a Drive name without accepting an arbitrary partial match.
+
+    The controlled evidence folder uses an optional numeric display prefix and
+    common uploaded file extensions (for example,
+    ``04_개인정보_처리현황표.xlsx``).  Those presentation details must not turn a
+    valid document into a false failure, but additional name text must remain a
+    mismatch.
+    """
+
+    stem = re.sub(r"\.[A-Za-z0-9]{1,16}$", "", unicodedata.normalize("NFKC", value).strip())
+    stem = re.sub(r"^\d{1,3}[\s_-]+", "", stem)
+    return re.sub(r"[\s_-]+", "", stem).casefold()
+
+
+def _google_drive_evidence_query(settings: Mapping[str, str]) -> str:
+    """Return a bounded Drive-only query, optionally narrowed to one folder."""
+
+    folder_id = (settings.get("GOOGLE_DRIVE_EVIDENCE_FOLDER_ID", "") or "").strip()
+    if not folder_id:
+        return "trashed = false"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", folder_id):
+        raise CollectorError("GOOGLE_DRIVE_EVIDENCE_FOLDER_ID 형식이 올바르지 않습니다.")
+    return f"'{folder_id}' in parents and trashed = false"
+
+
+def _google_drive_access_token(settings: Mapping[str, str]) -> str:
+    """Use an explicit development override or the deployed AWS-to-Google WIF."""
+
+    token = (settings.get("GOOGLE_DRIVE_ACCESS_TOKEN", "") or "").strip()
+    if token:
+        return token
+    if not (settings.get(google_identity.GOOGLE_APPLICATION_CREDENTIALS, "") or "").strip():
+        raise CollectorError("Google Drive 인증 설정이 없습니다.")
+    try:
+        token, _ = google_identity.access_token((GOOGLE_DRIVE_METADATA_SCOPE,), environment=settings)
+    except google_identity.GoogleIdentityError as error:
+        raise CollectorError(str(error)) from None
+    return token
+
+
+def _google_drive_document_names(
+    settings: Mapping[str, str],
+    token: str,
+    transport: Transport,
+) -> set[str]:
+    """List a finite metadata-only Drive scope and return file names only."""
+
+    query = _google_drive_evidence_query(settings)
+    page_token: str | None = None
+    names: set[str] = set()
+    incomplete_search = False
+    for _ in range(MAX_PAGES):
+        params = {
+            "q": query,
+            "spaces": "drive",
+            "fields": "nextPageToken,incompleteSearch,files(id,name,mimeType,trashed)",
+            "pageSize": str(GOOGLE_DRIVE_PAGE_SIZE),
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        }
+        if page_token is not None:
+            params["pageToken"] = page_token
+        payload = _response(
+            HttpRequest(
+                "GET",
+                f"{GOOGLE_DRIVE_FILES_URL}?{urlencode(params)}",
+                {"Accept": "application/json", "Authorization": f"Bearer {token}"},
+            ),
+            transport,
+        )
+        files = payload.get("files") if isinstance(payload, dict) else None
+        if not isinstance(files, list) or len(files) > GOOGLE_DRIVE_PAGE_SIZE:
+            raise CollectorError("Google Drive 파일 목록 응답 형식 또는 항목 제한이 올바르지 않습니다.")
+        for item in files:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("name"), str)
+                or not isinstance(item.get("mimeType"), str)
+                or not isinstance(item.get("trashed"), bool)
+            ):
+                raise CollectorError("Google Drive 파일 목록의 메타데이터 형식이 올바르지 않습니다.")
+            if not item["trashed"] and item["mimeType"] != GOOGLE_DRIVE_FOLDER_MIME_TYPE:
+                names.add(item["name"])
+        if not isinstance(payload.get("incompleteSearch", False), bool):
+            raise CollectorError("Google Drive 파일 목록의 검색 상태 형식이 올바르지 않습니다.")
+        incomplete_search = incomplete_search or payload.get("incompleteSearch", False)
+        next_token = payload.get("nextPageToken")
+        if next_token is None:
+            if incomplete_search:
+                raise CollectorError("Google Drive 파일 검색이 완료되지 않아 문서 존재 여부를 판정할 수 없습니다.")
+            return names
+        if not isinstance(next_token, str) or not next_token:
+            raise CollectorError("Google Drive 파일 목록의 다음 페이지 형식이 올바르지 않습니다.")
+        page_token = next_token
+    raise CollectorError("Google Drive 파일 목록 페이지 제한을 초과했습니다.")
+
+
+def collect_inf_e_02(
+    config: Mapping[str, str] | None = None,
+    *,
+    transport: Transport = _default_transport,
+) -> list[dict[str, Any]]:
+    """INF-E-02: pass only when both required privacy documents exist in Drive.
+
+    The connector reads Drive file metadata only.  Invalid configuration,
+    authorization failures, malformed responses, and incomplete searches stay
+    inconclusive; a completed search that lacks either required document fails.
+    """
+
+    try:
+        settings = _settings(config)
+        token = _google_drive_access_token(settings)
+        actual_names = {_inf_e_02_document_name(name) for name in _google_drive_document_names(settings, token, transport)}
+        missing = [
+            name for name in INF_E_02_REQUIRED_DOCUMENTS
+            if _inf_e_02_document_name(name) not in actual_names
+        ]
+        judgment = "failed" if missing else "passed"
+        summary = (
+            f"Google Drive에서 필수 문서가 없습니다: {', '.join(missing)}."
+            if missing
+            else "Google Drive에서 개인정보 처리현황표와 정보보호 및 개인정보보호 정책서를 모두 확인했습니다."
+        )
+        return normalize_observations([_obs(
+            "Google Drive",
+            "INF-E-02 필수 문서",
+            GOOGLE_DRIVE_FILES_URL,
+            judgment,
+            summary,
+            kind="privacy_document_inventory",
+        )])
+    except CollectorError as error:
+        return _inconclusive("Google Drive", GOOGLE_DRIVE_FILES_URL, error)
 
 
 def _graph_token(config: Mapping[str, str] | None, transport: Transport) -> tuple[str, str]:
@@ -189,25 +413,55 @@ def _graph_items(url: str, token: str, transport: Transport) -> list[dict[str, A
     raise CollectorError("Microsoft Graph 페이지 제한을 초과했습니다.")
 
 
-def _wazuh_token(config: Mapping[str, str] | None, transport: Transport) -> tuple[str, Mapping[str, str]]:
-    base, username, password = _config(_settings(config), "WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
-    _https(base)
-    basic = base64.b64encode(f"{username}:{password}".encode()).decode()
-    payload = _response(HttpRequest("POST", base.rstrip("/") + "/security/user/authenticate", {"Authorization": f"Basic {basic}"}, b""), transport)
-    token = payload.get("data", {}).get("token") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else None
-    if not isinstance(token, str) or not token:
-        raise CollectorError("Wazuh 토큰 응답 형식이 올바르지 않습니다.")
-    return base.rstrip("/"), {"Authorization": f"Bearer {token}"}
+def _wazuh_context(settings: Mapping[str, str], name: str) -> ssl.SSLContext:
+    bundle = (settings.get(name, "") or "").strip()
+    try:
+        return ssl.create_default_context(cadata=bundle if "-----BEGIN CERTIFICATE-----" in bundle else None, cafile=None if "-----BEGIN CERTIFICATE-----" in bundle else bundle or None)
+    except OSError as error:
+        raise CollectorError("Wazuh CA bundle을 읽지 못했습니다.") from error
 
 
 def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime) -> tuple[str, list[dict[str, Any]]]:
-    base, headers = _wazuh_token(config, transport)
-    url = f"{base}/security/events?limit={MAX_ITEMS}&sort=-timestamp&from={quote(since.isoformat().replace('+00:00', 'Z'))}"
-    payload = _response(HttpRequest("GET", url, headers), transport)
-    items = payload.get("data", {}).get("affected_items") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else None
-    if not isinstance(items, list) or len(items) > MAX_ITEMS or any(not isinstance(item, dict) for item in items):
-        raise CollectorError("Wazuh alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
-    return url, items
+    """Read a bounded alert window from the Wazuh *indexer*.
+
+    The Wazuh server API manages agents, Syscollector, and FIM. Triggered
+    alerts are stored in the ``wazuh-alerts-*`` index and must be queried from
+    the indexer API; ``/security/events`` is not an alert-query endpoint.
+    """
+
+    settings = _settings(config)
+    base, username, password = _config(settings, "WAZUH_INDEXER_URL", "WAZUH_INDEXER_USERNAME", "WAZUH_INDEXER_PASSWORD")
+    _https(base)
+    basic = base64.b64encode(f"{username}:{password}".encode()).decode()
+    url = base.rstrip("/") + "/wazuh-alerts-*/_search"
+    body = json.dumps({
+        "size": MAX_ITEMS,
+        "track_total_hits": True,
+        "sort": [{"timestamp": {"order": "desc"}}],
+        "query": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}},
+        "_source": ["id", "timestamp", "agent.id", "agent.name", "rule.id", "rule.level", "data.srcuser", "data.dstuser"],
+    }, separators=(",", ":")).encode()
+    payload = _response(
+        HttpRequest("POST", url, {"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, body, _wazuh_context(settings, "WAZUH_INDEXER_CA_BUNDLE")),
+        transport,
+    )
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    raw_items = hits.get("hits") if isinstance(hits, dict) else None
+    total = hits.get("total") if isinstance(hits, dict) else None
+    total_value = total.get("value") if isinstance(total, dict) else None
+    total_relation = total.get("relation") if isinstance(total, dict) else None
+    if (
+        not isinstance(raw_items, list)
+        or any(not isinstance(item, dict) or not isinstance(item.get("_source"), dict) for item in raw_items)
+        or isinstance(total_value, bool)
+        or not isinstance(total_value, int)
+        or total_value < 0
+        or total_relation != "eq"
+        or total_value > MAX_ITEMS
+        or len(raw_items) != total_value
+    ):
+        raise CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
+    return url, [item["_source"] for item in raw_items]
 
 
 def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
@@ -225,7 +479,7 @@ def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *,
 
 
 def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
-    """IEM-C-06: bounded endpoint alerts; alerts are failed findings."""
+    """IEM-C-06: bounded Wazuh-indexer endpoint alerts; alerts are findings."""
     try:
         if window <= timedelta() or window > timedelta(days=7):
             raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
@@ -234,10 +488,10 @@ def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, tr
         for alert in alerts:
             alert_id = str(alert.get("id") or alert.get("timestamp") or "unknown")
             target = str(alert.get("agent", {}).get("name") if isinstance(alert.get("agent"), dict) else "endpoint")
-            results.append(_obs("Wazuh endpoint alerts", target, f"{url}#{quote(alert_id, safe='')}", "failed", "시간창 내 Wazuh endpoint alert가 발견되었습니다.", finding_id=alert_id, kind="endpoint_alert"))
-        return normalize_observations(results or [_obs("Wazuh endpoint alerts", "Wazuh manager", url, "passed", "제한된 시간창에 Wazuh endpoint alert가 없습니다.", kind="endpoint_alert")])
+            results.append(_obs("Wazuh indexer alerts", target, f"{url}#{quote(alert_id, safe='')}", "failed", "시간창 내 Wazuh endpoint alert가 발견되었습니다.", finding_id=alert_id, kind="endpoint_alert"))
+        return normalize_observations(results or [_obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", "제한된 시간창에 Wazuh endpoint alert가 없습니다.", kind="endpoint_alert")])
     except CollectorError as error:
-        return _inconclusive("Wazuh endpoint alerts", "WAZUH_API_URL", error)
+        return _inconclusive("Wazuh indexer alerts", "WAZUH_INDEXER_URL", error)
 
 
 def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
@@ -264,13 +518,107 @@ def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, 
         return _inconclusive("Microsoft Graph + Wazuh", "GRAPH_API_URL|WAZUH_API_URL", error)
 
 
-def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
-    """IEM-C-07: verifies both configured sources can be read in one time window."""
+def _iem_c_04_integer(settings: Mapping[str, str], name: str, *, minimum: int, maximum: int) -> int:
     try:
-        _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL", "WAZUH_API_URL", "WAZUH_API_USERNAME", "WAZUH_API_PASSWORD")
+        value = int(settings.get(name, ""))
+    except ValueError as error:
+        raise CollectorError(f"{name}에 {minimum}~{maximum} 범위의 정수를 설정해야 합니다.") from error
+    if not minimum <= value <= maximum:
+        raise CollectorError(f"{name}에 {minimum}~{maximum} 범위의 정수를 설정해야 합니다.")
+    return value
+
+
+def _azure_iem_c_04_result(payload: object) -> tuple[datetime | None, int]:
+    """Read only the fixed aggregate shape from an Azure Log Analytics query."""
+
+    tables = payload.get("tables") if isinstance(payload, dict) else None
+    if not isinstance(tables, list) or len(tables) != 1 or not isinstance(tables[0], dict):
+        raise CollectorError("Azure Flow Log query 응답 형식이 올바르지 않습니다.")
+    table = tables[0]
+    columns, rows = table.get("columns"), table.get("rows")
+    if (
+        not isinstance(columns, list)
+        or not isinstance(rows, list)
+        or len(rows) != 1
+        or any(not isinstance(column, dict) or not isinstance(column.get("name"), str) for column in columns)
+        or not isinstance(rows[0], list)
+        or len(rows[0]) != len(columns)
+    ):
+        raise CollectorError("Azure Flow Log query는 latest와 rejected를 포함한 한 개의 집계 행을 반환해야 합니다.")
+    values = {column["name"].lower(): value for column, value in zip(columns, rows[0], strict=True)}
+    if "latest" not in values or "rejected" not in values:
+        raise CollectorError("Azure Flow Log query는 latest와 rejected 열을 반환해야 합니다.")
+    latest_value = values["latest"]
+    latest = None
+    if isinstance(latest_value, str) and latest_value:
+        try:
+            parsed = datetime.fromisoformat(latest_value.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise CollectorError("Azure Flow Log query의 latest 시각 형식이 올바르지 않습니다.") from error
+        latest = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    try:
+        rejected = int(values["rejected"])
+    except (TypeError, ValueError) as error:
+        raise CollectorError("Azure Flow Log query의 rejected 집계값이 올바르지 않습니다.") from error
+    if rejected < 0:
+        raise CollectorError("Azure Flow Log query의 rejected 집계값이 올바르지 않습니다.")
+    return latest, rejected
+
+
+def collect_azure_iem_c_04_flow_logs(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None) -> list[dict[str, Any]]:
+    """IEM-C-04: collect one bounded Azure Flow Log aggregate without raw flows.
+
+    ``IEM_C04_AZURE_FLOW_LOG_QUERY`` is an administrator-authored, read-only
+    KQL aggregate. It must return exactly one row with ``latest`` (ISO time or
+    null) and ``rejected`` (a non-negative count). The collector deliberately
+    stores only those aggregate values in its summary, never individual flow
+    records or the query itself.
+    """
+
+    reference = "/v1/workspaces/{workspaceId}/query"
+    try:
+        settings = _settings(config)
+        max_age_minutes = _iem_c_04_integer(settings, "IEM_C04_MAX_LOG_AGE_MINUTES", minimum=1, maximum=24 * 60)
+        rejected_threshold = _iem_c_04_integer(settings, "IEM_C04_REJECT_FLOW_THRESHOLD", minimum=0, maximum=500_000)
+        base = settings.get("IEM_C04_AZURE_LOG_ANALYTICS_URL", "https://api.loganalytics.io/v1").rstrip("/")
+        _https(base)
+        workspace_id, token, query = _config(settings, "IEM_C04_AZURE_WORKSPACE_ID", "IEM_C04_AZURE_ACCESS_TOKEN", "IEM_C04_AZURE_FLOW_LOG_QUERY")
+        if len(workspace_id) > 128 or not all(character.isalnum() or character == "-" for character in workspace_id):
+            raise CollectorError("IEM_C04_AZURE_WORKSPACE_ID 형식이 올바르지 않습니다.")
+        if len(query) > 8_000:
+            raise CollectorError("IEM_C04_AZURE_FLOW_LOG_QUERY가 허용 길이를 초과했습니다.")
+        body = json.dumps({"query": query, "timespan": f"PT{max_age_minutes}M"}, separators=(",", ":")).encode()
+        payload = _response(
+            HttpRequest(
+                "POST",
+                f"{base}/workspaces/{quote(workspace_id, safe='')}/query",
+                {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                body,
+            ),
+            transport,
+        )
+        latest, rejected = _azure_iem_c_04_result(payload)
+        observed_at = _now(now)
+        if latest is None:
+            judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 Azure Flow Log를 찾지 못했습니다."
+        elif observed_at - latest > timedelta(minutes=max_age_minutes):
+            judgment, summary = "failed", f"최신 Azure Flow Log가 {max_age_minutes}분 최신성 기준을 초과했습니다."
+        elif rejected > rejected_threshold:
+            judgment, summary = "failed", f"거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
+        else:
+            judgment, summary = "passed", f"Azure Flow Log 최신성과 거부 흐름 {rejected}건이 승인 기준 안에 있습니다."
+        return normalize_observations([_obs("Azure Flow Logs", "Azure network flow logs", reference, judgment, summary, kind="flow_log")])
     except CollectorError as error:
-        return _inconclusive("Graph + Wazuh freshness", "GRAPH_API_URL|WAZUH_API_URL", error)
+        return _inconclusive("Azure Flow Logs", reference, error)
+
+
+def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
+    """IEM-C-07: verifies Graph and Wazuh's alert index in one time window."""
+    try:
+        _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL", "WAZUH_INDEXER_URL", "WAZUH_INDEXER_USERNAME", "WAZUH_INDEXER_PASSWORD")
+    except CollectorError as error:
+        return _inconclusive("Graph + Wazuh freshness", "GRAPH_API_URL|WAZUH_INDEXER_URL", error)
     graph_result = collect_graph_directory_activity(config, transport=transport, now=now, window=window)
     wazuh_result = collect_wazuh_endpoint_alerts(config, transport=transport, now=now, window=window)
     complete = all(item.get("connection_state") == "connected" for item in graph_result + wazuh_result)
-    return normalize_observations([_obs("Graph + Wazuh freshness", "event sources", "GRAPH_API_URL|WAZUH_API_URL", "passed" if complete else "inconclusive", "두 event source를 같은 제한된 시간창에서 읽었습니다." if complete else "event source 전체를 읽지 못해 freshness를 판정할 수 없습니다.", state="connected" if complete else "unavailable", kind="freshness")])
+    return normalize_observations([_obs("Graph + Wazuh freshness", "event sources", "GRAPH_API_URL|WAZUH_INDEXER_URL", "passed" if complete else "inconclusive", "두 event source를 같은 제한된 시간창에서 읽었습니다." if complete else "event source 전체를 읽지 못해 freshness를 판정할 수 없습니다.", state="connected" if complete else "unavailable", kind="freshness")])

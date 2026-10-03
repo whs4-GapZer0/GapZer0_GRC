@@ -491,7 +491,7 @@ PUBLISHED_CONTROL_FREQUENCIES = {
     # exercises remain separate evidence paths.
     "CON-C-01": "daily", "CON-C-07": "daily",
     # The Trivy secret scan is CI/deploy triggered plus a weekly full scan.
-    "INF-C-01": "weekly", "INF-E-01": "daily",
+    "INF-C-01": "weekly", "INF-E-01": "daily", "INF-E-02": "daily",
     # Information security assurance
     "ISA-C-01": "quarterly", "ISA-C-02": "ad_hoc", "ISA-C-03": "ad_hoc",
     "ISA-C-04": "monthly", "ISA-C-05": "annual",

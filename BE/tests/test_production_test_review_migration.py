@@ -14,6 +14,8 @@ CADENCE_FOLLOW_UP_MIGRATION = ROOT / "database" / "migrations" / "0023_reconcile
 CON_C_07_MIGRATION = ROOT / "database" / "migrations" / "0024_publish_con_c_07_aws_backup_verification.sql"
 ISA_CHECKLIST_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_isa_test_review_checklists.sql"
 CHIBBO_POLICY_PRESENCE_RETARGET_MIGRATION = ROOT / "database" / "migrations" / "0028_retarget_chibbo_gov_c_02_policy_presence.sql"
+IEM_C_04_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iem_c_04_flow_log_verification.sql"
+INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -119,6 +121,34 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("instance_control.instance_id = '033957805657'", sql)
         self.assertIn("SET frequency = 'monthly'", sql)
         self.assertIn("IS DISTINCT FROM 'monthly'", sql)
+
+    def test_con_c_07_is_published_as_a_daily_automated_backup_resource_check(self) -> None:
+        sql = CON_C_07_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("('CON-C-07', '150002700013', 'automated_collection'", sql)
+        self.assertIn("AWS Backup 보호 리소스", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_iem_c_04_is_published_as_a_daily_automated_flow_log_check(self) -> None:
+        sql = IEM_C_04_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("('IEM-C-04', '150002700014', 'automated_collection'", sql)
+        self.assertIn("CloudWatch Logs Insights와 Azure Flow Log", sql)
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_inf_e_02_is_published_as_a_daily_google_drive_document_check(self) -> None:
+        sql = INF_E_02_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("'INF-E-02'", sql)
+        self.assertIn("'automated_collection'", sql)
+        self.assertIn("개인정보_처리현황표", sql)
+        self.assertIn("정보보호및개인정보보호_정책서", sql)
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
 
 
 if __name__ == "__main__":
