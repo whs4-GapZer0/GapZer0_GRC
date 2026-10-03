@@ -52,11 +52,11 @@ test("노션 항목별 주기는 주간·월간·이벤트 주기를 일반 일�
   assert.equal(getControlVerificationProfile("ISA-C-01", "quarterly").schedule, "분기 1회");
 });
 
-test("HRS-C-01/02는 Frappe·Moodle이 아닌 Google Sheets 관리대장을 원천으로 표시한다", () => {
+test("HRS-C-01/02는 외부 HR·LMS가 아닌 Google Sheets 관리대장을 원천으로 표시한다", () => {
   for (const controlId of ["HRS-C-01", "HRS-C-02"]) {
     const profile = getControlVerificationProfile(controlId);
     assert.match(profile.sources, /Google Sheets 관리대장 · Drive 문서/);
-    assert.doesNotMatch(profile.sources, /Frappe|Moodle|HRIS|LMS/);
+    assert.doesNotMatch(profile.sources, /Moodle|HRIS|LMS/);
   }
 });
 

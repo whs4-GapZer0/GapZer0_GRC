@@ -151,13 +151,10 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "IAM-E-01": ControlProfile(
-        method="Frappe HR·Entra ID 직원 식별자 일일 대조",
-        sample="재직자 원장과 Entra 사용자 전체",
-        pass_criteria="재직자 직원 ID와 Entra Object ID·UPN이 일대일로 연결되고, 중복·미결합·미승인 예외가 없어야 합니다.",
-        required_sources=(
-            RequiredSource("Frappe HR", "/api/resource/Employee"),
-            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
-        ),
+        method="Entra ID 신원·자격증명 연결 일일 점검",
+        sample="Entra 활성 사용자·서비스 계정 전체",
+        pass_criteria="모든 활성 계정에 고유 UPN이 있고, 신원 확인·자격증명 연결은 승인된 대장 또는 예외 기록으로 추적 가능해야 합니다.",
+        required_sources=(RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),),
     ),
     "IAM-E-02": ControlProfile(
         method="Microsoft Graph 애플리케이션 자격증명 점검",
@@ -1817,6 +1814,34 @@ def graph_directory_users() -> list[dict[str, str]]:
         return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
 
 
+def graph_identity_binding_accounts() -> list[dict[str, str]]:
+    """Check Entra account identifiers without relying on an HR-system connector."""
+
+    reference = "/users?$select=id,userPrincipalName,employeeId,accountEnabled"
+    try:
+        token, endpoint = _graph_token()
+        users = _graph_items(endpoint + reference + "&$top=100", token)
+        active_users = [user for user in users if user.get("accountEnabled") is not False]
+        missing_upn = [user for user in active_users if not isinstance(user.get("userPrincipalName"), str) or not user["userPrincipalName"].strip()]
+        if missing_upn:
+            return [observation(
+                "Microsoft Graph Users",
+                "Entra tenant",
+                reference,
+                "failed",
+                f"활성 Entra 계정 {len(active_users)}건 중 고유 UPN이 없는 계정이 {len(missing_upn)}건입니다.",
+            )]
+        return [observation(
+            "Microsoft Graph Users",
+            "Entra tenant",
+            reference,
+            "inconclusive",
+            f"활성 Entra 계정 {len(active_users)}건의 UPN을 읽었습니다. 신원 확인·자격증명 연결은 승인된 대장 또는 예외 기록과 대조해야 최종 판정할 수 있습니다.",
+        )]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
+
+
 def graph_mfa() -> list[dict[str, str]]:
     try:
         token, endpoint = _graph_token()
@@ -1887,32 +1912,6 @@ def graph_conditional_access() -> list[dict[str, str]]:
         return [observation("Microsoft Graph", "Entra tenant", reference, "failed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 없습니다.")]
     except ConnectorError as error:
         return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
-
-
-def frappe_hr_employees() -> list[dict[str, str]]:
-    """Read the Frappe HR employee registry used by IAM identity controls."""
-
-    fields = ["name", "employee_name", "status", "user_id"]
-    reference = "/api/resource/Employee?fields=name,employee_name,status,user_id"
-    try:
-        base_url, token = _configured("FRAPPE_HR_API_URL", "FRAPPE_HR_API_TOKEN")
-        if not base_url.startswith("https://"):
-            raise ConnectorError("Frappe HR API URL은 HTTPS여야 합니다.")
-        url = f"{base_url.rstrip('/')}/api/resource/Employee?fields={quote(json.dumps(fields))}&limit_page_length=500"
-        response = _json_request(url, headers={"Accept": "application/json", "Authorization": f"token {token}"})
-        employees = response.get("data") if isinstance(response, dict) else None
-        if not isinstance(employees, list) or any(not isinstance(employee, dict) for employee in employees):
-            raise ConnectorError("Frappe HR가 직원 원장 목록 응답을 반환하지 않았습니다.")
-        active = sum(employee.get("status") == "Active" for employee in employees)
-        return [observation(
-            "Frappe HR",
-            "HR employee registry",
-            reference,
-            "inconclusive",
-            f"Frappe HR 직원 원장 {len(employees)}건(Active {active}건)을 읽었습니다. Entra·AWS·GitHub 계정과의 직원 ID 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
-        )]
-    except ConnectorError as error:
-        return [observation("Frappe HR", "HR employee registry", reference, "inconclusive", str(error))]
 
 
 def _github_security_alert_observation(
@@ -2683,7 +2682,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "SNS-C-01": (aws_network_baseline,),
     "IAM-C-01": (graph_directory_users, aws_iam_identity_inventory, github_organization_members),
     "IAM-C-02": (aws_iam_mfa, graph_mfa, graph_conditional_access),
-    "IAM-E-01": (frappe_hr_employees, graph_directory_users),
+    "IAM-E-01": (graph_identity_binding_accounts,),
     "IAM-E-02": (graph_applications,),
     "IAM-L-01": (wazuh_agents, wazuh_endpoint_collection),
     "APP-E-01": (github_release_gate,),

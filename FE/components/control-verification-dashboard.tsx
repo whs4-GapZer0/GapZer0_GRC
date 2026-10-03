@@ -27,7 +27,7 @@ type VerificationStatus = "통과" | "개선 필요" | "평가 불가" | "운영
 const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, "mode">> = {
   "IAM-C-01": { schedule: "일일 대조", sources: "Microsoft Entra ID · AWS IAM · GitHub", trigger: "계정·권한 변경 시 즉시 재검증", cadence: "daily" },
   "IAM-C-02": { schedule: "일일", sources: "Microsoft Entra ID · AWS IAM", trigger: "인증 정책 변경 시 즉시 재검증", cadence: "daily" },
-  "IAM-E-01": { schedule: "일일", sources: "HRIS · Microsoft Entra ID", trigger: "입·이동·퇴직 발생 시 즉시 재검증", cadence: "daily" },
+  "IAM-E-01": { schedule: "일일", sources: "Microsoft Entra ID · 승인된 신원 확인 대장", trigger: "계정·신원 연결 변경 시 즉시 재검증", cadence: "daily" },
   "IAM-E-02": { schedule: "일일", sources: "Microsoft Graph Applications", cadence: "daily" },
   "SCF-C-01": { schedule: "일일", sources: "Prowler", trigger: "구성 변경 직후 재실행", cadence: "daily" },
   "SCF-C-02": { schedule: "일일", sources: "Wazuh", trigger: "패키지·파일 변경 시 재실행", cadence: "daily" },
