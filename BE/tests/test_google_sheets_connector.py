@@ -385,6 +385,24 @@ class InstanceScopeTest(unittest.TestCase):
             ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
         ])
 
+    def test_unconfigured_control_links_do_not_block_automatic_document_check(self):
+        values = presence_settings()
+        payload = json.loads(values["GOOGLE_SHEETS_TARGETS_JSON"])
+        payload["files"]["00_인스턴스_및_증적목록"]["drive_id"] = ""
+        source = FakeSource({})
+
+        links = sheets.document_links(
+            {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)},
+            source,
+            instance_id=COMPANY,
+        )
+
+        self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
+            ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
+            ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
+        ])
+        self.assertEqual(source.calls, [])
+
     def test_control_link_provider_error_is_not_silently_ignored(self):
         source = self.source()
         original = source.table

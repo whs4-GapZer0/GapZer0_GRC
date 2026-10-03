@@ -1438,7 +1438,11 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
         rules_target = targets.file(targets.rules_file)
     except SheetsError:
         rules_target = None
-    read_links = rules_target is not None and (bool(rules_target.drive_id) or source is not None or isinstance(active, LocalSource))
+    # ``control_links`` is optional, manual supporting evidence.  An injected
+    # source is used by the document sync path as well as tests, so it must not
+    # turn an unconfigured legacy workbook into an external prerequisite for an
+    # otherwise configured automatic Drive check.
+    read_links = rules_target is not None and bool(rules_target.drive_id)
     if not read_links:
         return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role)
                 for (file, scoped_instance_id, role), keys in sorted(links.items())]
