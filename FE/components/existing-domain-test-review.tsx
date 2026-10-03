@@ -65,7 +65,7 @@ export function ExistingDomainTestReview({ control, verification = null, verific
     : undefined;
   const manualChecklist = verification?.definition.manual_checklist ?? [];
   const manualEvidenceVersions = verification?.manual_evidence_versions ?? [];
-  // A manual-only control's checklist + 시험방법/표본/통과기준 now render inside
+  // A manual-only control's checklist renders inside
   // DomainVerificationDashboard's single combined card — the same layout
   // LiveTestReview uses for its own manual controls — instead of a second,
   // separate card here. Only hybrid controls (automated board + a manual

@@ -153,7 +153,7 @@ for (const [controlId, domain, item] of liveBoards) {
     assert.match(awaiting, /검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다/);
     assert.match(awaiting, /aria-label="검증 원천"/);
     assert.ok(awaiting.includes("Fixture Provider") && awaiting.includes("원본: fixture:read"), "required_sources 배지");
-    for (const value of ["원천 대조", "대상 전체", "실패 없음"]) assert.ok(awaiting.includes(value), `시험방법/표본/통과기준: ${value}`);
+    for (const value of ["시험 방법", "표본", "통과 기준", "원천 대조", "대상 전체", "실패 없음"]) assert.ok(!awaiting.includes(value), `제거한 시험 정의 카드: ${value}`);
 
     const loading = reviewMarkup(controlId, controlId, domain, { verificationLoading: true });
     assert.match(loading, /실제 보안 제공자 결과를 조회하고 있습니다/);
