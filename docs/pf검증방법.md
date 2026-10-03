@@ -23,14 +23,35 @@ Drive/XLSX 수집기는 AWS external-account WIF 구성으로만 인증한다. �
 
 | 항목 | 기준 |
 | --- | --- |
-| 통제 코드·대상 인스턴스 | `GOV-C-02`, 치뽀컴퍼니 주식회사 (`033957805657`)에만 적용한다. |
+| 통제 코드·대상 인스턴스 | `GOV-C-02`가 실제로 등록된 모든 활성 Instance Control에 적용한다. targets에는 인스턴스 ID를 적지 않으며, inactive·archived 또는 `GOV-C-02`가 없는 인스턴스에는 새 증적·스냅샷·Test Run을 만들지 않는다. |
 | 증적 위치 | Google Drive 정책서 (`12isZXD46L8xgPXJnCThUfiRyHj_-Eb44`) 및 치뽀 증적 폴더에서 `01_정보보호및개인정보보호_정책서.docx`를 정확한 이름으로 찾는다. WIF로 인증한 collector 서비스 계정은 해당 폴더의 읽기 전용 Viewer여야 한다. 수집한 DOCX Evidence Version은 같은 Test Run에 `source_document`로 직접 연결한다. |
 | Pass | Drive 메타데이터상 폴더 안에 휴지통이 아닌 정확한 이름의 파일이 하나 있다. 동명이본은 수정 시간이 가장 최근인 하나만 선택한다. MIME 형식과 본문 파싱은 판정 대상이 아니다. |
 | Failed | 조회는 성공했지만 해당 폴더에 활성 상태의 정확한 파일명이 없다. |
 | Inconclusive | AWS WIF 구성·임시 자격증명·권한 거부(403/404), TLS·네트워크·시간초과, 검색 응답 형식 오류 또는 최신 수정 시간이 동률인 동명이본이다. |
 | 주기·스냅샷 | 최초 1회 저장 후 **직전 자동 스냅샷**을 기준으로 달력상 1개월마다 실행한다. 수동 재시험은 다음 정기 실행일을 바꾸지 않는다. 관측값·Drive 참조·판정은 불변 스냅샷에 남긴다. |
-| 회귀·음성 시험 | 정상 활성 파일은 `passed`; 휴지통/이름 불일치는 `failed`; 인증·네트워크·malformed 응답은 `inconclusive`; 다른 Instance에는 수집·스냅샷을 만들지 않는다. |
+| 회귀·음성 시험 | 정상 활성 파일은 각 활성 `GOV-C-02` Instance Control에서 `passed`; 휴지통/이름 불일치는 `failed`; 인증·네트워크·malformed 응답은 `inconclusive`; 통제가 없거나 inactive·archived인 Instance에는 수집·스냅샷을 만들지 않는다. |
 | 재검증 | 파일 복구·이름 정정·동일 이름의 새 업로드 후에는 동일한 Drive 폴더·정확한 파일명 검색을 자동 재실행한다. 활성 파일이 있으면 `passed` 재시험으로 기록하고, 파일이 없으면 `failed`, 인증·권한·네트워크·응답 형식 문제는 `inconclusive`로 보존한다. `passed`가 아닌 재시험은 해결 완료 근거가 되지 않는다. |
+
+## IEM-C-03 · IEM-C-18 · IEM-E-04 — 침해사고대응 및 복구 절차서 존재 확인
+
+| 항목 | 기준 |
+| --- | --- |
+| 통제 코드·대상 인스턴스 | `IEM-C-03`·`IEM-C-18`·`IEM-E-04` 중 실제로 등록된 모든 활성 Instance Control에만 적용한다. 통제가 없거나 inactive·archived인 인스턴스에는 증적·스냅샷·Test Run을 만들지 않는다. |
+| 증적 위치 | 치뽀 Drive 증적 폴더에서 `08_침해사고대응_및_복구절차서.docx`를 정확한 이름으로 찾는다. 파일 교체 업로드 시에도 최신 수정 파일을 사용하며, 수집한 DOCX Evidence Version은 해당 Test Run에 `source_document`로 직접 연결한다. |
+| Pass | 조회한 폴더 안에 휴지통이 아닌 정확한 이름의 파일이 하나 이상 있고, 가장 최근 수정 파일을 하나로 결정할 수 있다. |
+| Failed | Drive 조회는 성공했지만 활성 상태의 정확한 파일명이 없다. |
+| Inconclusive | AWS WIF·권한(403/404)·TLS·네트워크·시간초과, 검색 응답 형식 오류 또는 최신 수정 시간이 동률인 동명이본으로 파일 존재를 판정할 수 없다. |
+| 주기·스냅샷 | Drive 자동 존재 확인은 `daily`로 스케줄한다. 첫 실행과 이후 매일의 자동 snapshot은 관측값·Drive 참조·원본 Evidence Version을 불변으로 남긴다. |
+| 회귀·음성 시험 | 세 통제 각각에서 활성 파일은 `passed`, 실제 파일 누락은 `failed`, 인증·네트워크·malformed 응답은 `inconclusive`다. 서로 다른 활성 Instance Control에는 해당 통제가 실제 있을 때만 별도 Test Run이 생긴다. |
+
+## CON-C-02 · CON-C-08 · CON-E-02 — 복구시험 결과보고서 (전역 보조 증적)
+
+| 항목 | 기준 |
+| --- | --- |
+| 적용 범위 | `09_점검·훈련·복구시험_결과보고서.docx`는 활성 상태이면서 해당 통제가 실제 적용된 모든 Instance Control에 rolling evidence로 연결한다. 따라서 `CON-C-02`·`CON-E-02`는 시스템 Instance에, `CON-C-08`은 시스템·서비스 Instance에만 연결된다. 보관(archived) Instance에는 새 연결을 만들지 않는다. |
+| 증적 위치 | 치뽀 Drive 증적 폴더 안의 정확한 파일명을 사용하고, AWS WIF collector가 원본을 private Evidence Version으로 복사한다. Drive URL·서비스 계정 키·토큰은 Test Run이나 문서에 저장하지 않는다. |
+| 판정 경계 | 이 연결은 수동 검토자가 Test & Review에서 선택할 수 있는 보조 증적이다. 파일의 존재·표시만으로 `passed`가 되지 않으며, 수동 체크리스트와 복구·정상 운영 확인을 완료한 Test Run만 판정을 바꿀 수 있다. |
+| 회귀·음성 시험 | 두 개 이상의 활성 Instance에 각각 별도 Evidence Asset으로 연결되는지, 서비스 Instance에 `CON-E-02`가 생기지 않는지, archived Instance에 새 링크가 생기지 않는지, 그리고 이 동기화가 `testing.test_run_evidence`나 자동 `passed`를 만들지 않는지를 확인한다. |
 
 ## 향후 자산대장 연동 범위
 

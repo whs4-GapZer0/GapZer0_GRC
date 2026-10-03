@@ -574,7 +574,18 @@ def _materialize(
     }
 
 
-def due_controls(connection: Connection, targets: set[tuple[str, str]] | None = None) -> list[ScheduledControl]:
+def due_controls(
+    connection: Connection,
+    targets: set[tuple[str, str]] | None = None,
+    all_active_controls: set[str] | None = None,
+) -> list[ScheduledControl]:
+    """Return control-keyed checks plus active Drive collector controls.
+
+    Explicit legacy Drive pairs retain their exact scope.  A Drive check with
+    ``scope: all_active_instances`` expands only where the database has both
+    an active instance and its matching Instance Control.
+    """
+
     rows = connection.execute(
         """
         SELECT control.id, control.instance_id, control.common_control_id, common.control_key,
@@ -588,8 +599,10 @@ def due_controls(connection: Connection, targets: set[tuple[str, str]] | None = 
     ).fetchall()
     selected = {row["id"]: ScheduledControl(**row) for row in rows}
     pairs = live.instance_collector_targets() if targets is None else targets
-    if pairs:
-        # Ledger rules are collected daily unless the published cadence is an
+    global_controls = live.all_active_instance_collector_controls() if all_active_controls is None else all_active_controls
+    collector_keys = {key for key, _ in pairs} | global_controls
+    if collector_keys:
+        # Drive rules are collected daily unless the published cadence is an
         # actual periodic one (ad_hoc/event_driven controls are otherwise skipped).
         extra = connection.execute(
             """
@@ -598,13 +611,25 @@ def due_controls(connection: Connection, targets: set[tuple[str, str]] | None = 
                    control.created_at
             FROM grc.instance_controls AS control
             JOIN catalog.common_controls AS common ON common.id = control.common_control_id
-            WHERE common.control_key = ANY(%s) AND control.instance_id = ANY(%s)
+            JOIN grc.instances AS instance ON instance.id = control.instance_id
+            WHERE common.control_key = ANY(%s)
+              AND instance.lifecycle_status = 'active'
             ORDER BY control.id
             """,
-            (sorted(VALID_FREQUENCIES), sorted({key for key, _ in pairs}), sorted({instance for _, instance in pairs})),
+            (sorted(VALID_FREQUENCIES), sorted(collector_keys)),
         ).fetchall()
         for row in extra:
-            if (row["control_key"], row["instance_id"]) in pairs and row["id"] not in selected:
+            # PostgreSQL applies the CASE expression above.  Normalize once
+            # more at this boundary so an adapter/mocked row cannot re-enable
+            # an ad-hoc or event-driven cadence and silently skip an
+            # otherwise configured Drive collector.
+            if row["frequency"] not in VALID_FREQUENCIES:
+                row = {**row, "frequency": "daily"}
+            applicable = (
+                (row["control_key"], row["instance_id"]) in pairs
+                or row["control_key"] in global_controls
+            )
+            if applicable and row["id"] not in selected:
                 selected[row["id"]] = ScheduledControl(**row)
     return [selected[key] for key in sorted(selected)]
 
@@ -632,11 +657,23 @@ def run_due_snapshots(
     created: list[dict[str, Any]] = []
     canary = only_instance_rules or bool(instance_id)
     targets = live.instance_collector_targets() if canary else None
+    global_controls = live.all_active_instance_collector_controls()
     if instance_id:
         targets = {pair for pair in (targets or set()) if pair[1] == instance_id}
-    controls = due_controls(connection, targets) if targets is not None else due_controls(connection)
+    controls = (
+        due_controls(connection, targets, global_controls)
+        if targets is not None
+        else due_controls(connection)
+    )
     if canary:
-        controls = [control for control in controls if (control.control_key, control.instance_id) in (targets or set())]
+        controls = [
+            control for control in controls
+            if (
+                (control.control_key, control.instance_id) in (targets or set())
+                or control.control_key in global_controls
+            )
+            and (instance_id is None or control.instance_id == instance_id)
+        ]
     options: dict[str, Any] = {}
     if source_evidence_versions is not None:
         options["source_evidence_versions"] = source_evidence_versions

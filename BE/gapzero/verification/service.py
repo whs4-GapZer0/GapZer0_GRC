@@ -46,6 +46,7 @@ def _manual_checklist(value: object) -> list[dict[str, str]]:
 def control(connection: Connection, control_id: str, allowed_instances: set[str] | None) -> dict[str, Any]:
     row = connection.execute(
         """SELECT ic.id,ic.instance_id,ic.common_control_id,ic.frequency,ic.created_at,cc.control_key,cc.title,
+                  instance.lifecycle_status,
                   revision.assessment_question,revision.evidence_requirements,
                   test_revision.test_definition_revision_id,
                   COALESCE(sheet_mode.collection_mode,test_revision.collection_mode) AS collection_mode,
@@ -53,6 +54,7 @@ def control(connection: Connection, control_id: str, allowed_instances: set[str]
                   test_revision.method AS test_method,test_revision.sample AS test_sample,
                   test_revision.pass_criteria AS test_pass_criteria
            FROM grc.instance_controls AS ic
+           JOIN grc.instances AS instance ON instance.id=ic.instance_id
            JOIN catalog.common_controls AS cc ON cc.id=ic.common_control_id
            JOIN LATERAL (
                SELECT assessment_question,evidence_requirements

@@ -12,7 +12,8 @@
                          └─ ③ 그 정확한 Evidence Version을 같은 Test Run에 연결
 ```
 
-- 자동 Drive 검증은 `document_presence_checks` 또는 `ledger_due_date_checks`에 명시된 `(통제 코드, instance_id, 파일)`만 실행한다. 다른 인스턴스에는 조회·증적 연결·Test Run을 만들지 않는다.
+- 자동 Drive 검증은 `document_presence_checks` 또는 `ledger_due_date_checks`의 `(통제 코드, 파일, scope=all_active_instances)`로 선언한다. 실제로 활성 상태이며 그 통제를 가진 모든 Instance Control에만 조회·증적 연결·Test Run을 만든다. 통제가 없거나 inactive·archived인 인스턴스는 대상이 아니다.
+- `08_침해사고대응_및_복구절차서.docx` 존재 확인은 `IEM-C-03`·`IEM-C-18`·`IEM-E-04`에 같은 자동 증적 원본을 쓰되, 각각의 활성 Instance Control에만 별도 Test Run을 만든다.
 - 인증·권한·네트워크·형식 오류는 `inconclusive`이다. 파일의 실제 누락·휴지통·이름 불일치는 `failed`로 남는다.
 - `control_links`는 수동 체크리스트에서 고를 수 있는 보조 증적을 해당 인스턴스 통제에만 연결한다. 수동 검토자가 파일 버전을 선택하면 그 버전이 그 Test Run에 직접 연결된다.
 
@@ -21,7 +22,7 @@
 | 파일 | 역할 |
 |---|---|
 | `BE/gapzero/verification/connectors/google_sheets.py` | Drive 읽기, 자동 문서 존재·대장 기한 확인, 보조 증적 연결 |
-| `BE/gapzero/verification/connectors/google_sheets_targets.json` | 파일 ID, 인스턴스 이름 → instance_id |
+| `BE/gapzero/verification/connectors/google_sheets_targets.json` | 파일 ID, 자동 검증 범위, 수동 `control_links`용 인스턴스 이름 → instance_id |
 | `BE/gapzero/verification/sheet_documents.py` | 드라이브 파일을 증적 버전으로 보관·연결 |
 | `BE/gapzero/verification/live.py` | `collect_for_instance`, `instance_collector_targets` (인스턴스 단위 수집) |
 | `BE/gapzero/verification/snapshots.py` | 자동 관측 스냅샷과 그 Test Run의 원본 Evidence Version 연결 |
@@ -32,7 +33,7 @@
 1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽는다. raw XLSX를 Google Sheet로 변환할 필요가 없다.
 2. **인증**: AWS runtime role과 Google Workload Identity Federation(WIF)을 사용한다. Google 서비스 계정 개인 키와 access token은 만들거나 저장하지 않는다.
 3. **공유**: 증적 폴더를 WIF가 impersonate하는 Google 서비스 계정 이메일에 **Viewer**로 공유한다. EC2는 IMDSv2를 요구하며, Docker에서 metadata를 읽으려면 IMDS hop limit이 2 이상이어야 한다.
-4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`, `instances`, `document_presence_checks`, `ledger_due_date_checks`를 채운다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. `control_links`는 수동 검토용 보조 증적을 연결할 때만 쓴다.
+4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`와 자동 항목의 `scope: all_active_instances`를 채운다. 교체 업로드되는 존재 확인 문서는 `drive_folder_id`와 정확한 `local_file` 이름을 함께 지정한다. 수집기는 폴더 안에서 가장 최근 수정된 동일 이름 파일을 고르고, 최신 시간이 동률이면 임의 통과하지 않고 `inconclusive`로 남긴다. `instances`와 `control_links`는 수동 검토용 보조 증적을 특정 인스턴스에 연결할 때만 쓴다.
 
 ### WIF 배포 설정
 
@@ -62,8 +63,8 @@ cd BE
 
 1. BE 환경변수 (저장소 파일은 고치지 않고 환경변수로만 설정)
    - `GOOGLE_SHEETS_LOCAL_DIR=<증적 폴더 복사본>`: 구글 드라이브 대신 로컬 파일을 읽는다.
-   - `GOOGLE_SHEETS_TARGETS_JSON=<targets JSON>`: `instances`에 **로컬 DB의** 인스턴스 ID를 넣는다. 저장소 targets 파일의 ID는 운영 서버용이다.
-2. 워커 canary 실행: `--instance-id`는 반드시 `--only-instance-rules`와 함께 쓴다. 플래그 이름은 호환성을 위해 유지되지만, 이 조합은 지정한 인스턴스의 Drive 검증과 증적 동기화만 수행하고 AWS·SaaS 연동 및 queued retest를 건너뛴다.
+   - `GOOGLE_SHEETS_TARGETS_JSON=<targets JSON>`: 자동 항목은 `scope: all_active_instances`를 쓴다. `instances`는 수동 `control_links`가 있을 때만 **로컬 DB의** 인스턴스 ID를 넣는다.
+2. 워커 canary 실행: `--instance-id`는 반드시 `--only-instance-rules`와 함께 쓴다. 전역 자동 항목이라도 이 조합에서는 지정한 활성 Instance Control 하나에만 Drive 검증과 증적 동기화를 수행하고 AWS·SaaS 연동 및 queued retest를 건너뛴다.
    ```bash
    cd BE
    python live_verification_snapshot_worker.py --only-instance-rules --instance-id "<GRC_INSTANCE_ID>" --at 2026-10-03T00:00:00Z
@@ -82,10 +83,10 @@ cd BE
 
 운영 systemd worker를 무옵션으로 실행해 canary를 대신하지 않는다. 배포 전후 외부 설정·권한·시크릿을 이 절차로 바꾸지 않는다.
 
-1. **배포 확인**: 실행 이미지/커밋 SHA와 targets 설정 버전을 기록한다. 대상 instance ID가 승인된 치뽀 인스턴스인지 확인한다.
-2. **사전 기준선**: 그 인스턴스의 snapshot, Test Run, Evidence Version, control evidence link의 건수와 최신 ID를 기록한다. 다른 인스턴스의 같은 수치도 기록해 불변성을 비교한다.
+1. **배포 확인**: 실행 이미지/커밋 SHA와 targets 설정 버전을 기록한다. 자동 항목이 `scope: all_active_instances`인지와 canary 대상이 활성 Instance Control인지 확인한다.
+2. **사전 기준선**: canary 인스턴스의 snapshot, Test Run, Evidence Version, control evidence link의 건수와 최신 ID를 기록한다. 다른 활성 대상 인스턴스의 수치는 canary 중 불변이어야 한다.
 3. **한 번만 실행**: 위의 `--only-instance-rules --instance-id` 명령을 허용 명령 SSM 문서로 1회 실행한다. 전체 scheduler/timer는 이 단계에서 시작·재시작하지 않는다.
 4. **성공 기준**: `errors`가 비어 있고, 지정한 Drive 문서·인스턴스 통제·Test & Review의 원본 Evidence Version 링크가 예상과 일치해야 한다. 같은 입력으로 한 번 더 실행해 새 Evidence Version이 생기지 않고(내용 fingerprint 동일), 중복 링크·snapshot이 없는지 확인한다.
 5. **부분 실패 시험**: 비운영 또는 승인된 전용 자료에서 파일 하나의 읽기 실패를 재현한다. 이미 성공한 파일의 증적은 남고 실패는 `errors`에 관측되어야 한다. 401/403/timeout은 Pass가 아니라 inconclusive 또는 worker 오류다.
-6. **중단 기준**: 대상 외 인스턴스에 쓰기, 예상 밖의 규칙/Fail, `errors` 존재, 중복 버전, 원본 링크 누락, non-zero 종료가 있으면 즉시 확장을 중단한다.
+6. **중단 기준**: inactive·archived 또는 통제가 없는 인스턴스에 쓰기, 예상 밖의 규칙/Fail, `errors` 존재, 중복 버전, 원본 링크 누락, non-zero 종료가 있으면 즉시 확장을 중단한다.
 7. **복구**: 새 worker 실행을 중단하고 이전 검증 이미지/설정으로 되돌린 뒤 scheduler/timer 상태를 원래대로 복원한다. 생성된 Evidence Version, Test Run, snapshot은 immutable 감사 기록이므로 삭제·수정하지 않는다. 복구 실행과 사전/사후 건수를 별도 증적으로 남긴다.

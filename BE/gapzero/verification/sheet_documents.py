@@ -1,16 +1,19 @@
 """Keep Google Drive documents as instance-scoped GRC evidence versions.
 
 The active Drive presence checks provide judgment-basis documents; optional
-``control_links`` provide supporting documents for a human reviewer.  The
-manual checklist can only be saved against an Evidence Version that lives in
-GRC, so this module copies each configured document into private evidence
-storage and links it only to the named instance controls.
+``control_links`` and global supporting documents provide evidence for a
+human reviewer.  A global document expands only to active instances where
+the named control is applicable.  The manual checklist can only be saved
+against an Evidence Version that lives in GRC, so this module copies each
+configured document into private evidence storage and links it only to the
+matching instance controls.
 
 * A new version is stored only when the content fingerprint changes (docx:
   SHA-256 of the bytes, Google Sheets: SHA-256 of all tab values), so the
   15-minute worker does not create a version per run.
 * One asset per (instance, file); every linked control shares it.
-* Only instances with a configured instance_id are touched.
+* Named links require a configured instance_id; global links resolve only to
+  active controls that actually own the configured item.
 """
 
 from __future__ import annotations
@@ -158,6 +161,69 @@ def _sync_one(
     return {"status": "stored", "evidence_asset_id": asset_id, "evidence_version_id": version_id, "new_links": new_links}
 
 
+def _controls_for_link(
+    connection: Connection,
+    link: google_sheets.DocumentLink,
+    *,
+    instance_id: str | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Return active, applicable controls grouped by their real instance ID.
+
+    A global supporting document resolves against the GRC database instead of
+    an operator-maintained name/ID list.  New applicable instances therefore
+    receive rolling evidence on the next sync, while unrelated control types
+    are not linked.
+    """
+
+    if link.scope == "instance":
+        if link.instance_id is None:
+            return {}
+        rows = connection.execute(
+            """
+            SELECT control.id, common.control_key, control.instance_id
+            FROM grc.instance_controls AS control
+            JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+            WHERE control.instance_id = %s AND common.control_key = ANY(%s)
+            ORDER BY control.id
+            """,
+            (link.instance_id, list(link.control_keys)),
+        ).fetchall()
+        return {link.instance_id: rows} if rows else {}
+    elif link.scope in {"all_active_instances", "all_matching_instances"}:
+        params: list[Any] = [list(link.control_keys)]
+        canary = ""
+        if instance_id is not None:
+            canary = " AND control.instance_id = %s"
+            params.append(instance_id)
+        applicability = ""
+        if link.scope == "all_matching_instances":
+            applicability = """
+            JOIN catalog.common_control_instance_types AS applicability
+              ON applicability.common_control_id = control.common_control_id
+             AND applicability.instance_type = instance.instance_type
+            """
+        rows = connection.execute(
+            """
+            SELECT control.id, common.control_key, control.instance_id
+            FROM grc.instance_controls AS control
+            JOIN grc.instances AS instance ON instance.id = control.instance_id
+            JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+            """ + applicability + """
+            WHERE common.control_key = ANY(%s)
+              AND instance.lifecycle_status = 'active'
+            """ + canary + " ORDER BY control.instance_id, control.id",
+            params,
+        ).fetchall()
+    else:
+        raise ValueError(f"unsupported document link scope: {link.scope}")
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        resolved_instance_id = row.get("instance_id")
+        if isinstance(resolved_instance_id, str) and resolved_instance_id:
+            grouped.setdefault(resolved_instance_id, []).append(row)
+    return grouped
+
+
 def sync_documents(
     connection: Connection,
     *,
@@ -175,7 +241,11 @@ def sync_documents(
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     try:
         targets = google_sheets.load_targets(settings)
-        if not targets.configured_instance_ids():
+        if (
+            not targets.configured_instance_ids()
+            and not targets.global_supporting_documents
+            and not google_sheets.all_active_instance_collector_controls(settings)
+        ):
             return []
         active = source or google_sheets.default_source(targets, settings)
         links = google_sheets.document_links(settings, active, instance_id=instance_id)
@@ -183,41 +253,47 @@ def sync_documents(
         return [{"status": "unavailable", "instance_id": instance_id, "error": str(error)}]
 
     if instance_id is not None:
-        if instance_id not in targets.configured_instance_ids():
+        has_global_scope = (
+            bool(targets.global_supporting_documents)
+            or bool(google_sheets.all_active_instance_collector_controls(settings))
+        )
+        if instance_id not in targets.configured_instance_ids() and not has_global_scope:
             return [{"status": "error", "error": "unknown_instance_id", "instance_id": instance_id}]
-        links = [link for link in links if link.instance_id == instance_id]
+        links = [
+            link for link in links
+            if link.scope in {"all_active_instances", "all_matching_instances"} or link.instance_id == instance_id
+        ]
 
     results: list[dict[str, Any]] = []
     for link in links:
-        if instance_id is not None and link.instance_id != instance_id:
+        groups = _controls_for_link(connection, link, instance_id=instance_id)
+        if not groups:
+            results.append({
+                "file": link.file,
+                "instance_id": link.instance_id,
+                "linked_controls": [],
+                "link_role": link.role,
+                "status": "no_matching_controls",
+            })
             continue
-        controls = connection.execute(
-            """
-            SELECT control.id, common.control_key
-            FROM grc.instance_controls AS control
-            JOIN catalog.common_controls AS common ON common.id = control.common_control_id
-            WHERE control.instance_id = %s AND common.control_key = ANY(%s)
-            ORDER BY control.id
-            """,
-            (link.instance_id, list(link.control_keys)),
-        ).fetchall()
-        entry: dict[str, Any] = {
-            "file": link.file,
-            "instance_id": link.instance_id,
-            "linked_controls": [row["control_key"] for row in controls],
-            "link_role": link.role,
-        }
-        if not controls:
-            results.append({**entry, "status": "no_matching_controls"})
-            continue
-        # Each file is its own savepoint: one storage or provider failure never
-        # rolls back (or orphans) the files already copied in this run.
-        savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
-        try:
-            with savepoint:
-                results.append({**entry, **_sync_one(connection, link, controls, active, at)})
-        except (BotoCoreError, ClientError, OSError, psycopg.Error) as error:
-            results.append({**entry, "status": "error", "error": type(error).__name__})
+        for resolved_instance_id, controls in groups.items():
+            scoped_link = google_sheets.DocumentLink(
+                link.file, resolved_instance_id, link.control_keys, link.role, link.scope,
+            )
+            entry: dict[str, Any] = {
+                "file": link.file,
+                "instance_id": resolved_instance_id,
+                "linked_controls": [row["control_key"] for row in controls],
+                "link_role": link.role,
+            }
+            # Each file is its own savepoint: one storage or provider failure never
+            # rolls back (or orphans) the files already copied in this run.
+            savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+            try:
+                with savepoint:
+                    results.append({**entry, **_sync_one(connection, scoped_link, controls, active, at)})
+            except (BotoCoreError, ClientError, OSError, psycopg.Error) as error:
+                results.append({**entry, "status": "error", "error": type(error).__name__})
     return results
 
 

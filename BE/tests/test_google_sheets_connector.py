@@ -21,6 +21,9 @@ SERVICE = "031662278928"
 POLICY_FILE_ID = "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44"
 POLICY_FOLDER_ID = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
 DEVICE_LEDGER_FILE_ID = "1n3teCXwya7jxQgbpzvJmLtL2_rc6sbO5"
+RECOVERY_REPORT_FILE = "09_점검·훈련·복구시험_결과보고서.docx"
+INCIDENT_PROCEDURE_FILE = "08_침해사고대응_및_복구절차서.docx"
+PRODUCT_PRESENCE_CONTROLS = {"GOV-C-02", "IEM-C-03", "IEM-C-18", "IEM-E-04"}
 
 
 def table(tab, headers, *rows, title="시험시트"):
@@ -100,6 +103,47 @@ def presence_settings(**overrides):
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
+def all_active_presence_settings(**overrides):
+    payload = json.loads(presence_settings()["GOOGLE_SHEETS_TARGETS_JSON"])
+    payload["document_presence_checks"] = [{
+        "control_key": "GOV-C-02",
+        "scope": "all_active_instances",
+        "file": "01_정보보호및개인정보보호_정책서.docx",
+    }]
+    payload["files"]["00_인스턴스_및_증적목록"]["drive_id"] = ""
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
+def incident_procedure_presence_settings(**overrides):
+    payload = json.loads(json.dumps(TARGETS))
+    payload["files"][INCIDENT_PROCEDURE_FILE] = {
+        "drive_id": "",
+        "drive_folder_id": POLICY_FOLDER_ID,
+        "local_file": INCIDENT_PROCEDURE_FILE,
+    }
+    payload["document_presence_checks"] = [
+        {
+            "control_key": "IEM-C-03",
+            "scope": "all_active_instances",
+            "file": INCIDENT_PROCEDURE_FILE,
+        },
+        {
+            "control_key": "IEM-E-04",
+            "scope": "all_active_instances",
+            "file": INCIDENT_PROCEDURE_FILE,
+        },
+        {
+            "control_key": "IEM-C-18",
+            "scope": "all_active_instances",
+            "file": INCIDENT_PROCEDURE_FILE,
+        },
+    ]
+    payload["files"]["00_인스턴스_및_증적목록"]["drive_id"] = ""
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
 def policy_search(*files):
     return {"files": list(files)}
 
@@ -127,6 +171,30 @@ def device_due_date_settings(**overrides):
         "tab": "device_assignment",
         "date_column": "반납일",
     }]
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
+def all_active_device_due_settings(**overrides):
+    payload = json.loads(device_due_date_settings()["GOOGLE_SHEETS_TARGETS_JSON"])
+    payload["ledger_due_date_checks"][0].pop("instance_id")
+    payload["ledger_due_date_checks"][0]["scope"] = "all_active_instances"
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
+def global_supporting_settings(**overrides):
+    payload = json.loads(json.dumps(TARGETS))
+    payload["files"][RECOVERY_REPORT_FILE] = {
+        "drive_id": "recovery-report-id",
+        "drive_folder_id": POLICY_FOLDER_ID,
+        "local_file": RECOVERY_REPORT_FILE,
+    }
+    payload["global_supporting_documents"] = [{
+        "file": RECOVERY_REPORT_FILE,
+        "control_keys": ["CON-C-02", "CON-C-08", "CON-E-02"],
+    }]
+    payload["files"]["00_인스턴스_및_증적목록"]["drive_id"] = ""
     payload.update(overrides)
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
@@ -354,6 +422,13 @@ class InstanceScopeTest(unittest.TestCase):
         self.assertEqual(sheets.configured_targets(empty, source), set())
         self.assertEqual(source.calls, [])
 
+    def test_global_supporting_document_does_not_depend_on_instance_ids_or_sheet_rules(self):
+        links = sheets.document_links(global_supporting_settings(), FakeSource({}), instance_id="039999999999")
+
+        self.assertEqual([(link.file, link.instance_id, link.control_keys, link.role, link.scope) for link in links if link.role == "supporting"], [
+            (RECOVERY_REPORT_FILE, None, ("CON-C-02", "CON-C-08", "CON-E-02"), "supporting", "all_matching_instances"),
+        ])
+
     def test_legacy_sheet_rules_never_run_or_create_targets(self):
         source = self.source()
         self.assertEqual(sheets.collect_for_instance("GOV-C-06", COMPANY, settings=settings(), source=source, today=TODAY), [])
@@ -372,8 +447,10 @@ class InstanceScopeTest(unittest.TestCase):
         source = self.source()
         links = sheets.document_links(settings(), source)
         self.assertEqual([(l.file, l.instance_id, l.control_keys, l.role) for l in links], [
-            ("01_정보보호및개인정보보호_정책서.docx", COMPANY, ("GOV-C-02",), "judgment_basis"),
+            ("01_정보보호및개인정보보호_정책서.docx", None, ("GOV-C-02",), "judgment_basis"),
+            ("08_침해사고대응_및_복구절차서.docx", None, ("IEM-C-03", "IEM-C-18", "IEM-E-04"), "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",), "supporting"),
+            (RECOVERY_REPORT_FILE, None, ("CON-C-02", "CON-C-08", "CON-E-02"), "supporting"),
         ])
         self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
 
@@ -381,6 +458,8 @@ class InstanceScopeTest(unittest.TestCase):
         links = sheets.document_links(settings(), self.source(), instance_id=COMPANY)
         self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
+            ("08_침해사고대응_및_복구절차서.docx", COMPANY, "judgment_basis"),
+            (RECOVERY_REPORT_FILE, None, "supporting"),
         ])
 
     def test_unconfigured_control_links_do_not_block_automatic_document_check(self):
@@ -397,6 +476,8 @@ class InstanceScopeTest(unittest.TestCase):
 
         self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
+            ("08_침해사고대응_및_복구절차서.docx", COMPANY, "judgment_basis"),
+            (RECOVERY_REPORT_FILE, None, "supporting"),
         ])
         self.assertEqual(source.calls, [])
 
@@ -499,12 +580,44 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
             "GOV-C-02", COMPANY, settings=presence_settings(), source=source,
         )
 
-        self.assertEqual(sheets.document_presence_targets(presence_settings()), {("GOV-C-02", COMPANY)})
+        self.assertEqual(sheets.document_presence_targets(presence_settings()), set())
+        self.assertEqual(sheets.all_active_instance_document_presence_controls(presence_settings()), PRODUCT_PRESENCE_CONTROLS)
         self.assertEqual(sheets.instance_collection_mode("GOV-C-02", COMPANY, settings=presence_settings()), "automated_collection")
         self.assertEqual([(item["source"], item["judgment"], item["finding_id"]) for item in observations], [
             ("Google Drive", "passed", "GOV-C-02"),
         ])
         self.assertEqual(source.calls, [(self.file, "presence")])
+
+    def test_all_active_scope_applies_to_each_instance_control_without_static_ids(self):
+        presence = sheets.FilePresence(self.file, self.file, "application/haansoftdocx", "https://drive.example/policy")
+        settings = all_active_presence_settings()
+
+        company = sheets.collect_document_presence_for_instance(
+            "GOV-C-02", COMPANY, settings=settings, source=self.source(presence),
+        )
+        service = sheets.collect_document_presence_for_instance(
+            "GOV-C-02", SERVICE, settings=settings, source=self.source(presence),
+        )
+
+        self.assertEqual(sheets.document_presence_targets(settings), set())
+        self.assertEqual(sheets.all_active_instance_document_presence_controls(settings), PRODUCT_PRESENCE_CONTROLS)
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-02", COMPANY, settings=settings), "automated_collection")
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-02", SERVICE, settings=settings), "automated_collection")
+        self.assertEqual([item["judgment"] for item in company], ["passed"])
+        self.assertEqual([item["judgment"] for item in service], ["passed"])
+
+    def test_all_active_scope_rejects_an_instance_id_or_unknown_scope(self):
+        invalid = json.loads(all_active_presence_settings()["GOOGLE_SHEETS_TARGETS_JSON"])
+        invalid["files"]["invalid.docx"] = {"drive_id": "invalid-file"}
+        invalid["document_presence_checks"][0]["control_key"] = "GOV-C-77"
+        invalid["document_presence_checks"][0]["file"] = "invalid.docx"
+        invalid["document_presence_checks"][0]["instance_id"] = COMPANY
+        with self.assertRaisesRegex(sheets.SheetsError, "all_active_instances"):
+            sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(invalid, ensure_ascii=False)})
+        invalid["document_presence_checks"][0].pop("instance_id")
+        invalid["document_presence_checks"][0]["scope"] = "everywhere"
+        with self.assertRaisesRegex(sheets.SheetsError, "all_active_instances"):
+            sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(invalid, ensure_ascii=False)})
 
     def test_presence_check_creates_only_its_instance_judgment_evidence_link(self):
         source = FakeSource({})
@@ -570,10 +683,70 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
                 ("AST-C-07", COMPANY),
             })
 
-    def test_other_instances_never_receive_the_policy_presence_observation(self):
-        self.assertEqual(sheets.collect_document_presence_for_instance(
+    def test_other_instances_receive_the_global_policy_presence_observation(self):
+        observations = sheets.collect_document_presence_for_instance(
             "GOV-C-02", SERVICE, settings=presence_settings(), source=self.source(sheets.FilePresence(self.file, self.file, sheets.DOCX_MIME, "drive")),
-        ), [])
+        )
+        self.assertEqual([item["judgment"] for item in observations], ["passed"])
+
+
+class IncidentProcedurePresenceCollectorTest(unittest.TestCase):
+    controls = ("IEM-C-03", "IEM-C-18", "IEM-E-04")
+
+    def source(self, presence):
+        return FakeSource({}, presences={INCIDENT_PROCEDURE_FILE: presence})
+
+    def test_active_procedure_passes_for_each_configured_active_control(self):
+        values = incident_procedure_presence_settings()
+        presence = sheets.FilePresence(
+            INCIDENT_PROCEDURE_FILE,
+            INCIDENT_PROCEDURE_FILE,
+            "application/haansoftdocx",
+            "https://drive.example/incident-procedure",
+        )
+
+        for control_key in self.controls:
+            with self.subTest(control_key=control_key):
+                observations = sheets.collect_document_presence_for_instance(
+                    control_key, COMPANY, settings=values, source=self.source(presence),
+                )
+                self.assertEqual([item["judgment"] for item in observations], ["passed"])
+                self.assertEqual(observations[0]["finding_id"], control_key)
+        self.assertEqual(
+            sheets.all_active_instance_document_presence_controls(values),
+            PRODUCT_PRESENCE_CONTROLS,
+        )
+
+    def test_missing_procedure_is_failed_but_drive_errors_are_inconclusive(self):
+        values = incident_procedure_presence_settings()
+        cases = (
+            (sheets.DocumentMissingError("파일 없음"), "failed"),
+            (sheets.SheetsError("Google API에 연결하지 못했습니다."), "inconclusive"),
+            (sheets.SheetsError("Google Drive 파일 검색 응답 형식이 올바르지 않습니다."), "inconclusive"),
+        )
+
+        for presence, expected in cases:
+            with self.subTest(expected=expected):
+                observations = sheets.collect_document_presence_for_instance(
+                    "IEM-E-04", COMPANY, settings=values, source=self.source(presence),
+                )
+                self.assertEqual([item["judgment"] for item in observations], [expected])
+
+    def test_one_document_is_judgment_basis_for_only_the_three_configured_controls(self):
+        links = sheets.document_links(
+            incident_procedure_presence_settings(), FakeSource({}), instance_id=COMPANY,
+        )
+
+        self.assertIn(
+            sheets.DocumentLink(
+                INCIDENT_PROCEDURE_FILE,
+                COMPANY,
+            self.controls,
+                "judgment_basis",
+                "all_active_instances",
+            ),
+            links,
+        )
 
 
 class LedgerDueDateCollectorTest(unittest.TestCase):
@@ -647,6 +820,23 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
         self.assertEqual(device_links, [sheets.DocumentLink(self.file, COMPANY, ("AST-C-07",), "judgment_basis")])
         self.assertEqual(sheets.configured_targets(device_due_date_settings()), {("AST-C-07", COMPANY)})
 
+    def test_all_active_ledger_scope_applies_without_an_instance_id(self):
+        settings = all_active_device_due_settings()
+        source = self.source(("노트북-A", date(2026, 10, 2)))
+
+        company = sheets.collect_for_instance("AST-C-07", COMPANY, settings=settings, source=source, today=TODAY)
+        service = sheets.collect_for_instance("AST-C-07", SERVICE, settings=settings, source=source, today=TODAY)
+        links = sheets.document_links(settings, source=source)
+
+        self.assertEqual(sheets.configured_targets(settings), set())
+        self.assertEqual(sheets.all_active_instance_ledger_controls(settings), {"AST-C-07"})
+        self.assertEqual([item["judgment"] for item in company], ["failed"])
+        self.assertEqual([item["judgment"] for item in service], ["failed"])
+        self.assertEqual(
+            [(link.file, link.instance_id, link.scope) for link in links if link.file == self.file],
+            [(self.file, None, "all_active_instances")],
+        )
+
 
 class GoogleDriveSourceTest(unittest.TestCase):
     def setUp(self):
@@ -659,7 +849,11 @@ class GoogleDriveSourceTest(unittest.TestCase):
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", "2026. 9. 30"]]}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", 46295]]}]},
         ]
-        source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
+        values = settings()
+        payload = json.loads(values["GOOGLE_SHEETS_TARGETS_JSON"])
+        payload["files"]["fixture-procedure.docx"] = {"drive_id": "doc-08", "local_file": "fixture-procedure.docx"}
+        values["GOOGLE_SHEETS_TARGETS_JSON"] = json.dumps(payload, ensure_ascii=False)
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
         urls = []
         with patch.object(source, "_access_token", return_value="token"), \
              patch.object(source, "_request", side_effect=lambda url, **_: urls.append(url) or json.dumps(responses.pop(0)).encode()):
@@ -671,14 +865,18 @@ class GoogleDriveSourceTest(unittest.TestCase):
 
     def test_docx_is_downloaded_from_drive(self):
         data = docx_bytes([["대상", "기한", "담당", "근거"], ["고객사", "24시간", "칠은서", "계약"]])
-        source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
+        values = settings(files={
+            **TARGETS["files"],
+            "fixture-procedure.docx": {"drive_id": "doc-08", "local_file": "fixture-procedure.docx"},
+        })
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
         responses = [
             json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.DOCX_MIME, "size": str(len(data)), "trashed": False}).encode(),
             data,
         ]
         with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
-            notice = source.table("08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한")
-            ref = source.document("08_침해사고대응_및_복구절차서.docx")
+            notice = source.table("fixture-procedure.docx", "표: 대상, 기한")
+            ref = source.document("fixture-procedure.docx")
         self.assertIn("doc-08?alt=media", request.call_args_list[1].args[0])
         self.assertEqual(notice.link(2), "https://drive.google.com/file/d/doc-08/view")
         self.assertEqual(ref.fingerprint, sheets.hashlib.sha256(data).hexdigest())
@@ -811,7 +1009,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
         xlsx = xlsx_bytes([["위험ID", "담당자"], ["R-1", "담당자"]])
         payload = json.loads(settings()["GOOGLE_SHEETS_TARGETS_JSON"])
         payload["files"]["02_통제운영대장"]["local_file"] = "ledger.xlsx"
-        payload["files"]["08_침해사고대응_및_복구절차서.docx"]["local_file"] = "procedure.docx"
+        payload["files"]["fixture-procedure.docx"] = {"drive_id": "doc-08", "local_file": "procedure.docx"}
         with TemporaryDirectory() as directory:
             from pathlib import Path
 
@@ -819,7 +1017,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
             Path(directory, "procedure.docx").write_bytes(docx)
             source = sheets.LocalSource(directory, sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload)}))
             self.assertEqual(source.table("02_통제운영대장", "risk_register").rows[0][1]["위험ID"].text, "R-1")
-            self.assertEqual(source.table("08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한").rows[0][1]["대상"].text, "고객사")
+            self.assertEqual(source.table("fixture-procedure.docx", "표: 대상, 기한").rows[0][1]["대상"].text, "고객사")
 
     def test_local_directory_setting_replaces_google_drive(self):
         targets = sheets.load_targets(settings())
@@ -855,7 +1053,9 @@ class GoogleDriveSourceTest(unittest.TestCase):
         }
         targets = sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)})
 
-        self.assertEqual(sheets.document_presence_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)}), {("GOV-C-02", COMPANY)})
+        settings = {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)}
+        self.assertEqual(sheets.document_presence_targets(settings), set())
+        self.assertEqual(sheets.all_active_instance_document_presence_controls(settings), PRODUCT_PRESENCE_CONTROLS)
         self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_id, POLICY_FILE_ID)
         self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_folder_id, POLICY_FOLDER_ID)
 
@@ -871,9 +1071,10 @@ class GoogleDriveSourceTest(unittest.TestCase):
                 "file": "01_정보보호및개인정보보호_정책서.docx",
             }],
         }
-        actual = sheets.document_presence_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)})
+        settings = {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)}
 
-        self.assertEqual(actual, {("GOV-C-02", COMPANY), ("GOV-C-02", "031662278928")})
+        self.assertEqual(sheets.document_presence_targets(settings), set())
+        self.assertEqual(sheets.all_active_instance_document_presence_controls(settings), PRODUCT_PRESENCE_CONTROLS)
 
 
 class Result:
@@ -931,7 +1132,12 @@ class DriveDocumentSyncTest(unittest.TestCase):
             return []
 
         connection = ScriptedConnection(answer)
-        targets = replace(sheets.load_targets(settings()), document_presence_checks=(), ledger_due_date_checks=())
+        targets = replace(
+            sheets.load_targets(settings()),
+            document_presence_checks=(),
+            ledger_due_date_checks=(),
+            global_supporting_documents=(),
+        )
         with patch.object(sheets, "load_targets", return_value=targets), \
              patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
             first = sheet_documents.sync_documents(connection, collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc), settings=settings(), source=source)
@@ -943,10 +1149,111 @@ class DriveDocumentSyncTest(unittest.TestCase):
         self.assertEqual(put.call_count, 1)
         self.assertEqual(put.call_args.args[3], sheets.DOCX_MIME)
 
-    def test_nothing_happens_without_configured_instances(self):
+    def test_nothing_happens_without_configured_or_all_active_document_targets(self):
         connection = ScriptedConnection(lambda text, params: [])
-        self.assertEqual(sheet_documents.sync_documents(connection, settings=settings(instances={})), [])
+        targets = replace(
+            sheets.load_targets(settings(instances={})),
+            document_presence_checks=(),
+            ledger_due_date_checks=(),
+            global_supporting_documents=(),
+        )
+        with patch.object(sheets, "load_targets", return_value=targets):
+            self.assertEqual(sheet_documents.sync_documents(connection, settings=settings(instances={})), [])
         self.assertEqual(connection.executed, [])
+
+    def test_all_active_judgment_document_creates_one_scoped_version_per_active_control(self):
+        settings_value = all_active_presence_settings()
+        targets = replace(
+            sheets.load_targets(settings_value),
+            document_presence_checks=(sheets.DocumentPresenceCheck("GOV-C-02", None, "01_정보보호및개인정보보호_정책서.docx"),),
+            global_supporting_documents=(),
+        )
+
+        def answer(text, params):
+            if "instance.lifecycle_status = 'active'" in text:
+                self.assertEqual(params, [["GOV-C-02"]])
+                return [
+                    {"id": "090001000001", "control_key": "GOV-C-02", "instance_id": COMPANY},
+                    {"id": "090001000002", "control_key": "GOV-C-02", "instance_id": SERVICE},
+                ]
+            return []
+
+        connection = ScriptedConnection(answer)
+
+        def store(_connection, link, controls, _source, _at):
+            return {
+                "status": "stored",
+                "evidence_version_id": "120001000001" if link.instance_id == COMPANY else "120001000002",
+                "new_links": len(controls),
+            }
+
+        with patch.object(sheets, "load_targets", return_value=targets), \
+             patch.object(sheet_documents, "_sync_one", side_effect=store):
+            result = sheet_documents.sync_documents(connection, settings=settings_value, source=FakeSource({}))
+
+        self.assertEqual([(item["instance_id"], item["linked_controls"], item["link_role"], item["status"]) for item in result], [
+            (COMPANY, ["GOV-C-02"], "judgment_basis", "stored"),
+            (SERVICE, ["GOV-C-02"], "judgment_basis", "stored"),
+        ])
+        versions, errors = sheet_documents.source_evidence_context(result)
+        self.assertEqual(versions, {
+            ("GOV-C-02", COMPANY): ("120001000001",),
+            ("GOV-C-02", SERVICE): ("120001000002",),
+        })
+        self.assertEqual(errors, {})
+
+    def test_global_supporting_report_links_only_active_applicable_controls_and_never_creates_a_test_run(self):
+        system = "030001000001"
+        data = docx_bytes([["대상", "결과"], ["복구시험", "완료"]])
+        state = {"assets": {}, "versions": {}, "links": set()}
+
+        def answer(text, params):
+            if "common_control_instance_types" in text:
+                self.assertEqual(set(params[0]), {"CON-C-02", "CON-C-08", "CON-E-02"})
+                return [
+                    {"id": "090001000001", "control_key": "CON-C-02", "instance_id": system},
+                    {"id": "090001000002", "control_key": "CON-C-08", "instance_id": system},
+                    {"id": "090001000003", "control_key": "CON-E-02", "instance_id": system},
+                    {"id": "090001000004", "control_key": "CON-C-08", "instance_id": SERVICE},
+                ]
+            if "FROM evidence.evidence_assets WHERE asset_key" in text:
+                asset_id = state["assets"].get(params[0])
+                return [{"id": asset_id}] if asset_id else []
+            if "INSERT INTO evidence.evidence_assets" in text:
+                state["assets"][params[1]] = params[0]
+            if "FROM evidence.evidence_versions WHERE evidence_asset_id" in text:
+                version = state["versions"].get(params[0])
+                return [version] if version else []
+            if "INSERT INTO evidence.evidence_versions" in text:
+                state["versions"][params[1]] = {"id": params[0], "version_no": params[2], "fingerprint": json.loads(params[-1])["content_fingerprint"]}
+            if "FROM evidence.control_evidence_links" in text:
+                return [{"?column?": 1}] if (params[0], params[1]) in state["links"] else []
+            if "INSERT INTO evidence.control_evidence_links" in text:
+                state["links"].add((params[1], params[2]))
+            return []
+
+        connection = ScriptedConnection(answer)
+        targets = replace(sheets.load_targets(global_supporting_settings()), document_presence_checks=(), ledger_due_date_checks=())
+        with patch.object(sheets, "load_targets", return_value=targets), \
+             patch.object(sheet_documents.ids, "next_id", side_effect=[
+                 "110001000001", "140001000001", "140001000002", "140001000003", "120001000001",
+                 "110001000002", "140001000004", "120001000002",
+             ]), \
+             patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
+            result = sheet_documents.sync_documents(
+                connection,
+                collected_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
+                settings=global_supporting_settings(),
+                source=FakeSource({}, documents={RECOVERY_REPORT_FILE: data}),
+            )
+
+        self.assertEqual([(item["instance_id"], tuple(item["linked_controls"]), item["link_role"], item["status"]) for item in result], [
+            (system, ("CON-C-02", "CON-C-08", "CON-E-02"), "supporting", "stored"),
+            (SERVICE, ("CON-C-08",), "supporting", "stored"),
+        ])
+        self.assertEqual(put.call_count, 2)
+        self.assertEqual(sheet_documents.source_evidence_context(result), ({}, {}))
+        self.assertFalse(any("testing.test_run_evidence" in text for text, _ in connection.executed))
 
     def test_control_links_error_is_returned_as_an_observable_document_failure(self):
         source = FakeSource({
@@ -985,7 +1292,12 @@ class DriveDocumentSyncTest(unittest.TestCase):
             return []
 
         connection = ScriptedConnection(answer)
-        targets = replace(sheets.load_targets(settings()), document_presence_checks=(), ledger_due_date_checks=())
+        targets = replace(
+            sheets.load_targets(settings()),
+            document_presence_checks=(),
+            ledger_due_date_checks=(),
+            global_supporting_documents=(),
+        )
         with patch.object(sheets, "load_targets", return_value=targets), \
              patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version"):
             result = sheet_documents.sync_documents(connection, settings=settings(), source=source, instance_id=COMPANY)
@@ -1000,7 +1312,7 @@ class SnapshotIntegrationTest(unittest.TestCase):
 
     def test_due_controls_adds_only_targeted_instance_controls_with_daily_cadence(self):
         def answer(text, params):
-            if "control.instance_id = ANY" in text:
+            if "instance.lifecycle_status = 'active'" in text:
                 return [self.row("090001000002", "GOV-C-06", COMPANY, "daily"), self.row("090001000003", "GOV-C-06", "030001000009", "daily")]
             return [self.row("090001000001", "SCF-C-01", "030001000001", "daily")]
 
@@ -1009,9 +1321,9 @@ class SnapshotIntegrationTest(unittest.TestCase):
         self.assertEqual([control.id for control in controls], ["090001000001", "090001000002"])
         self.assertEqual(len(snapshots.due_controls(ScriptedConnection(answer), targets=set())), 1)
 
-    def test_due_controls_keeps_chibbo_policy_presence_monthly_and_instance_scoped(self):
+    def test_due_controls_keeps_a_legacy_explicit_policy_check_instance_scoped(self):
         def answer(text, params):
-            if "control.instance_id = ANY" in text:
+            if "instance.lifecycle_status = 'active'" in text:
                 return [
                     self.row("090001000004", "GOV-C-02", COMPANY, "monthly"),
                     self.row("090001000005", "GOV-C-02", "030001000009", "monthly"),
@@ -1019,15 +1331,55 @@ class SnapshotIntegrationTest(unittest.TestCase):
             return []
 
         controls = snapshots.due_controls(
-            ScriptedConnection(answer), targets={("GOV-C-02", COMPANY)},
+            ScriptedConnection(answer), targets={("GOV-C-02", COMPANY)}, all_active_controls=set(),
         )
         self.assertEqual([(control.instance_id, control.control_key, control.frequency) for control in controls], [
             (COMPANY, "GOV-C-02", "monthly"),
         ])
 
+    def test_due_controls_expands_an_all_active_drive_item_to_each_active_matching_control(self):
+        def answer(text, params):
+            if "instance.lifecycle_status = 'active'" in text:
+                self.assertEqual(params, (sorted(snapshots.VALID_FREQUENCIES), ["GOV-C-02"]))
+                return [
+                    self.row("090001000004", "GOV-C-02", COMPANY, "monthly"),
+                    self.row("090001000005", "GOV-C-02", SERVICE, "daily"),
+                ]
+            return []
+
+        with patch.object(live, "all_active_instance_collector_controls", return_value={"GOV-C-02"}):
+            controls = snapshots.due_controls(ScriptedConnection(answer), targets=set())
+
+        self.assertEqual([(control.instance_id, control.control_key, control.frequency) for control in controls], [
+            (COMPANY, "GOV-C-02", "monthly"),
+            (SERVICE, "GOV-C-02", "daily"),
+        ])
+
+    def test_due_controls_schedules_incident_procedure_presence_daily_for_each_active_control(self):
+        keys = ["IEM-C-03", "IEM-C-18", "IEM-E-04"]
+
+        def answer(text, params):
+            if "instance.lifecycle_status = 'active'" in text:
+                self.assertEqual(params, (sorted(snapshots.VALID_FREQUENCIES), keys))
+                return [
+                    self.row("090001000007", "IEM-C-03", COMPANY, "ad_hoc"),
+                    self.row("090001000008", "IEM-C-18", COMPANY, "ad_hoc"),
+                    self.row("090001000009", "IEM-E-04", SERVICE, "event_driven"),
+                ]
+            return []
+
+        controls = snapshots.due_controls(
+            ScriptedConnection(answer), targets=set(), all_active_controls=set(keys),
+        )
+        self.assertEqual([(control.instance_id, control.control_key, control.frequency) for control in controls], [
+            (COMPANY, "IEM-C-03", "daily"),
+            (COMPANY, "IEM-C-18", "daily"),
+            (SERVICE, "IEM-E-04", "daily"),
+        ])
+
     def test_due_controls_keeps_device_ledger_check_daily_and_instance_scoped(self):
         def answer(text, params):
-            if "control.instance_id = ANY" in text:
+            if "instance.lifecycle_status = 'active'" in text:
                 return [
                     self.row("090001000006", "AST-C-07", COMPANY, "daily"),
                     self.row("090001000007", "AST-C-07", "030001000009", "daily"),
@@ -1155,12 +1507,37 @@ class RetestIntegrationTest(unittest.TestCase):
                        "reference": "drive", "observed_at": "2026-10-03T00:00:00Z", "judgment": "passed", "summary": "활성 파일"}
         seen = []
         with patch.object(live, "instance_collector_targets", return_value={("GOV-C-02", COMPANY)}), \
+             patch.object(live, "all_active_instance_collector_controls", return_value=set()), \
              patch.object(retests, "complete_automated", side_effect=lambda conn, run, observations, at: seen.append((run, observations)) or {"test_run_id": run}):
             results = retests.run_pending_automated_retests(
                 ScriptedConnection(answer), collect=lambda key: [], instance_collect=lambda key, instance: [observation],
             )
         self.assertEqual(results, [{"test_run_id": "160001000003"}])
         self.assertEqual(seen, [("160001000003", [observation])])
+
+    def test_pending_retest_recollects_an_all_active_drive_item_for_each_active_instance(self):
+        def answer(text, params):
+            self.assertIn("instance.lifecycle_status = 'active'", text)
+            return [
+                {"test_run_id": "160001000005", "control_key": "GOV-C-02", "instance_id": COMPANY},
+                {"test_run_id": "160001000006", "control_key": "GOV-C-02", "instance_id": SERVICE},
+            ]
+
+        seen = []
+        with patch.object(live, "instance_collector_targets", return_value=set()), \
+             patch.object(live, "all_active_instance_collector_controls", return_value={"GOV-C-02"}), \
+             patch.object(retests, "complete_automated", side_effect=lambda conn, run, observations, at: seen.append((run, observations)) or {"test_run_id": run}):
+            results = retests.run_pending_automated_retests(
+                ScriptedConnection(answer),
+                collect=lambda key: [],
+                instance_collect=lambda key, instance: [{"judgment": "passed", "instance": instance}],
+            )
+
+        self.assertEqual(results, [{"test_run_id": "160001000005"}, {"test_run_id": "160001000006"}])
+        self.assertEqual(seen, [
+            ("160001000005", [{"judgment": "passed", "instance": COMPANY}]),
+            ("160001000006", [{"judgment": "passed", "instance": SERVICE}]),
+        ])
 
 
 class DefinitionConstraintTest(unittest.TestCase):

@@ -960,8 +960,10 @@ def run_pending_automated_retests(
         FROM workflow.automated_retest_requests AS request
         JOIN workflow.issues AS issue ON issue.id = request.issue_id
         JOIN grc.instance_controls AS control ON control.id = issue.instance_control_id
+        JOIN grc.instances AS instance ON instance.id = control.instance_id
         JOIN catalog.common_controls AS common ON common.id = control.common_control_id
         WHERE request.status = 'pending_automation'
+          AND instance.lifecycle_status = 'active'
         ORDER BY request.requested_at, request.test_run_id
         """
     ).fetchall()

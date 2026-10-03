@@ -134,6 +134,11 @@ def materialize_live_verification_snapshot(instanceControlId: str) -> tuple[Resp
                 return jsonify(previous.response), previous.status
             selected = service.control(connection, instanceControlId, allowed_instances)
             has_instance_collector = live.has_instance_collector(selected["control_key"], selected["instance_id"])
+            if (
+                selected["control_key"] in live.all_active_instance_collector_controls()
+                and selected.get("lifecycle_status", "active") != "active"
+            ):
+                has_instance_collector = False
             if selected["control_key"] not in live.COLLECTORS and not has_instance_collector:
                 raise ApiProblem(409, "LIVE_PROVIDER_NOT_CONFIGURED", "이 통제에는 저장 가능한 실시간 제공자 연동이 설정되어 있지 않습니다.")
             if has_instance_collector:
