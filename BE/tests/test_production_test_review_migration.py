@@ -149,6 +149,13 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("SET frequency = 'daily'", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
 
+    def test_supplier_live_collectors_are_scheduled_daily(self) -> None:
+        sql = (ROOT / "database" / "migrations" / "0033_schedule_supplier_live_collectors_daily.sql").read_text(encoding="utf-8")
+
+        self.assertIn("control.control_key IN ('SUP-C-02', 'SUP-E-04')", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
     def test_iam_c_03_and_iem_c_04_use_distinct_test_definition_ids(self) -> None:
         iem_sql = IEM_C_04_MIGRATION.read_text(encoding="utf-8")
         iam_sql = IAM_C_03_MIGRATION.read_text(encoding="utf-8")
