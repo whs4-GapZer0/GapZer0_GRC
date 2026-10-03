@@ -65,7 +65,7 @@ WITH verification_plan(control_key, collection_mode) AS (
         ('CON-C-01', 'manual_upload'), ('CON-C-02', 'manual_upload'),
         ('CON-C-03', 'automated_collection'), ('CON-C-04', 'manual_upload'),
         ('CON-C-05', 'manual_upload'), ('CON-C-06', 'manual_upload'),
-        ('CON-C-07', 'manual_upload'), ('CON-C-08', 'manual_upload'),
+        ('CON-C-07', 'automated_collection'), ('CON-C-08', 'manual_upload'),
         ('CON-E-01', 'manual_upload'), ('CON-E-02', 'manual_upload'),
         ('CON-E-03', 'manual_upload'),
         ('INF-C-01', 'automated_collection'), ('INF-E-01', 'automated_collection'),

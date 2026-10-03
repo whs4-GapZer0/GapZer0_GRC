@@ -11,6 +11,7 @@ MIGRATION = ROOT / "database" / "migrations" / "0019_publish_eunsu_test_review_d
 CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0021_schedule_eunsu_live_verification_controls.sql"
 PUBLISHED_CADENCE_MIGRATION = ROOT / "database" / "migrations" / "0022_align_instance_control_cadences_to_published_plan.sql"
 CADENCE_FOLLOW_UP_MIGRATION = ROOT / "database" / "migrations" / "0023_reconcile_published_cadence_followups.sql"
+CON_C_07_MIGRATION = ROOT / "database" / "migrations" / "0024_publish_con_c_07_aws_backup_verification.sql"
 ISA_CHECKLIST_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_isa_test_review_checklists.sql"
 CHIBBO_POLICY_PRESENCE_RETARGET_MIGRATION = ROOT / "database" / "migrations" / "0028_retarget_chibbo_gov_c_02_policy_presence.sql"
 
@@ -64,6 +65,15 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         }.items():
             self.assertIn(f"('{control_key}', '{frequency}')", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM cadence.frequency", sql)
+
+    def test_con_c_07_is_published_as_a_daily_automated_backup_resource_check(self) -> None:
+        sql = CON_C_07_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("('CON-C-07', '150002700013', 'automated_collection'", sql)
+        self.assertIn("AWS Backup 보호 리소스", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
 
     def test_migration_keeps_executed_revision_immutable(self) -> None:
         sql = MIGRATION.read_text(encoding="utf-8")

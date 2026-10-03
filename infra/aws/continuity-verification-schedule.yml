@@ -1,0 +1,82 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Daily GapZer0 continuity verification trigger — isolates the EventBridge schedule from bootstrap-stack drift and invokes only the existing snapshot worker.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    ref:
+      - at: infra/aws/README.md
+        has: continuity verification schedule deployment boundary
+        scope: stack
+
+Parameters:
+  WebInstanceId:
+    Type: AWS::EC2::Instance::Id
+    AllowedPattern: '^i-[0-9a-f]+$'
+    Description: Existing GapZer0 web instance that hosts the snapshot-worker systemd service.
+
+Resources:
+  DailyLiveVerificationScheduleRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: lets EventBridge start the existing daily verification worker without direct application, database, or secret access
+        must:
+          - trust only events.amazonaws.com
+          - allow SendCommand only for the supplied web instance and AWS-RunShellScript document
+        mutable: review-required
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RunOnlyGapZer0DailySnapshot
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstanceId}'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
+
+  DailyLiveVerificationSchedule:
+    Type: AWS::Events::Rule
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: starts the due-snapshot worker once each day; CON-C-07 evaluates AWS Backup protected-resource presence in that worker
+        must:
+          - keep the target scoped to the supplied web instance
+          - do not use the rule as evidence of backup integrity or a restore test
+        mutable: review-required
+    Properties:
+      Name: !Sub '${AWS::StackName}-daily-live-verification'
+      Description: Daily immutable live-verification snapshots, including CON-C-07 AWS Backup protected-resource presence.
+      ScheduleExpression: cron(0 0 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: RunGapZer0SnapshotWorker
+          Arn: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
+          RoleArn: !GetAtt DailyLiveVerificationScheduleRole.Arn
+          Input: '{"commands":["systemctl start gapzero-snapshot-worker.service"]}'
+          RunCommandParameters:
+            RunCommandTargets:
+              - Key: InstanceIds
+                Values:
+                  - !Ref WebInstanceId
+
+Outputs:
+  RuleName:
+    Description: EventBridge rule that starts the daily continuity snapshot worker.
+    Value: !Ref DailyLiveVerificationSchedule
+  RuleArn:
+    Description: ARN of the EventBridge rule that starts the daily continuity snapshot worker.
+    Value: !GetAtt DailyLiveVerificationSchedule.Arn
+  InvocationRoleArn:
+    Description: Least-privilege EventBridge role permitted to start the worker.
+    Value: !GetAtt DailyLiveVerificationScheduleRole.Arn

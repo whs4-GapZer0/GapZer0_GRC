@@ -185,6 +185,43 @@ def collect_con_c_01(*, aws_client_factory: Callable[..., Any] | None = None, az
     )
 
 
+def collect_con_c_07(*, aws_client_factory: Callable[..., Any] | None = None) -> list[dict[str, Any]]:
+    """CON-C-07: confirm that AWS Backup exposes at least one protected resource.
+
+    This is deliberately narrower than CON-C-01. It establishes the daily
+    presence of an AWS Backup recovery asset, but does not infer an RPO,
+    recovery-point freshness, integrity, or restore-test result.
+    """
+
+    reference = "backup:ListProtectedResources"
+    try:
+        settings = _settings()
+        client = _aws_client(settings, aws_client_factory)
+        protected, complete = _aws_pages(client, "list_protected_resources", "Results")
+        if not complete:
+            return _inconclusive(
+                "AWS Backup", "AWS account", reference,
+                "AWS Backup 보호 리소스 결과가 완전하지 않아 존재 여부를 판정할 수 없습니다.",
+            )
+        if not protected:
+            return normalize_observations([
+                _observation(
+                    "AWS Backup", "AWS account", reference, "failed",
+                    "AWS Backup 보호 리소스를 찾지 못했습니다.",
+                )
+            ])
+        return normalize_observations([
+            _observation(
+                "AWS Backup", "AWS account", reference, "passed",
+                f"AWS Backup 보호 리소스 {len(protected)}건을 확인했습니다.",
+            )
+        ])
+    except ConfigurationError as error:
+        return _inconclusive("AWS Backup", "AWS account", reference, str(error), connection_state="unconnected")
+    except (ConnectorError, ClientError, BotoCoreError, AttributeError, TypeError, ValueError) as error:
+        return _inconclusive("AWS Backup", "AWS account", reference, str(error), connection_state="unavailable")
+
+
 def _rpo_hours(settings: Mapping[str, str]) -> float:
     try:
         rpo = float(settings.get("CONTINUITY_RPO_HOURS", ""))

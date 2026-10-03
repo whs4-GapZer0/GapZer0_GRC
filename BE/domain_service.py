@@ -487,9 +487,9 @@ PUBLISHED_CONTROL_FREQUENCIES = {
     # Identity and access management: these established live collector checks
     # are the daily records in the published Test & Review plan.
     "IAM-C-01": "daily", "IAM-C-02": "daily", "IAM-E-01": "daily", "IAM-E-02": "daily",
-    # Continuity: backup status is daily; its monthly policy review is a
-    # separate event within the same published control.
-    "CON-C-01": "daily",
+    # Continuity: AWS Backup status is collected daily; policy and restore
+    # exercises remain separate evidence paths.
+    "CON-C-01": "daily", "CON-C-07": "daily",
     # The Trivy secret scan is CI/deploy triggered plus a weekly full scan.
     "INF-C-01": "weekly", "INF-E-01": "daily",
     # Information security assurance

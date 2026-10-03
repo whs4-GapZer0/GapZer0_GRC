@@ -234,6 +234,12 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
             RequiredSource("Azure Backup", "Microsoft.RecoveryServices/vaults/backupProtectedItems"),
         ),
     ),
+    "CON-C-07": ControlProfile(
+        method="AWS Backup 보호 리소스의 일일 존재 여부 확인",
+        sample="현재 AWS Backup 보호 리소스 전체",
+        pass_criteria="AWS Backup 보호 리소스가 하나 이상 완전하게 조회되어야 합니다. 이 자동 확인은 복원 자산의 무결성이나 복구시험을 대체하지 않습니다.",
+        required_sources=(RequiredSource("AWS Backup", "backup:ListProtectedResources"),),
+    ),
     "INF-C-01": ControlProfile(
         method="Trivy secret report 읽기 + 허용된 Prowler 불변 증적 import",
         sample="배포 대상 코드·이미지의 최신 Trivy secret report와 연결된 Prowler 증적",
@@ -2040,6 +2046,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "AST-C-06": (trivy_eol_scan,),
     "AST-E-01": (aws_network_config_check,),
     "CON-C-01": (continuity_physical.collect_con_c_01,),
+    "CON-C-07": (continuity_physical.collect_con_c_07,),
     "INF-C-01": (information_event.collect_trivy_secret_report,),
     "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
     "IEM-C-05": (information_event.collect_graph_directory_activity,),

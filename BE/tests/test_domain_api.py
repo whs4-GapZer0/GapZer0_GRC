@@ -157,6 +157,7 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(service_cadences["IAM-C-02"], "daily")
         self.assertEqual(service_cadences["IAM-E-01"], "daily")
         self.assertEqual(system_cadences["CON-C-01"], "daily")
+        self.assertEqual(system_cadences["CON-C-07"], "daily")
         self.assertEqual(system_cadences["INF-C-01"], "weekly")
         self.assertEqual(system_cadences["IEM-C-01"], "daily")
         self.assertEqual(system_cadences["TVM-C-01"], "daily")

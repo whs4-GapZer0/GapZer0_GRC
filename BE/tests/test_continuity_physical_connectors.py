@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import patch
 
-from gapzero.verification.connectors.continuity_physical import ConnectorError, collect_con_c_01, collect_phy_c_01
+from gapzero.verification.connectors.continuity_physical import ConnectorError, collect_con_c_01, collect_con_c_07, collect_phy_c_01
 
 
 NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -143,6 +143,28 @@ class ContinuityConnectorTest(TestCase):
              patch("gapzero.verification.connectors.runtime_settings._secret_values", return_value=secret):
             results = collect_con_c_01(aws_client_factory=lambda *_a, **_kw: BackupClient(), azure_get=azure_ok, now=lambda: NOW)
         self.assertEqual([item["judgment"] for item in results], ["passed", "passed"])
+
+    def test_con_c_07_passes_only_when_aws_backup_has_a_complete_nonempty_resource_list(self):
+        client = BackupClient()
+        results = collect_con_c_07(aws_client_factory=lambda *_a, **_kw: client)
+
+        self.assertEqual([item["judgment"] for item in results], ["passed"])
+        self.assertEqual(client.calls, ["list_protected_resources"])
+
+        class EmptyBackupClient(BackupClient):
+            def list_protected_resources(self, **kwargs):
+                self.calls.append("list_protected_resources")
+                return {"Results": []}
+
+        class IncompleteBackupClient(BackupClient):
+            def list_protected_resources(self, **kwargs):
+                self.calls.append("list_protected_resources")
+                return {"Results": [{"ResourceArn": ASSET}], "NextToken": "again"}
+
+        for client, expected in ((EmptyBackupClient(), "failed"), (IncompleteBackupClient(), "inconclusive")):
+            with self.subTest(expected=expected):
+                results = collect_con_c_07(aws_client_factory=lambda *_a, selected=client, **_kw: selected)
+                self.assertEqual(results[0]["judgment"], expected)
 
 
 class PhysicalConnectorTest(TestCase):
