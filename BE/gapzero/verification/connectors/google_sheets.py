@@ -68,6 +68,14 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 RULE_KINDS = ("필수칸", "값", "값아님", "값포함", "비교", "최근갱신", "행없음", "두열같음", "행에값필요", "다른탭대조")
 RULE_HEADERS = ("통제 코드", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열")
+EXPECTED_RESULT_HEADER = "지금 데이터 기대 결과"
+V2_RULE_HEADERS = (
+    "번호", "우선", "통제 코드", "통제명", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열",
+    "값 / 비교 대상", "조건", "검사 범위", "Fail이 되는 경우", "검증 방식", EXPECTED_RESULT_HEADER,
+)
+CHIBBO_RULE_COUNT = 62
+CHIBBO_FAILED_RULE_NUMBERS = frozenset({"1", "2", "3", "4", "5", "6", "7", "25", "29"})
+CHIBBO_FAILED_CONTROL_KEYS = frozenset({"CON-C-05", "GOV-C-06", "GOV-C-09", "HRS-C-01", "TVM-C-05"})
 
 
 class SheetsError(Exception):
@@ -340,6 +348,119 @@ def parse_rules(table: Table) -> list[SheetRule]:
             mode="hybrid_collection" if _cell_text(row, "검증 방식").startswith("하이브리드") else "automated_collection",
         ))
     return rules
+
+
+@dataclass(frozen=True)
+class ManifestIssue:
+    """One non-sensitive validation error in a rules manifest."""
+
+    code: str
+    message: str
+    rule_number: str | None = None
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {"code": self.code, "message": self.message, "rule_number": self.rule_number}
+
+
+@dataclass(frozen=True)
+class RuleManifest:
+    """Parsed v2 rules and their declared expected judgments, without I/O."""
+
+    rules: tuple[SheetRule, ...]
+    expected_judgments: tuple[tuple[str, str], ...]
+    issues: tuple[ManifestIssue, ...]
+
+    @property
+    def valid(self) -> bool:
+        return not self.issues
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "rule_count": len(self.rules),
+            "expected_judgments": [{"rule_key": key, "judgment": judgment} for key, judgment in self.expected_judgments],
+            "issues": [issue.as_dict() for issue in self.issues],
+        }
+
+
+def _expected_judgment(value: str) -> str | None:
+    normalized = _header(value).casefold()
+    if normalized.startswith("fail"):
+        return "failed"
+    if normalized.startswith("pass"):
+        return "passed"
+    return None
+
+
+def _rule_number_sort_key(number: str) -> tuple[int, int | str]:
+    return (0, int(number)) if number.isdecimal() else (1, number)
+
+
+def validate_v2_rule_manifest(table: Table, *, expected_count: int = CHIBBO_RULE_COUNT,
+                              expected_failed_numbers: Sequence[str] = (),
+                              expected_failed_control_keys: Sequence[str] = ()) -> RuleManifest:
+    """Parse and validate a v2 rule manifest without reading sources or storing evidence."""
+
+    missing = table.missing(V2_RULE_HEADERS)
+    if missing:
+        return RuleManifest((), (), (ManifestIssue(
+            "missing_headers", f"규칙 탭 '{table.tab}'에 머리글 {', '.join(missing)}이(가) 없습니다."
+        ),))
+
+    rule_rows = list(table.rows)
+    rules = tuple(parse_rules(table))
+    issues: list[ManifestIssue] = []
+    if len(rule_rows) != expected_count:
+        issues.append(ManifestIssue("rule_count", f"규칙 수가 {expected_count}개여야 하지만 {len(rule_rows)}개입니다."))
+    for _, row in rule_rows:
+        control_key = _cell_text(row, "통제 코드").upper()
+        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key):
+            issues.append(ManifestIssue(
+                "invalid_control_key",
+                "규칙 행의 통제 코드 형식이 올바르지 않습니다.",
+            ))
+
+    numbers = [rule.number.strip() for rule in rules]
+    expected_numbers = {str(number) for number in range(1, expected_count + 1)}
+    valid_numbers = {
+        number for number in numbers
+        if number.isdecimal() and int(number) > 0 and str(int(number)) == number
+    }
+    for number in sorted(set(numbers) - valid_numbers, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("invalid_rule_number", "규칙 행의 번호는 양의 정수여야 합니다."))
+    for number in sorted({number for number in valid_numbers if numbers.count(number) > 1}, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("duplicate_rule_number", f"규칙 번호 '{number}'이(가) 중복되었습니다.", number))
+    for number in sorted(expected_numbers - valid_numbers, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("missing_rule_number", f"규칙 번호 '{number}'이(가) 없습니다.", number))
+    for number in sorted(valid_numbers - expected_numbers, key=_rule_number_sort_key):
+        issues.append(ManifestIssue("unexpected_rule_number", f"규칙 번호 '{number}'은(는) 범위를 벗어납니다.", number))
+
+    judgments: list[tuple[str, str]] = []
+    failed_numbers: set[str] = set()
+    failed_controls: set[str] = set()
+    valid_rule_rows = [row for _, row in rule_rows if re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", _cell_text(row, "통제 코드").upper())]
+    for rule, row in zip(rules, valid_rule_rows):
+        judgment = _expected_judgment(_cell_text(row, EXPECTED_RESULT_HEADER))
+        if judgment is None:
+            issues.append(ManifestIssue(
+                "invalid_expected_judgment",
+                f"규칙 행의 '{EXPECTED_RESULT_HEADER}' 값은 Pass 또는 Fail이어야 합니다.",
+            ))
+            continue
+        if rule.number not in valid_numbers:
+            continue
+        judgments.append((rule.key, judgment))
+        if judgment == "failed":
+            failed_numbers.add(rule.number)
+            failed_controls.add(rule.control_key)
+
+    required_failures = {str(number) for number in expected_failed_numbers}
+    required_controls = {control.upper() for control in expected_failed_control_keys}
+    if required_failures and failed_numbers != required_failures:
+        issues.append(ManifestIssue("unexpected_failed_rules", "Fail 규칙 번호 집합이 기대값과 다릅니다."))
+    if required_controls and failed_controls != required_controls:
+        issues.append(ManifestIssue("unexpected_failed_controls", "Fail 통제 코드 집합이 기대값과 다릅니다."))
+    return RuleManifest(rules, tuple(judgments), tuple(issues))
 
 
 CONDITION = re.compile(r"^(.+?)\s+(!=|=|!포함|포함)\s+(.+)$")
@@ -882,7 +1003,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--today", help="판정 기준일 YYYY-MM-DD (기본: 오늘, KST)")
     parser.add_argument("--priority", help="이 우선순위 규칙만 실행 (예: 1)")
     parser.add_argument("--json", action="store_true", help="observation JSON 출력")
+    parser.add_argument("--check-chibbo-contract", action="store_true", help="62개 규칙·기대 Pass/Fail 계약만 읽기 전용으로 검사")
     args = parser.parse_args(argv)
+    if args.check_chibbo_contract:
+        # This diagnostic must not resolve runtime settings: those may trigger a
+        # Secrets Manager call in an otherwise local, read-only command.
+        targets = load_targets({})
+        source = LocalSource(args.local_dir, targets)
+        manifest = validate_v2_rule_manifest(
+            source.table(targets.rules_file, targets.rules_tab),
+            expected_failed_numbers=tuple(CHIBBO_FAILED_RULE_NUMBERS),
+            expected_failed_control_keys=tuple(CHIBBO_FAILED_CONTROL_KEYS),
+        )
+        print(json.dumps(manifest.as_dict(), ensure_ascii=False, indent=2))
+        return 0 if manifest.valid else 2
     today = date.fromisoformat(args.today) if args.today else None
     targets = load_targets()
     source = LocalSource(args.local_dir, targets)

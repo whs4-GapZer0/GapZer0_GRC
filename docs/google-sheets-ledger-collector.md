@@ -45,6 +45,20 @@ cd BE
 .venv\Scripts\python -m unittest tests.test_google_sheets_connector -v
 ```
 
+### v2 규칙 계약 점검
+
+수집이나 증적 저장 전에 `sheet_rules`의 형식과 치뽀 PoC 계약만 읽기 전용으로 확인한다.
+이 명령은 로컬 파일만 읽으며 Drive·데이터베이스·증적 저장소에는 쓰지 않는다.
+
+```bash
+cd BE
+python -m gapzero.verification.connectors.google_sheets \
+  --local-dir "<증적 폴더>" \
+  --check-chibbo-contract
+```
+
+성공은 exit code 0과 `valid: true`이다. v1 형식, 62개 규칙 누락·중복, 기대 Pass/Fail 또는 Fail 통제 집합 불일치는 exit code 2로 차단한다.
+
 ### 화면까지 확인 (로컬 DB + 워커 + FE)
 
 1. BE 환경변수 (저장소 파일은 고치지 않고 환경변수로만 설정)

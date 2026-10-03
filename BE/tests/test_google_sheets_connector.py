@@ -40,6 +40,26 @@ def rules_table(*rows):
     return sheets.build_table("00_인스턴스_및_증적목록", "sheet_rules", formatted, formatted, lambda row: "rules")
 
 
+def contract_rules_table(*rows):
+    headers = [*RULE_HEADERS, sheets.EXPECTED_RESULT_HEADER]
+    formatted = [["설명 한 줄 (병합 셀)"], headers] + [list(row) for row in rows]
+    return sheets.build_table("00_인스턴스_및_증적목록", "sheet_rules", formatted, formatted, lambda row: "rules")
+
+
+def chibbo_contract_rows():
+    failed = sheets.CHIBBO_FAILED_RULE_NUMBERS
+    controls = {
+        "1": "CON-C-05", "2": "GOV-C-06", "3": "GOV-C-09", "4": "HRS-C-01", "5": "TVM-C-05",
+        "6": "CON-C-05", "7": "GOV-C-06", "25": "GOV-C-09", "29": "HRS-C-01",
+    }
+    rows = []
+    for number in range(1, sheets.CHIBBO_RULE_COUNT + 1):
+        value = str(number)
+        rows.append([value, "1", controls.get(value, "GOV-C-01"), "", "치뽀컴퍼니 주식회사", "02_통제운영대장",
+                     "risk_register", "필수칸", "담당자", "", "", "전체", "", "자동", "Fail" if value in failed else "Pass"])
+    return rows
+
+
 TARGETS = {
     "rules": {"file": "00_인스턴스_및_증적목록", "tab": "sheet_rules", "links_tab": "control_links"},
     "files": {
@@ -156,6 +176,86 @@ class RuleTableAndDocxTest(unittest.TestCase):
         self.assertEqual(judge(rule("값", "판정", "부적합"), result)[0]["judgment"], "failed")
         with self.assertRaisesRegex(sheets.SheetsError, "0개"):
             sheets.docx_table(data, "09.docx", "표: 없는머리글", lambda row: "doc")
+
+
+class RuleManifestPreflightTest(unittest.TestCase):
+    def manifest(self, table_):
+        return sheets.validate_v2_rule_manifest(
+            table_,
+            expected_failed_numbers=tuple(sheets.CHIBBO_FAILED_RULE_NUMBERS),
+            expected_failed_control_keys=tuple(sheets.CHIBBO_FAILED_CONTROL_KEYS),
+        )
+
+    def test_legacy_headers_are_reported_without_interpreting_rows(self):
+        legacy = table("sheet_rules", ["번호", "우선", "스프레드시트", "탭", "판정 규칙", "Fail 조건(열 이름 기준)", "연결 통제 · 인스턴스"],
+                       ["1", "1", "04_개인정보_처리현황표", "retention_log", "보유기간", "상태 = 기한 경과", "INF-L-03 · 치뽀 채용 서비스"])
+        manifest = self.manifest(legacy)
+        self.assertFalse(manifest.valid)
+        self.assertEqual(manifest.rules, ())
+        self.assertEqual(manifest.issues[0].code, "missing_headers")
+        self.assertIn(sheets.EXPECTED_RESULT_HEADER, manifest.issues[0].message)
+
+    def test_reports_missing_v2_columns_before_parsing_rows(self):
+        incomplete = table("sheet_rules", [*sheets.RULE_HEADERS, sheets.EXPECTED_RESULT_HEADER],
+                           ["GOV-C-06", "치뽀컴퍼니 주식회사", "02_통제운영대장", "risk_register", "필수칸", "담당자", "Pass"])
+        manifest = self.manifest(incomplete)
+        self.assertFalse(manifest.valid)
+        self.assertEqual(manifest.rules, ())
+        self.assertEqual(manifest.issues[0].code, "missing_headers")
+        self.assertIn("번호", manifest.issues[0].message)
+
+    def test_validates_the_documented_62_rule_contract(self):
+        manifest = self.manifest(contract_rules_table(*chibbo_contract_rows()))
+        self.assertTrue(manifest.valid)
+        self.assertEqual(len(manifest.rules), 62)
+        self.assertEqual({key for key, judgment in manifest.expected_judgments if judgment == "failed"},
+                         {f"R{number}" for number in sheets.CHIBBO_FAILED_RULE_NUMBERS})
+
+    def test_reports_duplicate_and_missing_rule_numbers(self):
+        rows = chibbo_contract_rows()
+        rows[25][0] = "25"
+        manifest = self.manifest(contract_rules_table(*rows))
+        self.assertFalse(manifest.valid)
+        self.assertIn("duplicate_rule_number", [issue.code for issue in manifest.issues])
+        self.assertIn("missing_rule_number", [issue.code for issue in manifest.issues])
+
+    def test_reports_invalid_expected_judgment_and_failed_control_set(self):
+        rows = chibbo_contract_rows()
+        rows[0][-1] = "검토"
+        rows[1][2] = "GOV-C-01"
+        manifest = self.manifest(contract_rules_table(*rows))
+        self.assertFalse(manifest.valid)
+        self.assertIn("invalid_expected_judgment", [issue.code for issue in manifest.issues])
+        self.assertIn("unexpected_failed_rules", [issue.code for issue in manifest.issues])
+        self.assertIn("unexpected_failed_controls", [issue.code for issue in manifest.issues])
+
+    def test_rejects_malformed_extra_rule_instead_of_ignoring_it(self):
+        rows = chibbo_contract_rows()
+        rows.append(["63", "1", "NOT-A-CONTROL", "", "치뽀컴퍼니 주식회사", "02_통제운영대장",
+                     "risk_register", "필수칸", "담당자", "", "", "전체", "", "자동", "Pass"])
+        manifest = self.manifest(contract_rules_table(*rows))
+        self.assertFalse(manifest.valid)
+        self.assertIn("rule_count", [issue.code for issue in manifest.issues])
+        self.assertIn("invalid_control_key", [issue.code for issue in manifest.issues])
+
+    def test_never_includes_malformed_cell_values_in_manifest_output(self):
+        rows = chibbo_contract_rows()
+        rows.append(["secret-rule-number", "1", "secret@example.invalid", "", "치뽀컴퍼니 주식회사", "02_통제운영대장",
+                     "risk_register", "필수칸", "담당자", "", "", "전체", "", "자동", "not-a-judgment"])
+        output = json.dumps(self.manifest(contract_rules_table(*rows)).as_dict(), ensure_ascii=False)
+        self.assertNotIn("secret-rule-number", output)
+        self.assertNotIn("secret@example.invalid", output)
+        self.assertNotIn("not-a-judgment", output)
+
+    def test_contract_cli_bypasses_runtime_settings(self):
+        targets = sheets.Targets({}, "00_인스턴스_및_증적목록", "sheet_rules", "control_links", {}, {})
+        source = FakeSource({("00_인스턴스_및_증적목록", "sheet_rules"): contract_rules_table(*chibbo_contract_rows())})
+        with patch.object(sheets, "load_targets", return_value=targets) as load_targets, \
+             patch.object(sheets, "LocalSource", return_value=source), \
+             patch("builtins.print"):
+            result = sheets.main(["--local-dir", "evidence", "--check-chibbo-contract"])
+        self.assertEqual(result, 0)
+        load_targets.assert_called_once_with({})
 
 
 class InstanceScopeTest(unittest.TestCase):
