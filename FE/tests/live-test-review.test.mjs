@@ -16,7 +16,7 @@ const vite = await createServer({
 });
 const { LiveTestReview } = await vite.ssrLoadModule("/components/live-test-review.tsx");
 const { StatusBadge } = await vite.ssrLoadModule("/components/status-badge.tsx");
-const { IamComparisonRules } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
+const { IamComparisonRules, buildIamC01Policy } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
 const { NetBoxNetworkBaselineSummary } = await vite.ssrLoadModule("/components/netbox-network-baseline-summary.tsx");
 
 after(async () => {
@@ -171,17 +171,46 @@ test("NetBox 기준선 요약은 저장된 값이 없을 때 임의의 VPC 설�
   assert.doesNotMatch(markup, /vpc-0123/);
 });
 
-test("IAM-C-01 대조 규칙은 권장값을 한 번에 적용하고 필요한 설정만 펼쳐 보인다", () => {
+test("IAM-C-01 대조 규칙은 서버 정책 JSON을 만들고 브라우저 초안이 판정에 반영된다고 말하지 않는다", () => {
   const markup = renderToStaticMarkup(React.createElement(IamComparisonRules));
 
   assert.match(markup, /대조 규칙/);
-  assert.match(markup, /권장 규칙을 한 번에 적용/);
-  assert.match(markup, /기본 환경이라면 별도 입력 없이 이 버튼 한 번으로 시작할 수 있습니다/);
-  assert.match(markup, /세부 규칙 직접 조정/);
-  assert.match(markup, /평가 불가가 남는 이유/);
+  assert.match(markup, /판정은 서버에 등록된 정책으로만 합니다/);
+  assert.match(markup, /IAM_C_01_POLICY_JSON/);
   assert.match(markup, /승인된 별칭 매핑/);
-  assert.match(markup, /서비스 계정 소유·검토/);
-  assert.match(markup, /이 규칙은 현재 브라우저에만 저장됩니다/);
+  assert.match(markup, /서비스 계정 대장/);
+  assert.match(markup, /승인된 예외/);
+  assert.match(markup, /&quot;schema&quot;: &quot;gapzero.iam-c-01\/v1&quot;/);
+  assert.match(markup, /초안은 현재 브라우저에만 저장되며 판정에는 영향을 주지 않습니다/);
+  assert.doesNotMatch(markup, /권장 규칙 한 번에 적용/);
+});
+
+test("IAM-C-01 정책 작성기는 행 형식을 검증하고 백엔드 스키마로 변환한다", () => {
+  const { policy, problems } = buildIamC01Policy({
+    joinStrategy: "entra-upn-login",
+    aliases: "alice@corp.example = alice.k = -\n# comment\nbob@corp.example = - = bob-gh",
+    serviceAccountPatterns: "svc-*, github-actions-*",
+    serviceAccounts: "aws:svc-deploy = alice@corp.example = 2026-10-01",
+    serviceOwnerRule: "owner-and-review",
+    maximumReviewAgeDays: "90",
+    exceptions: "github:contractor = 외부 감사 = 2026-12-31",
+  });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(policy, {
+    schema: "gapzero.iam-c-01/v1",
+    join_strategy: "entra-upn-login",
+    aliases: [{ entra: "alice@corp.example", aws: "alice.k" }, { entra: "bob@corp.example", github: "bob-gh" }],
+    service_account_patterns: ["svc-*", "github-actions-*"],
+    service_accounts: [{ provider: "aws", name: "svc-deploy", owner: "alice@corp.example", reviewed_at: "2026-10-01" }],
+    service_owner_rule: "owner-and-review",
+    max_review_age_days: 90,
+    exceptions: [{ provider: "github", name: "contractor", reason: "외부 감사", expires_at: "2026-12-31" }],
+  });
+  const broken = buildIamC01Policy({
+    joinStrategy: "entra-upn-login", aliases: "alice@corp.example", serviceAccountPatterns: "", serviceAccounts: "svc-deploy = x",
+    serviceOwnerRule: "owner-only", maximumReviewAgeDays: "0", exceptions: "github:x = 사유 = 언젠가",
+  });
+  assert.equal(broken.problems.length, 4);
 });
 
 test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {

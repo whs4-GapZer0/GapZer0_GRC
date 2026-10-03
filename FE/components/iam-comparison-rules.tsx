@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertCircle, CheckCircle2, RotateCcw, Save } from "lucide-react";
+import { AlertCircle, CheckCircle2, Copy, RotateCcw, Save } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -10,42 +10,105 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+
+export const IAM_C_01_POLICY_KEY = "IAM_C_01_POLICY_JSON";
+const POLICY_SCHEMA = "gapzero.iam-c-01/v1";
+const STORAGE_KEY = "gapzero:iam-c-01:comparison-rules:v2";
 
 type ComparisonRules = {
   joinStrategy: "entra-upn-login" | "entra-email-login";
   aliases: string;
-  disabledAccountHandling: "remove-access" | "review-exception";
   serviceAccountPatterns: string;
+  serviceAccounts: string;
   serviceOwnerRule: "owner-and-review" | "owner-only";
   maximumReviewAgeDays: string;
-  exceptionsNeedExpiry: boolean;
+  exceptions: string;
 };
-
-const STORAGE_KEY = "gapzero:iam-c-01:comparison-rules:v1";
 
 const defaultRules: ComparisonRules = {
   joinStrategy: "entra-upn-login",
   aliases: "",
-  disabledAccountHandling: "remove-access",
   serviceAccountPatterns: "svc-*, bot-*, github-actions-*",
+  serviceAccounts: "",
   serviceOwnerRule: "owner-and-review",
   maximumReviewAgeDays: "90",
-  exceptionsNeedExpiry: true,
+  exceptions: "",
 };
+
+type Provider = "aws" | "github";
+type PolicyDraft = { policy: Record<string, unknown>; problems: string[] };
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function lines(value: string) {
+  return value.split("\n").map((line, index) => ({ line: line.trim(), number: index + 1 })).filter(({ line }) => line && !line.startsWith("#"));
+}
+
+function fields(line: string) {
+  return line.split("=").map((part) => part.trim());
+}
+
+function providerAccount(value: string): { provider: Provider; name: string } | null {
+  const [provider, ...rest] = value.split(":");
+  const name = rest.join(":").trim();
+  return (provider === "aws" || provider === "github") && name ? { provider, name } : null;
+}
+
+/** Build the server policy JSON; malformed lines are reported, never guessed. */
+export function buildIamC01Policy(rules: ComparisonRules): PolicyDraft {
+  const problems: string[] = [];
+  const aliases = lines(rules.aliases).flatMap(({ line, number }) => {
+    const [entra = "", aws = "", github = ""] = fields(line);
+    const linked = { aws: aws === "-" ? "" : aws, github: github === "-" ? "" : github };
+    if (!entra || (!linked.aws && !linked.github)) {
+      problems.push(`별칭 ${number}행: "entra = aws = github" 형식이어야 하고 계정이 하나 이상 필요합니다.`);
+      return [];
+    }
+    return [{ entra, ...(linked.aws ? { aws: linked.aws } : {}), ...(linked.github ? { github: linked.github } : {}) }];
+  });
+  const serviceAccounts = lines(rules.serviceAccounts).flatMap(({ line, number }) => {
+    const [account = "", owner = "", reviewedAt = ""] = fields(line);
+    const parsed = providerAccount(account);
+    if (!parsed || !owner || (reviewedAt && !DATE.test(reviewedAt))) {
+      problems.push(`서비스 계정 ${number}행: "aws:이름 = 소유자 = YYYY-MM-DD" 형식이어야 합니다.`);
+      return [];
+    }
+    return [{ ...parsed, owner, ...(reviewedAt ? { reviewed_at: reviewedAt } : {}) }];
+  });
+  const exceptions = lines(rules.exceptions).flatMap(({ line, number }) => {
+    const [account = "", reason = "", expiresAt = ""] = fields(line);
+    const parsed = providerAccount(account);
+    if (!parsed || !reason || !DATE.test(expiresAt)) {
+      problems.push(`예외 ${number}행: "github:이름 = 사유 = 만료일(YYYY-MM-DD)" 형식이어야 합니다.`);
+      return [];
+    }
+    return [{ ...parsed, reason, expires_at: expiresAt }];
+  });
+  const maxAge = Number(rules.maximumReviewAgeDays);
+  if (!Number.isInteger(maxAge) || maxAge < 1 || maxAge > 365) problems.push("최대 검토 경과일은 1~365 사이 정수여야 합니다.");
+  return {
+    problems,
+    policy: {
+      schema: POLICY_SCHEMA,
+      join_strategy: rules.joinStrategy,
+      aliases,
+      service_account_patterns: rules.serviceAccountPatterns.split(",").map((pattern) => pattern.trim()).filter(Boolean),
+      service_accounts: serviceAccounts,
+      service_owner_rule: rules.serviceOwnerRule,
+      max_review_age_days: Number.isInteger(maxAge) ? maxAge : 90,
+      exceptions,
+    },
+  };
+}
 
 function readRules(value: unknown): ComparisonRules | null {
   if (!value || typeof value !== "object") return null;
   const rules = value as Partial<ComparisonRules>;
   if (
     (rules.joinStrategy !== "entra-upn-login" && rules.joinStrategy !== "entra-email-login")
-    || (rules.disabledAccountHandling !== "remove-access" && rules.disabledAccountHandling !== "review-exception")
     || (rules.serviceOwnerRule !== "owner-and-review" && rules.serviceOwnerRule !== "owner-only")
-    || typeof rules.aliases !== "string"
-    || typeof rules.serviceAccountPatterns !== "string"
-    || typeof rules.maximumReviewAgeDays !== "string"
-    || typeof rules.exceptionsNeedExpiry !== "boolean"
+    || [rules.aliases, rules.serviceAccountPatterns, rules.serviceAccounts, rules.maximumReviewAgeDays, rules.exceptions].some((field) => typeof field !== "string")
   ) return null;
   return rules as ComparisonRules;
 }
@@ -61,50 +124,32 @@ function initialState() {
   }
 }
 
-const blockers = [
-  {
-    source: "Microsoft Entra ID",
-    reason: "UPN과 employeeId는 Entra 내부 식별자라 AWS IAM 사용자명·GitHub 로그인과 자동으로 연결되지 않습니다.",
-    action: "아래 기본 매칭 방식과 별칭 매핑을 정해 사람 계정의 기준 키를 고정하세요.",
-  },
-  {
-    source: "AWS IAM",
-    reason: "Credential Report에는 사용자명만 있고, 서비스 계정 소유자와 최근 검토일은 포함되지 않습니다.",
-    action: "서비스 계정에는 owner·reviewed_at 태그 또는 동등한 승인 대장을 수집하세요.",
-  },
-  {
-    source: "GitHub",
-    reason: "조직 구성원 응답은 로그인만 제공하며, 100건 이상이면 현재 수집 범위가 완전한지도 확인할 수 없습니다.",
-    action: "전체 페이지를 수집하고 SSO/SCIM 또는 승인된 별칭 대장으로 사람·서비스 계정을 연결하세요.",
-  },
+const inconclusiveReasons = [
+  { title: "정책 미등록", detail: `커넥터 시크릿에 ${IAM_C_01_POLICY_KEY}가 없거나 형식이 맞지 않으면 계정을 읽어도 판정하지 않습니다.` },
+  { title: "원천 조회 실패", detail: "Microsoft Graph 사용자, AWS IAM 자격증명 보고서, GitHub 조직 구성원 중 하나라도 읽지 못하면 그 원천은 평가 불가로 남습니다. Entra를 읽지 못하면 대조 기준이 없어 전부 평가 불가입니다." },
+  { title: "불완전한 목록", detail: "GitHub 구성원이 1,000명을 넘거나 IAM 자격증명 보고서가 아직 생성 중이면 일부만 보고 통과시키지 않습니다." },
 ];
 
 export function IamComparisonRules() {
-  const [state, setState] = useState(initialState);
-  const { rules, storageState } = state;
+  const [{ rules, storageState }, setState] = useState(initialState);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const draft = buildIamC01Policy(rules);
+  const policyText = JSON.stringify(draft.policy, null, 2);
 
   const update = <Key extends keyof ComparisonRules>(key: Key, value: ComparisonRules[Key]) => {
+    setCopyState("idle");
     setState((current) => ({
       rules: { ...current.rules, [key]: value },
       storageState: current.storageState === "unavailable" ? "unavailable" : "unsaved",
     }));
   };
 
-  const saveRules = () => {
+  const persist = (next: ComparisonRules) => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(rules));
-      setState((current) => ({ ...current, storageState: "saved" }));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      setState({ rules: next, storageState: "saved" });
     } catch {
-      setState((current) => ({ ...current, storageState: "unavailable" }));
-    }
-  };
-
-  const applyRecommendedRules = () => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(defaultRules));
-      setState({ rules: defaultRules, storageState: "saved" });
-    } catch {
-      setState({ rules: defaultRules, storageState: "unavailable" });
+      setState({ rules: next, storageState: "unavailable" });
     }
   };
 
@@ -117,11 +162,20 @@ export function IamComparisonRules() {
     }
   };
 
+  const copyPolicy = async () => {
+    try {
+      await navigator.clipboard.writeText(policyText);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  };
+
   const storageLabel = storageState === "saved"
-    ? "이 브라우저에 저장됨"
+    ? "초안이 이 브라우저에 저장됨"
     : storageState === "unavailable"
       ? "브라우저 저장소를 사용할 수 없음"
-      : "저장 전";
+      : "초안 저장 전";
 
   return <Card aria-label="IAM-C-01 대조 규칙" className="min-w-0">
     <CardHeader className="border-b">
@@ -134,67 +188,51 @@ export function IamComparisonRules() {
       </div>
     </CardHeader>
     <CardContent className="space-y-6 pt-6">
-      <section aria-labelledby="recommended-rule-title" className="rounded-lg border bg-muted/20 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h3 className="font-semibold" id="recommended-rule-title">권장 규칙을 한 번에 적용</h3>
-            <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">UPN 로컬 파트로 사람 계정을 연결하고, 비활성 계정의 접근은 차단하며, 서비스 계정에는 소유자·90일 검토일·예외 만료일을 요구합니다.</p>
-          </div>
-          <Button onClick={applyRecommendedRules} type="button"><CheckCircle2 /> {storageState === "saved" ? "권장 규칙 다시 적용" : "권장 규칙 한 번에 적용"}</Button>
-        </div>
-        <p aria-live="polite" className="mt-4 text-sm text-muted-foreground">{storageState === "saved" ? "권장 규칙이 이 브라우저에 저장되어 있습니다. 세부 설정은 필요할 때만 열어 변경하세요." : "기본 환경이라면 별도 입력 없이 이 버튼 한 번으로 시작할 수 있습니다."}</p>
-      </section>
+      <Alert>
+        <CheckCircle2 aria-hidden="true" />
+        <AlertTitle>판정은 서버에 등록된 정책으로만 합니다</AlertTitle>
+        <AlertDescription>
+          수집기는 커넥터 시크릿의 <code>{IAM_C_01_POLICY_KEY}</code>를 읽어 계정마다 통과·실패를 정합니다. 이 화면은 그 JSON을 만드는 작성기이고, 여기서 저장한 초안은 판정에 반영되지 않습니다. 완성한 JSON을 보안 관리자가 시크릿에 등록하면 다음 수집부터 적용됩니다.
+        </AlertDescription>
+      </Alert>
 
       <details className="rounded-lg border">
-        <summary className="cursor-pointer px-4 py-3 font-medium">왜 아직 평가 불가인가요?</summary>
-        <div className="space-y-4 border-t p-4">
+        <summary className="cursor-pointer px-4 py-3 font-medium">판정 기준과 평가 불가 사유</summary>
+        <div className="space-y-4 border-t p-4 text-sm leading-6">
+          <ul className="list-disc space-y-1 pl-5">
+            <li>사람 계정은 기본 매칭 방식이나 승인된 별칭으로 Entra 사용자에 연결되어야 합니다. 연결되지 않으면 실패입니다.</li>
+            <li>비활성 Entra 사용자에 연결된 계정에 AWS 콘솔 암호·액세스 키 또는 GitHub 조직 구성원 자격이 남아 있으면 실패입니다.</li>
+            <li>서비스 계정(패턴 일치 또는 대장 등록)은 활성 Entra 소유자와 최대 경과일 이내의 검토일이 있어야 합니다.</li>
+            <li>만료일이 지나지 않은 예외만 실패한 계정을 허용합니다. AWS 루트 계정은 IAM 사용자가 아니어서 IAM-C-02에서 따로 봅니다.</li>
+          </ul>
           <Alert>
             <AlertCircle aria-hidden="true" />
-            <AlertTitle>평가 불가가 남는 이유</AlertTitle>
-            <AlertDescription>각 제공자는 계정 목록만 반환합니다. 계정 식별자·서비스 계정 소유자·예외 만료 규칙이 없으면 서로 다른 목록을 통과 또는 실패로 판정할 수 없습니다.</AlertDescription>
+            <AlertTitle>평가 불가가 남는 경우</AlertTitle>
+            <AlertDescription>
+              <ul className="mt-1 space-y-1">{inconclusiveReasons.map((reason) => <li key={reason.title}><span className="font-medium">{reason.title}:</span> {reason.detail}</li>)}</ul>
+            </AlertDescription>
           </Alert>
-          <div className="grid gap-3 lg:grid-cols-3">
-            {blockers.map((blocker) => <section className="rounded-lg border p-4" key={blocker.source}>
-              <p className="text-sm font-semibold">{blocker.source}</p>
-              <p className="mt-2 text-sm leading-6 text-muted-foreground">{blocker.reason}</p>
-              <p className="mt-3 text-sm leading-6"><span className="font-medium">해결:</span> {blocker.action}</p>
-            </section>)}
-          </div>
         </div>
       </details>
 
-      <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); saveRules(); }}>
-        <details className="rounded-lg border">
-          <summary className="cursor-pointer px-4 py-3 font-medium">세부 규칙 직접 조정</summary>
-          <div className="space-y-5 border-t p-4">
-            <p className="text-sm leading-6 text-muted-foreground">별칭이 있거나 서비스 계정 정책이 다를 때만 변경하세요. 변경 후에는 아래 저장 버튼을 누릅니다.</p>
+      <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); persist(rules); }}>
         <section aria-labelledby="person-account-rule-title" className="rounded-lg border">
           <div className="border-b bg-muted/30 px-4 py-3"><h3 className="font-semibold" id="person-account-rule-title">사람 계정 연결</h3><p className="mt-1 text-sm text-muted-foreground">Entra ID를 기준으로 AWS IAM과 GitHub의 사람 계정을 찾습니다.</p></div>
           <div className="grid gap-4 p-4 md:grid-cols-2">
-            <div className="grid gap-2">
+            <div className="grid gap-2 md:col-span-2">
               <Label htmlFor="iam-c-01-join-strategy">기본 매칭 방식</Label>
               <Select onValueChange={(value) => update("joinStrategy", value as ComparisonRules["joinStrategy"])} value={rules.joinStrategy}>
                 <SelectTrigger className="w-full" id="iam-c-01-join-strategy"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="entra-upn-login">Entra UPN의 로컬 파트 ↔ IAM 사용자명 ↔ GitHub 로그인</SelectItem>
-                  <SelectItem value="entra-email-login">정규화한 Entra 이메일 ↔ 승인된 IAM·GitHub 별칭</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="iam-c-01-disabled-account-handling">비활성 Entra 계정 처리</Label>
-              <Select onValueChange={(value) => update("disabledAccountHandling", value as ComparisonRules["disabledAccountHandling"])} value={rules.disabledAccountHandling}>
-                <SelectTrigger className="w-full" id="iam-c-01-disabled-account-handling"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="remove-access">AWS IAM·GitHub 접근이 없으면 통과</SelectItem>
-                  <SelectItem value="review-exception">승인된 예외가 있으면 검토 대상으로 유지</SelectItem>
+                  <SelectItem value="entra-email-login">Entra 메일·UPN 전체와 같은 로그인만 자동 연결, 나머지는 별칭</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="grid gap-2 md:col-span-2">
               <Label htmlFor="iam-c-01-aliases">승인된 별칭 매핑</Label>
-              <Textarea id="iam-c-01-aliases" onChange={(event) => update("aliases", event.target.value)} placeholder="한 줄에 하나씩 입력: entra-upn = aws-iam-user = github-login" value={rules.aliases} />
-              <p className="text-xs text-muted-foreground">동일 사용자의 표기가 다른 경우만 등록합니다. 매핑되지 않은 계정은 통과가 아니라 검토 대상으로 남깁니다.</p>
+              <Textarea id="iam-c-01-aliases" onChange={(event) => update("aliases", event.target.value)} placeholder="한 줄에 하나씩: entra-upn-또는-메일 = aws-iam-user = github-login (없으면 -)" value={rules.aliases} />
+              <p className="text-xs text-muted-foreground">표기가 다른 사람 계정만 등록합니다. 매핑되지 않은 계정은 통과가 아니라 실패로 남습니다.</p>
             </div>
           </div>
         </section>
@@ -216,22 +254,38 @@ export function IamComparisonRules() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="grid gap-2 md:col-span-2">
+              <Label htmlFor="iam-c-01-service-accounts">서비스 계정 대장</Label>
+              <Textarea id="iam-c-01-service-accounts" onChange={(event) => update("serviceAccounts", event.target.value)} placeholder="한 줄에 하나씩: aws:svc-deploy = 소유자-entra-upn = 2026-10-01" value={rules.serviceAccounts} />
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="iam-c-01-review-age">최대 검토 경과일</Label>
               <Input id="iam-c-01-review-age" max="365" min="1" onChange={(event) => update("maximumReviewAgeDays", event.target.value)} type="number" value={rules.maximumReviewAgeDays} />
             </div>
-            <div className="flex items-start gap-3 rounded-md border bg-muted/20 p-3">
-              <Switch aria-label="예외 만료일 필수" checked={rules.exceptionsNeedExpiry} id="iam-c-01-exception-expiry" onCheckedChange={(checked) => update("exceptionsNeedExpiry", checked)} />
-              <div><Label htmlFor="iam-c-01-exception-expiry">예외에는 만료일을 필수로 지정</Label><p className="mt-1 text-xs leading-5 text-muted-foreground">만료된 예외는 대조에서 자동 허용하지 않습니다.</p></div>
-            </div>
           </div>
         </section>
+
+        <section aria-labelledby="exception-rule-title" className="rounded-lg border">
+          <div className="border-b bg-muted/30 px-4 py-3"><h3 className="font-semibold" id="exception-rule-title">승인된 예외</h3><p className="mt-1 text-sm text-muted-foreground">만료일이 지나지 않은 예외만 실패한 계정을 허용합니다.</p></div>
+          <div className="grid gap-2 p-4">
+            <Label htmlFor="iam-c-01-exceptions">예외 목록</Label>
+            <Textarea id="iam-c-01-exceptions" onChange={(event) => update("exceptions", event.target.value)} placeholder="한 줄에 하나씩: github:contractor = 승인 사유 = 2026-12-31" value={rules.exceptions} />
           </div>
-        </details>
+        </section>
+
+        <section aria-labelledby="policy-json-title" className="rounded-lg border">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/30 px-4 py-3">
+            <div><h3 className="font-semibold" id="policy-json-title">등록할 정책 JSON</h3><p className="mt-1 text-sm text-muted-foreground">{IAM_C_01_POLICY_KEY} 값으로 그대로 붙여 넣습니다.</p></div>
+            <Button disabled={draft.problems.length > 0} onClick={copyPolicy} type="button" variant="outline"><Copy /> {copyState === "copied" ? "복사됨" : "JSON 복사"}</Button>
+          </div>
+          {draft.problems.length > 0 ? <Alert className="m-4 w-auto" variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>형식 확인 필요</AlertTitle><AlertDescription><ul>{draft.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul></AlertDescription></Alert> : null}
+          {copyState === "failed" ? <p className="px-4 pt-3 text-sm text-destructive">클립보드에 복사하지 못했습니다. 아래 내용을 직접 선택해 복사하세요.</p> : null}
+          <pre className="max-h-80 overflow-auto p-4 text-xs leading-5">{policyText}</pre>
+        </section>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-5">
-          <p className="max-w-3xl text-xs leading-5 text-muted-foreground">이 규칙은 현재 브라우저에만 저장됩니다. 실제 통과·실패 판정에는 다음 수집 주기에서 전체 GitHub 페이지, AWS IAM 소유자·검토 정보, 그리고 이 규칙을 서버 판정기에 연결해야 합니다.</p>
-          <div className="flex gap-2"><Button onClick={resetRules} type="button" variant="outline"><RotateCcw /> 기본값으로 되돌리기</Button><Button type="submit"><Save /> 대조 규칙 저장</Button></div>
+          <p className="max-w-3xl text-xs leading-5 text-muted-foreground">초안은 현재 브라우저에만 저장되며 판정에는 영향을 주지 않습니다.</p>
+          <div className="flex gap-2"><Button onClick={resetRules} type="button" variant="outline"><RotateCcw /> 기본값으로 되돌리기</Button><Button type="submit"><Save /> 초안 저장</Button></div>
         </div>
       </form>
     </CardContent>
