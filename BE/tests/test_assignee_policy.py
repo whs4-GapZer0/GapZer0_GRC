@@ -51,13 +51,15 @@ class PostgresAssigneePolicyTest(unittest.TestCase):
         control, _ = self.fixture.failure(instance)
         with self.factory() as db:
             db.execute("UPDATE grc.instance_controls SET owner_id=NULL WHERE id=%s", (control,))
-        response = self.client.get(f"/api/v1/instances/{instance['id']}/instance-controls")
+        # The fixture chooses an unpublished control, which can lie beyond
+        # the first default page in the catalog's published display order.
+        response = self.client.get(f"/api/v1/instances/{instance['id']}/instance-controls?limit=100")
         self.assertEqual(response.status_code, 200, response.json)
         row = next(row for row in response.json["data"] if row["instance_control_id"] == control)
         self.assertEqual(row["owner"]["id"], pg.ACTOR)
         self.assertTrue(row["permissions"]["can_execute"])
         self.sign_in("reviewer@example.test")
-        row = next(row for row in self.client.get(f"/api/v1/instances/{instance['id']}/instance-controls").json["data"] if row["instance_control_id"] == control)
+        row = next(row for row in self.client.get(f"/api/v1/instances/{instance['id']}/instance-controls?limit=100").json["data"] if row["instance_control_id"] == control)
         self.assertFalse(row["permissions"]["can_execute"])
 
     def test_retest_read_is_global_and_execution_follows_issue_not_control_owner(self):

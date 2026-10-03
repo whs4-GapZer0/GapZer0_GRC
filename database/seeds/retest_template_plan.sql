@@ -55,9 +55,9 @@ WITH verification_plan(control_key, collection_mode) AS (
         ('SUP-C-07', 'manual_upload'),
         ('TVM-C-01', 'automated_collection'), ('TVM-C-02', 'manual_upload'),
         ('TVM-C-03', 'manual_upload'), ('TVM-C-04', 'manual_upload'),
-        ('TVM-C-05', 'manual_upload'), ('TVM-C-06', 'manual_upload'),
+        ('TVM-C-05', 'manual_upload'), ('TVM-C-06', 'hybrid_collection'),
         ('TVM-E-01', 'manual_upload'), ('TVM-E-02', 'manual_upload'),
-        ('TVM-E-03', 'manual_upload'), ('TVM-E-04', 'manual_upload'),
+        ('TVM-E-03', 'hybrid_collection'), ('TVM-E-04', 'hybrid_collection'),
         ('PHY-C-01', 'manual_upload'), ('PHY-C-02', 'automated_collection'),
         ('PHY-C-03', 'manual_upload'),
         -- No exact Notion row: research-backed supplement. See

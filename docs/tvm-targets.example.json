@@ -1,0 +1,42 @@
+{
+  "files": {
+    "TVM 검증 원본": {"drive_id": "DRIVE_FILE_ID", "local_file": "tvm-evidence.xlsx"}
+  },
+  "instances": {"검증 대상 시스템": "INSTANCE_ID"},
+  "tvm_checks": [
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-C-06", "instance_id": "INSTANCE_ID",
+      "window_days": 30, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "TVM 검증 원본", "tab": "coverage"},
+        "changes": {"file": "TVM 검증 원본", "tab": "changes"},
+        "executions": {"file": "TVM 검증 원본", "tab": "executions"},
+        "exceptions": {"file": "TVM 검증 원본", "tab": "exceptions"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-03", "instance_id": "INSTANCE_ID",
+      "window_days": 30, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "TVM 검증 원본", "tab": "coverage"},
+        "intakes": {"file": "TVM 검증 원본", "tab": "intakes"},
+        "suppliers": {"file": "TVM 검증 원본", "tab": "suppliers"},
+        "verifications": {"file": "TVM 검증 원본", "tab": "verifications"},
+        "hardware": {"file": "TVM 검증 원본", "tab": "hardware"},
+        "deployments": {"file": "TVM 검증 원본", "tab": "deployments"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-04", "instance_id": "INSTANCE_ID",
+      "window_days": 30, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "TVM 검증 원본", "tab": "coverage"},
+        "events": {"file": "TVM 검증 원본", "tab": "events"},
+        "cti": {"file": "TVM 검증 원본", "tab": "cti"},
+        "assets": {"file": "TVM 검증 원본", "tab": "assets"},
+        "rules": {"file": "TVM 검증 원본", "tab": "rules"},
+        "tuning": {"file": "TVM 검증 원본", "tab": "tuning"}
+      }
+    }
+  ]
+}

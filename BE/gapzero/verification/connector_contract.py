@@ -14,6 +14,7 @@ REQUIRED_FIELDS = ("source", "target", "reference", "observed_at", "judgment", "
 OPTIONAL_STRING_FIELDS = (
     "connection_state", "kind", "finding_id", "severity",
     "branch", "commit_sha", "workflow_run_id",
+    "rule_version",
 )
 JUDGMENTS = frozenset({"passed", "failed", "inconclusive"})
 

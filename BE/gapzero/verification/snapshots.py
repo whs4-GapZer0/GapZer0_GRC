@@ -426,8 +426,12 @@ def _materialize(
     # Control-keyed collectors apply to every instance; instance-scoped Drive
     # collectors apply only to their configured instance.
     by_instance = instance_collect if instance_collect is not None else live.collect_for_instance
+    if control.control_key in live.tvm.ROLES:
+        connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"manual-verification:{control.id}",))
     source_key = (control.control_key, control.instance_id)
     source_version_ids = tuple(sorted({value for value in (source_evidence_versions or {}).get(source_key, ()) if isinstance(value, str) and value}))
+    if control.control_key in live.tvm.ROLES and instance_collect is None and source_version_ids:
+        by_instance = lambda key, instance: live.tvm.collect_saved(connection, key, instance, source_version_ids, collected_at)
     observations = _safe_observations([*collect(control.control_key), *by_instance(control.control_key, control.instance_id)])
     if source_error := (source_evidence_errors or {}).get(source_key):
         observations = _safe_observations([
@@ -448,6 +452,13 @@ def _materialize(
     if collection_mode:
         _ensure_published_definition(connection, control)
     judgment = judgment_for(observations)
+    automated_judgment = judgment
+    # TVM is a genuine hybrid contract. A passing export comparison alone
+    # must not mark the whole control passed before a human reviews this
+    # exact snapshot and its pinned source versions.
+    tvm_hybrid = control.control_key in live.tvm.ROLES
+    if tvm_hybrid and judgment == 'passed':
+        judgment = 'inconclusive'
     payload = {
         "schema_version": SNAPSHOT_SCHEMA,
         "instance_control_id": control.id,
@@ -458,6 +469,8 @@ def _materialize(
         "judgment": judgment,
         "live_observations": observations,
     }
+    if tvm_hybrid:
+        payload["automated_judgment"] = automated_judgment
     if source_version_ids:
         payload["source_evidence_version_ids"] = list(source_version_ids)
     if collection_mode:
@@ -489,6 +502,8 @@ def _materialize(
             "judgment": judgment,
             "observation_count": len(observations),
         }
+        if tvm_hybrid:
+            metadata["automated_judgment"] = automated_judgment
         if collection_mode:
             metadata["instance_collection_mode"] = collection_mode
         connection.execute(
@@ -505,6 +520,8 @@ def _materialize(
         test_run_id = ids.next_id(connection, ids.TEST_RUN)
         trigger_label = "수동 저장" if trigger == "manual" else "자동 수집"
         summary = f"{trigger_label} Test & Review 스냅샷: {len(observations)}건 ({judgment})"
+        if tvm_hybrid and automated_judgment == 'passed':
+            summary += " · 자동 대조 통과, 동일 스냅샷의 수동 검토 대기"
         connection.execute(
             """
             INSERT INTO testing.test_runs
