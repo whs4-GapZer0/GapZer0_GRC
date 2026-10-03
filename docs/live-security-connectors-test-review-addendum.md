@@ -15,7 +15,7 @@ Control 상세의 **검증·재시험** 탭이며, 사용자는 각 행에서 �
 | Secure configuration (`SCF-*`) | AWS S3/KMS, Wazuh API | S3 공개 차단·기본 암호화, Wazuh agent/수집 상태 |
 | System and network security (`SNS-*`) | AWS EC2 Security Groups | 인터넷 전체에 열린 SSH/RDP 인바운드 규칙 |
 | Identity and access management (`IAM-*`) | AWS IAM Credential Report, Microsoft Graph | AWS IAM MFA, Entra 사용자·애플리케이션 설정 |
-| Application security (`APP-*`) | GitHub REST API | 기본 브랜치 보호, 최근 Actions 실행 상태 |
+| Application security (`APP-*`) | GitHub REST API·Actions evidence bundle | 기본 브랜치 보호, 동일 SHA의 Trivy·Semgrep·SBOM |
 
 Prowler는 독립된 원본 결과물(JSON/CSV)을 생성하는 스캐너다. 실행 결과가 이미
 배치되면 해당 원본을 수집해 통제 결과로 보관한다. 반면 위 AWS SDK 조회는
@@ -35,7 +35,7 @@ AWS 이외의 비밀은 Secrets Manager에서 주입된 환경 변수로만 읽�
 | AWS | `AWS_REGION`, 인스턴스 역할, 선택 `AWS_TARGET_ROLE_ARN` | 장기 Access Key 대신 instance role, 대상 계정은 STS AssumeRole | 대상 역할에는 읽기 API만 부여하고 GapZer0 시크릿은 원래 런타임 역할만 읽음 |
 | Wazuh | `WAZUH_API_URL`, `WAZUH_API_USERNAME`, `WAZUH_API_PASSWORD`, 선택 `WAZUH_CA_BUNDLE` | Wazuh의 읽기 전용 서비스 계정 | JWT는 요청마다 획득하고 보관하지 않음 |
 | Microsoft Graph | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | Entra 앱 등록의 client-credentials | 읽기 전용 application permission과 admin consent |
-| GitHub | `GITHUB_OWNER`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN` | 만료일이 있는 fine-grained PAT 1개 | 지정 저장소의 Administration/Actions/Security events 및 조직 Members 읽기 |
+| GitHub | `GITHUB_OWNER`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN` | 선택 저장소만 설치한 GitHub App 또는 만료일이 있는 fine-grained PAT | Metadata·Contents·Pull requests·Administration·Actions·Code/Secret/Dependabot alerts 및 조직 Members 읽기 |
 
 배포 환경에서는 위 값을 컨테이너 환경변수로 직접 전달하지 않는다. EC2 런타임은
 `SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors`만 받고, 해당 AWS Secrets
@@ -54,7 +54,36 @@ GapZer0 런타임 Role과 `AWS_TARGET_ROLE_EXTERNAL_ID` 조건을 함께 둔다.
 TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh만 `WAZUH_CA_BUNDLE`으로
 명시적으로 신뢰한다. 인증서 검증을 끄는 설정은 제공하지 않는다.
 
-## 3. 결과와 오류의 처리
+## 3. APP-E-01 Actions 증적 계약
+
+APP-E-01은 기본 브랜치와 **현재 열린 동일 저장소 Pull Request의 head 브랜치**만
+수집한다. 수집기는 Pull Request 목록의 `head.ref`·`head.sha` 및 Actions run의
+`head_branch`·`head_sha`가 모두 일치하는 완료된 run만 사용한다. 닫힌 PR, PR이 없는
+브랜치, fork head는 관리 범위에서 제외한다. 열린 PR 목록을 읽지 못하거나 페이지 제한을
+넘어 전체 범위를 확인하지 못하면 `GitHub Pull Requests` 관측값은 `inconclusive`다.
+branch protection 또는 run 성공만으로는 통과가 아니다.
+
+`pull_request` workflow에서는 GitHub의 `GITHUB_SHA`가 임시 merge commit일 수 있다.
+따라서 manifest의 `commit_sha`는 `github.event.pull_request.head.sha`를 우선 사용하고,
+그 이벤트가 아닐 때만 `github.sha`를 사용해야 한다. 이 값은 Actions run의 `head_sha`와
+동일해야 한다.
+
+해당 run은 이름이 `app-e-01-evidence`인 비만료 Actions artifact를 하나 생성해야
+한다. ZIP 루트에는 `app-e-01-manifest.json`, Trivy JSON, Semgrep JSON, SPDX 또는
+CycloneDX JSON SBOM이 있어야 한다. manifest는
+`schema: gapzero.app-e-01/v1`, 정확한 `commit_sha`, 세 보고서의 root-relative path와
+SHA-256을 기록한다. 수집기는 manifest SHA와 각 보고서의 SHA-256을 검증한 뒤
+Trivy·Semgrep·SBOM을 독립 관측값으로 보관한다. 각 행에는 branch, commit SHA,
+workflow run ID를 함께 보존하므로 GRC 화면과 immutable snapshot에서 어떤 브랜치의
+CI/CD 결과인지 구분할 수 있다. 허용된 브랜치의 한 행이라도 `failed`이면 해당
+APP-E-01 snapshot과 Test Run은 `failed`로 집계된다.
+
+필수 artifact의 부재·만료, SHA/해시 불일치, 권한 거부, 다운로드 실패, ZIP/보고서
+형식 오류는 `inconclusive`다. 실제 Trivy Critical finding 또는 Semgrep finding은
+`failed`다. 다운로드 URL의 서명 query, 토큰, finding 상세, 코드 경로·의존성 이름은
+증적 요약이나 API 응답에 저장하지 않는다.
+
+## 4. 결과와 오류의 처리
 
 * 수집기가 응답한 원본 기준 시각을 `tested_at`으로 표시한다. 수집 완료 시각을
   원본 생성 시각으로 위장하지 않는다.
@@ -66,7 +95,7 @@ TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh만 `WAZ
   Evidence Version과 Test Run으로 기록하는 별도 collection job을 사용한다. 상세
   탭의 즉시 조회는 운영 상태 확인용이며, 재시험 종결 근거를 자동으로 만들지 않는다.
 
-## 4. 화면 수용 기준
+## 5. 화면 수용 기준
 
 1. 네 대상 도메인의 자동 통제는 고정된 예제 행 대신 API 응답을 표시한다.
 2. 화면은 수집원, 결과 시각, 원본 참조, 통과/개선 필요/평가 불가, 판정 근거를

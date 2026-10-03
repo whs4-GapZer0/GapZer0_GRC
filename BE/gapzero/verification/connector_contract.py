@@ -11,7 +11,10 @@ from typing import Any, Iterable
 
 
 REQUIRED_FIELDS = ("source", "target", "reference", "observed_at", "judgment", "summary")
-OPTIONAL_STRING_FIELDS = ("connection_state", "kind", "finding_id", "severity")
+OPTIONAL_STRING_FIELDS = (
+    "connection_state", "kind", "finding_id", "severity",
+    "branch", "commit_sha", "workflow_run_id",
+)
 JUDGMENTS = frozenset({"passed", "failed", "inconclusive"})
 
 
