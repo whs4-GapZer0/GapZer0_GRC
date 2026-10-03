@@ -35,6 +35,6 @@ test("통제 상세 화면은 도메인 모드에 따라 실연동과 기존 보
 
   assert.match(detailPage, /const usesLiveTestReview = getTestReviewDomainMode\(control\.domain\) === "live"/);
   assert.match(detailPage, /usesLiveTestReview\s*\? <LiveTestReview/);
-  assert.match(detailPage, /: <ExistingDomainTestReview afterOverview=\{prowlerImport\} control=\{control\} onSaveManualResult=\{saveManualVerificationResult\} verification=\{verification\}/);
+  assert.match(detailPage, /: <ExistingDomainTestReview control=\{control\} onSaveManualResult=\{saveManualVerificationResult\} verification=\{verification\}/);
   assert.match(detailPage, /const fetchesVerification = usesLiveTestReview \|\| LIVE_BOARD_CONTROL_IDS\.has\(control\.id\) \|\| verificationProfile\.mode === "manual"/);
 });

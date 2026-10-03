@@ -204,7 +204,7 @@ test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스�
     { question_id: "GOV-C-01-AQ-O-02", perspective: "Operating Effectiveness", question: "검토 결과가 경영진에게 보고되었는가?" },
   ];
   const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
-    afterOverview: React.createElement("div", null, "Prowler import slot"),
+    afterOverview: React.createElement("div", null, "Control configuration slot"),
     error: null,
     loading: false,
     onRefresh: () => {},
@@ -225,7 +225,7 @@ test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스�
   assert.match(markup, /권한 검토 기록 · v1 · iam-c-03-review.pdf/);
   assert.match(markup, /0\/4개 확인 결과 저장/);
   assert.doesNotMatch(markup, /실시간 제공자 조회/);
-  assert.doesNotMatch(markup, /Prowler import slot/);
+  assert.doesNotMatch(markup, /Control configuration slot/);
   for (const item of manualChecklist) {
     assert.ok(markup.includes(item.question_id), `question id is missing: ${item.question_id}`);
     assert.ok(markup.includes(item.perspective), `perspective is missing: ${item.perspective}`);
@@ -265,9 +265,9 @@ test("실패 관측은 불변 시험 기록과 개선·예외 경고로 저장�
   assert.match(markup, /현재 실패 관측을 불변 시험 결과로 남기고, 개선·예외의 검증 경고로 연결/);
 });
 
-test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음에 표시된다", () => {
+test("통제별 설정 영역은 실시간 조회와 검증 사이클 다음에 표시된다", () => {
   const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
-    afterOverview: React.createElement("div", null, "Prowler import slot"),
+    afterOverview: React.createElement("div", null, "Control configuration slot"),
     error: null,
     loading: false,
     onMaterializeFailure: () => {},
@@ -275,8 +275,8 @@ test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음
     verification,
   }));
 
-  assert.ok(markup.indexOf("검증 사이클") < markup.indexOf("Prowler import slot"));
-  assert.ok(markup.indexOf("Prowler import slot") < markup.indexOf("저장된 증적별 시험 결과"));
+  assert.ok(markup.indexOf("검증 사이클") < markup.indexOf("Control configuration slot"));
+  assert.ok(markup.indexOf("Control configuration slot") < markup.indexOf("저장된 증적별 시험 결과"));
 });
 
 test("저장된 실패 시험은 개선·예외의 검증 경고 처리 화면으로 이동할 수 있다", () => {
@@ -299,12 +299,11 @@ test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면�
   assert.match(detailPage, /recordManualVerificationResult\(instanceControlId/);
   assert.match(detailPage, /onSaveManualResult=\{saveManualVerificationResult\}/);
   assert.match(detailPage, /if \(receipt\.judgment === "failed"\) setActiveTab\("issue"\)/);
-  assert.match(detailPage, /const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string\[\]>/);
-  assert.match(detailPage, /const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS\[control\.id\]/);
-  assert.match(detailPage, /<ProwlerEvidenceImport allowedCheckIds=\{prowlerAllowedCheckIds\} instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>/);
-  assert.match(detailPage, /"INF-C-01": \["s3_bucket_level_public_access_block"/);
-  assert.match(detailPage, /"INF-E-01": \["aws_elbv2_listeners_uses_https"/);
-  assert.doesNotMatch(detailPage, /"TVM-C-01": \[/);
+  // Prowler evidence arrives through the scheduled S3 collector for every
+  // control; the detail page must not offer a manual import form anywhere.
+  assert.doesNotMatch(detailPage, /ProwlerEvidenceImport|PROWLER_IMPORT_CHECK_IDS|prowler-evidence-import/);
+  assert.doesNotMatch(detailPage, /afterOverview=\{prowlerImport\}/);
+  await assert.rejects(readFile(path.join(frontendRoot, "components/prowler-evidence-import.tsx"), "utf8"), { code: "ENOENT" });
   assert.match(detailPage, /const testTabConfiguration = control\.id === "IAM-C-01"/);
   assert.match(detailPage, /<LiveTestReview afterOverview=\{testTabConfiguration\}.*onMaterializeFailure=\{canExecute \? materializeVerificationFailure : undefined\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
 });

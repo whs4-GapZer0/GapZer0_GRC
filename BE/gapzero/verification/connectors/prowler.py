@@ -1,7 +1,14 @@
-"""Read the newest bounded Prowler OCSF export from private object storage."""
+"""Read the newest bounded Prowler OCSF export from private object storage.
+
+The Chibbo scanner writes Prowler OCSF artifacts straight into the private
+evidence bucket.  Each control reads only its own allowlisted checks from the
+newest fresh artifact, so no manual "Prowler import" step is needed before a
+scheduled Test & Review snapshot can judge INF-C-01, INF-E-01 or TVM-C-01.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping
 from urllib.parse import quote, urlparse
@@ -24,6 +31,18 @@ TVM_C_01_CHECK_IDS = frozenset({
     "ec2_instance_older_than_specific_days",
     "ec2_instance_with_outdated_ami",
     "rds_instance_no_public_access",
+})
+# Prowler 5.44 check IDs.  INF-C-01 matches the scanner's scheduled
+# chibbo-s3-inf-c-01 run; INF-E-01 matches the ELBv2/CloudFront TLS checks.
+INF_C_01_CHECK_IDS = frozenset({
+    "s3_bucket_level_public_access_block",
+    "s3_bucket_default_encryption",
+    "s3_bucket_secure_transport_policy",
+})
+INF_E_01_CHECK_IDS = frozenset({
+    "elbv2_ssl_listeners",
+    "elbv2_insecure_ssl_ciphers",
+    "cloudfront_distributions_https_enabled",
 })
 AWS_CONFIG = Config(
     retries={"total_max_attempts": 2, "mode": "standard"},
@@ -157,14 +176,33 @@ def _read_latest(client: Any, bucket: str, item: Mapping[str, Any]) -> tuple[tup
     return batch.findings, uri, modified
 
 
-def _observation(finding: NormalizedFinding, reference: str) -> dict[str, str]:
+@dataclass(frozen=True)
+class ControlChecks:
+    """The Prowler checks one Test & Review control may read."""
+
+    control_key: str
+    check_ids: frozenset[str]
+    kind: str
+
+
+CONTROL_CHECKS: dict[str, ControlChecks] = {
+    "INF-C-01": ControlChecks("INF-C-01", INF_C_01_CHECK_IDS, "storage_protection"),
+    "INF-E-01": ControlChecks("INF-E-01", INF_E_01_CHECK_IDS, "transport_encryption"),
+    "TVM-C-01": ControlChecks("TVM-C-01", TVM_C_01_CHECK_IDS, "vulnerability"),
+}
+
+
+def _observation(finding: NormalizedFinding, reference: str, scope: ControlChecks) -> dict[str, str]:
     target = finding.resource_identifier or finding.account_identifier or finding.check_id
     observed_at = finding.collected_at.isoformat().replace("+00:00", "Z")
     summary = {
-        "passed": "Prowler 허용 TVM-C-01 check가 통과했습니다.",
-        "failed": "Prowler 허용 TVM-C-01 check에서 실패 finding이 발견되었습니다.",
-        "inconclusive": "Prowler 허용 TVM-C-01 check의 결과 상태를 판정할 수 없습니다.",
+        "passed": f"Prowler 허용 {scope.control_key} check가 통과했습니다.",
+        "failed": f"Prowler 허용 {scope.control_key} check에서 실패 finding이 발견되었습니다.",
+        "inconclusive": f"Prowler 허용 {scope.control_key} check의 결과 상태를 판정할 수 없습니다.",
     }[finding.judgment]
+    # Several checks share one resource (for example three S3 checks per
+    # bucket); name the check so the rows are distinguishable on screen.
+    summary = f"{finding.check_id}: {summary}"
     return {
         "source": "Prowler OSS",
         "target": target,
@@ -173,7 +211,7 @@ def _observation(finding: NormalizedFinding, reference: str) -> dict[str, str]:
         "judgment": finding.judgment,
         "summary": summary,
         "connection_state": "connected",
-        "kind": "vulnerability",
+        "kind": scope.kind,
         "finding_id": finding.source_finding_id,
         "severity": finding.severity,
     }
@@ -192,14 +230,21 @@ def _inconclusive(reference: str, message: str) -> list[dict[str, Any]]:
     }])
 
 
-def collect_tvm_c_01(
+def collect_control(
+    control_key: str,
     config: Mapping[str, str] | None = None,
     *,
     s3_client: Any | None = None,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect the newest configured Prowler export for TVM-C-01 only."""
+    """Collect one control's allowlisted checks from the newest fresh export.
 
+    Several scanner runs share one prefix (for example the S3 and TVM runs), so
+    the newest object may not contain this control's checks.  Walk back through
+    fresh artifacts only; a stale or check-less source stays inconclusive.
+    """
+
+    scope = CONTROL_CHECKS[control_key]
     try:
         settings = _settings(config)
         bucket, prefix = _location(settings)
@@ -211,13 +256,46 @@ def collect_tvm_c_01(
             if _now(now) - modified > maximum_age:
                 break
             findings, reference, _modified = _read_latest(client, bucket, item)
-            mapped = [finding for finding in findings if finding.check_id in TVM_C_01_CHECK_IDS]
+            mapped = [finding for finding in findings if finding.check_id in scope.check_ids]
             if mapped:
-                return normalize_observations(_observation(finding, reference) for finding in mapped)
+                return normalize_observations(_observation(finding, reference, scope) for finding in mapped)
 
         newest = candidates[0]["LastModified"].astimezone(UTC)
         if _now(now) - newest > maximum_age:
             raise CollectorError("Prowler OCSF JSON 보고서가 최신성 기준을 초과했습니다.")
-        raise CollectorError("Prowler OCSF JSON 보고서에 TVM-C-01 허용 check 결과가 없습니다.")
+        raise CollectorError(f"Prowler OCSF JSON 보고서에 {scope.control_key} 허용 check 결과가 없습니다.")
     except CollectorError as error:
         return _inconclusive("PROWLER_REPORT_S3_URI|EVIDENCE_BUCKET/exports/prowler/chibbo/", str(error))
+
+
+def collect_inf_c_01(
+    config: Mapping[str, str] | None = None,
+    *,
+    s3_client: Any | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """INF-C-01: S3 public-access block, default encryption and TLS-only policy."""
+
+    return collect_control("INF-C-01", config, s3_client=s3_client, now=now)
+
+
+def collect_inf_e_01(
+    config: Mapping[str, str] | None = None,
+    *,
+    s3_client: Any | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """INF-E-01: ELBv2 HTTPS-only listeners, ciphers and CloudFront HTTPS."""
+
+    return collect_control("INF-E-01", config, s3_client=s3_client, now=now)
+
+
+def collect_tvm_c_01(
+    config: Mapping[str, str] | None = None,
+    *,
+    s3_client: Any | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Collect the newest configured Prowler export for TVM-C-01 only."""
+
+    return collect_control("TVM-C-01", config, s3_client=s3_client, now=now)

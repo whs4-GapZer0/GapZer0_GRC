@@ -1,15 +1,9 @@
 import type {
-  EvidenceDetail,
-  EvidenceVersionDetail,
-  InstanceControlEvidenceLinkItem,
   InstanceControlId,
   InstanceControlVerification,
   LiveVerificationSnapshotReceipt,
   ManualVerificationResultReceipt,
   ManualVerificationResultRequest,
-  ProwlerEvidenceImportRequest,
-  ProwlerEvidenceVersionOption,
-  ProwlerImportReceipt,
 } from "@/lib/api-types";
 
 export type Page<T> = { data: T[]; page: { next_cursor: string | null; limit: number; total_estimate?: number } };
@@ -151,54 +145,3 @@ export function postForm<T>(path: string, body: FormData, key: string) {
   return api<T>(path, { method: "POST", headers: { "Idempotency-Key": key }, body, signal: AbortSignal.timeout(120_000) });
 }
 
-function isStoredJsonVersion(version: EvidenceVersionDetail) {
-  return version.content_status === "available" && version.storage_state === "stored";
-}
-
-/**
- * List only immutable JSON versions from assets actively linked to this control.
- * Snapshot links authorize their recorded version; rolling links authorize the
- * currently linked asset's stored versions. The backend rechecks this scope on import.
- */
-export async function listProwlerEvidenceVersions(
-  instanceControlId: InstanceControlId,
-  signal?: AbortSignal,
-): Promise<ProwlerEvidenceVersionOption[]> {
-  const links = await allPages<InstanceControlEvidenceLinkItem>(
-    `/instance-controls/${encodeURIComponent(instanceControlId)}/evidence-links`,
-    signal,
-  );
-  const jsonLinks = links.filter((item) => item.evidence_asset.media_type.toLowerCase().includes("json"));
-  const details = await Promise.all(jsonLinks.map(async (item) => ({
-    item,
-    detail: await api<EvidenceDetail>(`/evidence/${encodeURIComponent(item.evidence_asset.id)}?include=versions`, { signal }),
-  })));
-  const choices = new Map<string, ProwlerEvidenceVersionOption>();
-  for (const { item, detail } of details) {
-    const snapshotVersionId = item.evidence_link.link_mode === "snapshot"
-      ? item.evidence_link.evidence_version_id
-      : null;
-    for (const version of detail.versions) {
-      if (!isStoredJsonVersion(version) || (snapshotVersionId !== null && version.id !== snapshotVersionId)) continue;
-      choices.set(version.id, {
-        id: version.id,
-        evidence_title: item.evidence_asset.title,
-        version_no: version.version_no,
-        submitted_at: version.submitted_at,
-      });
-    }
-  }
-  return [...choices.values()].sort((left, right) => Date.parse(right.submitted_at) - Date.parse(left.submitted_at));
-}
-
-export function importProwlerEvidence(
-  instanceControlId: InstanceControlId,
-  body: ProwlerEvidenceImportRequest,
-  idempotencyKey: string,
-) {
-  return post<ProwlerImportReceipt>(
-    `/instance-controls/${encodeURIComponent(instanceControlId)}/prowler-imports`,
-    body,
-    idempotencyKey,
-  );
-}
