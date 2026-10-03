@@ -332,18 +332,18 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("Microsoft Graph", "/auditLogs/signIns"),),
     ),
     "IEM-C-06": ControlProfile(
-        method="Wazuh endpoint alert 읽기",
-        sample="최근 24시간의 Wazuh endpoint alert",
+        method="Wazuh Indexer 고위험 endpoint alert 읽기(agent × rule 단위 집계)",
+        sample="최근 24시간의 Wazuh endpoint alert 중 rule level 12 이상(IEM_C06_MIN_RULE_LEVEL로 조정)",
         pass_criteria="고위험 endpoint alert가 없거나 모두 기록된 대응·예외와 연결되어야 합니다.",
-        required_sources=(RequiredSource("Wazuh", "/security/events"),),
+        required_sources=(RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),),
     ),
     "IEM-C-07": ControlProfile(
         method="Microsoft Graph·Wazuh event source 최신성 확인",
         sample="같은 제한된 시간창의 두 event source",
         pass_criteria="두 source 모두 읽히고 조직이 정한 최신성 기준을 충족해야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
-            RequiredSource("Wazuh", "/security/events"),
+            RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)"),
+            RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),
         ),
     ),
     "PHY-C-01": ControlProfile(
