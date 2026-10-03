@@ -1061,7 +1061,6 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         collectors = {
             "SCF-C-01": (live.aws_s3_baseline, "list_buckets"),
             "SNS-C-01": (live.aws_network_baseline, "get_paginator"),
-            "IAM-C-01": (live.aws_iam_identity_inventory, "generate_credential_report"),
             "IAM-C-02": (live.aws_iam_mfa, "generate_credential_report"),
         }
 
@@ -1080,10 +1079,8 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         cases = (
             ("IAM-C-02", live.graph_mfa, "_graph_token"),
             ("IAM-E-02", live.graph_applications, "_graph_token"),
-            ("IAM-C-01", live.graph_directory_users, "_graph_token"),
             ("IAM-E-01", live.graph_identity_binding_accounts, "_graph_token"),
             ("APP-E-01", live.github_release_gate, "_json_request"),
-            ("IAM-C-01", live.github_organization_members, "_json_request"),
             ("SCF-C-02", live.wazuh_agents, "_json_request"),
             ("IAM-L-01", live.wazuh_endpoint_collection, "_json_request"),
         )
@@ -1092,10 +1089,10 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             for condition in ("connection failure", "permission denied"):
                 with self.subTest(control_key=control_key, condition=condition):
                     failure = live.ConnectorError(f"fixture-only {condition}")
-                    if collector in (live.graph_mfa, live.graph_applications, live.graph_directory_users, live.graph_identity_binding_accounts):
+                    if collector in (live.graph_mfa, live.graph_applications, live.graph_identity_binding_accounts):
                         with patch.object(live, "_graph_token", side_effect=failure):
                             self.assert_inconclusive(collector())
-                    elif collector in (live.github_release_gate, live.github_organization_members):
+                    elif collector is live.github_release_gate:
                         with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(live, failing_boundary, side_effect=failure):
                             self.assert_inconclusive(collector())
                     else:
@@ -1107,7 +1104,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             "SCF-C-01": (live.aws_s3_baseline,),
             "SCF-C-02": (live.wazuh_agents, live.wazuh_scf_c_02_inventory),
             "SNS-C-01": (live.aws_network_baseline,),
-            "IAM-C-01": (live.graph_directory_users, live.aws_iam_identity_inventory, live.github_organization_members),
+            "IAM-C-01": (live.iam_c_01_identity_join,),
             "IAM-C-02": (live.aws_iam_mfa, live.graph_mfa, live.graph_conditional_access),
             "IAM-E-01": (live.graph_identity_binding_accounts,),
             "IAM-E-02": (live.graph_applications,),
@@ -1126,15 +1123,26 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIn("INF-E-02", live.CONTROL_PROFILES)
         self.assertIn("IEM-C-04", live.CONTROL_PROFILES)
         self.assertIn("IAM-C-03", live.CONTROL_PROFILES)
-        self.assertNotIn("INF-E-01", live.COLLECTORS)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
+
+    def test_prowler_controls_read_scanner_exports_instead_of_a_manual_import(self) -> None:
+        self.assertEqual(
+            live.COLLECTORS["INF-C-01"],
+            (live.information_event.collect_trivy_secret_report, live.prowler.collect_inf_c_01),
+        )
+        self.assertEqual(live.COLLECTORS["INF-E-01"], (live.prowler.collect_inf_e_01,))
+        self.assertIn(live.prowler.collect_tvm_c_01, live.COLLECTORS["TVM-C-01"])
+        for key in ("INF-C-01", "INF-E-01", "TVM-C-01"):
+            with self.subTest(control=key):
+                references = {source.reference for source in live.CONTROL_PROFILES[key].required_sources if source.source == "Prowler OSS"}
+                self.assertEqual(references, {"PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"})
 
         identity_profile = live.control_profile("IAM-C-01")
         self.assertIsNotNone(identity_profile)
         self.assertEqual(
             [(source.source, source.reference) for source in identity_profile.required_sources],
             [
-                ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+                ("Microsoft Graph Users", "/users?$select=id,userPrincipalName,mail,accountEnabled"),
                 ("AWS IAM Credential Report", "iam:GetCredentialReport"),
                 ("GitHub Organization Members", "/orgs/{owner}/members"),
             ],
@@ -1909,7 +1917,7 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         latest.assert_called_once_with(connection, INSTANCE_CONTROL_ID)
         self.assertEqual(result["definition"]["method"], "Entra ID·AWS IAM·GitHub 계정 일일 대조")
         self.assertEqual(result["definition"]["required_sources"], [
-            {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,employeeId,accountEnabled"},
+            {"source": "Microsoft Graph Users", "reference": "/users?$select=id,userPrincipalName,mail,accountEnabled"},
             {"source": "AWS IAM Credential Report", "reference": "iam:GetCredentialReport"},
             {"source": "GitHub Organization Members", "reference": "/orgs/{owner}/members"},
         ])

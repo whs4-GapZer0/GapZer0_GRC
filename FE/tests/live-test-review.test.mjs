@@ -16,7 +16,7 @@ const vite = await createServer({
 });
 const { LiveTestReview } = await vite.ssrLoadModule("/components/live-test-review.tsx");
 const { StatusBadge } = await vite.ssrLoadModule("/components/status-badge.tsx");
-const { IamComparisonRules } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
+const { IamComparisonRules, buildIamC01Policy } = await vite.ssrLoadModule("/components/iam-comparison-rules.tsx");
 const { NetBoxNetworkBaselineSummary } = await vite.ssrLoadModule("/components/netbox-network-baseline-summary.tsx");
 
 after(async () => {
@@ -171,17 +171,46 @@ test("NetBox 기준선 요약은 저장된 값이 없을 때 임의의 VPC 설�
   assert.doesNotMatch(markup, /vpc-0123/);
 });
 
-test("IAM-C-01 대조 규칙은 권장값을 한 번에 적용하고 필요한 설정만 펼쳐 보인다", () => {
+test("IAM-C-01 대조 규칙은 서버 정책 JSON을 만들고 브라우저 초안이 판정에 반영된다고 말하지 않는다", () => {
   const markup = renderToStaticMarkup(React.createElement(IamComparisonRules));
 
   assert.match(markup, /대조 규칙/);
-  assert.match(markup, /권장 규칙을 한 번에 적용/);
-  assert.match(markup, /기본 환경이라면 별도 입력 없이 이 버튼 한 번으로 시작할 수 있습니다/);
-  assert.match(markup, /세부 규칙 직접 조정/);
-  assert.match(markup, /평가 불가가 남는 이유/);
+  assert.match(markup, /판정은 서버에 등록된 정책으로만 합니다/);
+  assert.match(markup, /IAM_C_01_POLICY_JSON/);
   assert.match(markup, /승인된 별칭 매핑/);
-  assert.match(markup, /서비스 계정 소유·검토/);
-  assert.match(markup, /이 규칙은 현재 브라우저에만 저장됩니다/);
+  assert.match(markup, /서비스 계정 대장/);
+  assert.match(markup, /승인된 예외/);
+  assert.match(markup, /&quot;schema&quot;: &quot;gapzero.iam-c-01\/v1&quot;/);
+  assert.match(markup, /초안은 현재 브라우저에만 저장되며 판정에는 영향을 주지 않습니다/);
+  assert.doesNotMatch(markup, /권장 규칙 한 번에 적용/);
+});
+
+test("IAM-C-01 정책 작성기는 행 형식을 검증하고 백엔드 스키마로 변환한다", () => {
+  const { policy, problems } = buildIamC01Policy({
+    joinStrategy: "entra-upn-login",
+    aliases: "alice@corp.example = alice.k = -\n# comment\nbob@corp.example = - = bob-gh",
+    serviceAccountPatterns: "svc-*, github-actions-*",
+    serviceAccounts: "aws:svc-deploy = alice@corp.example = 2026-10-01",
+    serviceOwnerRule: "owner-and-review",
+    maximumReviewAgeDays: "90",
+    exceptions: "github:contractor = 외부 감사 = 2026-12-31",
+  });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(policy, {
+    schema: "gapzero.iam-c-01/v1",
+    join_strategy: "entra-upn-login",
+    aliases: [{ entra: "alice@corp.example", aws: "alice.k" }, { entra: "bob@corp.example", github: "bob-gh" }],
+    service_account_patterns: ["svc-*", "github-actions-*"],
+    service_accounts: [{ provider: "aws", name: "svc-deploy", owner: "alice@corp.example", reviewed_at: "2026-10-01" }],
+    service_owner_rule: "owner-and-review",
+    max_review_age_days: 90,
+    exceptions: [{ provider: "github", name: "contractor", reason: "외부 감사", expires_at: "2026-12-31" }],
+  });
+  const broken = buildIamC01Policy({
+    joinStrategy: "entra-upn-login", aliases: "alice@corp.example", serviceAccountPatterns: "", serviceAccounts: "svc-deploy = x",
+    serviceOwnerRule: "owner-only", maximumReviewAgeDays: "0", exceptions: "github:x = 사유 = 언젠가",
+  });
+  assert.equal(broken.problems.length, 4);
 });
 
 test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인하지 않게 안내한다", () => {
@@ -204,7 +233,7 @@ test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스�
     { question_id: "GOV-C-01-AQ-O-02", perspective: "Operating Effectiveness", question: "검토 결과가 경영진에게 보고되었는가?" },
   ];
   const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
-    afterOverview: React.createElement("div", null, "Prowler import slot"),
+    afterOverview: React.createElement("div", null, "Control configuration slot"),
     error: null,
     loading: false,
     onRefresh: () => {},
@@ -225,7 +254,7 @@ test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스�
   assert.match(markup, /권한 검토 기록 · v1 · iam-c-03-review.pdf/);
   assert.match(markup, /0\/4개 확인 결과 저장/);
   assert.doesNotMatch(markup, /실시간 제공자 조회/);
-  assert.doesNotMatch(markup, /Prowler import slot/);
+  assert.doesNotMatch(markup, /Control configuration slot/);
   for (const item of manualChecklist) {
     assert.ok(markup.includes(item.question_id), `question id is missing: ${item.question_id}`);
     assert.ok(markup.includes(item.perspective), `perspective is missing: ${item.perspective}`);
@@ -265,9 +294,9 @@ test("실패 관측은 불변 시험 기록과 개선·예외 경고로 저장�
   assert.match(markup, /현재 실패 관측을 불변 시험 결과로 남기고, 개선·예외의 검증 경고로 연결/);
 });
 
-test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음에 표시된다", () => {
+test("통제별 설정 영역은 실시간 조회와 검증 사이클 다음에 표시된다", () => {
   const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
-    afterOverview: React.createElement("div", null, "Prowler import slot"),
+    afterOverview: React.createElement("div", null, "Control configuration slot"),
     error: null,
     loading: false,
     onMaterializeFailure: () => {},
@@ -275,8 +304,8 @@ test("Prowler 가져오기 영역은 실시간 조회와 검증 사이클 다음
     verification,
   }));
 
-  assert.ok(markup.indexOf("검증 사이클") < markup.indexOf("Prowler import slot"));
-  assert.ok(markup.indexOf("Prowler import slot") < markup.indexOf("저장된 증적별 시험 결과"));
+  assert.ok(markup.indexOf("검증 사이클") < markup.indexOf("Control configuration slot"));
+  assert.ok(markup.indexOf("Control configuration slot") < markup.indexOf("저장된 증적별 시험 결과"));
 });
 
 test("저장된 실패 시험은 개선·예외의 검증 경고 처리 화면으로 이동할 수 있다", () => {
@@ -299,12 +328,11 @@ test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면�
   assert.match(detailPage, /recordManualVerificationResult\(instanceControlId/);
   assert.match(detailPage, /onSaveManualResult=\{saveManualVerificationResult\}/);
   assert.match(detailPage, /if \(receipt\.judgment === "failed"\) setActiveTab\("issue"\)/);
-  assert.match(detailPage, /const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string\[\]>/);
-  assert.match(detailPage, /const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS\[control\.id\]/);
-  assert.match(detailPage, /<ProwlerEvidenceImport allowedCheckIds=\{prowlerAllowedCheckIds\} instanceControlId=\{instanceControlId\} key=\{instanceControlId\} onImported=\{refreshVerification\} \/>/);
-  assert.match(detailPage, /"INF-C-01": \["s3_bucket_level_public_access_block"/);
-  assert.match(detailPage, /"INF-E-01": \["aws_elbv2_listeners_uses_https"/);
-  assert.doesNotMatch(detailPage, /"TVM-C-01": \[/);
+  // Prowler evidence arrives through the scheduled S3 collector for every
+  // control; the detail page must not offer a manual import form anywhere.
+  assert.doesNotMatch(detailPage, /ProwlerEvidenceImport|PROWLER_IMPORT_CHECK_IDS|prowler-evidence-import/);
+  assert.doesNotMatch(detailPage, /afterOverview=\{prowlerImport\}/);
+  await assert.rejects(readFile(path.join(frontendRoot, "components/prowler-evidence-import.tsx"), "utf8"), { code: "ENOENT" });
   assert.match(detailPage, /const testTabConfiguration = control\.id === "IAM-C-01"/);
   assert.match(detailPage, /<LiveTestReview afterOverview=\{testTabConfiguration\}.*onMaterializeFailure=\{canExecute \? materializeVerificationFailure : undefined\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
 });

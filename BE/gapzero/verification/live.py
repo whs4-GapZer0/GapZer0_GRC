@@ -29,6 +29,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from gapzero.verification import iam_c_01
 from gapzero.verification.connectors import (
     continuity_physical,
     greenbone,
@@ -143,7 +144,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="Entra ID·AWS IAM·GitHub의 활성 사람·서비스 계정 전체",
         pass_criteria="모든 사람 계정이 승인된 식별자 또는 별칭으로 연결되고, 비활성 Entra 계정에는 AWS IAM·GitHub 접근이 없으며 서비스 계정에는 소유자와 최근 검토일이 있어야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,employeeId,accountEnabled"),
+            RequiredSource("Microsoft Graph Users", "/users?$select=id,userPrincipalName,mail,accountEnabled"),
             RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
             RequiredSource("GitHub Organization Members", "/orgs/{owner}/members"),
         ),
@@ -290,19 +291,19 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("AWS Backup", "backup:ListProtectedResources"),),
     ),
     "INF-C-01": ControlProfile(
-        method="Trivy secret report 읽기 + 허용된 Prowler 불변 증적 import",
-        sample="배포 대상 코드·이미지의 최신 Trivy secret report와 연결된 Prowler 증적",
-        pass_criteria="Trivy secret finding이 없고, 허용된 Prowler check의 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
+        method="Trivy secret report 읽기 + private S3 Prowler OCSF report(S3 공개 차단·기본 암호화·HTTPS 강제)",
+        sample="배포 대상 코드·이미지의 최신 Trivy secret report와 Prowler 정기 스캔 대상 S3 버킷 전체",
+        pass_criteria="Trivy secret finding이 없고, 허용된 Prowler S3 check에 실패 finding이 없어야 합니다.",
         required_sources=(
             RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI"),
-            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+            RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),
         ),
     ),
     "INF-E-01": ControlProfile(
-        method="허용된 Prowler check의 불변 증적 import",
-        sample="이 통제에 연결된 최신 Prowler JSON 또는 OCSF Evidence Version",
-        pass_criteria="허용된 Prowler check 결과가 불변 Evidence Version에서 materialize되고 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
-        required_sources=(RequiredSource("Prowler OSS", "evidence:prowler-import"),),
+        method="private S3 Prowler OCSF report(ELBv2 HTTPS listener·cipher, CloudFront HTTPS) 읽기",
+        sample="Prowler 정기 스캔 대상 ELBv2 load balancer와 CloudFront distribution 전체",
+        pass_criteria="허용된 Prowler 전송 구간 check가 최신 보고서에 있고 실패 finding이 없어야 합니다.",
+        required_sources=(RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),),
     ),
     "INF-E-02": ControlProfile(
         method="Google Drive 개인정보 처리현황표·정책서 존재 여부 대조",
@@ -335,18 +336,18 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "IEM-C-06": ControlProfile(
-        method="Wazuh endpoint alert 읽기",
-        sample="최근 24시간의 Wazuh endpoint alert",
+        method="Wazuh Indexer 고위험 endpoint alert 읽기(agent × rule 단위 집계)",
+        sample="최근 24시간의 Wazuh endpoint alert 중 rule level 12 이상(IEM_C06_MIN_RULE_LEVEL로 조정)",
         pass_criteria="고위험 endpoint alert가 없거나 모두 기록된 대응·예외와 연결되어야 합니다.",
-        required_sources=(RequiredSource("Wazuh", "/security/events"),),
+        required_sources=(RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),),
     ),
     "IEM-C-07": ControlProfile(
         method="Microsoft Graph·Wazuh event source 최신성 확인",
         sample="같은 제한된 시간창의 두 event source",
         pass_criteria="두 source 모두 읽히고 조직이 정한 최신성 기준을 충족해야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
-            RequiredSource("Wazuh", "/security/events"),
+            RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)"),
+            RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),
         ),
     ),
     "PHY-C-01": ControlProfile(
@@ -1518,39 +1519,30 @@ def aws_iam_mfa() -> list[dict[str, str]]:
         return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
 
 
-def aws_iam_identity_inventory() -> list[dict[str, str]]:
-    """Read the IAM inventory without pretending it proves account linkage.
+def _aws_iam_credential_accounts() -> list[iam_c_01.ProviderAccount]:
+    """Read IAM users and whether each still holds an active credential.
 
-    IAM-C-01 needs to join Entra, AWS and GitHub identities. The Credential
-    Report provides one source set, but an IAM username alone is not evidence
-    that it is linked to a person or an approved service-account owner.
-    Therefore a successful source read is deliberately ``inconclusive`` until
-    a cross-source evaluator is configured.
+    The ``<root_account>`` row is not an IAM user; IAM-C-02 covers root MFA.
+    A report that AWS is still generating is not treated as an empty account
+    list.
     """
 
+    client = _aws_client("iam")
     try:
-        client = _aws_client("iam")
-        state = client.generate_credential_report().get("State")
-        if state != "COMPLETE":
-            return [observation(
-                "AWS IAM Credential Report",
-                "AWS account",
-                "iam:GenerateCredentialReport",
-                "inconclusive",
-                "IAM 자격증명 보고서 생성이 아직 완료되지 않았습니다. 잠시 후 다시 조회하세요.",
-            )]
-        content = client.get_credential_report()["Content"].decode("utf-8")
-        identities = list(csv.DictReader(io.StringIO(content)))
-        return [observation(
-            "AWS IAM Credential Report",
-            "AWS account",
-            "iam:GetCredentialReport",
-            "inconclusive",
-            f"IAM 자격증명 보고서에서 ID {len(identities)}건을 읽었습니다. Entra·GitHub 식별자·별칭과 서비스 계정 소유자 대조 규칙이 구성되어야 IAM-C-01을 판정할 수 있습니다.",
-        )]
-    except Exception as error:
-        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
-        return [observation("AWS IAM Credential Report", "AWS account", "iam:GetCredentialReport", "inconclusive", str(safe))]
+        for attempt in range(3):
+            if client.generate_credential_report().get("State") == "COMPLETE":
+                break
+            if attempt < 2:
+                time.sleep(2)
+        else:
+            raise ConnectorError("IAM 자격증명 보고서 생성이 아직 완료되지 않았습니다. 다음 수집에서 다시 확인합니다.")
+    except (BotoCoreError, ClientError, AttributeError) as error:
+        raise _aws_error(error) from error
+    rows, _digest, _generated_at = _iam_credential_report(client)
+    return [
+        iam_c_01.ProviderAccount("aws", row["user"], any(str(row.get(field, "")).lower() == "true" for field in IAM_CREDENTIAL_REPORT_ACTIVE_FIELDS))
+        for row in rows if row["user"] != iam_c_01.AWS_ROOT_ROW
+    ]
 
 
 IAM_LIFECYCLE_PAGE_LIMIT = 20
@@ -1564,7 +1556,6 @@ IAM_CREDENTIAL_REPORT_ACTIVE_FIELDS = {
 
 
 IAM_LIFECYCLE_HUMAN_TARGET = "IAM 사람 계정"
-
 
 def _iam_marker_pages(call: Callable[..., Any], *, items_key: str, **base_args: str) -> list[dict[str, Any]]:
     """Read a classic IAM Marker-paginated response with bounded validation."""
@@ -2125,29 +2116,19 @@ def _graph_items(url: str, token: str, *, max_pages: int = 20) -> list[dict[str,
     return items
 
 
-def graph_directory_users() -> list[dict[str, str]]:
-    """Read Entra fields without pretending they prove account linkage.
+def _entra_directory_users() -> list[iam_c_01.EntraUser]:
+    """Read every Entra user (bounded pages) as the IAM-C-01 join baseline."""
 
-    The Graph directory cannot by itself prove a cross-provider account
-    linkage. Keep the source read visible until approved join rules are
-    evaluated against AWS IAM and GitHub identities.
-    """
-
-    reference = "/users?$select=id,userPrincipalName,employeeId,accountEnabled"
-    try:
-        token, endpoint = _graph_token()
-        users = _graph_items(endpoint + reference + "&$top=100", token)
-        with_employee_id = sum(bool(user.get("employeeId")) for user in users)
-        return [observation(
-            "Microsoft Graph Users",
-            "Entra tenant",
-            reference,
-            "inconclusive",
-            f"Entra 사용자 {len(users)}건 중 직원 ID가 있는 계정은 {with_employee_id}건입니다. AWS IAM·GitHub 계정과의 식별자·별칭 대조 규칙이 구성되어야 최종 판정할 수 있습니다.",
-        )]
-    except ConnectorError as error:
-        return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
-
+    token, endpoint = _graph_token()
+    users = _graph_items(endpoint + iam_c_01.ENTRA_REFERENCE + "&$top=100", token)
+    result: list[iam_c_01.EntraUser] = []
+    for user in users:
+        identifier, upn, enabled = user.get("id"), user.get("userPrincipalName"), user.get("accountEnabled")
+        mail = user.get("mail") or ""
+        if not isinstance(identifier, str) or not isinstance(upn, str) or not isinstance(mail, str) or not isinstance(enabled, bool):
+            raise ConnectorError("Microsoft Graph 사용자 응답 형식이 올바르지 않습니다.")
+        result.append(iam_c_01.EntraUser(identifier, upn, mail, enabled))
+    return result
 
 def graph_identity_binding_accounts() -> list[dict[str, str]]:
     """Check Entra account identifiers without relying on an HR-system connector."""
@@ -3309,35 +3290,70 @@ def aws_network_config_check() -> list[dict[str, str]]:
     return results
 
 
-def github_organization_members() -> list[dict[str, str]]:
-    """Read organization membership for the IAM-C-01 identity join.
+GITHUB_MEMBER_PAGE_SIZE = 100
+GITHUB_MEMBER_MAX_PAGES = 10
 
-    GitHub usernames do not carry an employee ID in the REST member response,
-    so the source is intentionally not treated as a lifecycle-control pass.
+
+def _github_organization_logins(owner: str, token: str) -> list[iam_c_01.ProviderAccount]:
+    """Read every organization member page; a full last page means incomplete."""
+
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2026-03-10"}
+    accounts: list[iam_c_01.ProviderAccount] = []
+    for page in range(1, GITHUB_MEMBER_MAX_PAGES + 1):
+        url = f"https://api.github.com/orgs/{quote(owner, safe='')}/members?per_page={GITHUB_MEMBER_PAGE_SIZE}&page={page}"
+        members = _json_request(url, headers=headers)
+        if not isinstance(members, list) or any(not isinstance(member, dict) or not isinstance(member.get("login"), str) for member in members):
+            raise ConnectorError("GitHub 조직 구성원 목록 응답이 올바르지 않습니다.")
+        accounts.extend(iam_c_01.ProviderAccount("github", member["login"], True) for member in members)
+        if len(members) < GITHUB_MEMBER_PAGE_SIZE:
+            return accounts
+    raise ConnectorError(f"GitHub 조직 구성원이 {GITHUB_MEMBER_PAGE_SIZE * GITHUB_MEMBER_MAX_PAGES}건을 넘어 전체 대조 범위를 확인하지 못했습니다.")
+
+
+def iam_c_01_identity_join() -> list[dict[str, str]]:
+    """IAM-C-01: join Entra ID, AWS IAM and GitHub accounts under the approved policy.
+
+    Each provider read fails independently and stays inconclusive; accounts
+    are judged only against ``IAM_C_01_POLICY_JSON`` (see ``iam_c_01``).
     """
 
-    reference = "/orgs/{owner}/members"
-    try:
-        owner, _repository, token = _configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN")
-        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2026-03-10"}
-        url = f"https://api.github.com/orgs/{owner}/members?per_page=100"
-        members = _json_request(url, headers=headers)
-        if not isinstance(members, list) or any(not isinstance(member, dict) for member in members):
-            raise ConnectorError("GitHub 조직 구성원 목록 응답이 올바르지 않습니다.")
-        if len(members) >= 100:
-            summary = "GitHub 조직 구성원 결과가 100건 이상이어서 전체 계정 대조 범위를 확인하지 못했습니다."
-        else:
-            summary = f"GitHub 조직 구성원 {len(members)}건을 읽었습니다. Entra·AWS IAM 식별자·별칭과 서비스 계정 소유자 대조 규칙이 구성되어야 최종 판정할 수 있습니다."
-        return [observation("GitHub Organization Members", owner, reference, "inconclusive", summary)]
-    except ConnectorError as error:
-        return [observation("GitHub Organization Members", "GitHub organization", reference, "inconclusive", str(error))]
+    def read(reader: Callable[[], Any]) -> Any:
+        try:
+            return reader()
+        except ConnectorError as error:
+            return str(error)
 
+    github_target = "GitHub organization"
+
+    def github() -> list[iam_c_01.ProviderAccount]:
+        nonlocal github_target
+        owner, _repository, token = _configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN")
+        github_target = owner
+        return _github_organization_logins(owner, token)
+
+    entra = read(_entra_directory_users)
+    aws = read(_aws_iam_credential_accounts)
+    members = read(github)
+    policy_raw, policy_error = "", ""
+    try:
+        policy_raw = _connector_value(iam_c_01.POLICY_KEY)
+    except ConnectorError as error:
+        policy_error = f"계정 대조 정책을 읽지 못했습니다. {error}"
+    return iam_c_01.evaluate(
+        observation,
+        policy_raw=policy_raw,
+        policy_error=policy_error,
+        entra=entra,
+        providers={"aws": aws, "github": members},
+        today=datetime.now(timezone.utc).date(),
+        github_target=github_target,
+    )
 
 COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "SCF-C-01": (aws_s3_baseline,),
     "SCF-C-02": (wazuh_agents, wazuh_scf_c_02_inventory),
     "SNS-C-01": (aws_network_baseline,),
-    "IAM-C-01": (graph_directory_users, aws_iam_identity_inventory, github_organization_members),
+    "IAM-C-01": (iam_c_01_identity_join,),
     "IAM-C-02": (aws_iam_mfa, graph_mfa, graph_conditional_access),
     "IAM-E-01": (graph_identity_binding_accounts,),
     "IAM-E-02": (graph_applications,),
@@ -3347,7 +3363,8 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "AST-E-01": (aws_network_config_check,),
     "CON-C-01": (continuity_physical.collect_con_c_01,),
     "CON-C-07": (continuity_physical.collect_con_c_07,),
-    "INF-C-01": (information_event.collect_trivy_secret_report,),
+    "INF-C-01": (information_event.collect_trivy_secret_report, prowler.collect_inf_c_01),
+    "INF-E-01": (prowler.collect_inf_e_01,),
     "INF-E-02": (information_event.collect_inf_e_02,),
     "IEM-C-01": (aws_cloudtrail_wazuh_correlation,),
     "IEM-C-04": (aws_iem_c_04_flow_log_insights,),

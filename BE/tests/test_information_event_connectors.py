@@ -186,12 +186,12 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertNotIn("tenant detail", str(result))
 
     def test_alert_window_over_the_page_cap_is_still_a_failure_and_freshness_reads(self):
-        hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}}} for index in range(500)]
-        capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}
+        hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}, "rule": {"id": "5712", "level": 12, "description": "sshd: brute force"}}} for index in range(500)]
+        capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}, "aggregations": {"below_min_level": {"doc_count": 40}}}
         result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(len(result), 501)
-        self.assertTrue(all(item["judgment"] == "failed" for item in result))
+        self.assertEqual([item["judgment"] for item in result], ["failed", "failed"])
         self.assertIn("총 731건", result[0]["summary"])
+        self.assertIn("500건 (rule 5712, L12): sshd: brute force", result[1]["summary"])
 
         transport = Transport([
             response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
@@ -200,6 +200,39 @@ class InformationEventConnectorTest(unittest.TestCase):
         ])
         fresh = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual(fresh[0]["judgment"], "passed")
+
+    def test_iem_c06_judges_only_high_risk_alerts_grouped_by_agent_and_rule(self):
+        import json
+        hits = [
+            {"_source": {"id": "a1", "agent": {"name": "web"}, "rule": {"id": "100200", "level": 13, "description": "Custom high"}}},
+            {"_source": {"id": "a2", "agent": {"name": "web"}, "rule": {"id": "100200", "level": 13, "description": "Custom high"}}},
+            {"_source": {"id": "a3", "agent": {"name": "db"}, "rule": {"id": "100201", "level": 15}}},
+        ]
+        transport = Transport([response({"hits": {"total": {"value": 3, "relation": "eq"}, "hits": hits}, "aggregations": {"below_min_level": {"doc_count": 557}}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        body = json.loads(transport.requests[0].body)
+        self.assertEqual(body["post_filter"], {"range": {"rule.level": {"gte": 12}}})
+        self.assertEqual(body["aggs"]["below_min_level"]["filter"], {"range": {"rule.level": {"lt": 12}}})
+        self.assertEqual([(item["target"], item["finding_id"]) for item in result], [("web", "web:100200"), ("db", "db:100201")])
+        self.assertIn("2건 (rule 100200, L13): Custom high", result[0]["summary"])
+        self.assertTrue(result[0]["reference"].endswith("#rule.id=100200"))
+
+    def test_iem_c06_without_high_risk_alerts_passes_and_reports_excluded_count(self):
+        empty = {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "aggregations": {"below_min_level": {"doc_count": 560}}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(empty, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertIn("고위험(L12 이상)", result[0]["summary"])
+        self.assertIn("기준 미만 alert 560건", result[0]["summary"])
+
+    def test_iem_c06_threshold_is_configurable_and_validated(self):
+        import json
+        empty = {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}
+        transport = Transport([response(empty, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
+        result = collect_wazuh_endpoint_alerts({**CONFIG, "IEM_C06_MIN_RULE_LEVEL": "7"}, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertEqual(json.loads(transport.requests[0].body)["post_filter"], {"range": {"rule.level": {"gte": 7}}})
+        invalid = collect_wazuh_endpoint_alerts({**CONFIG, "IEM_C06_MIN_RULE_LEVEL": "99"}, transport=Transport([]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(invalid[0]["judgment"], "inconclusive")
 
     def test_inconsistent_alert_page_is_inconclusive(self):
         broken = {"hits": {"total": {"value": 3, "relation": "eq"}, "hits": [{"_source": {"id": "a"}}]}}
@@ -234,7 +267,13 @@ class InformationEventConnectorTest(unittest.TestCase):
         body = json.loads(transport.requests[0].body)
         self.assertEqual(url, "https://wazuh-indexer.example/wazuh-alerts-*/_search")
         self.assertEqual(alerts, [{"id": "a1", "data": {"srcip": "198.51.100.7"}}])
-        self.assertEqual(body["query"]["bool"]["filter"][1], {"range": {"rule.level": {"gte": 7}}})
+        self.assertEqual(body["post_filter"], {"range": {"rule.level": {"gte": 7}}})
+        # Only alerts naming a source IP or user can correlate with a sign-in.
+        self.assertEqual(body["query"]["bool"]["minimum_should_match"], 1)
+        self.assertEqual(
+            [clause["exists"]["field"] for clause in body["query"]["bool"]["should"]],
+            ["data.srcip", "data.srcuser", "data.dstuser"],
+        )
         self.assertIn("data.srcip", body["_source"])
 
     def test_alert_window_for_correlation_requires_the_complete_window(self):

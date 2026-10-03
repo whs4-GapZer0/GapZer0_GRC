@@ -18,8 +18,8 @@ IEM_C_04_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iem_c_04_f
 IAM_C_03_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iam_c_03_personnel_iam_lifecycle.sql"
 INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
 IAM_LIVE_IDENTITY_MIGRATION = ROOT / "database" / "migrations" / "0031_reconcile_iam_live_identity_definitions.sql"
-IEM_C_04_AWS_MIGRATION = ROOT / "database" / "migrations" / "0032_publish_iem_c_04_aws_flow_log_only.sql"
-IEM_ENTRA_FREE_MIGRATION = ROOT / "database" / "migrations" / "0033_publish_iem_entra_free_definitions.sql"
+IEM_C_04_AWS_MIGRATION = ROOT / "database" / "migrations" / "0033_publish_iem_c_04_aws_flow_log_only.sql"
+IEM_ENTRA_FREE_MIGRATION = ROOT / "database" / "migrations" / "0034_publish_iem_entra_free_definitions.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -141,6 +141,13 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("('IEM-C-04', '150002700014', 'automated_collection'", sql)
         self.assertIn("CloudWatch Logs Insights와 Azure Flow Log", sql)
         self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_iam_l_01_wazuh_collection_health_is_scheduled_daily(self) -> None:
+        sql = (ROOT / "database" / "migrations" / "0032_schedule_iam_l_01_daily_collection.sql").read_text(encoding="utf-8")
+
+        self.assertIn("control.control_key = 'IAM-L-01'", sql)
         self.assertIn("SET frequency = 'daily'", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
 

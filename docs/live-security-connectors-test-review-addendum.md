@@ -137,6 +137,25 @@ secret에는 아래 키를 추가한다.
 `Metadata.OS.EOSL`을 기준으로 각 container image OS의 지원 종료 여부를 판정하며,
 보고서가 48시간을 넘기면 의도적으로 `평가 불가`가 된다.
 
+### Prowler S3 정기 스캔 (INF-C-01 · INF-E-01 · TVM-C-01)
+
+Prowler 결과는 화면에서 파일을 골라 가져오지 않는다. 통제 상세의 "Prowler 결과
+가져오기" 창은 모든 통제에서 제거했다. Chibbo Prowler scanner가 OCSF JSON을 private
+evidence bucket의 `exports/prowler/chibbo/`에 직접 쓰고, 정기 snapshot 수집기가 그
+prefix에서 최신성 기준(기본 48시간, `PROWLER_REPORT_MAX_AGE_HOURS`) 안의 가장 최근
+보고서 중 해당 통제의 허용 check가 들어 있는 것을 읽는다. 여러 scanner run이 같은
+prefix를 쓰므로 가장 최근 파일에 그 통제의 check가 없으면 이전의 최신 파일로 내려간다.
+
+| 통제 | 허용 Prowler check | 현재 scanner run |
+| --- | --- | --- |
+| `INF-C-01` | `s3_bucket_level_public_access_block`, `s3_bucket_default_encryption`, `s3_bucket_secure_transport_policy` | `chibbo-prowler-s3` (매일 03:15 KST, resume·audit bucket) |
+| `INF-E-01` | `elbv2_ssl_listeners`, `elbv2_insecure_ssl_ciphers`, `cloudfront_distributions_https_enabled` | 없음 — ELBv2·CloudFront run이 추가되기 전까지 `평가 불가` |
+| `TVM-C-01` | `ec2_instance_older_than_specific_days`, `ec2_instance_with_outdated_ami`, `rds_instance_no_public_access` | TVM run |
+
+INF-C-01은 Trivy secret report와 Prowler S3 check를 함께 판정한다. 보고서가 없거나
+오래됐거나 허용 check가 없으면 통과로 바꾸지 않고 `평가 불가`로 기록한다.
+`POST /instance-controls/{id}/prowler-imports` API는 예외적인 수동 보정용으로만 남는다.
+
 TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZUH_CA_BUNDLE` 및
 `WAZUH_INDEXER_CA_BUNDLE`으로 명시적으로 신뢰한다. 로컬에서는 PEM 파일 경로,
 전용 Secret에서는 PEM 본문을 사용한다. 인증서 검증을 끄는 설정은 제공하지 않는다.
@@ -150,10 +169,14 @@ TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZ
 연결·인증·TLS 오류만 `평가 불가`다. 이 수집은 탐지와 대조이며 endpoint의 실제 실행
 차단을 증명하지는 않는다.
 
-`IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창의 endpoint
-alert를 조회한다. alert가 있으면 `개선 필요`, 빈 결과면 `통과`, 읽기 오류면 `평가 불가`다.
-시간창 alert가 500건을 넘으면 정확한 총건수와 최근 500건만 기록하고 `개선 필요`로 유지한다.
-상관 분석(IEM-C-01)은 승인 레벨 이상 alert의 완전한 시간창이 필요하므로, 그 alert가 500건을 넘으면 `평가 불가`다.
+`IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창(24시간)의
+**고위험** endpoint alert만 판정한다. 기본 기준은 Wazuh 심각도 구간의 high·critical인
+rule level 12 이상이며, connector 설정 `IEM_C06_MIN_RULE_LEVEL`(1~16)로 조정한다.
+기준 이상 alert가 있으면 agent × rule 단위로 묶어 건수·최고 레벨·규칙 설명을 기록하고
+`개선 필요`, 없으면 `통과`, 읽기 오류면 `평가 불가`다. 기준 미만 alert(SCA 결과, 포트·패키지
+변경, 세션 알림 등)는 판정에서 제외하고 건수만 요약에 남긴다. 기준 이상 alert가 500건을
+넘으면 총건수와 최근 500건을 규칙별로 기록한다. 상관 분석(IEM-C-01)은 레벨 7 이상이면서
+출발지 IP나 사용자가 있는 alert의 완전한 시간창이 필요하므로, 그 alert가 500건을 넘으면 `평가 불가`다.
 `IEM-C-07`은 같은 Indexer와 Microsoft Graph를 함께 조회해 두 수집원의 최신성을
 판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
 사용하지 않는다.
@@ -188,8 +211,8 @@ ID만 남고 IP는 남지 않는다.
   `additionalEventData.UserName`에서 읽는다. Identity Center가 대상 역할과 다른 계정에
   있으면 그 계정의 로그인은 보이지 않는다.
 
-Wazuh indexer에서는 같은 시간창의 `rule.level` ≥ `IEM_C01_MIN_ALERT_LEVEL`(기본 7) alert를
-모두 읽는다. alert의 `data.srcip`가 로그인 IP와 같거나 `data.srcuser`/`data.dstuser`가
+Wazuh indexer에서는 같은 시간창의 `rule.level` ≥ `IEM_C01_MIN_ALERT_LEVEL`(기본 7)이고
+`data.srcip`·`data.srcuser`·`data.dstuser` 중 하나가 있는 alert를 모두 읽는다. alert의 `data.srcip`가 로그인 IP와 같거나 `data.srcuser`/`data.dstuser`가
 로그인 사용자와 같으면 `개선 필요`다. `root`, `ubuntu`, `ec2-user` 같은 공용 계정 이름으로는
 상관하지 않는다. 두 수집원 중 하나라도 시간창 전체를 읽지 못하거나 CloudTrail 조회가 60초를
 넘기면 `평가 불가`다. AWS 호출은 `GapZeroReadOnlyRole`의 `cloudtrail:LookupEvents`를 쓰며

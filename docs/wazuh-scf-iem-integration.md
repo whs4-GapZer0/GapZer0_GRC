@@ -53,7 +53,7 @@ SCF-C-02를 자동 통과시키지 않으며, 검토 대기 상태를 숨기지�
 | 통제 | 수집원 | 통과 기준 | 실패 기준 |
 | --- | --- | --- | --- |
 | SCF-C-02 | Wazuh Manager API: agent, Syscollector package, Syscheck last scan | 모든 활성 agent가 승인 package/FIM 기준선을 만족 | 기준선·agent 누락, package 차이, FIM 지연 |
-| IEM-C-06 | Wazuh Indexer: `wazuh-alerts-*` | 제한된 시간창 alert 없음 | endpoint alert 존재 |
+| IEM-C-06 | Wazuh Indexer: `wazuh-alerts-*` | 24시간 내 고위험(rule level ≥ `IEM_C06_MIN_RULE_LEVEL`, 기본 12) alert 없음 | 고위험 endpoint alert 존재(agent × rule 단위 기록) |
 | IEM-C-07 | Microsoft Graph + Wazuh Indexer | 두 수집원의 제한된 시간창을 정상 조회 | 어느 수집원도 최신성 조건을 충족하지 못함 |
 
 TLS 검증은 항상 켜져 있다. 전용 Secret에서는 CA PEM 본문을 쓰며 로컬에서는 PEM 파일
