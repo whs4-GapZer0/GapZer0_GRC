@@ -10,7 +10,7 @@ import io
 import json
 import os
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, sentinel
 from urllib.parse import parse_qs
 
 from botocore.exceptions import ClientError, EndpointConnectionError
@@ -107,9 +107,10 @@ class TrivyEolScanTest(unittest.TestCase):
 
 
 class AwsNetworkConfigCheckTest(unittest.TestCase):
-    def run_check(self, machines):
+    def run_check(self, machines, *, token="fixture-token", context=sentinel.netbox_context):
         with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
-                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_configured", return_value=(NETBOX[0], token)), \
+                patch.object(live, "_netbox_context", return_value=context), \
                 patch.object(live, "_json_request", return_value={"results": machines, "next": None}) as request:
             return live.aws_network_config_check(), request
 
@@ -126,6 +127,7 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
         result = self.by_target(observations)
 
         self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Token fixture-token")
+        self.assertIs(request.call_args.kwargs["context"], sentinel.netbox_context)
         # NACLs are evaluated in rule order, so a lower-numbered deny wins over the broad allow.
         self.assertEqual(result["acl-default"]["judgment"], "failed")
         self.assertEqual(result["acl-guarded"]["judgment"], "passed")
@@ -143,6 +145,50 @@ class AwsNetworkConfigCheckTest(unittest.TestCase):
 
         self.assertEqual(self.by_target(observations)["rds-proxy"]["judgment"], "failed")
         self.assertIn("등록되지 않은", self.by_target(observations)["rds-proxy"]["summary"])
+
+    def test_nbt_token_uses_bearer_and_the_ca_aware_context(self):
+        observations, request = self.run_check([], token="nbt_fixture", context=sentinel.private_ca)
+
+        self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer nbt_fixture")
+        self.assertIs(request.call_args.kwargs["context"], sentinel.private_ca)
+        self.assertEqual(self.by_target(observations)["rds-proxy"]["judgment"], "failed")
+
+    def test_malformed_vm_pages_are_inconclusive_not_uncaught(self):
+        malformed_pages = (
+            [],
+            {"results": {}, "next": None},
+            {"results": ["not-a-machine"], "next": None},
+            {"results": [], "next": 7},
+        )
+        for page in malformed_pages:
+            with self.subTest(page=page), \
+                    patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                    patch.object(live, "_configured", return_value=NETBOX), \
+                    patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
+                    patch.object(live, "_json_request", return_value=page):
+                register = [item for item in live.aws_network_config_check() if item["source"] == "AWS EC2 · NetBox"]
+            self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+
+    def test_ca_error_is_inconclusive_while_aws_results_remain(self):
+        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", side_effect=live.ConnectorError("NetBox CA 번들을 검증할 수 없습니다.")):
+            observations = live.aws_network_config_check()
+
+        register = [item for item in observations if item["source"] == "AWS EC2 · NetBox"]
+        self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+        self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
+
+    def test_transport_error_is_inconclusive_while_aws_results_remain(self):
+        with patch.object(live, "_aws_client", return_value=_NetworkEc2Client()), \
+                patch.object(live, "_configured", return_value=NETBOX), \
+                patch.object(live, "_netbox_context", return_value=sentinel.netbox_context), \
+                patch.object(live, "_json_request", side_effect=live.ConnectorHTTPError(401)):
+            observations = live.aws_network_config_check()
+
+        register = [item for item in observations if item["source"] == "AWS EC2 · NetBox"]
+        self.assertEqual([item["judgment"] for item in register], ["inconclusive"])
+        self.assertTrue(any(item["source"] == "AWS EC2 Network ACL" for item in observations))
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
     def test_unconfigured_netbox_keeps_aws_observations_and_adds_inconclusive(self):
