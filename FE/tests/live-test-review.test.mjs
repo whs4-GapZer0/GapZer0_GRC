@@ -164,10 +164,13 @@ test("NetBox 기준선 요약은 저장된 값이 없을 때 임의의 VPC 설�
   assert.doesNotMatch(markup, /vpc-0123/);
 });
 
-test("IAM-C-01 대조 규칙은 평가 불가 사유와 브라우저 저장 설정을 함께 제공한다", () => {
+test("IAM-C-01 대조 규칙은 권장값을 한 번에 적용하고 필요한 설정만 펼쳐 보인다", () => {
   const markup = renderToStaticMarkup(React.createElement(IamComparisonRules));
 
   assert.match(markup, /대조 규칙/);
+  assert.match(markup, /권장 규칙을 한 번에 적용/);
+  assert.match(markup, /기본 환경이라면 별도 입력 없이 이 버튼 한 번으로 시작할 수 있습니다/);
+  assert.match(markup, /세부 규칙 직접 조정/);
   assert.match(markup, /평가 불가가 남는 이유/);
   assert.match(markup, /승인된 별칭 매핑/);
   assert.match(markup, /서비스 계정 소유·검토/);
