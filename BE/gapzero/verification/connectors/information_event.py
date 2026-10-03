@@ -452,7 +452,14 @@ def _wazuh_context(settings: Mapping[str, str], name: str) -> ssl.SSLContext:
         raise CollectorError("Wazuh CA bundle을 읽지 못했습니다.") from error
 
 
-def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime, *, allow_truncated: bool = False) -> tuple[str, list[dict[str, Any]], int]:
+def _wazuh_alert_query(since: datetime, min_level: int | None) -> dict[str, Any]:
+    window = {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}}
+    if min_level is None:
+        return window
+    return {"bool": {"filter": [window, {"range": {"rule.level": {"gte": min_level}}}]}}
+
+
+def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime, *, allow_truncated: bool = False, min_level: int | None = None) -> tuple[str, list[dict[str, Any]], int]:
     """Read a bounded alert window from the Wazuh *indexer*.
 
     Returns ``(url, newest alerts, exact total)``. Correlation needs the
@@ -474,8 +481,8 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
         "size": MAX_ITEMS,
         "track_total_hits": True,
         "sort": [{"timestamp": {"order": "desc"}}],
-        "query": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}},
-        "_source": ["id", "timestamp", "agent.id", "agent.name", "rule.id", "rule.level", "data.srcuser", "data.dstuser"],
+        "query": _wazuh_alert_query(since, min_level),
+        "_source": ["id", "timestamp", "agent.id", "agent.name", "rule.id", "rule.level", "data.srcip", "data.srcuser", "data.dstuser"],
     }, separators=(",", ":")).encode()
     payload = _response(
         HttpRequest("POST", url, {"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, body, _wazuh_context(settings, "WAZUH_INDEXER_CA_BUNDLE")),
@@ -544,28 +551,22 @@ def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, tr
         return _inconclusive("Wazuh indexer alerts", "WAZUH_INDEXER_URL", error)
 
 
-def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
-    """IEM-C-01: correlate Graph sign-ins with Wazuh alerts by explicit user/id.
+def wazuh_alert_window(
+    config: Mapping[str, str] | None = None,
+    *,
+    transport: Transport = _default_transport,
+    since: datetime,
+    min_level: int,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Return the complete Wazuh alert window at or above ``min_level``.
 
-    A missing match is only a pass when both complete bounded sources were read;
-    otherwise the function returns inconclusive.
+    IEM-C-01 correlates these alerts with AWS sign-in events.  Correlation
+    needs every alert in the window, so a window above the page limit raises
+    ``CollectorError`` instead of returning a partial list.
     """
-    try:
-        if window <= timedelta() or window > timedelta(days=7):
-            raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
-        token, graph = _graph_token(config, transport)
-        since = _now(now) - window
-        signins = _graph_items(f"{graph}/auditLogs/signIns?$top={MAX_ITEMS}", token, transport)
-        wazuh_url, alerts, _total = _wazuh_alerts(config, transport, since)
-        alert_text = json.dumps(alerts, ensure_ascii=False).lower()
-        correlated = []
-        for signin in signins:
-            actor = signin.get("userPrincipalName") or signin.get("userId")
-            if isinstance(actor, str) and actor.lower() in alert_text:
-                correlated.append(_obs("Microsoft Graph + Wazuh", actor, f"{graph}/auditLogs/signIns|{wazuh_url}", "failed", "동일 식별자가 Graph sign-in과 Wazuh alert에서 상관되었습니다.", kind="correlation"))
-        return normalize_observations(correlated or [_obs("Microsoft Graph + Wazuh", "event time window", f"{graph}/auditLogs/signIns|{wazuh_url}", "passed", "완전하게 읽은 제한된 시간창에서 상관된 Graph/Wazuh event가 없습니다.", kind="correlation")])
-    except CollectorError as error:
-        return _inconclusive("Microsoft Graph + Wazuh", "GRAPH_API_URL|WAZUH_API_URL", error)
+
+    url, alerts, _total = _wazuh_alerts(config, transport, since, min_level=min_level)
+    return url, alerts
 
 
 def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:

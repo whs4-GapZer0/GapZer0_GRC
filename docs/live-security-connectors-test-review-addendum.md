@@ -81,8 +81,9 @@ Entra ID Free 테넌트에서 Graph는 P1/P2 전용 보고서(`userRegistrationD
 - 전역 MFA: Conditional Access 정책이 없거나 라이선스상 사용할 수 없으면
   `/policies/identitySecurityDefaultsEnforcementPolicy`의 보안 기본값 활성화 여부로
   판정한다(보안 기본값과 Conditional Access는 상호 배타적이다).
-- IEM-C-05·IEM-C-07의 Graph 활동 수집: sign-in 로그 대신 같은 시간창의
+- IEM-C-07의 Graph 활동 수집: sign-in 로그 대신 같은 시간창의
   `/auditLogs/directoryAudits`를 읽는다.
+- IEM-C-05와 IEM-C-01은 sign-in 로그에 의존하지 않는다(아래 "Entra ID Free 대체 판정").
 
 자격증명이 없거나 위 코드 외의 401/403이면 의도적으로 `평가 불가`를 유지한다.
 조회가 성공했지만 관리자에게 MFA 수단이 없거나, 전역 MFA Conditional Access 정책과
@@ -152,10 +153,36 @@ TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZ
 `IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창의 endpoint
 alert를 조회한다. alert가 있으면 `개선 필요`, 빈 결과면 `통과`, 읽기 오류면 `평가 불가`다.
 시간창 alert가 500건을 넘으면 정확한 총건수와 최근 500건만 기록하고 `개선 필요`로 유지한다.
-상관 분석(IEM-C-01)은 완전한 시간창이 필요하므로 500건 초과 시 `평가 불가`다.
+상관 분석(IEM-C-01)은 승인 레벨 이상 alert의 완전한 시간창이 필요하므로, 그 alert가 500건을 넘으면 `평가 불가`다.
 `IEM-C-07`은 같은 Indexer와 Microsoft Graph를 함께 조회해 두 수집원의 최신성을
 판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
 사용하지 않는다.
+
+### Entra ID Free 대체 판정 (IEM-C-01 / IEM-C-05)
+
+Entra ID Free에서는 Graph `/auditLogs/signIns`가 403이므로 두 통제를 Free에서도 읽을 수
+있는 수집원으로 판정한다.
+
+**IEM-C-05.** 최근 24시간 `/auditLogs/directoryAudits` 전체와 활성 관리자 역할 구성원
+(`/directoryRoles`, 이름이 Reader로 끝나는 읽기 전용 역할 제외)을 읽는다. 다음 작업을
+고위험으로 본다: 관리자 역할 부여(`Add member to role` 등), 앱 비밀키·인증서 추가,
+앱 권한 동의·위임 권한·앱 역할 부여, 보안 정책 변경(`Policy` 범주의 정책 추가·변경·삭제,
+권한 부여 정책, Conditional Access, 도메인 페더레이션), 사용자 삭제. 관리자 역할이 없는
+사용자나 서비스 주체가 이 작업을 수행했거나 시도했으면 `개선 필요`, 아니면 `통과`다.
+읽기 실패나 페이지 상한(500건 × 20페이지) 초과는 `평가 불가`다. 증적에는 주체 이름,
+작업 이름, 감사 ID만 남고 IP는 남지 않는다.
+
+**IEM-C-01.** AWS CloudTrail 이벤트 기록(`cloudtrail:LookupEvents`)에서 최근 24시간의
+콘솔 로그인(`signin.amazonaws.com`: `ConsoleLogin`, `UserAuthentication`,
+`CredentialChallenge`, `CredentialVerification`)과 Identity Center 로그인
+(`sso.amazonaws.com`: `Authenticate`, `Federate`)을 성공·실패 모두 읽는다. 기본 리전은
+`AWS_REGION`과 `us-east-1`(전역 콘솔 로그인 기록 위치)이며 `IEM_C01_CLOUDTRAIL_REGIONS`
+(JSON 배열)로 바꿀 수 있다. Wazuh indexer에서는 같은 시간창의 `rule.level` ≥
+`IEM_C01_MIN_ALERT_LEVEL`(기본 7) alert를 모두 읽는다. alert의 `data.srcip`가 로그인 IP와
+같거나 `data.srcuser`/`data.dstuser`가 로그인 사용자와 같으면 `개선 필요`다. `root`,
+`ubuntu`, `ec2-user` 같은 공용 계정 이름으로는 상관하지 않는다. 두 수집원 중 하나라도
+시간창 전체를 읽지 못하면 `평가 불가`다. AWS 호출은 `GapZeroReadOnlyRole`의
+`cloudtrail:LookupEvents`를 쓰며 LookupEvents 한도(초당 2회)에 맞춰 0.5초 간격으로 호출한다.
 
 ### IEM-C-04 AWS VPC Flow Log 판정
 

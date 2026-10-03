@@ -19,6 +19,7 @@ IAM_C_03_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iam_c_03_p
 INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
 IAM_LIVE_IDENTITY_MIGRATION = ROOT / "database" / "migrations" / "0031_reconcile_iam_live_identity_definitions.sql"
 IEM_C_04_AWS_MIGRATION = ROOT / "database" / "migrations" / "0032_publish_iem_c_04_aws_flow_log_only.sql"
+IEM_ENTRA_FREE_MIGRATION = ROOT / "database" / "migrations" / "0033_publish_iem_entra_free_definitions.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -152,6 +153,17 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         # Revisions already referenced by Test Runs are versioned, not rewritten.
         self.assertIn("FROM testing.test_runs AS run", sql)
         self.assertIn("changed.revision_no + 1", sql)
+
+    def test_iem_c_01_and_c_05_definitions_no_longer_require_graph_sign_ins(self) -> None:
+        sql = IEM_ENTRA_FREE_MIGRATION.read_text(encoding="utf-8")
+        plan = sql.split("VALUES", 1)[1].split(";", 1)[0]
+
+        self.assertIn("'IEM-C-01',\n        '150002700004'", plan)
+        self.assertIn("'IEM-C-05',\n        '150002700005'", plan)
+        self.assertIn("AWS CloudTrail", plan)
+        self.assertIn("디렉터리 감사", plan)
+        self.assertNotIn("sign-in", plan)
+        self.assertIn("FROM testing.test_runs AS run", sql)
 
     def test_iam_c_03_and_iem_c_04_use_distinct_test_definition_ids(self) -> None:
         iem_sql = IEM_C_04_MIGRATION.read_text(encoding="utf-8")

@@ -11,6 +11,7 @@ import base64
 import csv
 from hashlib import sha256
 import io
+import ipaddress
 import json
 import os
 import ssl
@@ -310,12 +311,12 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("Google Drive Files", "/drive/v3/files"),),
     ),
     "IEM-C-01": ControlProfile(
-        method="Microsoft Graph sign-in과 Wazuh alert의 제한된 시간창 상관 분석",
-        sample="최근 24시간의 Entra sign-in 및 Wazuh event",
-        pass_criteria="두 수집원이 모두 읽히고 동일 식별자의 미승인 상관 event가 없어야 합니다.",
+        method="AWS CloudTrail 로그인 기록과 Wazuh alert의 IP·사용자 상관 분석",
+        sample="최근 24시간의 AWS 콘솔·Identity Center 로그인 기록과 승인 레벨 이상의 Wazuh alert",
+        pass_criteria="두 수집원을 시간창 전체에서 읽었고, AWS 로그인과 같은 IP 또는 같은 사용자의 Wazuh alert가 없어야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
-            RequiredSource("Wazuh", "/security/events"),
+            RequiredSource("AWS CloudTrail", "cloudtrail:LookupEvents"),
+            RequiredSource("Wazuh", "wazuh-alerts-*/_search"),
         ),
     ),
     "IEM-C-04": ControlProfile(
@@ -561,14 +562,14 @@ def _github_open_pull_request_heads(base: str, headers: dict[str, str], reposito
     raise ConnectorError("GitHub 열린 Pull Request가 너무 많아 전체 CI/CD 범위를 확인하지 못했습니다.")
 
 
-def _direct_aws_client(service: str):
-    region = os.environ.get("AWS_REGION", "").strip()
+def _direct_aws_client(service: str, region: str | None = None):
+    region = region or os.environ.get("AWS_REGION", "").strip()
     if not region:
         raise ConnectorError("AWS_REGION이 구성되지 않았습니다.")
     return boto3.client(service, region_name=region, config=AWS_CONFIG)
 
 
-def _aws_client(service: str):
+def _aws_client(service: str, region: str | None = None):
     """Create a read-only client for the configured target AWS account.
 
     Without ``AWS_TARGET_ROLE_ARN`` the existing instance/task role is used.
@@ -591,7 +592,7 @@ def _aws_client(service: str):
         if isinstance(configured_external_id, str):
             external_id = configured_external_id.strip()
     if not role_arn:
-        return _direct_aws_client(service)
+        return _direct_aws_client(service, region)
     if not role_arn.startswith("arn:") or ":role/" not in role_arn:
         raise ConnectorError("AWS 대상 읽기 Role ARN 형식이 올바르지 않습니다.")
     assume_args: dict[str, str] = {"RoleArn": role_arn, "RoleSessionName": "gapzero-live-read"}
@@ -601,7 +602,7 @@ def _aws_client(service: str):
         credentials = _direct_aws_client("sts").assume_role(**assume_args)["Credentials"]
         return boto3.client(
             service,
-            region_name=os.environ["AWS_REGION"].strip(),
+            region_name=region or os.environ["AWS_REGION"].strip(),
             config=AWS_CONFIG,
             aws_access_key_id=credentials["AccessKeyId"],
             aws_secret_access_key=credentials["SecretAccessKey"],
@@ -1261,6 +1262,198 @@ def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
     except Exception as error:
         safe = _aws_error(error)
         return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(safe), connection_state="unavailable")]
+
+
+IEM_C01_WINDOW = timedelta(hours=24)
+IEM_C01_DEFAULT_MIN_ALERT_LEVEL = 7
+IEM_C01_MAX_LOOKUP_PAGES = 20
+IEM_C01_MAX_FINDINGS = 100
+# CloudTrail LookupEvents allows two requests per second per account and region.
+IEM_C01_LOOKUP_INTERVAL_SECONDS = 0.5
+IEM_C01_SIGN_IN_EVENTS = {
+    "signin.amazonaws.com": frozenset({"ConsoleLogin", "UserAuthentication", "CredentialChallenge", "CredentialVerification"}),
+    "sso.amazonaws.com": frozenset({"Authenticate", "Federate"}),
+}
+# Shared local account names are not personal identities and would correlate
+# every privileged shell alert with any AWS sign-in.
+IEM_C01_GENERIC_USERS = frozenset({"root", "admin", "administrator", "ubuntu", "ec2-user", "unknown", "system"})
+
+
+def _iem_c_01_regions() -> list[str]:
+    raw = _connector_value("IEM_C01_CLOUDTRAIL_REGIONS")
+    if not raw:
+        home = os.environ.get("AWS_REGION", "").strip()
+        # IAM console sign-ins through the global endpoint are recorded in us-east-1.
+        return list(dict.fromkeys(region for region in (home, "us-east-1") if region))
+    try:
+        regions = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConnectorError("IEM_C01_CLOUDTRAIL_REGIONS는 JSON 배열로 설정해야 합니다.") from error
+    if (
+        not isinstance(regions, list)
+        or not 1 <= len(regions) <= 5
+        or any(not isinstance(region, str) or not region.replace("-", "").isalnum() or not 1 <= len(region) <= 32 for region in regions)
+    ):
+        raise ConnectorError("IEM_C01_CLOUDTRAIL_REGIONS에 1~5개의 AWS 리전을 설정해야 합니다.")
+    return list(dict.fromkeys(regions))
+
+
+def _iem_c_01_min_level() -> int:
+    raw = _connector_value("IEM_C01_MIN_ALERT_LEVEL")
+    if not raw:
+        return IEM_C01_DEFAULT_MIN_ALERT_LEVEL
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ConnectorError("IEM_C01_MIN_ALERT_LEVEL에 0~16 범위의 정수를 설정해야 합니다.") from error
+    if not 0 <= value <= 16:
+        raise ConnectorError("IEM_C01_MIN_ALERT_LEVEL에 0~16 범위의 정수를 설정해야 합니다.")
+    return value
+
+
+def _iem_c_01_ip(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def _iem_c_01_user(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip().lower()
+    return name if name and name not in IEM_C01_GENERIC_USERS else None
+
+
+def _cloudtrail_sign_ins(region: str, since: datetime, until: datetime) -> list[dict[str, Any]]:
+    """Read AWS console and IAM Identity Center sign-in events for one region."""
+
+    client = _aws_client("cloudtrail", region=region)
+    sign_ins: list[dict[str, Any]] = []
+    calls = 0
+    for event_source, event_names in IEM_C01_SIGN_IN_EVENTS.items():
+        next_token: str | None = None
+        for _page in range(IEM_C01_MAX_LOOKUP_PAGES):
+            arguments: dict[str, Any] = {
+                "LookupAttributes": [{"AttributeKey": "EventSource", "AttributeValue": event_source}],
+                "StartTime": since,
+                "EndTime": until,
+                "MaxResults": 50,
+            }
+            if next_token:
+                arguments["NextToken"] = next_token
+            if calls:
+                time.sleep(IEM_C01_LOOKUP_INTERVAL_SECONDS)
+            calls += 1
+            page = client.lookup_events(**arguments)
+            events = page.get("Events") if isinstance(page, dict) else None
+            if not isinstance(events, list):
+                raise ConnectorError("AWS CloudTrail 조회 결과 형식이 올바르지 않습니다.")
+            for event in events:
+                if not isinstance(event, dict) or event.get("EventName") not in event_names:
+                    continue
+                try:
+                    detail = json.loads(event.get("CloudTrailEvent") or "{}")
+                except (TypeError, json.JSONDecodeError) as error:
+                    raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.") from error
+                if not isinstance(detail, dict):
+                    raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.")
+                identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+                arn = identity.get("arn") if isinstance(identity.get("arn"), str) else ""
+                users = {
+                    name for name in (
+                        _iem_c_01_user(identity.get("userName")),
+                        _iem_c_01_user(event.get("Username")),
+                        _iem_c_01_user(arn.rsplit("/", 1)[-1]) if identity.get("type") in {"IAMUser", "AssumedRole"} and "/" in arn else None,
+                    ) if name
+                }
+                response = detail.get("responseElements") if isinstance(detail.get("responseElements"), dict) else {}
+                failed = response.get("ConsoleLogin") == "Failure" or bool(detail.get("errorMessage") or detail.get("errorCode"))
+                sign_ins.append({
+                    "event_id": str(event.get("EventId") or detail.get("eventID") or "unknown"),
+                    "event_name": str(event.get("EventName")),
+                    "ip": _iem_c_01_ip(detail.get("sourceIPAddress")),
+                    "users": users,
+                    "label": next(iter(sorted(users)), None) or str(identity.get("type") or "AWS identity"),
+                    "failed": failed,
+                })
+            token = page.get("NextToken")
+            if not token:
+                break
+            next_token = str(token)
+        else:
+            raise ConnectorError("AWS CloudTrail 로그인 기록이 페이지 제한을 초과해 시간창 전체를 읽지 못했습니다.")
+    return sign_ins
+
+
+def aws_cloudtrail_wazuh_correlation(*, now: datetime | None = None) -> list[dict[str, str]]:
+    """IEM-C-01: correlate AWS sign-ins with Wazuh alerts by IP or user.
+
+    Microsoft Graph sign-in logs require Entra ID P1/P2.  AWS console and
+    IAM Identity Center sign-ins (successes and failures) are always in the
+    CloudTrail event history, so they are the identity-side source.  A
+    Wazuh alert at or above the approved level whose source IP or user
+    equals an AWS sign-in in the same 24-hour window is a finding.  Both
+    windows must be read completely; otherwise the result is inconclusive.
+    """
+
+    reference = "cloudtrail:LookupEvents|wazuh-alerts-*/_search"
+    try:
+        until = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        since = until - IEM_C01_WINDOW
+        min_level = _iem_c_01_min_level()
+        sign_ins = [item for region in _iem_c_01_regions() for item in _cloudtrail_sign_ins(region, since, until)]
+        try:
+            _url, alerts = information_event.wazuh_alert_window(since=since, min_level=min_level)
+        except information_event.CollectorError as error:
+            raise ConnectorError(str(error)) from error
+        findings: list[dict[str, str]] = []
+        for alert in alerts:
+            data = alert.get("data") if isinstance(alert.get("data"), dict) else {}
+            alert_ip = _iem_c_01_ip(data.get("srcip"))
+            alert_users = {name for name in (_iem_c_01_user(data.get("srcuser")), _iem_c_01_user(data.get("dstuser"))) if name}
+            rule = alert.get("rule") if isinstance(alert.get("rule"), dict) else {}
+            agent = alert.get("agent") if isinstance(alert.get("agent"), dict) else {}
+            for sign_in in sign_ins:
+                same_ip = alert_ip is not None and alert_ip == sign_in["ip"]
+                same_user = bool(alert_users & sign_in["users"])
+                if not (same_ip or same_user):
+                    continue
+                matched = "IP와 사용자" if same_ip and same_user else ("IP" if same_ip else "사용자")
+                outcome = "실패한 " if sign_in["failed"] else ""
+                findings.append(observation(
+                    "AWS CloudTrail + Wazuh",
+                    sign_in["label"],
+                    f"cloudtrail:{sign_in['event_id']}|wazuh:{alert.get('id') or alert.get('timestamp') or 'unknown'}",
+                    "failed",
+                    f"AWS {outcome}로그인({sign_in['event_name']})과 같은 {matched}의 Wazuh alert(레벨 {rule.get('level', '?')}, rule {rule.get('id', '?')}, {agent.get('name', 'endpoint')})가 같은 시간창에 있습니다.",
+                    finding_id=str(alert.get("id") or sign_in["event_id"]),
+                    kind="correlation",
+                ))
+        if findings:
+            shown = findings[:IEM_C01_MAX_FINDINGS]
+            if len(findings) > len(shown):
+                shown.insert(0, observation(
+                    "AWS CloudTrail + Wazuh", "event time window", reference, "failed",
+                    f"상관된 AWS 로그인·Wazuh alert {len(findings)}건 중 {len(shown)}건만 개별 기록했습니다.",
+                    kind="correlation",
+                ))
+            return shown
+        failed_sign_ins = sum(1 for item in sign_ins if item["failed"])
+        return [observation(
+            "AWS CloudTrail + Wazuh",
+            "event time window",
+            reference,
+            "passed",
+            f"최근 24시간 AWS 로그인 {len(sign_ins)}건(실패 {failed_sign_ins}건)과 레벨 {min_level} 이상 Wazuh alert {len(alerts)}건을 모두 읽었고, 같은 IP·사용자로 상관된 기록이 없습니다.",
+            kind="correlation",
+        )]
+    except ConnectorError as error:
+        return [observation("AWS CloudTrail + Wazuh", "event time window", reference, "inconclusive", str(error))]
+    except Exception as error:
+        return [observation("AWS CloudTrail + Wazuh", "event time window", reference, "inconclusive", str(_aws_error(error)))]
 
 
 def aws_iam_mfa() -> list[dict[str, str]]:
@@ -3050,7 +3243,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "CON-C-07": (continuity_physical.collect_con_c_07,),
     "INF-C-01": (information_event.collect_trivy_secret_report,),
     "INF-E-02": (information_event.collect_inf_e_02,),
-    "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
+    "IEM-C-01": (aws_cloudtrail_wazuh_correlation,),
     "IEM-C-04": (aws_iem_c_04_flow_log_insights,),
     "IEM-C-05": (graph_iem_c_05_directory_audit_review,),
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),

@@ -1193,6 +1193,98 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertEqual(result[0]["connection_state"], "unconnected")
         self.assertIn("IEM_C04_AWS_FLOW_LOG_GROUPS가 설정되지 않았습니다", result[0]["summary"])
 
+    @staticmethod
+    def _cloudtrail_event(event_id: str, name: str, *, ip: str, user: str | None = None, identity_type: str = "IAMUser", failed: bool = False) -> dict[str, object]:
+        detail: dict[str, object] = {
+            "eventID": event_id,
+            "sourceIPAddress": ip,
+            "userIdentity": {"type": identity_type, "arn": f"arn:aws:iam::992764023398:user/{user or 'unknown'}", **({"userName": user} if user else {})},
+            "responseElements": {"ConsoleLogin": "Failure" if failed else "Success"},
+        }
+        return {"EventId": event_id, "EventName": name, "CloudTrailEvent": json.dumps(detail)}
+
+    def _iem_c_01(self, events_by_source: dict[str, list[dict[str, object]]], alerts: list[dict[str, object]] | Exception, settings: dict[str, str] | None = None):
+        clients: dict[str, Mock] = {}
+
+        def client_for(service: str, region: str | None = None) -> Mock:
+            self.assertEqual(service, "cloudtrail")
+            client = Mock()
+            client.lookup_events.side_effect = lambda **arguments: {
+                "Events": events_by_source.get(arguments["LookupAttributes"][0]["AttributeValue"], []) if region == "ap-northeast-2" else [],
+            }
+            clients[str(region)] = client
+            return client
+
+        window = Mock(side_effect=alerts) if isinstance(alerts, Exception) else Mock(return_value=("https://wazuh-indexer.example/wazuh-alerts-*/_search", alerts))
+        values = settings or {}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", side_effect=lambda name: values.get(name, "")), \
+             patch.object(live, "_aws_client", side_effect=client_for), \
+             patch.object(live.information_event, "wazuh_alert_window", window), \
+             patch.object(live.time, "sleep"):
+            result = live.aws_cloudtrail_wazuh_correlation(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+        return result, clients, window
+
+    def test_iem_c_01_flags_wazuh_alerts_sharing_an_ip_or_user_with_an_aws_sign_in(self) -> None:
+        events = {
+            "signin.amazonaws.com": [
+                self._cloudtrail_event("e1", "ConsoleLogin", ip="198.51.100.7", user="alice", failed=True),
+                self._cloudtrail_event("e2", "ConsoleLogin", ip="203.0.113.9", user="bob"),
+                self._cloudtrail_event("e3", "CheckMfa", ip="192.0.2.1", user="carol"),
+            ],
+            "sso.amazonaws.com": [self._cloudtrail_event("e4", "Authenticate", ip="192.0.2.44", user="dave", identity_type="Unknown")],
+        }
+        alerts = [
+            {"id": "w1", "rule": {"id": "5712", "level": 10}, "agent": {"name": "app-01"}, "data": {"srcip": "198.51.100.7", "srcuser": "root"}},
+            {"id": "w2", "rule": {"id": "5503", "level": 8}, "agent": {"name": "app-02"}, "data": {"srcuser": "dave"}},
+            {"id": "w3", "rule": {"id": "5710", "level": 7}, "agent": {"name": "app-03"}, "data": {"srcip": "192.0.2.1", "srcuser": "carol"}},
+        ]
+
+        result, clients, window = self._iem_c_01(events, alerts)
+
+        self.assertEqual(
+            [(item["target"], item["judgment"], item["finding_id"]) for item in result],
+            [("alice", "failed", "w1"), ("dave", "failed", "w2")],
+        )
+        self.assertIn("실패한 로그인(ConsoleLogin)과 같은 IP", result[0]["summary"])
+        self.assertIn("같은 사용자", result[1]["summary"])
+        self.assertEqual(sorted(clients), ["ap-northeast-2", "us-east-1"])
+        self.assertEqual(window.call_args.kwargs["min_level"], 7)
+
+    def test_iem_c_01_passes_when_complete_windows_do_not_correlate(self) -> None:
+        events = {"signin.amazonaws.com": [self._cloudtrail_event("e1", "ConsoleLogin", ip="198.51.100.7", user="alice")]}
+        alerts = [{"id": "w1", "rule": {"id": "5712", "level": 10}, "data": {"srcip": "203.0.113.200", "srcuser": "root"}}]
+
+        result, _clients, _window = self._iem_c_01(events, alerts, {"IEM_C01_MIN_ALERT_LEVEL": "10", "IEM_C01_CLOUDTRAIL_REGIONS": '["ap-northeast-2"]'})
+
+        self.assertEqual([item["judgment"] for item in result], ["passed"])
+        self.assertIn("AWS 로그인 1건", result[0]["summary"])
+        self.assertIn("레벨 10 이상 Wazuh alert 1건", result[0]["summary"])
+
+    def test_iem_c_01_incomplete_sources_stay_inconclusive(self) -> None:
+        result, _clients, _window = self._iem_c_01({}, live.information_event.CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다."))
+        self.assertEqual([item["judgment"] for item in result], ["inconclusive"])
+
+        endless = Mock()
+        endless.lookup_events.return_value = {"Events": [], "NextToken": "more"}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", return_value=""), \
+             patch.object(live, "_aws_client", return_value=endless), \
+             patch.object(live.time, "sleep"):
+            result = live.aws_cloudtrail_wazuh_correlation()
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("페이지 제한", result[0]["summary"])
+
+        denied = Mock()
+        denied.lookup_events.side_effect = _access_denied("LookupEvents")
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", return_value=""), \
+             patch.object(live, "_aws_client", return_value=denied), \
+             patch.object(live.time, "sleep"):
+            result = live.aws_cloudtrail_wazuh_correlation()
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("권한", result[0]["summary"])
+
     def test_wazuh_endpoint_collection_reads_complete_inventory_and_a_recent_fim_scan(self) -> None:
         completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with patch.object(
