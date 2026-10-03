@@ -1,5 +1,5 @@
 {
-  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 구글 시트면 URL의 /d/와 /edit 사이 값, docx면 드라이브 파일 ID. 판정 규칙은 rules.file 스프레드시트의 rules.tab 탭(sheet_rules)에서 읽는다. instances는 규칙의 '인스턴스' 이름 → GRC instance_id이며, ID가 빈 인스턴스의 규칙은 어디에도 적용하지 않는다. 서비스 계정 키는 여기에 넣지 않는다(Secrets Manager의 GOOGLE_SERVICE_ACCOUNT_JSON).",
+  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. raw .xlsx를 Google Sheet로 변환하지 않는다. 판정 규칙은 rules.file 스프레드시트의 rules.tab 탭(sheet_rules)에서 읽는다. instances는 규칙의 '인스턴스' 이름 → GRC instance_id이며, ID가 빈 인스턴스의 규칙은 어디에도 적용하지 않는다. 서비스 계정 키는 여기에 넣지 않는다(Secrets Manager의 GOOGLE_SERVICE_ACCOUNT_JSON).",
   "rules": {"file": "00_인스턴스_및_증적목록", "tab": "sheet_rules", "links_tab": "control_links"},
   "files": {
     "00_인스턴스_및_증적목록": {"drive_id": "", "local_file": "00_인스턴스_및_증적목록.xlsx"},

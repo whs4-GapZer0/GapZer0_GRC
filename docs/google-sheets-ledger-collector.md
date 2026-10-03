@@ -5,7 +5,7 @@
 ## 동작 흐름
 
 ```
-담당자 ──(편집)──> 구글 드라이브 (관리대장 시트 · docx 문서)
+담당자 ──(편집)──> 구글 드라이브 (native Sheet 또는 raw xlsx · docx 문서)
                          │
           수집 워커(15분마다) ─┼─ ① 00 증적목록의 sheet_rules 탭에서 판정 규칙을 읽음
                          ├─ ② 규칙마다 해당 시트 탭 / 문서 표를 읽어 위반 행을 찾음 → 통제별 스냅샷(Pass/Fail)
@@ -31,16 +31,15 @@
 
 ## 운영 설정 순서
 
-1. **구글 시트로 변환**: 관리대장 xlsx와 00 증적목록을 드라이브에 올린 뒤 "Google 스프레드시트로 열기"로 변환한다. xlsx 그대로는 Sheets API로 읽을 수 없다. 문서는 docx 그대로 둔다(PDF는 표를 읽을 수 없음).
+1. **원본 형식 유지**: 관리대장과 증적목록은 raw `.xlsx` 또는 native Google Sheet로, 문서는 `.docx`로 둔다. 수집기는 Drive metadata의 MIME을 확인한 뒤 native Sheet와 raw `.xlsx`를 모두 읽는다. raw XLSX는 Google Sheet로 변환할 필요가 없다. PDF는 표 판정 입력이 아니다.
 2. **서비스 계정**: Google Cloud에서 서비스 계정을 만들고 Sheets API·Drive API를 켠 뒤 JSON 키를 발급한다. 키는 저장소에 넣지 않고 Secrets Manager `gapzero/security-connectors`에 `GOOGLE_SERVICE_ACCOUNT_JSON`(JSON 문자열)으로 넣는다.
 3. **공유**: 각 파일(또는 폴더)을 서비스 계정 이메일에 **뷰어**로 공유한다.
-4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`(시트 URL의 `/d/`와 `/edit` 사이 값, docx는 파일 ID)와 `instances`의 instance_id를 채운다. 저장소를 고치지 않으려면 같은 JSON을 secret의 `GOOGLE_SHEETS_TARGETS_JSON`에 넣어도 된다.
+4. **targets 설정**: `google_sheets_targets.json`의 `files.*.drive_id`(native Sheet URL의 `/d/`와 `/edit` 사이 값 또는 raw `.xlsx`/`.docx` Drive 파일 ID)와 `instances`의 instance_id를 채운다. 저장소를 고치지 않으려면 같은 JSON을 secret의 `GOOGLE_SHEETS_TARGETS_JSON`에 넣어도 된다.
 
 ## 로컬 확인
 
 ```bash
 cd BE
-.venv\Scripts\pip install openpyxl          # 로컬 시험에만 필요
 .venv\Scripts\python -m gapzero.verification.connectors.google_sheets --local-dir "<증적 폴더>" --today 2026-10-03
 .venv\Scripts\python -m unittest tests.test_google_sheets_connector -v
 ```
@@ -64,12 +63,12 @@ python -m gapzero.verification.connectors.google_sheets \
 1. BE 환경변수 (저장소 파일은 고치지 않고 환경변수로만 설정)
    - `GOOGLE_SHEETS_LOCAL_DIR=<증적 폴더 복사본>`: 구글 드라이브 대신 로컬 파일을 읽는다.
    - `GOOGLE_SHEETS_TARGETS_JSON=<targets JSON>`: `instances`에 **로컬 DB의** 인스턴스 ID를 넣는다. 저장소 targets 파일의 ID는 운영 서버용이다.
-2. 워커 실행: 시트 규칙 통제만 수집하고 AWS·SaaS 연동과 재시험은 건너뛴다.
+2. 워커 canary 실행: `--instance-id`는 반드시 `--only-instance-rules`와 함께 쓴다. 이 조합은 지정한 인스턴스의 sheet rule snapshot과 Drive 문서 동기화만 수행하고 AWS·SaaS 연동 및 queued retest를 건너뛴다.
    ```bash
    cd BE
-   python live_verification_snapshot_worker.py --only-instance-rules --at 2026-10-03T00:00:00Z
+   python live_verification_snapshot_worker.py --only-instance-rules --instance-id "<GRC_INSTANCE_ID>" --at 2026-10-03T00:00:00Z
    ```
-   출력의 `errors`가 비어 있어야 한다. 통제 하나가 실패해도 나머지 통제는 저장되고, 실패한 통제만 `errors`에 남는다.
+   출력의 `errors`가 비어 있고 종료 상태가 0이어야 한다. 통제·문서 하나가 실패해도 이미 성공한 통제·문서는 보존되며, 실패는 구조화된 `errors`에 남는다. canary에서 `errors`가 있으면 worker는 비정상 종료하므로 성공으로 간주하지 않는다.
 3. FE는 **`NEXT_PUBLIC_EVIDENCE_API=live`** 를 넣고 띄운다. 이 값이 없으면 증적 탭이 목업 데이터를 보여 줘서 Drive 문서 증적이 0건으로 보인다.
 4. 로컬 폴더 모드에서는 원본 참조가 `파일명 · 탭!A4` 텍스트라서 링크가 생기지 않는다. 클릭할 수 있는 링크는 구글 드라이브에 연결했을 때(https 주소)만 나온다.
 

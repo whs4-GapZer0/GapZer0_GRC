@@ -58,6 +58,7 @@ SCOPES = "https://www.googleapis.com/auth/spreadsheets.readonly https://www.goog
 DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 TIMEOUT_SECONDS = 15
 MAX_BYTES = 20_000_000
+MAX_XLSX_UNCOMPRESSED_BYTES = 100_000_000
 CACHE_SECONDS = 300
 KST = timezone(timedelta(hours=9))
 TARGETS_FILE = Path(__file__).with_name("google_sheets_targets.json")
@@ -65,6 +66,7 @@ SERIAL_EPOCH = date(1899, 12, 30)
 DATE_FORMATS = ("%Y-%m-%d", "%Y. %m. %d", "%Y. %m. %d.", "%Y.%m.%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S")
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet"
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 RULE_KINDS = ("필수칸", "값", "값아님", "값포함", "비교", "최근갱신", "행없음", "두열같음", "행에값필요", "다른탭대조")
 RULE_HEADERS = ("통제 코드", "인스턴스", "파일", "탭 / 표", "규칙 종류", "검사 열")
@@ -219,6 +221,44 @@ def docx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
     if len(hits) != 1:
         raise SheetsError(f"'{title}'에서 머리글 {', '.join(wanted)}을(를) 가진 표가 {len(hits)}개입니다 (1개여야 함).")
     return build_table(title, tab, hits[0], hits[0], link)
+
+
+def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], str]) -> Table:
+    """Parse one raw XLSX worksheet without writing the evidence file to disk.
+
+    openpyxl does not calculate formulas.  A missing cached formula value is
+    therefore a source-read failure, rather than evidence of a rule failure.
+    """
+
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise SheetsError(f"xlsx 압축 해제 크기가 허용치({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)를 초과했습니다.")
+    except zipfile.BadZipFile as error:
+        raise SheetsError("xlsx 파일을 읽지 못했습니다.") from error
+    try:
+        import openpyxl
+    except ImportError as error:
+        raise SheetsError("xlsx 수집에는 openpyxl이 필요합니다.") from error
+    try:
+        cached = openpyxl.load_workbook(BytesIO(data), data_only=True, read_only=True)
+        formulas = openpyxl.load_workbook(BytesIO(data), data_only=False, read_only=True)
+    except Exception as error:
+        raise SheetsError("xlsx 파일을 읽지 못했습니다.") from error
+    try:
+        if tab not in cached.sheetnames or tab not in formulas.sheetnames:
+            raise SheetsError(f"'{title}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
+        cached_sheet, formula_sheet = cached[tab], formulas[tab]
+        raw = [list(row) for row in cached_sheet.iter_rows(values_only=True)]
+        for cached_row, formula_row in zip(raw, formula_sheet.iter_rows()):
+            for cached_value, formula_cell in zip(cached_row, formula_row):
+                if formula_cell.data_type == "f" and cached_value is None:
+                    raise SheetsError(f"'{title}'의 {tab}!{formula_cell.coordinate} 수식 결과가 계산되어 저장되지 않았습니다.")
+    finally:
+        cached.close()
+        formulas.close()
+    text = [[text_of(value) for value in row] for row in raw]
+    return build_table(title, tab, text, raw, link)
 
 
 # ---------------------------------------------------------------------------
@@ -748,10 +788,13 @@ class GoogleDriveSource(Source):
         request = Request(url, data=data, headers=dict(headers or {}), method="POST" if data is not None else "GET")
         try:
             with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-                return response.read(MAX_BYTES)
+                payload = response.read(MAX_BYTES + 1)
+                if len(payload) > MAX_BYTES:
+                    raise SheetsError(f"Google Drive 파일이 허용 크기({MAX_BYTES} bytes)를 초과했습니다.")
+                return payload
         except HTTPError as error:
             hint = {403: "서비스 계정에 파일이 '뷰어'로 공유됐는지 확인하세요.", 404: "파일 ID를 확인하세요.",
-                    400: "구글 시트로 변환된 파일인지(xlsx 그대로가 아닌지) 확인하세요."}.get(error.code, "")
+                    400: "파일 ID와 요청 형식을 확인하세요."}.get(error.code, "")
             raise SheetsError(f"Google API가 HTTP {error.code}을(를) 반환했습니다. {hint}".strip()) from error
         except (URLError, TimeoutError, OSError) as error:
             raise SheetsError("Google API에 연결하지 못했습니다.") from error
@@ -771,6 +814,26 @@ class GoogleDriveSource(Source):
         if not target.drive_id:
             raise SheetsError(f"'{target.key}'의 드라이브 ID가 설정되지 않았습니다.")
         return target, quote(target.drive_id, safe="")
+
+    def _drive_meta(self, file: str) -> Mapping[str, Any]:
+        target, quoted = self._drive_id(file)
+
+        def load() -> Mapping[str, Any]:
+            meta = self._json(
+                f"{DRIVE_API}/{quoted}",
+                [("fields", "id,name,mimeType,size"), ("supportsAllDrives", "true")],
+            )
+            if not isinstance(meta, dict) or not isinstance(meta.get("mimeType"), str):
+                raise SheetsError("Google Drive 파일 메타데이터 형식이 올바르지 않습니다.")
+            size = meta.get("size")
+            try:
+                if size is not None and int(size) > MAX_BYTES:
+                    raise SheetsError(f"Google Drive 파일이 허용 크기({MAX_BYTES} bytes)를 초과했습니다.")
+            except (TypeError, ValueError) as error:
+                raise SheetsError("Google Drive 파일 크기 메타데이터 형식이 올바르지 않습니다.") from error
+            return meta
+
+        return _cached(("drive-meta", target.drive_id), load)
 
     # -- 시트 --------------------------------------------------------------
     def _sheet_meta(self, file: str) -> tuple[str, dict[str, int]]:
@@ -793,10 +856,17 @@ class GoogleDriveSource(Source):
 
     def table(self, file: str, tab: str) -> Table:
         target, quoted = self._drive_id(file)
-        if target.is_document:
+        mime_type = self._drive_meta(file)["mimeType"]
+        if mime_type == DOCX_MIME:
             data = self._document_bytes(target, quoted)
             view = f"https://drive.google.com/file/d/{target.drive_id}/view"
             return docx_table(data, target.key, tab, lambda row: view)
+        if mime_type == XLSX_MIME:
+            data = self._document_bytes(target, quoted)
+            view = f"https://drive.google.com/file/d/{target.drive_id}/view"
+            return xlsx_table(data, target.key, tab, lambda row: view)
+        if mime_type != GOOGLE_SHEETS_MIME:
+            raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 지원하지 않습니다.")
 
         def load() -> Table:
             title, gids = self._sheet_meta(file)
@@ -814,10 +884,15 @@ class GoogleDriveSource(Source):
 
     def document(self, file: str) -> DocumentRef:
         target, quoted = self._drive_id(file)
-        if target.is_document:
+        mime_type = self._drive_meta(file)["mimeType"]
+        if mime_type in (DOCX_MIME, XLSX_MIME):
             data = self._document_bytes(target, quoted)
-            return DocumentRef(target.key, target.key, DOCX_MIME, hashlib.sha256(data).hexdigest(),
+            extension = ".docx" if mime_type == DOCX_MIME else ".xlsx"
+            filename = target.key if target.key.lower().endswith(extension) else f"{target.key}{extension}"
+            return DocumentRef(target.key, filename, mime_type, hashlib.sha256(data).hexdigest(),
                                f"https://drive.google.com/file/d/{target.drive_id}/view", lambda: data)
+        if mime_type != GOOGLE_SHEETS_MIME:
+            raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 증적으로 지원하지 않습니다.")
         title, gids = self._sheet_meta(file)
         tabs = list(gids)
         values = self._sheet_values(file, tabs)
@@ -844,19 +919,10 @@ class LocalSource(Source):
         target, path = self._path(file)
         if target.is_document:
             return docx_table(path.read_bytes(), target.key, tab, lambda row: target.local_file)
-        try:
-            import openpyxl
-        except ImportError as error:  # 운영 이미지에는 없다
-            raise SheetsError("로컬 xlsx 시험에는 openpyxl이 필요합니다 (pip install openpyxl).") from error
-        workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
-        try:
-            if tab not in workbook.sheetnames:
-                raise SheetsError(f"'{target.local_file}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
-            raw = [list(row) for row in workbook[tab].iter_rows(values_only=True)]
-        finally:
-            workbook.close()
-        text = [[text_of(value) for value in row] for row in raw]
-        return build_table(target.key, tab, text, raw, lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}"))
+        return xlsx_table(
+            path.read_bytes(), target.key, tab,
+            lambda row: f"{target.local_file} · {tab}" + ("" if row is None else f"!A{row}"),
+        )
 
     def document(self, file: str) -> DocumentRef:
         target, path = self._path(file)
@@ -961,34 +1027,53 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
     return [item for index in range(len(selected)) for item in results.get(index, [])]
 
 
-def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None) -> list[DocumentLink]:
+def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None,
+                   *, instance_id: str | None = None) -> list[DocumentLink]:
     """GRC 증적으로 보관할 파일과 연결할 통제 (규칙 + control_links 기준, ID가 있는 인스턴스만)."""
 
     targets = load_targets(settings)
     if not targets.configured_instance_ids():
         return []
+    if instance_id is not None and instance_id not in targets.configured_instance_ids():
+        return []
     active = source or default_source(targets, settings)
     links: dict[tuple[str, str], set[str]] = {}
 
-    def add(file: str, instance: str, control_key: str) -> None:
-        instance_id = targets.instance_id(instance)
-        if not instance_id or not file:
+    def add(file: str, instance: str, control_key: str, *, require_known_file: bool = False) -> None:
+        mapped_instance_id = targets.instance_id(instance)
+        if not mapped_instance_id or not file or (instance_id is not None and mapped_instance_id != instance_id):
             return
         try:
             key = targets.file(file).key
-        except SheetsError:
+        except SheetsError as error:
+            if require_known_file:
+                raise SheetsError(f"control_links 탭의 파일 '{file}'이(가) targets files 설정에 없습니다.") from error
             return
-        links.setdefault((key, instance_id), set()).add(control_key)
+        links.setdefault((key, mapped_instance_id), set()).add(control_key)
 
     for rule in load_rules(active, targets):
         add(rule.file, rule.instance, rule.control_key)
     try:
         table = active.table(targets.rules_file, targets.links_tab)
-        if not table.missing(["파일", "통제 코드", "연결 인스턴스"]):
-            for _, row in table.rows:
-                add(_cell_text(row, "파일"), _cell_text(row, "연결 인스턴스"), _cell_text(row, "통제 코드").upper())
-    except SheetsError:
-        pass  # control_links 탭은 선택 사항
+        required = ["파일", "통제 코드", "연결 인스턴스"]
+        if missing := table.missing(required):
+            raise SheetsError(f"control_links 탭에 머리글 {', '.join(missing)}이(가) 없습니다.")
+        for row_number, row in table.rows:
+            file = _cell_text(row, "파일")
+            instance = _cell_text(row, "연결 인스턴스")
+            control_key = _cell_text(row, "통제 코드").upper()
+            if not any((file, instance, control_key)):
+                continue
+            missing_values = [header for header, value in (("파일", file), ("통제 코드", control_key), ("연결 인스턴스", instance)) if not value]
+            if missing_values:
+                raise SheetsError(f"control_links 탭 {row_number}행의 값 {', '.join(missing_values)}이(가) 비어 있습니다.")
+            add(file, instance, control_key, require_known_file=True)
+    except SheetsError as error:
+        message = str(error)
+        absent = (f"/{targets.links_tab} 없음" in message or
+                  (f"탭 '{targets.links_tab}'" in message and "찾지 못했습니다" in message))
+        if not absent:
+            raise
     return [DocumentLink(file, instance_id, tuple(sorted(keys))) for (file, instance_id), keys in sorted(links.items())]
 
 
