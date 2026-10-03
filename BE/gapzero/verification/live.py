@@ -2063,14 +2063,13 @@ def collect(control_key: str) -> list[dict[str, Any]]:
 
 
 # Instance-scoped collectors.  COLLECTORS above are keyed by control only and
-# therefore apply to every instance that owns the control.  The explicit Drive
-# checks name the instance they judge, so they are resolved per
-# (control_key, instance_id) and never fan out to other instances.  Without
-# configured instance IDs nothing is read.
+# therefore apply to every instance that owns the control.  Drive checks may
+# either name one instance or use ``all_active_instances``.  The latter is
+# expanded only after the GRC database confirms an active Instance Control.
 
 
 def instance_collector_targets() -> set[tuple[str, str]]:
-    """(control_key, instance_id) pairs with an active instance-scoped collector."""
+    """Explicit (control_key, instance_id) Drive collector pairs."""
 
     try:
         return google_sheets.document_presence_targets() | google_sheets.configured_targets()
@@ -2078,21 +2077,35 @@ def instance_collector_targets() -> set[tuple[str, str]]:
         return set()
 
 
+def all_active_instance_collector_controls() -> set[str]:
+    """Drive control keys that dynamically apply to active instances only."""
+
+    try:
+        return google_sheets.all_active_instance_collector_controls()
+    except google_sheets.SheetsError:
+        return set()
+
+
 def has_instance_collector(control_key: str, instance_id: str, targets: set[tuple[str, str]] | None = None) -> bool:
-    return (control_key, instance_id) in (instance_collector_targets() if targets is None else targets)
+    pairs = instance_collector_targets() if targets is None else targets
+    return (control_key, instance_id) in pairs or control_key in all_active_instance_collector_controls()
 
 
 def collect_for_instance(control_key: str, instance_id: str) -> list[dict[str, Any]]:
     """Return an active instance-scoped Drive observation, if configured."""
 
     try:
+        observations: list[dict[str, Any]] = []
         if google_sheets.has_document_presence_target(control_key, instance_id):
-            return google_sheets.collect_document_presence_for_instance(control_key, instance_id)
-        if (control_key, instance_id) in google_sheets.configured_targets():
-            return google_sheets.collect_for_instance(control_key, instance_id)
+            observations.extend(google_sheets.collect_document_presence_for_instance(control_key, instance_id))
+        if (
+            (control_key, instance_id) in google_sheets.configured_targets()
+            or control_key in google_sheets.all_active_instance_ledger_controls()
+        ):
+            observations.extend(google_sheets.collect_for_instance(control_key, instance_id))
+        return observations
     except google_sheets.SheetsError:
         return []
-    return []
 
 
 def instance_collection_mode(control_key: str, instance_id: str) -> str | None:

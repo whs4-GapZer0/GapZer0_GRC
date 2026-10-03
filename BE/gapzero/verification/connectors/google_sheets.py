@@ -11,8 +11,9 @@
 * 수식이 계산한 칸('상태', '기한 준수' 등)은 화면에 보이는 값(FORMATTED_VALUE)으로,
   날짜 비교는 원본 값(UNFORMATTED_VALUE, SERIAL_NUMBER)으로 판정한다.
 * docx는 문서 안의 표를 "표: 머리글1, 머리글2" 로 찾는다 (적은 머리글을 모두 가진 표 1개).
-* Drive 판정 대상은 ``google_sheets_targets.json``의 ``instances``와
-  ``document_presence_checks``로 명시적으로 instance_id에 매핑한다.
+* Drive 판정 대상은 ``google_sheets_targets.json``의 명시 인스턴스 또는
+  ``scope: all_active_instances``로 정한다. 후자는 실제 활성 Instance
+  Control이 있는 범위에서만 동적으로 확장한다.
 * Drive 문서를 못 읽으면 Fail이 아니라 ``inconclusive``다.
 
 서버 설정(환경변수 또는 ``gapzero/security-connectors`` secret)
@@ -295,6 +296,7 @@ class Targets:
     aliases: dict[str, str]
     document_presence_checks: tuple["DocumentPresenceCheck", ...] = ()
     ledger_due_date_checks: tuple["LedgerDueDateCheck", ...] = ()
+    global_supporting_documents: tuple["GlobalSupportingDocument", ...] = ()
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -319,22 +321,57 @@ def file_stem(name: str) -> str:
 
 @dataclass(frozen=True)
 class DocumentPresenceCheck:
-    """An instance-scoped control whose evidence is one active Drive file."""
+    """A control whose evidence is one active Drive file.
+
+    ``instance_id`` is ``None`` only for a product-owned check with
+    ``scope: all_active_instances``.  The database, not the Drive targets
+    file, resolves the active Instance Controls that receive that check.
+    """
 
     control_key: str
-    instance_id: str
+    instance_id: str | None
     file: str
+
+    @property
+    def applies_to_all_active_instances(self) -> bool:
+        return self.instance_id is None
+
+    def applies_to(self, control_key: str, instance_id: str) -> bool:
+        return self.control_key == control_key and (
+            self.applies_to_all_active_instances or self.instance_id == instance_id
+        )
 
 
 @dataclass(frozen=True)
 class LedgerDueDateCheck:
-    """An instance-scoped ledger check for dates that must not be overdue."""
+    """A ledger check for dates that must not be overdue."""
 
     control_key: str
-    instance_id: str
+    instance_id: str | None
     file: str
     tab: str
     date_column: str
+
+    @property
+    def applies_to_all_active_instances(self) -> bool:
+        return self.instance_id is None
+
+    def applies_to(self, control_key: str, instance_id: str) -> bool:
+        return self.control_key == control_key and (
+            self.applies_to_all_active_instances or self.instance_id == instance_id
+        )
+
+
+@dataclass(frozen=True)
+class GlobalSupportingDocument:
+    """A document made available to every active, applicable instance control.
+
+    This is rolling evidence for a human review.  It deliberately is not an
+    automatic collector or a source of a Test Run verdict.
+    """
+
+    file: str
+    control_keys: tuple[str, ...]
 
 
 def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
@@ -354,43 +391,92 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         # Drive checks or replace their reviewed Drive file mappings.
         bundled_checks = bundled.get("document_presence_checks", [])
         bundled_due_checks = bundled.get("ledger_due_date_checks", [])
+        bundled_supporting_documents = bundled.get("global_supporting_documents", [])
         bundled_files = bundled.get("files", {})
         configured_checks = payload.get("document_presence_checks", [])
         configured_due_checks = payload.get("ledger_due_date_checks", [])
+        configured_supporting_documents = payload.get("global_supporting_documents", [])
         configured_files = payload.get("files", {})
         if (isinstance(bundled_checks, list) and isinstance(bundled_files, dict)
                 and isinstance(bundled_due_checks, list) and isinstance(configured_checks, list)
-                and isinstance(configured_due_checks, list) and isinstance(configured_files, dict)):
-            merged_checks = list(configured_checks)
-            merged_due_checks = list(configured_due_checks)
-            merged_files = dict(configured_files)
-            configured_keys = {
-                (item.get("control_key"), item.get("instance_id"), item.get("file"))
-                for item in configured_checks if isinstance(item, dict)
+                and isinstance(bundled_supporting_documents, list) and isinstance(configured_due_checks, list)
+                and isinstance(configured_supporting_documents, list) and isinstance(configured_files, dict)):
+            # Product-owned Drive presence checks define their own scope.  An
+            # older runtime secret must not turn an all-active check back into
+            # a single-instance check, nor replace its reviewed file mapping.
+            def superseded_by_product_check(item: object) -> bool:
+                if not isinstance(item, dict):
+                    return False
+                for product_check in bundled_checks:
+                    if not isinstance(product_check, dict):
+                        continue
+                    if (product_check.get("control_key"), product_check.get("file")) != (
+                        item.get("control_key"), item.get("file"),
+                    ):
+                        continue
+                    # A product all-active check owns every instance of this
+                    # control.  A scoped check owns only the same instance, so
+                    # another explicitly configured instance remains valid.
+                    if product_check.get("scope") == "all_active_instances":
+                        return True
+                    if (product_check.get("scope") or "") == (item.get("scope") or "") and (
+                        product_check.get("instance_id") == item.get("instance_id")
+                    ):
+                        return True
+                return False
+
+            merged_checks = [
+                item for item in configured_checks
+                if not isinstance(item, dict)
+                or not superseded_by_product_check(item)
+            ]
+            bundled_due_identities = {
+                (item.get("control_key"), item.get("file"), item.get("tab"), item.get("date_column"))
+                for item in bundled_due_checks if isinstance(item, dict)
             }
+            merged_due_checks = [
+                item for item in configured_due_checks
+                if not isinstance(item, dict)
+                or (item.get("control_key"), item.get("file"), item.get("tab"), item.get("date_column")) not in bundled_due_identities
+            ]
+            def supporting_identity(item: object) -> tuple[object, tuple[str, ...]] | None:
+                if not isinstance(item, dict) or not isinstance(item.get("control_keys"), list):
+                    return None
+                return (
+                    item.get("file"),
+                    tuple(sorted(str(key) for key in item["control_keys"])),
+                )
+
+            bundled_supporting_identities = {
+                identity
+                for item in bundled_supporting_documents
+                if (identity := supporting_identity(item)) is not None
+            }
+            merged_supporting_documents = [
+                item for item in configured_supporting_documents
+                if not isinstance(item, dict)
+                or supporting_identity(item) not in bundled_supporting_identities
+            ]
+            merged_files = dict(configured_files)
             for check in bundled_checks:
                 if not isinstance(check, dict):
                     continue
-                check_key = (check.get("control_key"), check.get("instance_id"), check.get("file"))
-                if check_key not in configured_keys:
-                    merged_checks.append(check)
+                merged_checks.append(check)
                 file = check.get("file")
                 if isinstance(file, str) and file in bundled_files:
                     merged_files[file] = bundled_files[file]
-            configured_due_keys = {
-                (item.get("control_key"), item.get("instance_id"), item.get("file"), item.get("tab"), item.get("date_column"))
-                for item in configured_due_checks if isinstance(item, dict)
-            }
             for check in bundled_due_checks:
                 if not isinstance(check, dict):
                     continue
-                check_key = (
-                    check.get("control_key"), check.get("instance_id"), check.get("file"),
-                    check.get("tab"), check.get("date_column"),
-                )
-                if check_key not in configured_due_keys:
-                    merged_due_checks.append(check)
+                merged_due_checks.append(check)
                 file = check.get("file")
+                if isinstance(file, str) and file in bundled_files:
+                    merged_files[file] = bundled_files[file]
+            for document in bundled_supporting_documents:
+                if not isinstance(document, dict):
+                    continue
+                merged_supporting_documents.append(document)
+                file = document.get("file")
                 if isinstance(file, str) and file in bundled_files:
                     merged_files[file] = bundled_files[file]
             payload = {
@@ -398,6 +484,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                 "files": merged_files,
                 "document_presence_checks": merged_checks,
                 "ledger_due_date_checks": merged_due_checks,
+                "global_supporting_documents": merged_supporting_documents,
             }
     if not isinstance(payload, dict):
         raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
@@ -427,10 +514,20 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         if not isinstance(item, dict):
             raise SheetsError("document_presence_checks 항목 형식이 올바르지 않습니다.")
         control_key = _header(item.get("control_key")).upper()
-        instance_id = str(item.get("instance_id") or "").strip()
+        scope = str(item.get("scope") or "").strip()
+        raw_instance_id = str(item.get("instance_id") or "").strip()
+        instance_id = None if scope == "all_active_instances" else raw_instance_id
         file = _header(item.get("file"))
-        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key) or not re.match(r"^\d{12}$", instance_id) or not file:
-            raise SheetsError("document_presence_checks 항목의 control_key, instance_id, file 값이 올바르지 않습니다.")
+        valid_scope = scope in {"", "all_active_instances"}
+        valid_instance = (
+            scope == "all_active_instances" and not raw_instance_id
+        ) or (
+            not scope and bool(re.match(r"^\d{12}$", raw_instance_id))
+        )
+        if not valid_scope or not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key) or not valid_instance or not file:
+            raise SheetsError(
+                "document_presence_checks 항목의 control_key, file 및 instance_id 또는 scope=all_active_instances 값이 올바르지 않습니다."
+            )
         if file not in files:
             raise SheetsError(f"document_presence_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
         checks.append(DocumentPresenceCheck(control_key, instance_id, file))
@@ -442,21 +539,49 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         if not isinstance(item, dict):
             raise SheetsError("ledger_due_date_checks 항목 형식이 올바르지 않습니다.")
         control_key = _header(item.get("control_key")).upper()
-        instance_id = str(item.get("instance_id") or "").strip()
+        scope = str(item.get("scope") or "").strip()
+        raw_instance_id = str(item.get("instance_id") or "").strip()
+        instance_id = None if scope == "all_active_instances" else raw_instance_id
         file = _header(item.get("file"))
         tab = _header(item.get("tab"))
         date_column = _header(item.get("date_column"))
+        valid_scope = scope in {"", "all_active_instances"}
+        valid_instance = (
+            scope == "all_active_instances" and not raw_instance_id
+        ) or (
+            not scope and bool(re.match(r"^\d{12}$", raw_instance_id))
+        )
         if (
-            not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key)
-            or not re.match(r"^\d{12}$", instance_id)
+            not valid_scope
+            or not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key)
+            or not valid_instance
             or not file
             or not tab
             or not date_column
         ):
-            raise SheetsError("ledger_due_date_checks 항목의 control_key, instance_id, file, tab, date_column 값이 올바르지 않습니다.")
+            raise SheetsError(
+                "ledger_due_date_checks 항목의 control_key, file, tab, date_column 및 instance_id 또는 scope=all_active_instances 값이 올바르지 않습니다."
+            )
         if file not in files:
             raise SheetsError(f"ledger_due_date_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
         due_checks.append(LedgerDueDateCheck(control_key, instance_id, file, tab, date_column))
+    supporting_documents: list[GlobalSupportingDocument] = []
+    raw_supporting_documents = payload.get("global_supporting_documents", [])
+    if not isinstance(raw_supporting_documents, list):
+        raise SheetsError("global_supporting_documents 형식이 올바르지 않습니다.")
+    for item in raw_supporting_documents:
+        if not isinstance(item, dict):
+            raise SheetsError("global_supporting_documents 항목 형식이 올바르지 않습니다.")
+        file = _header(item.get("file"))
+        raw_control_keys = item.get("control_keys")
+        if not isinstance(raw_control_keys, list):
+            raise SheetsError("global_supporting_documents 항목의 control_keys 형식이 올바르지 않습니다.")
+        control_keys = tuple(sorted({_header(value).upper() for value in raw_control_keys if _header(value)}))
+        if not file or not control_keys or any(not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", key) for key in control_keys):
+            raise SheetsError("global_supporting_documents 항목의 file, control_keys 값이 올바르지 않습니다.")
+        if file not in files:
+            raise SheetsError(f"global_supporting_documents의 파일 '{file}'이(가) targets files 설정에 없습니다.")
+        supporting_documents.append(GlobalSupportingDocument(file, control_keys))
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
@@ -466,6 +591,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         aliases={_header(key): _header(value) for key, value in raw_aliases.items()},
         document_presence_checks=tuple(checks),
         ledger_due_date_checks=tuple(due_checks),
+        global_supporting_documents=tuple(supporting_documents),
     )
 
 
@@ -1178,9 +1304,10 @@ class LocalSource(Source):
 @dataclass(frozen=True)
 class DocumentLink:
     file: str
-    instance_id: str
+    instance_id: str | None
     control_keys: tuple[str, ...]
     role: str
+    scope: str = "instance"
 
 
 def default_source(targets: Targets, settings: Mapping[str, str] | None = None) -> Source:
@@ -1200,7 +1327,7 @@ def load_rules(source: Source, targets: Targets) -> list[SheetRule]:
 
 
 def configured_targets(settings: Mapping[str, str] | None = None, source: Source | None = None) -> set[tuple[str, str]]:
-    """Configured Drive-ledger checks, never legacy ``sheet_rules``.
+    """Explicitly scoped Drive-ledger checks, never legacy ``sheet_rules``.
 
     The workbook remains available for a human's reference, but GRC's current
     controls and these explicit checks are the source of truth.
@@ -1212,23 +1339,61 @@ def configured_targets(settings: Mapping[str, str] | None = None, source: Source
     return {
         (check.control_key, check.instance_id)
         for check in targets.ledger_due_date_checks
-        if check.instance_id in configured_instances
+        if check.instance_id is not None and check.instance_id in configured_instances
     }
 
 
 def document_presence_targets(settings: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
-    """Configured Drive-presence controls, independent of the sheet rule tab."""
+    """Explicitly scoped Drive-presence controls, independent of sheet rules."""
 
     targets = load_targets(settings)
     return {
         (check.control_key, check.instance_id)
         for check in targets.document_presence_checks
+        if check.instance_id is not None
     }
+
+
+def all_active_instance_document_presence_controls(settings: Mapping[str, str] | None = None) -> set[str]:
+    """Control keys whose one Drive document applies to each active instance.
+
+    Instance eligibility stays in the GRC database.  This function deliberately
+    exposes no instance IDs, so the static targets file cannot broaden a
+    supporting-evidence link to a future instance by accident.
+    """
+
+    targets = load_targets(settings)
+    return {
+        check.control_key
+        for check in targets.document_presence_checks
+        if check.applies_to_all_active_instances
+    }
+
+
+def all_active_instance_ledger_controls(settings: Mapping[str, str] | None = None) -> set[str]:
+    """Control keys whose Drive ledger check applies to every active instance."""
+
+    targets = load_targets(settings)
+    return {
+        check.control_key
+        for check in targets.ledger_due_date_checks
+        if check.applies_to_all_active_instances
+    }
+
+
+def all_active_instance_collector_controls(settings: Mapping[str, str] | None = None) -> set[str]:
+    """All Drive collector controls that dynamically fan out by active control."""
+
+    return (
+        all_active_instance_document_presence_controls(settings)
+        | all_active_instance_ledger_controls(settings)
+    )
 
 
 def has_document_presence_target(control_key: str, instance_id: str,
                                  *, settings: Mapping[str, str] | None = None) -> bool:
-    return (control_key, instance_id) in document_presence_targets(settings)
+    targets = load_targets(settings)
+    return any(check.applies_to(control_key, instance_id) for check in targets.document_presence_checks)
 
 
 def instance_collection_mode(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
@@ -1237,15 +1402,9 @@ def instance_collection_mode(control_key: str, instance_id: str, *, settings: Ma
 
     del source
     targets = load_targets(settings)
-    if any(
-        check.control_key == control_key and check.instance_id == instance_id
-        for check in targets.document_presence_checks
-    ):
+    if any(check.applies_to(control_key, instance_id) for check in targets.document_presence_checks):
         return "automated_collection"
-    if any(
-        check.control_key == control_key and check.instance_id == instance_id
-        for check in targets.ledger_due_date_checks
-    ):
+    if any(check.applies_to(control_key, instance_id) for check in targets.ledger_due_date_checks):
         return "automated_collection"
     return None
 
@@ -1277,7 +1436,7 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
         return []
     checks = [
         check for check in targets.ledger_due_date_checks
-        if check.control_key == control_key and check.instance_id == instance_id
+        if check.applies_to(control_key, instance_id)
     ]
     if not checks:
         return []
@@ -1334,7 +1493,7 @@ def collect_document_presence_for_instance(
     settings: Mapping[str, str] | None = None,
     source: Source | None = None,
 ) -> list[dict[str, str]]:
-    """Collect metadata-only policy-document presence observations.
+    """Collect metadata-only Drive document-presence observations.
 
     This collector never reads ``sheet_rules`` and never downloads document
     bytes.  A reachable but trashed/renamed evidence file is a control
@@ -1348,7 +1507,7 @@ def collect_document_presence_for_instance(
         return []
     checks = [
         check for check in targets.document_presence_checks
-        if check.control_key == control_key and check.instance_id == instance_id
+        if check.applies_to(control_key, instance_id)
     ]
     if not checks:
         return []
@@ -1370,7 +1529,7 @@ def collect_document_presence_for_instance(
                 check.file,
                 reference,
                 "failed",
-                f"필수 정책서가 존재하지 않습니다: {error}",
+                f"필수 Drive 증적이 존재하지 않습니다: {error}",
                 source="Google Drive",
                 kind="drive_document_presence",
                 finding_id=check.control_key,
@@ -1380,7 +1539,7 @@ def collect_document_presence_for_instance(
                 check.file,
                 check.file,
                 "inconclusive",
-                f"정책서 존재 여부를 확인하지 못했습니다: {error}",
+                f"Drive 증적 존재 여부를 확인하지 못했습니다: {error}",
                 source="Google Drive",
                 kind="drive_document_presence",
                 finding_id=check.control_key,
@@ -1390,7 +1549,7 @@ def collect_document_presence_for_instance(
                 present.filename,
                 present.link,
                 "passed",
-                "필수 정책서 파일이 활성 상태로 존재합니다.",
+                "필수 Drive 증적 파일이 활성 상태로 존재합니다.",
                 source="Google Drive",
                 kind="drive_document_presence",
                 finding_id=check.control_key,
@@ -1403,36 +1562,67 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
     """Return instance-scoped Drive evidence links.
 
     ``document_presence_checks`` are automatic judgment evidence.  Optional
-    ``control_links`` rows are supporting evidence for the named GRC instance;
-    the manual Test & Review flow attaches the selected version to its own
-    Test Run.  Legacy ``sheet_rules`` rows are deliberately ignored.
+    ``control_links`` rows and ``global_supporting_documents`` are supporting
+    evidence for manual review; the latter expands only to active instances
+    that actually have an applicable control.  The manual Test & Review flow
+    attaches a selected version to its own Test Run.  Legacy ``sheet_rules``
+    rows are deliberately ignored.
     """
 
     targets = load_targets(settings)
-    if not targets.configured_instance_ids():
-        return []
-    if instance_id is not None and instance_id not in targets.configured_instance_ids():
-        return []
     active = source or default_source(targets, settings)
-    links: dict[tuple[str, str, str], set[str]] = {}
+    links: dict[tuple[str, str | None, str, str], set[str]] = {}
 
-    def add(file: str, mapped_instance_id: str, control_key: str, role: str, *, require_known_file: bool = False) -> None:
-        if not mapped_instance_id or not file or (instance_id is not None and mapped_instance_id != instance_id):
+    def add(file: str, mapped_instance_id: str | None, control_key: str, role: str, *,
+            scope: str = "instance", require_known_file: bool = False) -> None:
+        if not file:
             return
+        if scope == "instance":
+            if not mapped_instance_id or mapped_instance_id not in targets.configured_instance_ids():
+                return
+            if instance_id is not None and mapped_instance_id != instance_id:
+                return
+        elif scope in {"all_active_instances", "all_matching_instances"}:
+            if instance_id is not None and mapped_instance_id not in {None, instance_id}:
+                return
+        else:
+            raise SheetsError("알 수 없는 Drive 증적 연결 범위입니다.")
         try:
             key = targets.file(file).key
         except SheetsError as error:
             if require_known_file:
                 raise SheetsError(f"control_links 탭의 파일 '{file}'이(가) targets files 설정에 없습니다.") from error
             return
-        links.setdefault((key, mapped_instance_id, role), set()).add(control_key)
+        links.setdefault((key, mapped_instance_id, role, scope), set()).add(control_key)
 
     for check in targets.document_presence_checks:
-        if check.instance_id in targets.configured_instance_ids():
+        if check.applies_to_all_active_instances:
+            add(
+                check.file,
+                instance_id,
+                check.control_key,
+                "judgment_basis",
+                scope="all_active_instances",
+                require_known_file=True,
+            )
+        elif check.instance_id in targets.configured_instance_ids():
             add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
     for check in targets.ledger_due_date_checks:
-        if check.instance_id in targets.configured_instance_ids():
+        if check.applies_to_all_active_instances:
+            add(
+                check.file,
+                instance_id,
+                check.control_key,
+                "judgment_basis",
+                scope="all_active_instances",
+                require_known_file=True,
+            )
+        elif check.instance_id in targets.configured_instance_ids():
             add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
+
+    for document in targets.global_supporting_documents:
+        for control_key in document.control_keys:
+            add(document.file, None, control_key, "supporting", scope="all_matching_instances", require_known_file=True)
 
     try:
         rules_target = targets.file(targets.rules_file)
@@ -1444,8 +1634,10 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
     # otherwise configured automatic Drive check.
     read_links = rules_target is not None and bool(rules_target.drive_id)
     if not read_links:
-        return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role)
-                for (file, scoped_instance_id, role), keys in sorted(links.items())]
+        return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role, scope)
+                for (file, scoped_instance_id, role, scope), keys in sorted(
+                    links.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2], item[0][3]),
+                )]
     try:
         table = active.table(targets.rules_file, targets.links_tab)
         required = ["파일", "통제 코드", "연결 인스턴스"]
@@ -1467,8 +1659,10 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
                   (f"탭 '{targets.links_tab}'" in message and "찾지 못했습니다" in message))
         if not absent:
             raise
-    return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role)
-            for (file, scoped_instance_id, role), keys in sorted(links.items())]
+    return [DocumentLink(file, scoped_instance_id, tuple(sorted(keys)), role, scope)
+            for (file, scoped_instance_id, role, scope), keys in sorted(
+                links.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2], item[0][3]),
+            )]
 
 
 # ---------------------------------------------------------------------------
