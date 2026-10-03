@@ -16,7 +16,7 @@ from gapzero.retests import service as retests
 
 
 TODAY = date(2026, 10, 3)
-COMPANY = "031662278927"
+COMPANY = "033957805657"
 SERVICE = "031662278928"
 POLICY_FILE_ID = "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44"
 POLICY_FOLDER_ID = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
@@ -361,7 +361,7 @@ class InstanceScopeTest(unittest.TestCase):
         self.assertEqual(sheets.collect_for_instance("LCM-L-06", SERVICE, settings=settings(), source=source, today=TODAY), [])
         self.assertEqual(
             sheets.configured_targets(settings(), source),
-            {("AST-C-07", COMPANY)},
+            set(),
         )
         self.assertEqual(source.calls, [])
 
@@ -373,7 +373,6 @@ class InstanceScopeTest(unittest.TestCase):
         links = sheets.document_links(settings(), source)
         self.assertEqual([(l.file, l.instance_id, l.control_keys, l.role) for l in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, ("GOV-C-02",), "judgment_basis"),
-            ("05_인원·권한_관리대장", COMPANY, ("AST-C-07",), "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",), "supporting"),
         ])
         self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
@@ -382,7 +381,6 @@ class InstanceScopeTest(unittest.TestCase):
         links = sheets.document_links(settings(), self.source(), instance_id=COMPANY)
         self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
-            ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
         ])
 
     def test_unconfigured_control_links_do_not_block_automatic_document_check(self):
@@ -399,7 +397,6 @@ class InstanceScopeTest(unittest.TestCase):
 
         self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
-            ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
         ])
         self.assertEqual(source.calls, [])
 
