@@ -2,8 +2,8 @@
 
 치뽀컴퍼니의 Drive 문서와 대장을 읽어 GRC Evidence Version으로 보관한다.
 기존 ``sheet_rules`` 탭은 원본 자료로 보존하지만, 현재 GRC 통제 판정에는 사용하지
-않는다. 자동 판정 대상은 ``document_presence_checks``로 명시한 Drive 문서뿐이며,
-수동 검토용 보조 증적은 ``control_links`` 탭에서 인스턴스 통제에 연결한다.
+않는다. 자동 판정 대상은 명시적인 Drive 문서·대장 검사뿐이며, 수동 검토용 보조
+증적은 ``control_links`` 탭에서 인스턴스 통제에 연결한다.
 
 설계 원칙
 
@@ -296,6 +296,7 @@ class Targets:
     aliases: dict[str, str]
     document_presence_checks: tuple["DocumentPresenceCheck", ...] = ()
     ledger_due_date_checks: tuple["LedgerDueDateCheck", ...] = ()
+    personnel_iam_lifecycle_checks: tuple["PersonnelIamLifecycleCheck", ...] = ()
     global_supporting_documents: tuple["GlobalSupportingDocument", ...] = ()
     tvm_checks: tuple[dict[str, Any], ...] = ()
 
@@ -364,6 +365,56 @@ class LedgerDueDateCheck:
 
 
 @dataclass(frozen=True)
+class PersonnelIamLifecycleCheck:
+    """Join a personnel ledger to tagged IAM human accounts.
+
+    The ledger carries the authoritative employee ID and termination date.
+    IAM tags provide the stable join key; neither names nor usernames are a
+    safe substitute.  The AWS-side lookup lives in ``verification.live`` so
+    this Drive connector remains read-only and free of AWS credentials.
+    """
+
+    control_key: str
+    instance_id: str | None
+    file: str
+    tab: str
+    employee_id_column: str
+    termination_date_column: str
+    employee_id_tag: str
+    account_type_tag: str
+    human_account_value: str
+    service_account_value: str
+    offboarding_sla_days: int
+
+    @property
+    def applies_to_all_active_instances(self) -> bool:
+        return self.instance_id is None
+
+    def applies_to(self, control_key: str, instance_id: str) -> bool:
+        return self.control_key == control_key and (
+            self.applies_to_all_active_instances or self.instance_id == instance_id
+        )
+
+
+@dataclass(frozen=True)
+class PersonnelLifecycleRecord:
+    """One non-empty personnel row, retained only during this collection."""
+
+    employee_id: str
+    termination_date: date | None
+    row_number: int
+
+
+@dataclass(frozen=True)
+class PersonnelLifecycleLedger:
+    """Validated personnel rows for one IAM lifecycle check."""
+
+    check: PersonnelIamLifecycleCheck
+    reference: str
+    records: tuple[PersonnelLifecycleRecord, ...]
+
+
+@dataclass(frozen=True)
 class GlobalSupportingDocument:
     """A document made available to every active, applicable instance control.
 
@@ -394,15 +445,18 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         # silently restoring a stale per-instance collector.
         bundled_checks = bundled.get("document_presence_checks", [])
         bundled_due_checks = bundled.get("ledger_due_date_checks", [])
+        bundled_personnel_checks = bundled.get("personnel_iam_lifecycle_checks", [])
         bundled_supporting_documents = bundled.get("global_supporting_documents", [])
         bundled_files = bundled.get("files", {})
         configured_checks = payload.get("document_presence_checks", [])
         configured_due_checks = payload.get("ledger_due_date_checks", [])
+        configured_personnel_checks = payload.get("personnel_iam_lifecycle_checks", [])
         configured_supporting_documents = payload.get("global_supporting_documents", [])
         configured_files = payload.get("files", {})
         if (isinstance(bundled_checks, list) and isinstance(bundled_files, dict)
                 and isinstance(bundled_due_checks, list) and isinstance(configured_checks, list)
-                and isinstance(bundled_supporting_documents, list) and isinstance(configured_due_checks, list)
+                and isinstance(bundled_personnel_checks, list) and isinstance(configured_due_checks, list)
+                and isinstance(configured_personnel_checks, list) and isinstance(bundled_supporting_documents, list)
                 and isinstance(configured_supporting_documents, list) and isinstance(configured_files, dict)):
             # Product-owned Drive presence checks define their own scope.  An
             # older runtime secret must not turn an all-active check back into
@@ -458,6 +512,15 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                     or (item.get("control_key"), item.get("file"), item.get("tab"), item.get("date_column")) not in bundled_due_identities
                 )
             ]
+            bundled_personnel_identities = {
+                (item.get("control_key"), item.get("file"), item.get("tab"))
+                for item in bundled_personnel_checks if isinstance(item, dict)
+            }
+            merged_personnel_checks = [
+                item for item in configured_personnel_checks
+                if not isinstance(item, dict)
+                or (item.get("control_key"), item.get("file"), item.get("tab")) not in bundled_personnel_identities
+            ]
             def supporting_identity(item: object) -> tuple[object, tuple[str, ...]] | None:
                 if not isinstance(item, dict) or not isinstance(item.get("control_keys"), list):
                     return None
@@ -491,6 +554,13 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                 file = check.get("file")
                 if isinstance(file, str) and file in bundled_files:
                     merged_files[file] = bundled_files[file]
+            for check in bundled_personnel_checks:
+                if not isinstance(check, dict):
+                    continue
+                merged_personnel_checks.append(check)
+                file = check.get("file")
+                if isinstance(file, str) and file in bundled_files:
+                    merged_files[file] = bundled_files[file]
             for document in bundled_supporting_documents:
                 if not isinstance(document, dict):
                     continue
@@ -503,6 +573,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                 "files": merged_files,
                 "document_presence_checks": merged_checks,
                 "ledger_due_date_checks": merged_due_checks,
+                "personnel_iam_lifecycle_checks": merged_personnel_checks,
                 "global_supporting_documents": merged_supporting_documents,
             }
     if not isinstance(payload, dict):
@@ -584,6 +655,66 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         if file not in files:
             raise SheetsError(f"ledger_due_date_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
         due_checks.append(LedgerDueDateCheck(control_key, instance_id, file, tab, date_column))
+    personnel_checks: list[PersonnelIamLifecycleCheck] = []
+    raw_personnel_checks = payload.get("personnel_iam_lifecycle_checks", [])
+    if not isinstance(raw_personnel_checks, list):
+        raise SheetsError("personnel_iam_lifecycle_checks 형식이 올바르지 않습니다.")
+    for item in raw_personnel_checks:
+        if not isinstance(item, dict):
+            raise SheetsError("personnel_iam_lifecycle_checks 항목 형식이 올바르지 않습니다.")
+        control_key = _header(item.get("control_key")).upper()
+        scope = str(item.get("scope") or "").strip()
+        raw_instance_id = str(item.get("instance_id") or "").strip()
+        instance_id = None if scope == "all_active_instances" else raw_instance_id
+        file = _header(item.get("file"))
+        tab = _header(item.get("tab"))
+        employee_id_column = _header(item.get("employee_id_column"))
+        termination_date_column = _header(item.get("termination_date_column"))
+        employee_id_tag = _header(item.get("employee_id_tag") or "EmployeeId")
+        account_type_tag = _header(item.get("account_type_tag") or "AccountType")
+        human_account_value = _header(item.get("human_account_value") or "human")
+        service_account_value = _header(item.get("service_account_value") or "service")
+        raw_sla_days = item.get("offboarding_sla_days", 0)
+        valid_scope = scope in {"", "all_active_instances"}
+        valid_instance = (
+            scope == "all_active_instances" and not raw_instance_id
+        ) or (
+            not scope and bool(re.match(r"^\d{12}$", raw_instance_id))
+        )
+        if isinstance(raw_sla_days, bool) or not isinstance(raw_sla_days, int) or raw_sla_days < 0 or raw_sla_days > 366:
+            raise SheetsError("personnel_iam_lifecycle_checks의 offboarding_sla_days는 0부터 366까지의 정수여야 합니다.")
+        if (
+            not valid_scope
+            or not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key)
+            or not valid_instance
+            or not file
+            or not tab
+            or not employee_id_column
+            or not termination_date_column
+            or not employee_id_tag
+            or not account_type_tag
+            or not human_account_value
+            or not service_account_value
+            or human_account_value.casefold() == service_account_value.casefold()
+        ):
+            raise SheetsError(
+                "personnel_iam_lifecycle_checks 항목의 control_key, file, tab, 사번·퇴사일 열 및 IAM 태그 설정이 올바르지 않습니다."
+            )
+        if file not in files:
+            raise SheetsError(f"personnel_iam_lifecycle_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
+        personnel_checks.append(PersonnelIamLifecycleCheck(
+            control_key,
+            instance_id,
+            file,
+            tab,
+            employee_id_column,
+            termination_date_column,
+            employee_id_tag,
+            account_type_tag,
+            human_account_value,
+            service_account_value,
+            raw_sla_days,
+        ))
     supporting_documents: list[GlobalSupportingDocument] = []
     raw_supporting_documents = payload.get("global_supporting_documents", [])
     if not isinstance(raw_supporting_documents, list):
@@ -613,6 +744,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         aliases={_header(key): _header(value) for key, value in raw_aliases.items()},
         document_presence_checks=tuple(checks),
         ledger_due_date_checks=tuple(due_checks),
+        personnel_iam_lifecycle_checks=tuple(personnel_checks),
         global_supporting_documents=tuple(supporting_documents),
         tvm_checks=tuple(raw_tvm_checks),
     )
@@ -1361,7 +1493,7 @@ def configured_targets(settings: Mapping[str, str] | None = None, source: Source
     configured_instances = targets.configured_instance_ids()
     return {
         (check.control_key, check.instance_id)
-        for check in targets.ledger_due_date_checks
+        for check in (*targets.ledger_due_date_checks, *targets.personnel_iam_lifecycle_checks)
         if check.instance_id is not None and check.instance_id in configured_instances
     }
 
@@ -1404,12 +1536,35 @@ def all_active_instance_ledger_controls(settings: Mapping[str, str] | None = Non
     }
 
 
+def all_active_instance_personnel_iam_lifecycle_controls(settings: Mapping[str, str] | None = None) -> set[str]:
+    """Control keys with an all-active personnel-to-IAM lifecycle check."""
+
+    targets = load_targets(settings)
+    return {
+        check.control_key
+        for check in targets.personnel_iam_lifecycle_checks
+        if check.applies_to_all_active_instances
+    }
+
+
 def all_active_instance_collector_controls(settings: Mapping[str, str] | None = None) -> set[str]:
     """All Drive collector controls that dynamically fan out by active control."""
 
     return (
         all_active_instance_document_presence_controls(settings)
         | all_active_instance_ledger_controls(settings)
+        | all_active_instance_personnel_iam_lifecycle_controls(settings)
+    )
+
+
+def personnel_iam_lifecycle_checks(control_key: str, instance_id: str,
+                                   *, settings: Mapping[str, str] | None = None) -> tuple[PersonnelIamLifecycleCheck, ...]:
+    """Return the explicit, instance-applicable personnel-to-IAM checks."""
+
+    targets = load_targets(settings)
+    return tuple(
+        check for check in targets.personnel_iam_lifecycle_checks
+        if check.applies_to(control_key, instance_id)
     )
 
 
@@ -1429,6 +1584,10 @@ def instance_collection_mode(control_key: str, instance_id: str, *, settings: Ma
         return "automated_collection"
     if any(check.applies_to(control_key, instance_id) for check in targets.ledger_due_date_checks):
         return "automated_collection"
+    if any(check.applies_to(control_key, instance_id) for check in targets.personnel_iam_lifecycle_checks):
+        # IAM-C-03's departure check is only its automated technical half.
+        # Least privilege and separation-of-duties remain human-reviewed.
+        return "hybrid_collection"
     return None
 
 
@@ -1509,6 +1668,47 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
     return normalize_observations(observations)
 
 
+def personnel_lifecycle_ledger(
+    check: PersonnelIamLifecycleCheck,
+    *,
+    settings: Mapping[str, str] | None = None,
+    source: Source | None = None,
+) -> PersonnelLifecycleLedger:
+    """Read a personnel tab without exposing its values in observations.
+
+    A blank termination date means the person is still employed.  Any other
+    unparseable date, blank employee ID, or duplicate employee ID makes the
+    entire source inconclusive: the IAM join is no longer trustworthy.
+    """
+
+    targets = load_targets(settings)
+    active = source or default_source(targets, settings)
+    ledger = active.table(check.file, check.tab)
+    required = (check.employee_id_column, check.termination_date_column)
+    if missing := ledger.missing(required):
+        raise SheetsError(f"personnel 머리글 {', '.join(missing)}이(가) 없습니다.")
+    records: list[PersonnelLifecycleRecord] = []
+    seen_employee_ids: set[str] = set()
+    for row_number, row in ledger.rows:
+        employee_id = row[check.employee_id_column].text.strip()
+        if not employee_id:
+            raise SheetsError(f"personnel {row_number}행의 사번이 비어 있습니다.")
+        if employee_id in seen_employee_ids:
+            raise SheetsError(f"personnel 사번이 중복되었습니다 ({row_number}행).")
+        seen_employee_ids.add(employee_id)
+        termination = row[check.termination_date_column]
+        if not termination.text.strip() and (termination.value is None or (
+            isinstance(termination.value, str) and not termination.value.strip()
+        )):
+            termination_date = None
+        else:
+            termination_date = as_date(termination)
+            if termination_date is None:
+                raise SheetsError(f"personnel {row_number}행의 퇴사일 형식을 해석하지 못했습니다.")
+        records.append(PersonnelLifecycleRecord(employee_id, termination_date, row_number))
+    return PersonnelLifecycleLedger(check, ledger.link(None), tuple(records))
+
+
 def collect_document_presence_for_instance(
     control_key: str,
     instance_id: str,
@@ -1584,12 +1784,13 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
                    *, instance_id: str | None = None) -> list[DocumentLink]:
     """Return instance-scoped Drive evidence links.
 
-    ``document_presence_checks`` are automatic judgment evidence.  Optional
-    ``control_links`` rows and ``global_supporting_documents`` are supporting
-    evidence for manual review; the latter expands only to active instances
-    that actually have an applicable control.  The manual Test & Review flow
-    attaches a selected version to its own Test Run.  Legacy ``sheet_rules``
-    rows are deliberately ignored.
+    Explicit automatic checks, including personnel-to-IAM lifecycle checks,
+    are judgment evidence.  Optional ``control_links`` rows and
+    ``global_supporting_documents`` are supporting evidence for manual review;
+    the latter expands only to active instances that actually have an
+    applicable control.  The manual Test & Review flow attaches a selected
+    version to its own Test Run.  Legacy ``sheet_rules`` rows are deliberately
+    ignored.
     """
 
     targets = load_targets(settings)
@@ -1631,6 +1832,19 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
         elif check.instance_id in targets.configured_instance_ids():
             add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
     for check in targets.ledger_due_date_checks:
+        if check.applies_to_all_active_instances:
+            add(
+                check.file,
+                instance_id,
+                check.control_key,
+                "judgment_basis",
+                scope="all_active_instances",
+                require_known_file=True,
+            )
+        elif check.instance_id in targets.configured_instance_ids():
+            add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
+
+    for check in targets.personnel_iam_lifecycle_checks:
         if check.applies_to_all_active_instances:
             add(
                 check.file,

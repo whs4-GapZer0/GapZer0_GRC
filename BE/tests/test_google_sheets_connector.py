@@ -183,6 +183,27 @@ def all_active_device_due_settings(**overrides):
     return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
+def personnel_iam_lifecycle_settings(**overrides):
+    payload = json.loads(json.dumps(TARGETS))
+    ledger = "05_인원·권한_관리대장"
+    payload["files"][ledger] = {"drive_id": DEVICE_LEDGER_FILE_ID, "local_file": f"{ledger}.xlsx"}
+    payload["personnel_iam_lifecycle_checks"] = [{
+        "control_key": "IAM-C-03",
+        "scope": "all_active_instances",
+        "file": ledger,
+        "tab": "personnel",
+        "employee_id_column": "사번",
+        "termination_date_column": "퇴사일",
+        "employee_id_tag": "EmployeeId",
+        "account_type_tag": "AccountType",
+        "human_account_value": "human",
+        "service_account_value": "service",
+        "offboarding_sla_days": 0,
+    }]
+    payload.update(overrides)
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
+
+
 def global_supporting_settings(**overrides):
     payload = json.loads(json.dumps(TARGETS))
     payload["files"][RECOVERY_REPORT_FILE] = {
@@ -448,6 +469,7 @@ class InstanceScopeTest(unittest.TestCase):
         links = sheets.document_links(settings(), source)
         self.assertEqual([(l.file, l.instance_id, l.control_keys, l.role) for l in links], [
             ("01_정보보호및개인정보보호_정책서.docx", None, ("GOV-C-02",), "judgment_basis"),
+            ("05_인원·권한_관리대장", None, ("IAM-C-03",), "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", None, ("IEM-C-03", "IEM-C-18", "IEM-E-04"), "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",), "supporting"),
             (RECOVERY_REPORT_FILE, None, ("CON-C-02", "CON-C-08", "CON-E-02"), "supporting"),
@@ -458,6 +480,7 @@ class InstanceScopeTest(unittest.TestCase):
         links = sheets.document_links(settings(), self.source(), instance_id=COMPANY)
         self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
+            ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", COMPANY, "judgment_basis"),
             (RECOVERY_REPORT_FILE, None, "supporting"),
         ])
@@ -476,6 +499,7 @@ class InstanceScopeTest(unittest.TestCase):
 
         self.assertEqual([(link.file, link.instance_id, link.role) for link in links], [
             ("01_정보보호및개인정보보호_정책서.docx", COMPANY, "judgment_basis"),
+            ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", COMPANY, "judgment_basis"),
             (RECOVERY_REPORT_FILE, None, "supporting"),
         ])
@@ -813,7 +837,7 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
 
         self.assertEqual(sheets.collect_for_instance("AST-C-07", COMPANY, settings=device_due_date_settings(), source=source, today=TODAY), [])
         links = sheets.document_links(device_due_date_settings(), source=source, instance_id=COMPANY)
-        device_links = [link for link in links if link.file == self.file]
+        device_links = [link for link in links if link.file == self.file and "AST-C-07" in link.control_keys]
         self.assertEqual(device_links, [])
         self.assertEqual(sheets.configured_targets(device_due_date_settings()), set())
 
@@ -833,6 +857,61 @@ class LedgerDueDateCollectorTest(unittest.TestCase):
             [(link.file, link.instance_id, link.scope) for link in links if link.file == self.file],
             [(self.file, None, "all_active_instances")],
         )
+
+
+class PersonnelIamLifecycleLedgerTest(unittest.TestCase):
+    file = "05_인원·권한_관리대장"
+    tab = "personnel"
+
+    def source(self, *rows, headers=("사번", "이름", "퇴사일")):
+        return FakeSource({(self.file, self.tab): table(self.tab, headers, *rows)})
+
+    def check(self, values=None):
+        configured = values or personnel_iam_lifecycle_settings()
+        return sheets.personnel_iam_lifecycle_checks("IAM-C-03", COMPANY, settings=configured)[0]
+
+    def test_all_active_check_is_judgment_basis_for_each_active_iam_c03_instance(self):
+        values = personnel_iam_lifecycle_settings()
+        source = self.source(("EMP-0001", "Fixture", date(2026, 10, 2)))
+
+        self.assertEqual(sheets.configured_targets(values), set())
+        self.assertEqual(sheets.all_active_instance_personnel_iam_lifecycle_controls(values), {"IAM-C-03"})
+        self.assertEqual(sheets.instance_collection_mode("IAM-C-03", SERVICE, settings=values), "hybrid_collection")
+        lifecycle_links = [
+            link for link in sheets.document_links(values, source=source, instance_id=SERVICE)
+            if link.file == self.file and link.control_keys == ("IAM-C-03",)
+        ]
+        self.assertEqual(
+            lifecycle_links,
+            [sheets.DocumentLink(self.file, SERVICE, ("IAM-C-03",), "judgment_basis", "all_active_instances")],
+        )
+
+    def test_reads_employee_id_and_optional_termination_date_without_exposing_row_values(self):
+        ledger = sheets.personnel_lifecycle_ledger(
+            self.check(),
+            settings=personnel_iam_lifecycle_settings(),
+            source=self.source(("EMP-0001", "Fixture", date(2026, 10, 2)), ("EMP-0002", "Fixture", "")),
+        )
+
+        self.assertEqual(ledger.reference, "link:personnel")
+        self.assertEqual(
+            [(record.employee_id, record.termination_date, record.row_number) for record in ledger.records],
+            [("EMP-0001", date(2026, 10, 2), 2), ("EMP-0002", None, 3)],
+        )
+
+    def test_missing_or_ambiguous_personnel_identifiers_are_inconclusive_inputs(self):
+        cases = (
+            (self.source(("", "Fixture", "2026-10-01")), "사번이 비어"),
+            (self.source(("EMP-0001", "Fixture", "2026년 10월 1일")), "퇴사일 형식"),
+            (self.source(("EMP-0001", "Fixture", ""), ("EMP-0001", "Fixture", "2026-10-01")), "사번이 중복"),
+            (self.source(("EMP-0001", "Fixture", ""), headers=("사번", "이름", "퇴직일")), "머리글"),
+        )
+        for source, detail in cases:
+            with self.subTest(detail=detail):
+                with self.assertRaisesRegex(sheets.SheetsError, detail):
+                    sheets.personnel_lifecycle_ledger(
+                        self.check(), settings=personnel_iam_lifecycle_settings(), source=source,
+                    )
 
 
 class GoogleDriveSourceTest(unittest.TestCase):
@@ -1053,8 +1132,12 @@ class GoogleDriveSourceTest(unittest.TestCase):
         settings = {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(override, ensure_ascii=False)}
         self.assertEqual(sheets.document_presence_targets(settings), set())
         self.assertEqual(sheets.all_active_instance_document_presence_controls(settings), PRODUCT_PRESENCE_CONTROLS)
+        self.assertEqual(sheets.all_active_instance_personnel_iam_lifecycle_controls(settings), {"IAM-C-03"})
         self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_id, POLICY_FILE_ID)
         self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_folder_id, POLICY_FOLDER_ID)
+        lifecycle = targets.personnel_iam_lifecycle_checks[0]
+        self.assertEqual((lifecycle.employee_id_tag, lifecycle.account_type_tag), ("EmployeeId", "AccountType"))
+        self.assertEqual(targets.file(lifecycle.file).drive_id, DEVICE_LEDGER_FILE_ID)
 
     def test_runtime_presence_override_for_another_instance_does_not_replace_chibbo_policy_target(self):
         override = {
@@ -1133,6 +1216,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             sheets.load_targets(settings()),
             document_presence_checks=(),
             ledger_due_date_checks=(),
+            personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets), \
@@ -1152,6 +1236,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             sheets.load_targets(settings(instances={})),
             document_presence_checks=(),
             ledger_due_date_checks=(),
+            personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets):
@@ -1163,6 +1248,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
         targets = replace(
             sheets.load_targets(settings_value),
             document_presence_checks=(sheets.DocumentPresenceCheck("GOV-C-02", None, "01_정보보호및개인정보보호_정책서.docx"),),
+            personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
         )
 
@@ -1230,7 +1316,12 @@ class DriveDocumentSyncTest(unittest.TestCase):
             return []
 
         connection = ScriptedConnection(answer)
-        targets = replace(sheets.load_targets(global_supporting_settings()), document_presence_checks=(), ledger_due_date_checks=())
+        targets = replace(
+            sheets.load_targets(global_supporting_settings()),
+            document_presence_checks=(),
+            ledger_due_date_checks=(),
+            personnel_iam_lifecycle_checks=(),
+        )
         with patch.object(sheets, "load_targets", return_value=targets), \
              patch.object(sheet_documents.ids, "next_id", side_effect=[
                  "110001000001", "140001000001", "140001000002", "140001000003", "120001000001",
@@ -1317,6 +1408,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             sheets.load_targets(settings()),
             document_presence_checks=(),
             ledger_due_date_checks=(),
+            personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets), \

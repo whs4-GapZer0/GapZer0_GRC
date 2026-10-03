@@ -15,6 +15,9 @@ OPTIONAL_STRING_FIELDS = (
     "connection_state", "kind", "finding_id", "severity",
     "branch", "commit_sha", "workflow_run_id",
     "rule_version",
+    # IAM-C-03 keeps provenance without storing a username, employee ID, or
+    # raw credential-report content.
+    "credential_kinds", "credential_report_sha256", "credential_report_generated_at",
 )
 JUDGMENTS = frozenset({"passed", "failed", "inconclusive"})
 

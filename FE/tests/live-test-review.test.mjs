@@ -189,10 +189,10 @@ test("발행된 원천만 있고 관측이 없으면 원천 공백으로 오인�
 
 test("수동 업로드 통제는 제공자 조회 대신 발행된 체크리스트만 왼쪽 칸에 표시한다", () => {
   const manualChecklist = [
-    { question_id: "IAM-C-03-AQ-D-01", perspective: "Design", question: "직무별 최소권한과 상충 직무 분리 절차를 정하고 있는가?" },
-    { question_id: "IAM-C-03-AQ-I-01", perspective: "Implementation", question: "필요성·기간을 승인하여 일반·특수권한을 부여하고 있는가?" },
-    { question_id: "IAM-C-03-AQ-I-02", perspective: "Implementation", question: "인사변경·임시기간 종료 시 권한을 회수하고 있는가?" },
-    { question_id: "IAM-C-03-AQ-O-01", perspective: "Operating Effectiveness", question: "불필요 권한의 회수가 완료되었음을 확인할 수 있는가?" },
+    { question_id: "GOV-C-01-AQ-I-01", perspective: "Design", question: "전략 결과 검토 절차가 정의되어 있는가?" },
+    { question_id: "GOV-C-01-AQ-I-02", perspective: "Implementation", question: "검토 결과의 조치 책임자와 기한이 지정되어 있는가?" },
+    { question_id: "GOV-C-01-AQ-O-01", perspective: "Operating Effectiveness", question: "최근 검토에서 미흡사항의 후속조치가 확인되는가?" },
+    { question_id: "GOV-C-01-AQ-O-02", perspective: "Operating Effectiveness", question: "검토 결과가 경영진에게 보고되었는가?" },
   ];
   const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
     afterOverview: React.createElement("div", null, "Prowler import slot"),
