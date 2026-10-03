@@ -48,7 +48,7 @@ Drive/XLSX 수집기는 AWS external-account WIF 구성으로만 인증한다. �
 
 | 항목 | 기준 |
 | --- | --- |
-| 적용 범위 | `09_점검·훈련·복구시험_결과보고서.docx`는 활성 상태이면서 해당 통제가 실제 적용된 모든 Instance Control에 rolling evidence로 연결한다. 따라서 `CON-C-02`·`CON-E-02`는 시스템 Instance에, `CON-C-08`은 시스템·서비스 Instance에만 연결된다. 보관(archived) Instance에는 새 연결을 만들지 않는다. |
+| 적용 범위 | `09_점검·훈련·복구시험_결과보고서.docx`는 활성 상태이면서 해당 통제가 실제 적용된 모든 Instance Control에 rolling evidence로 연결한다. 따라서 `CON-C-02`·`CON-E-02`는 시스템 Instance에, `CON-C-08`은 시스템·서비스 Instance에만 연결된다. 보관(archived) Instance와 최신 `applicability_decisions`가 `not_applicable` 또는 `alternative_control`인 Instance Control에는 새 연결을 만들지 않는다. |
 | 증적 위치 | 치뽀 Drive 증적 폴더 안의 정확한 파일명을 사용하고, AWS WIF collector가 원본을 private Evidence Version으로 복사한다. Drive URL·서비스 계정 키·토큰은 Test Run이나 문서에 저장하지 않는다. |
 | 판정 경계 | 이 연결은 수동 검토자가 Test & Review에서 선택할 수 있는 보조 증적이다. 파일의 존재·표시만으로 `passed`가 되지 않으며, 수동 체크리스트와 복구·정상 운영 확인을 완료한 Test Run만 판정을 바꿀 수 있다. |
 | 회귀·음성 시험 | 두 개 이상의 활성 Instance에 각각 별도 Evidence Asset으로 연결되는지, 서비스 Instance에 `CON-E-02`가 생기지 않는지, archived Instance에 새 링크가 생기지 않는지, 그리고 이 동기화가 `testing.test_run_evidence`나 자동 `passed`를 만들지 않는지를 확인한다. |

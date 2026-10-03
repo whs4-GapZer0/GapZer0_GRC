@@ -1252,6 +1252,30 @@ class DriveDocumentSyncTest(unittest.TestCase):
         self.assertEqual(sheet_documents.source_evidence_context(result), ({}, {}))
         self.assertFalse(any("testing.test_run_evidence" in text for text, _ in connection.executed))
 
+    def test_global_supporting_report_excludes_the_latest_non_applicable_decision(self):
+        link = sheets.DocumentLink(
+            RECOVERY_REPORT_FILE,
+            None,
+            ("CON-C-08",),
+            "supporting",
+            "all_matching_instances",
+        )
+        connection = ScriptedConnection(lambda text, _params: [
+            {"id": "090001000004", "control_key": "CON-C-08", "instance_id": SERVICE},
+        ] if "FROM grc.instance_controls" in text else [])
+
+        grouped = sheet_documents._controls_for_link(connection, link, instance_id=None)
+
+        self.assertEqual(grouped, {
+            SERVICE: [{"id": "090001000004", "control_key": "CON-C-08", "instance_id": SERVICE}],
+        })
+        query, params = connection.executed[0]
+        self.assertEqual(params, [["CON-C-08"]])
+        self.assertIn("grc.applicability_decisions", query)
+        self.assertIn("ORDER BY decision.decided_at DESC, decision.id DESC", query)
+        self.assertIn("latest_applicability.decision IS NULL", query)
+        self.assertIn("latest_applicability.decision = 'applicable'", query)
+
     def test_control_links_error_is_returned_as_an_observable_document_failure(self):
         source = FakeSource({
             ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
