@@ -5,12 +5,11 @@ import {
   Boxes,
   FileCheck2,
   LayoutDashboard,
-  Search,
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
 import { CurrentUserProfileLoader } from "@/components/current-user-profile";
-import { Button } from "@/components/ui/button";
+import { GlobalSearch } from "@/components/global-search";
 import { WorkspaceBreadcrumbName, WorkspaceSwitcher } from "@/components/workspace-switcher";
 import {
   Breadcrumb,
@@ -19,7 +18,6 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { Kbd } from "@/components/ui/kbd";
 import {
   Sidebar,
   SidebarContent,
@@ -109,11 +107,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
             </Breadcrumb>
           </div>
           <div className="topbar-actions">
-            <Button type="button" variant="outline" size="sm" className="search-button" aria-label="전체 검색">
-              <Search aria-hidden="true" />
-              <span className="hidden sm:inline">Search controls, evidence, people</span>
-              <Kbd>⌘ K</Kbd>
-            </Button>
+            <GlobalSearch />
           </div>
         </header>
         <main className="dashboard-shell">{children}</main>
