@@ -5,7 +5,7 @@ import { createIssue, transition, exceptionReview, daysUntil, storeSchema } from
 
 const now = new Date("2026-09-26T03:00:00Z");
 const control = { instanceId: "030001000001", instanceName: "해외 법인", controlId: "090001000001", controlTitle: "GOV-C-01", owner: "담당자", judgment: "failed", testedAt: now.toISOString() };
-const input = { source: "failed", owner: "담당자", dueOn: "2026-10-01", rationale: "통제 미충족", sourceReference: "TEST-1" };
+const input = { owner: "담당자", dueOn: "2026-10-01", rationale: "통제 미충족", sourceReference: "시험 결과 요약" };
 const make = () => createIssue(control, input, [], now);
 const request = (issue, expiresOn = "2026-10-03") => transition(issue, { type: "request_exception", kind: "risk_acceptance", rationale: "위험 검토", approver: "승인자", expiresOn }, now);
 const approved = () => transition(request(make()), { type: "approve_exception", note: "검토 완료" }, now);
@@ -19,13 +19,13 @@ test("현지 시간대에 맞는 인사말을 선택한다", () => {
   assert.throws(() => getGreetingForHour(24), RangeError);
 });
 
-test("Fail 검증, 중복 활성 과제 및 필수 근거를 검증한다", () => {
-  assert.throws(() => createIssue({ ...control, judgment: "passed" }, input, [], now), /Fail/);
+test("실패 시험만 개선과제로 만들고 중복·필수 근거를 검증한다", () => {
+  assert.throws(() => createIssue({ ...control, judgment: "passed" }, input, [], now), /실패/);
   assert.throws(() => createIssue(control, input, [make()], now), /진행 중/);
   assert.throws(() => createIssue(control, { ...input, owner: " " }, [], now), /담당자/);
   assert.throws(() => createIssue(control, { ...input, dueOn: "2026-02-30" }, [], now), /날짜/);
   assert.throws(() => createIssue(control, { ...input, sourceReference: "" }, [], now), /근거/);
-  assert.equal(createIssue({ ...control, judgment: "passed" }, { ...input, source: "gap" }, [], now).source, "gap");
+  assert.equal(make().source, "failed");
 });
 test("다른 Instance의 동일 공통통제는 별도 과제로 생성된다", () => {
   const other = createIssue({ ...control, instanceId: "030001000002", controlId: "090002000001" }, input, [make()], now);

@@ -176,6 +176,11 @@ def sync_documents(
     except google_sheets.SheetsError as error:
         return [{"status": "unavailable", "instance_id": instance_id, "error": str(error)}]
 
+    if instance_id is not None:
+        if instance_id not in targets.configured_instance_ids():
+            return [{"status": "error", "error": "unknown_instance_id", "instance_id": instance_id}]
+        links = [link for link in links if link.instance_id == instance_id]
+
     results: list[dict[str, Any]] = []
     for link in links:
         if instance_id is not None and link.instance_id != instance_id:

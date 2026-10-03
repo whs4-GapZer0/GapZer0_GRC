@@ -21,8 +21,9 @@
   (spreadsheets.readonly + drive.readonly).  파일은 이 계정에 '뷰어'로만 공유한다.
 * ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 targets 파일 대신 쓸 JSON.
 * ``GOOGLE_SHEETS_LOCAL_DIR`` (로컬 개발 전용): 구글 대신 이 폴더의 xlsx·docx를 읽는다.
+  Drive에 업로드된 raw xlsx도 같은 in-memory parser로 읽는다.
 
-로컬 확인 (증적 폴더의 xlsx·docx로 시험, openpyxl 필요)::
+로컬 확인 (증적 폴더의 xlsx·docx로 시험)::
 
     cd BE
     python -m gapzero.verification.connectors.google_sheets --local-dir "<증적 폴더>"

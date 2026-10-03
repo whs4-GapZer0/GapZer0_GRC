@@ -1310,7 +1310,14 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [instance_control_id, alert_id, exception_type, risk_rationale, compensating_controls, expiry_at, review_at]
+            required: [instance_control_id, alert_id, exception_type, risk_rationale, expiry_at, review_at]
+            allOf:
+              - if:
+                  properties:
+                    exception_type: { const: compensating_control }
+                required: [exception_type]
+                then:
+                  required: [compensating_controls]
             properties:
               instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
               alert_id: { $ref: '#/components/schemas/Id' }
@@ -1324,7 +1331,7 @@ components:
               due_at: { type: string, format: date-time }
               exception_type: { type: string, enum: [risk_acceptance, compensating_control] }
               risk_rationale: { type: string, minLength: 1, maxLength: 10000 }
-              compensating_controls: { type: string, minLength: 1, maxLength: 10000 }
+              compensating_controls: { type: string, minLength: 1, maxLength: 10000, description: Required only for compensating_control exceptions. }
               expiry_at: { type: string, format: date-time }
               review_at: { type: string, format: date-time }
               residual_risk: { type: string, enum: [high, medium, low] }

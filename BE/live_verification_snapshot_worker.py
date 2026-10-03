@@ -45,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
         at = parse_time(args.at)
     except ValueError as error:
         parser.error(str(error))
+    if args.instance_id and not args.only_instance_rules:
+        parser.error("--instance-id requires --only-instance-rules")
     if not db.is_configured():
         parser.error("DATABASE_URL or DB_HOST is required")
     with db.transaction() as connection:

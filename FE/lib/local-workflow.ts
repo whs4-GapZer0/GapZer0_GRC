@@ -66,18 +66,18 @@ function futureDate(value: string, now: Date): string {
   return value;
 }
 export function createIssue(control: ControlOption, input: {
-  source: "failed" | "gap"; owner: string; dueOn: string; rationale: string; sourceReference: string;
+  owner: string; dueOn: string; rationale: string; sourceReference: string;
 }, records: Issue[], now: Date): Issue {
-  if (input.source === "failed" && control.judgment !== "failed") throw new Error("Fail 항목만 실패 시험에서 생성할 수 있습니다.");
+  if (control.judgment !== "failed") throw new Error("실패한 시험 결과에서만 개선과제를 생성할 수 있습니다.");
   if (records.some(record => record.controlId === control.controlId && record.state !== "closed")) throw new Error("이미 진행 중인 개선과제가 있습니다.");
   return issueSchema.parse({
     id: "LOCAL-" + crypto.randomUUID(), instanceId: control.instanceId, instanceName: control.instanceName,
-    controlId: control.controlId, controlTitle: control.controlTitle, source: input.source,
-    sourceReference: requireValue(input.sourceReference, "Gap/실패 시험 근거"),
+    controlId: control.controlId, controlTitle: control.controlTitle, source: "failed",
+    sourceReference: requireValue(input.sourceReference, "실패 시험 근거"),
     owner: requireValue(input.owner, "담당자"), dueOn: futureDate(input.dueOn, now),
     rationale: requireValue(input.rationale, "개선 사유"), state: "open",
     remediation: "", evidence: "", exception: null,
-    history: [{ at: now.toISOString(), message: "개선과제 생성 (" + input.source + ")" }],
+    history: [{ at: now.toISOString(), message: "실패 시험 결과에서 개선과제 생성" }],
   });
 }
 export function transition(issue: Issue, command: Command, now: Date): Issue {

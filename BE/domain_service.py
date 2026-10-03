@@ -103,12 +103,18 @@ def approved_exception_control_ids(s, instance_id, at):
 
 def metric(rows, approved_ids=(), at=None):
     at, ids = at or now(), {row["id"] for row in rows}
-    passed = sum(row["judgment"] == "passed" for row in rows)
+    approved = ids & set(approved_ids)
+    # An active, unexpired exception is visible as an exception rather than a
+    # pass.  It must not inflate the pass numerator or remain in the
+    # compliance denominator; expired exceptions are not supplied here and
+    # therefore reappear as their latest test judgment.
+    eligible_rows = [row for row in rows if row["id"] not in approved]
+    passed = sum(row["judgment"] == "passed" for row in eligible_rows)
     return dict(as_of=at, calculation_version="latest-effective-v1", numerator=passed,
-                denominator=len(rows), passed=passed,
-                failed=sum(row["judgment"] == "failed" for row in rows),
-                untested=sum(row["judgment"] is None for row in rows),
-                approved_exceptions=len(ids & set(approved_ids)))
+                denominator=len(eligible_rows), passed=passed,
+                failed=sum(row["judgment"] == "failed" for row in eligible_rows),
+                untested=sum(row["judgment"] is None for row in eligible_rows),
+                approved_exceptions=len(approved))
 
 
 def metric_from_counts(denominator, passed, failed, untested, approved_exceptions, at):
@@ -254,6 +260,12 @@ def list_instances_page(s, p, args):
         JOIN paged p ON p.id=ic.instance_id
     ), latest_tests AS (
         SELECT instance_control_id, judgment FROM ranked_tests WHERE rank=1
+    ), approved_exception_controls AS (
+        SELECT DISTINCT exception.instance_control_id
+        FROM grc_exceptions exception
+        JOIN grc_instance_controls ic ON ic.id=exception.instance_control_id
+        JOIN paged p ON p.id=ic.instance_id
+        WHERE exception.status='active' AND exception.expiry_at IS NOT NULL AND exception.expiry_at>?
     ), control_metrics AS (
         SELECT ic.instance_id, COUNT(*) AS denominator,
                COALESCE(SUM(CASE WHEN t.judgment='passed' THEN 1 ELSE 0 END), 0) AS passed,
@@ -262,6 +274,8 @@ def list_instances_page(s, p, args):
         FROM grc_instance_controls ic
         JOIN paged p ON p.id=ic.instance_id
         LEFT JOIN latest_tests t ON t.instance_control_id=ic.id
+        LEFT JOIN approved_exception_controls exception ON exception.instance_control_id=ic.id
+        WHERE exception.instance_control_id IS NULL
         GROUP BY ic.instance_id
     ), open_issues AS (
         SELECT ic.instance_id, COUNT(*) AS count
@@ -271,11 +285,9 @@ def list_instances_page(s, p, args):
         WHERE issue.status!='closed'
         GROUP BY ic.instance_id
     ), approved_exceptions AS (
-        SELECT ic.instance_id, COUNT(DISTINCT exception.instance_control_id) AS count
-        FROM grc_exceptions exception
+        SELECT ic.instance_id, COUNT(*) AS count
+        FROM approved_exception_controls exception
         JOIN grc_instance_controls ic ON ic.id=exception.instance_control_id
-        JOIN paged p ON p.id=ic.instance_id
-        WHERE exception.status='active' AND exception.expiry_at IS NOT NULL AND exception.expiry_at>?
         GROUP BY ic.instance_id
     )
     SELECT p.*, owner.display_name AS owner_display_name,
@@ -322,24 +334,7 @@ def list_instances_page(s, p, args):
 
 
 def control_compliance(s, instance_id, approved_ids, at):
-    row = s.one("""WITH ranked_tests AS (
-        SELECT t.instance_control_id, t.judgment,
-               ROW_NUMBER() OVER (PARTITION BY t.instance_control_id ORDER BY t.tested_at DESC, t.id DESC) AS rank
-        FROM grc_test_results t
-        JOIN grc_instance_controls ic ON ic.id=t.instance_control_id
-        WHERE ic.instance_id=?
-    ), latest_tests AS (
-        SELECT instance_control_id, judgment FROM ranked_tests WHERE rank=1
-    )
-    SELECT COUNT(*) AS denominator,
-           COALESCE(SUM(CASE WHEN t.judgment='passed' THEN 1 ELSE 0 END), 0) AS passed,
-           COALESCE(SUM(CASE WHEN t.judgment='failed' THEN 1 ELSE 0 END), 0) AS failed,
-           COALESCE(SUM(CASE WHEN t.judgment IS NULL THEN 1 ELSE 0 END), 0) AS untested
-    FROM grc_instance_controls ic
-    LEFT JOIN latest_tests t ON t.instance_control_id=ic.id
-    WHERE ic.instance_id=?""", (instance_id, instance_id))
-    return metric_from_counts(int(row["denominator"]), int(row["passed"]), int(row["failed"]),
-                              int(row["untested"]), len(approved_ids), at)
+    return metric(rows_for_instance(s, instance_id), approved_ids, at)
 
 
 def instance_control_register_page(s, instance_id, args, approved_ids, at):
@@ -423,8 +418,12 @@ def create_from_alert(s, data, p, as_exception=False):
     at = now()
     if as_exception:
         expiry, review = stamp(data["expiry_at"]), stamp(data["review_at"])
-        if review <= at or expiry <= review:
-            raise DomainError(422, "Require now < review_at < expiry_at")
+        # A same-day review/expiry pair is valid. The UI stores review at the
+        # beginning of the Seoul day and expiry at the end of it.
+        if review <= at or expiry < review:
+            raise DomainError(422, "Require now < review_at <= expiry_at")
+        if data["exception_type"] == "compensating_control" and not data.get("compensating_controls", "").strip():
+            raise DomainError(422, "Compensating controls are required for compensating_control exceptions")
     if not row:
         owner_id = data.get("owner_id") or ic["owner_id"] or p["actor_id"]
         actor(s, owner_id)
@@ -455,7 +454,7 @@ def create_from_alert(s, data, p, as_exception=False):
         return issue_json(s, row, p)
     item = dict(id=uid("50"), issue_id=row["id"], instance_control_id=ic["id"],
                 exception_type=data["exception_type"], risk_rationale=data["risk_rationale"],
-                compensating_controls=data["compensating_controls"], residual_risk=data.get("residual_risk", "medium"),
+                compensating_controls=data.get("compensating_controls", ""), residual_risk=data.get("residual_risk", "medium"),
                 expiry_at=expiry, review_at=review, status="open", closure_reason=None,
                 created_at=at, created_by=p["actor_id"], updated_at=at, updated_by=p["actor_id"], record_version=1)
     s.insert("grc_exceptions", item)

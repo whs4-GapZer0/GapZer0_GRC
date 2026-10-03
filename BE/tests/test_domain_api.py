@@ -9,7 +9,7 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator, FormatChecker
 from app import create_app, load_openapi, default_spec_path
 from domain_store import Store, Session
-from domain_service import now
+from domain_service import metric, now
 from seed_demo import seed_demo
 
 ACTOR = "100000000001"
@@ -22,6 +22,19 @@ def mapped_control_count(s, instance_type):
     return s.one("""SELECT COUNT(*) AS n FROM grc_common_controls cc
         JOIN grc_common_control_instance_types t ON t.common_control_id=cc.id
         WHERE cc.status='published' AND t.instance_type=?""", (instance_type,))["n"]
+
+
+class ComplianceMetricTest(unittest.TestCase):
+    def test_active_exception_is_excluded_without_counting_as_pass(self):
+        result = metric([
+            {"id": "passed", "judgment": "passed"},
+            {"id": "exception", "judgment": "failed"},
+            {"id": "failed", "judgment": "failed"},
+        ], {"exception"}, datetime(2026, 10, 3, tzinfo=timezone.utc))
+        self.assertEqual(result["denominator"], 2)
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["approved_exceptions"], 1)
 
 
 class DomainApiTest(unittest.TestCase):
@@ -292,6 +305,16 @@ class DomainApiTest(unittest.TestCase):
         with self.store.transaction() as s:
             self.assertEqual(s.one("SELECT COUNT(*) AS n FROM grc_issues")["n"], 0)
             self.assertEqual(s.one("SELECT resolution_state FROM grc_verification_alerts WHERE id=?", (self.alert["id"],))["resolution_state"], "open")
+
+    def test_exception_allows_review_and_expiry_at_the_same_time(self):
+        timestamp = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        response = self.post("/exceptions", {**self.exception_body(), "review_at": timestamp, "expiry_at": timestamp})
+        self.assertEqual(response.status_code, 201, response.json)
+
+    def test_risk_acceptance_does_not_require_compensating_controls(self):
+        body = self.exception_body()
+        body.pop("compensating_controls")
+        self.assertEqual(self.post("/exceptions", body).status_code, 201)
 
     def test_rejects_invalid_body_missing_key_unknown_actor_and_date(self):
         self.assertEqual(self.client.post("/api/v1/issues", json=self.issue_body()).status_code, 422)
