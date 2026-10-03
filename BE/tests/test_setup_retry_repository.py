@@ -28,7 +28,15 @@ CONTROL = "090002910001"
 CYCLE = datetime(2026, 10, 3, 5, 14, tzinfo=timezone.utc)
 
 
-def _observations(state: str) -> list[dict[str, str]]:
+def _observations(state: str, calls: list[int] | None = None) -> list[dict[str, str]]:
+    if state == "half":
+        # AWS answers (with a summary that changes on every call); Azure still lacks settings.
+        calls = calls if calls is not None else [0]
+        calls[0] += 1
+        return [
+            {**_observations("connected")[0], "summary": f"최신 recovery point가 구성된 RPO 26시간 이내입니다. ({calls[0]}회째 확인)"},
+            _observations("unconnected")[1],
+        ]
     if state == "unconnected":
         return [
             {"source": "AWS Backup", "target": "AWS account", "reference": "backup:ListProtectedResources",
@@ -68,12 +76,13 @@ class SetupRetryRepositoryTest(unittest.TestCase):
                        (CONTROL, INSTANCE, ACTOR, CYCLE - timedelta(days=2)))
         self.objects: dict[str, bytes] = {}
         self.state = "unconnected"
+        self.calls = [0]
         reads = patch.object(snapshots.storage, "get_bytes", side_effect=self.get_bytes)
         self.reads = reads.start()
         self.addCleanup(reads.stop)
         for patcher in (
             patch.object(snapshots.storage, "put_bytes", side_effect=self.put_bytes),
-            patch.dict(live.COLLECTORS, {"CON-C-01": (lambda: _observations(self.state),)}),
+            patch.dict(live.COLLECTORS, {"CON-C-01": (lambda: _observations(self.state, self.calls),)}),
             patch.object(live, "collect_for_instance", return_value=[]),
             patch.object(live, "instance_collection_mode", return_value=None),
             patch.object(live, "instance_collector_targets", return_value=set()),
@@ -106,7 +115,8 @@ class SetupRetryRepositoryTest(unittest.TestCase):
     def snapshot_rows(self):
         with self.connection() as db:
             return db.execute(
-                """SELECT snapshot.collected_at, run.status, version.metadata->>'collection_trigger' AS trigger
+                """SELECT snapshot.collected_at, run.status, version.metadata->>'collection_trigger' AS trigger,
+                          version.metadata->>'unconnected_observation_count' AS unconnected
                    FROM testing.live_verification_snapshots AS snapshot
                    JOIN testing.test_runs AS run ON run.id = snapshot.test_run_id
                    JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
@@ -144,6 +154,20 @@ class SetupRetryRepositoryTest(unittest.TestCase):
         self.assertEqual(
             [(row["status"], row["trigger"]) for row in self.snapshot_rows()],
             [("inconclusive", "initial"), ("passed", "setup_retry"), ("passed", "scheduled")],
+        )
+
+    def test_a_half_configured_control_waits_without_duplicate_evidence(self):
+        self.state = "half"
+        self.assertEqual([item["judgment"] for item in self.run_worker(CYCLE)], ["inconclusive"])
+        for hours in (1, 2, 3):
+            self.assertEqual(self.run_worker(CYCLE + timedelta(hours=hours)), [])
+        self.assertEqual(self.calls[0], 4)
+
+        self.state = "connected"
+        self.assertEqual([item["judgment"] for item in self.run_worker(CYCLE + timedelta(hours=4))], ["passed"])
+        self.assertEqual(
+            [(row["trigger"], row["unconnected"]) for row in self.snapshot_rows()],
+            [("initial", "1"), ("setup_retry", "0")],
         )
 
 

@@ -8,7 +8,7 @@ manufacture observations. A provider failure must remain visible as
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import io
 import json
@@ -2353,7 +2353,7 @@ class SetupRetrySnapshotTest(unittest.TestCase):
             actual = snapshots.run_due_snapshots(object(), collected_at=self.at)
 
         self.assertEqual(actual, [receipt])
-        pending.assert_called_once_with(unittest.mock.ANY, self.control)
+        pending.assert_called_once_with(unittest.mock.ANY, self.control, at=self.at)
         retry.assert_called_once_with(unittest.mock.ANY, self.control, stored, collected_at=self.at)
 
     def test_due_and_complete_controls_are_not_retried(self) -> None:
@@ -2392,8 +2392,37 @@ class SetupRetrySnapshotTest(unittest.TestCase):
              patch.object(snapshots, "materialize_setup_retry", return_value=None) as retry:
             snapshots.run_due_snapshots(object(), collected_at=self.at)
 
-        self.assertEqual([item.args[1].id for item in retry.call_args_list], ["090001000001", "090001000002"])
+        expected = [control.id for control in snapshots.setup_retry_order(controls, self.at)][:2]
+        self.assertEqual([item.args[1].id for item in retry.call_args_list], expected)
         self.assertEqual(pending.call_count, 2)
+
+    def test_retry_order_rotates_so_no_pending_control_is_starved(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(**{**self.control.__dict__, "id": f"09000100000{number}"})
+            for number in (1, 2, 3)
+        ]
+        first = [
+            snapshots.setup_retry_order(controls, self.at + timedelta(minutes=15 * step))[0].id
+            for step in range(3)
+        ]
+        self.assertEqual(sorted(first), ["090001000001", "090001000002", "090001000003"])
+        self.assertEqual(snapshots.setup_retry_order([], self.at), [])
+
+    def test_retries_stop_at_the_time_budget_after_due_work(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(**{**self.control.__dict__, "id": f"09000100000{number}"})
+            for number in (1, 2)
+        ]
+        due = {"instance_control_id": controls[0].id, "judgment": "passed"}
+        ticks = iter([0.0, snapshots.SETUP_RETRY_TIME_BUDGET_SECONDS])
+        with patch.object(snapshots, "due_controls", return_value=controls), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", side_effect=[None, due]), \
+             patch.object(snapshots, "pending_setup_observations") as pending:
+            actual = snapshots.run_due_snapshots(object(), collected_at=self.at, clock=lambda: next(ticks))
+
+        self.assertEqual(actual, [due])
+        pending.assert_not_called()
 
     def test_unchanged_setup_result_writes_nothing(self) -> None:
         still_missing = [{**item, "observed_at": "2026-10-03T21:00:00Z"} for item in self.stored()]
@@ -2452,11 +2481,17 @@ class SetupRetrySnapshotTest(unittest.TestCase):
         self.assertEqual(payload["live_observations"], normalize_observations(observations))
         version = next(params for statement, params in connection.executed if "INSERT INTO evidence.evidence_versions" in statement)
         self.assertEqual(json.loads(version[-1])["collection_trigger"], "setup_retry")
+        self.assertEqual(json.loads(version[-1])["unconnected_observation_count"], 0)
         run = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
         self.assertIn("자동 수집 Test & Review 스냅샷: 2건 (passed)", run)
 
-    def pending_connection(self, status: str | None, observations: list[dict[str, str]]):
+    def pending_connection(self, status: str | None, observations: list[dict[str, str]], *, collected_at=None, unconnected=None):
         body = json.dumps({"schema_version": snapshots.SNAPSHOT_SCHEMA, "live_observations": observations}).encode()
+        latest = {
+            "status": status,
+            "collected_at": collected_at or datetime(2026, 10, 3, 5, 15, tzinfo=timezone.utc),
+            "unconnected_observation_count": unconnected,
+        }
 
         class Connection:
             def __init__(self):
@@ -2466,7 +2501,7 @@ class SetupRetrySnapshotTest(unittest.TestCase):
                 text = str(statement)
                 self.executed.append(text)
                 if "JOIN testing.test_runs" in text:
-                    return _SnapshotQuery({"status": status} if status else None)
+                    return _SnapshotQuery(latest if status else None)
                 if "version.storage_reference" in text:
                     return _SnapshotQuery({"storage_reference": "evidence/live.json", "storage_version_id": "v1", "sha256": "sha256:" + sha256(body).hexdigest()})
                 return _SnapshotQuery()
@@ -2488,6 +2523,29 @@ class SetupRetrySnapshotTest(unittest.TestCase):
         with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
             self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
         get_bytes.assert_not_called()
+
+        # Newer snapshots record the count, so a complete one is not re-read.
+        connection, body = self.pending_connection("failed", self.passed(), unconnected="0")
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control, at=self.at))
+        get_bytes.assert_not_called()
+
+        connection, body = self.pending_connection("inconclusive", self.stored(), unconnected="2")
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
+            self.assertEqual(snapshots.pending_setup_observations(connection, self.control, at=self.at), self.stored())
+
+    def test_a_snapshot_dated_after_the_run_is_not_retried(self) -> None:
+        connection, body = self.pending_connection("inconclusive", self.stored(), collected_at=self.at + timedelta(days=1))
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control, at=self.at))
+        get_bytes.assert_not_called()
+
+    def test_unreadable_evidence_storage_is_unavailable_not_an_error(self) -> None:
+        connection, _body = self.pending_connection("inconclusive", self.stored())
+        denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "GetObject")
+        with patch.object(snapshots.storage, "get_bytes", side_effect=denied):
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control, at=self.at))
+            self.assertEqual(snapshots.latest_stored_observations(connection, self.control.id), ([], "unavailable"))
 
     def test_provider_failures_wait_for_the_regular_cycle(self) -> None:
         unavailable = [_continuity_observation("Azure Backup", "inconclusive", "외부 API에 연결하거나 응답을 읽지 못했습니다.", "unavailable")]

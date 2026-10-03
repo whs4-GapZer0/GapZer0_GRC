@@ -85,12 +85,14 @@ the CON-C-07 collector and its database migration is live. Its sole parameter
 is the existing `gapzero-web` instance ID; it creates no network, database,
 secret, or application resources.
 
-A snapshot whose collector reported missing settings (`connection_state:
-unconnected`, for example CON-C-01 before `CONTINUITY_EXPECTED_ASSETS` existed)
-does not wait for the next daily or monthly cycle. Every worker run re-collects
-such a control and writes a new `setup_retry` snapshot only when the outcome
-changed; that snapshot starts the next regular cycle. At most 20 such controls
-are re-collected per run.
+A snapshot whose collector reported `connection_state: unconnected` (for
+example CON-C-01 before `CONTINUITY_EXPECTED_ASSETS` existed) does not wait for
+the next regular cycle. After the due snapshots, each worker run re-collects
+such controls and writes a new `setup_retry` snapshot only when the outcome
+changed; that snapshot starts the next regular cycle. A run re-collects at most
+20 controls and stops starting new ones after 120 seconds; the starting point
+rotates every 15 minutes so no control is starved. Provider failures
+(`unavailable`) still wait for the regular cycle.
 
 ## Database initialization
 
