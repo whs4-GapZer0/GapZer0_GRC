@@ -24,11 +24,9 @@ WIF_CREDENTIALS_PATH = Path("/etc/gapzero/google-wif-credentials.json")
 MAX_CONFIGURATION_BYTES = 64 * 1024
 PROJECT_NUMBER = "314667826377"
 POOL_ID = "gapzero-aws-prod"
-# Keep this ID aligned with the active provider in gapzer0.  The project uses
-# a numeric zero in ``gapzer0``; using the visually similar letter ``o`` here
-# makes STS reject the audience before Drive is contacted.
 PROVIDER_ID = "gapzer0-aws-ec2"
-SERVICE_ACCOUNT_EMAIL = "gapzero-drive-collector@gapzer0.iam.gserviceaccount.com"
+# The provisioned service account uses the numeric zero in ``gapzer0``.
+SERVICE_ACCOUNT_EMAIL = "gapzer0-drive-collector@gapzer0.iam.gserviceaccount.com"
 AUDIENCE = f"//iam.googleapis.com/projects/{PROJECT_NUMBER}/locations/global/workloadIdentityPools/{POOL_ID}/providers/{PROVIDER_ID}"
 TOKEN_URL = "https://sts.googleapis.com/v1/token"
 IMPERSONATION_URL = f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{SERVICE_ACCOUNT_EMAIL}:generateAccessToken"
