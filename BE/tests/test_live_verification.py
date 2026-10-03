@@ -9,12 +9,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch, sentinel
+import zipfile
 
 from botocore.exceptions import ClientError, EndpointConnectionError
 
@@ -25,10 +28,98 @@ from gapzero.verification import live
 from gapzero.verification import manual
 from gapzero.verification import service
 from gapzero.verification import snapshots
+from gapzero.verification.connector_contract import normalize_observations
 
 
 INSTANCE_CONTROL_ID = "090001000001"
 OBSERVATION_FIELDS = {"source", "target", "reference", "observed_at", "judgment", "summary"}
+GITHUB_OWNER = "fixture-owner"
+GITHUB_REPOSITORY = "fixture-repo"
+GITHUB_SHA = "a" * 40
+GITHUB_BASE = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPOSITORY}"
+
+
+def _app_e01_bundle(
+    *,
+    commit_sha: str = GITHUB_SHA,
+    trivy: object | None = None,
+    semgrep: object | None = None,
+    sbom: object | None = None,
+) -> bytes:
+    reports = {
+        "trivy": ("trivy.json", {"Results": []} if trivy is None else trivy),
+        "semgrep": ("semgrep.json", {"version": "fixture", "results": []} if semgrep is None else semgrep),
+        "sbom": ("sbom.spdx.json", {"spdxVersion": "SPDX-2.3", "packages": []} if sbom is None else sbom),
+    }
+    files = {path: json.dumps(value, sort_keys=True).encode() for path, value in reports.values()}
+    manifest = {
+        "schema": live.APP_E01_MANIFEST_SCHEMA,
+        "commit_sha": commit_sha,
+        "reports": {
+            kind: {"path": path, "sha256": sha256(files[path]).hexdigest()}
+            for kind, (path, _value) in reports.items()
+        },
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(live.APP_E01_MANIFEST_NAME, json.dumps(manifest, sort_keys=True))
+        for path, body in files.items():
+            archive.writestr(path, body)
+    return buffer.getvalue()
+
+
+def _github_routes(
+    *,
+    protection: object = None,
+    runs: object = None,
+    artifacts: object = None,
+    pull_requests: object = None,
+    code_alerts: object = None,
+    secret_alerts: object = None,
+    dependabot_alerts: object = None,
+) -> dict[str, object]:
+    run_payload = {"workflow_runs": []} if runs is None else runs
+    artifact_payload = {"artifacts": []} if artifacts is None else artifacts
+    return {
+        GITHUB_BASE: {"default_branch": "main"},
+        f"{GITHUB_BASE}/commits/main": {"sha": GITHUB_SHA},
+        f"{GITHUB_BASE}/branches/main/protection": {"required_status_checks": {"contexts": ["verify"]}} if protection is None else protection,
+        f"{GITHUB_BASE}/actions/runs?head_sha={GITHUB_SHA}&per_page=100": run_payload,
+        f"{GITHUB_BASE}/actions/runs/42/artifacts?per_page=100": artifact_payload,
+        f"{GITHUB_BASE}/pulls?state=open&per_page=100&page=1": [] if pull_requests is None else pull_requests,
+        f"{GITHUB_BASE}/code-scanning/alerts?state=open&per_page=100": [] if code_alerts is None else code_alerts,
+        f"{GITHUB_BASE}/secret-scanning/alerts?state=open&per_page=100": [] if secret_alerts is None else secret_alerts,
+        f"{GITHUB_BASE}/dependabot/alerts?state=open&per_page=100": [] if dependabot_alerts is None else dependabot_alerts,
+    }
+
+
+def _github_run(
+    *,
+    conclusion: str = "success",
+    run_id: int = 42,
+    branch: str = "main",
+    commit_sha: str = GITHUB_SHA,
+) -> dict[str, object]:
+    return {
+        "id": run_id,
+        "name": "verify",
+        "head_sha": commit_sha,
+        "head_branch": branch,
+        "status": "completed",
+        "conclusion": conclusion,
+        "created_at": "2026-10-03T00:00:00Z",
+        "html_url": f"https://github.com/fixture-owner/fixture-repo/actions/runs/{run_id}",
+    }
+
+
+def _route_response(routes: dict[str, object]):
+    def response(url: str, **_kwargs):
+        value = routes[url]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return response
 
 
 def _access_denied(operation: str) -> ClientError:
@@ -299,34 +390,28 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["judgment"], "inconclusive")
         self.assertIn("자격증명", observations[0]["summary"])
 
-    def test_github_missing_default_branch_protection_is_failed_and_incomplete_action_is_inconclusive(self):
-        with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(
-            live,
-            "_json_request",
-            side_effect=(
-                {"default_branch": "main"},
-                live.ConnectorHTTPError(404),
-                {"workflow_runs": [{"name": "fixture workflow", "status": "in_progress", "html_url": "https://fixture.invalid/actions/1"}]},
-                [], [], [],
-            ),
+    def test_github_missing_default_branch_protection_is_failed_and_no_completed_action_is_inconclusive(self):
+        routes = _github_routes(
+            protection=live.ConnectorHTTPError(404),
+            runs={"workflow_runs": [{"name": "fixture workflow", "status": "in_progress", "html_url": "https://fixture.invalid/actions/1"}]},
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
         ):
             observations = live.github_release_gate()
 
         self.assertEqual(observations[0]["judgment"], "failed")
         self.assertIn("기본 브랜치 보호가 설정되지", observations[0]["summary"])
         self.assertEqual(observations[1]["judgment"], "inconclusive")
-        self.assertIn("아직 완료되지", observations[1]["summary"])
+        self.assertIn("완료된 GitHub Actions 실행", observations[1]["summary"])
 
     def test_github_branch_protection_denial_keeps_successful_actions_observation(self):
-        with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(
-            live,
-            "_json_request",
-            side_effect=(
-                {"default_branch": "main"},
-                live.ConnectorHTTPError(403),
-                {"workflow_runs": [{"name": "fixture workflow", "status": "completed", "conclusion": "success", "html_url": "https://fixture.invalid/actions/1"}]},
-                [], [], [],
-            ),
+        routes = _github_routes(
+            protection=live.ConnectorHTTPError(403),
+            runs={"workflow_runs": [_github_run()]},
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
         ):
             observations = live.github_release_gate()
 
@@ -335,22 +420,153 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[1]["judgment"], "passed")
 
     def test_github_security_gates_do_not_expose_alert_details(self):
-        with patch.object(live, "_configured", return_value=("fixture-owner", "fixture-repo", "fixture-token")), patch.object(
-            live,
-            "_json_request",
-            side_effect=(
-                {"default_branch": "main"},
-                {"required_status_checks": {"contexts": ["test"]}},
-                {"workflow_runs": [{"name": "fixture workflow", "status": "completed", "conclusion": "success", "html_url": "https://fixture.invalid/actions/1"}]},
-                [{"rule": {"security_severity_level": "critical", "description": "do not expose"}}],
-                [],
-                [{"security_advisory": {"severity": "high", "summary": "do not expose"}}],
-            ),
+        routes = _github_routes(
+            runs={"workflow_runs": [_github_run()]},
+            artifacts={"artifacts": [{"id": 12, "name": live.APP_E01_ARTIFACT_NAME, "expired": False, "size_in_bytes": 1024}]},
+            code_alerts=[{"rule": {"security_severity_level": "critical", "description": "do not expose"}}],
+            dependabot_alerts=[{"security_advisory": {"severity": "high", "summary": "do not expose"}}],
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
+        ), patch.object(live, "_bytes_request", return_value=_app_e01_bundle()):
+            observations = live.github_release_gate()
+
+        by_source = {item["source"]: item for item in observations}
+        self.assertEqual(by_source["GitHub Code Scanning"]["judgment"], "failed")
+        self.assertEqual(by_source["GitHub Secret Scanning"]["judgment"], "passed")
+        self.assertEqual(by_source["GitHub Dependabot"]["judgment"], "failed")
+        self.assertNotIn("do not expose", " ".join(item["summary"] for item in observations))
+
+    def test_github_app_e01_artifacts_are_bound_to_the_default_branch_sha(self):
+        routes = _github_routes(
+            runs={"workflow_runs": [_github_run()]},
+            artifacts={"artifacts": [{"id": 12, "name": live.APP_E01_ARTIFACT_NAME, "expired": False, "size_in_bytes": 1024}]},
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
+        ), patch.object(live, "_bytes_request", return_value=_app_e01_bundle()):
+            observations = live.github_release_gate()
+
+        by_source = {item["source"]: item for item in observations}
+        self.assertEqual(by_source["GitHub Actions"]["judgment"], "passed")
+        self.assertEqual(
+            [by_source[source]["judgment"] for source in ("GitHub Actions Trivy", "GitHub Actions Semgrep", "GitHub Actions SBOM")],
+            ["passed", "passed", "passed"],
+        )
+
+    def test_github_app_e01_manages_an_open_pull_request_branch_and_persists_its_failure_context(self):
+        feature_branch = "codex/app-e01-evidence-bundle"
+        feature_sha = "b" * 40
+        routes = _github_routes(
+            runs={"workflow_runs": [_github_run()]},
+            pull_requests=[{
+                "number": 17,
+                "head": {
+                    "ref": feature_branch,
+                    "sha": feature_sha,
+                    "repo": {"full_name": f"{GITHUB_OWNER}/{GITHUB_REPOSITORY}"},
+                },
+            }],
+        )
+        routes.update({
+            f"{GITHUB_BASE}/actions/runs?head_sha={feature_sha}&per_page=100": {
+                "workflow_runs": [_github_run(
+                    conclusion="failure", run_id=43, branch=feature_branch, commit_sha=feature_sha,
+                )],
+            },
+            f"{GITHUB_BASE}/actions/runs/43/artifacts?per_page=100": {
+                "artifacts": [{"id": 13, "name": live.APP_E01_ARTIFACT_NAME, "expired": False, "size_in_bytes": 1024}],
+            },
+        })
+        trivy = {"Results": [{"Vulnerabilities": [{"Severity": "CRITICAL"}]}]}
+        semgrep = {"version": "fixture", "results": [{"check_id": "fixture.rule"}]}
+        with patch.object(
+            live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token"),
+        ), patch.object(live, "_json_request", side_effect=_route_response(routes)), patch.object(
+            live, "_bytes_request", return_value=_app_e01_bundle(commit_sha=feature_sha, trivy=trivy, semgrep=semgrep),
         ):
             observations = live.github_release_gate()
 
-        self.assertEqual([item["judgment"] for item in observations[2:]], ["failed", "passed", "failed"])
-        self.assertNotIn("do not expose", " ".join(item["summary"] for item in observations))
+        feature_observations = [item for item in observations if item.get("branch") == feature_branch]
+        by_source = {item["source"]: item for item in feature_observations}
+        self.assertEqual(by_source["GitHub Actions"]["judgment"], "failed")
+        self.assertEqual(by_source["GitHub Actions Trivy"]["judgment"], "failed")
+        self.assertEqual(by_source["GitHub Actions Semgrep"]["judgment"], "failed")
+        self.assertEqual(by_source["GitHub Actions SBOM"]["judgment"], "passed")
+        self.assertEqual(by_source["GitHub Actions Trivy"]["commit_sha"], feature_sha)
+        self.assertEqual(by_source["GitHub Actions Trivy"]["workflow_run_id"], "43")
+        self.assertEqual(normalize_observations([by_source["GitHub Actions Trivy"]])[0], by_source["GitHub Actions Trivy"])
+        self.assertEqual(snapshots.judgment_for(observations), "failed")
+
+    def test_github_app_e01_excludes_a_branch_without_an_open_pull_request(self):
+        unreviewed_branch = "codex/unreviewed"
+        unreviewed_sha = "c" * 40
+        routes = _github_routes(runs={"workflow_runs": [
+            _github_run(),
+            _github_run(conclusion="failure", run_id=44, branch=unreviewed_branch, commit_sha=unreviewed_sha),
+        ]})
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes),
+        ):
+            observations = live.github_release_gate()
+
+        self.assertNotIn(unreviewed_branch, {item.get("branch") for item in observations})
+
+    def test_github_app_e01_artifact_sha_mismatch_is_inconclusive(self):
+        routes = _github_routes(
+            runs={"workflow_runs": [_github_run()]},
+            artifacts={"artifacts": [{"id": 12, "name": live.APP_E01_ARTIFACT_NAME, "expired": False, "size_in_bytes": 1024}]},
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
+        ), patch.object(live, "_bytes_request", return_value=_app_e01_bundle(commit_sha="b" * 40)):
+            observations = live.github_release_gate()
+
+        artifact_observations = [item for item in observations if item["source"].startswith("GitHub Actions ") and item["source"] != "GitHub Actions"]
+        self.assertEqual([item["judgment"] for item in artifact_observations], ["inconclusive", "inconclusive", "inconclusive"])
+
+    def test_github_app_e01_critical_trivy_finding_fails(self):
+        routes = _github_routes(
+            runs={"workflow_runs": [_github_run()]},
+            artifacts={"artifacts": [{"id": 12, "name": live.APP_E01_ARTIFACT_NAME, "expired": False, "size_in_bytes": 1024}]},
+        )
+        trivy = {"Results": [{"Vulnerabilities": [{"Severity": "CRITICAL"}]}]}
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
+        ), patch.object(live, "_bytes_request", return_value=_app_e01_bundle(trivy=trivy)):
+            observations = live.github_release_gate()
+
+        by_source = {item["source"]: item for item in observations}
+        self.assertEqual(by_source["GitHub Actions Trivy"]["judgment"], "failed")
+
+    def test_github_app_e01_missing_or_expired_artifact_is_inconclusive(self):
+        routes = _github_routes(
+            runs={"workflow_runs": [_github_run()]},
+            artifacts={"artifacts": [{"id": 12, "name": live.APP_E01_ARTIFACT_NAME, "expired": True, "size_in_bytes": 1024}]},
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
+        ):
+            observations = live.github_release_gate()
+
+        artifact_observations = [item for item in observations if item["source"].startswith("GitHub Actions ") and item["source"] != "GitHub Actions"]
+        self.assertEqual([item["judgment"] for item in artifact_observations], ["inconclusive", "inconclusive", "inconclusive"])
+
+    def test_github_app_e01_artifact_access_denial_and_malformed_zip_are_inconclusive(self):
+        cases = (
+            (live.ConnectorHTTPError(403), None),
+            ({"artifacts": [{"id": 12, "name": live.APP_E01_ARTIFACT_NAME, "expired": False, "size_in_bytes": 1024}]}, b"not-a-zip"),
+        )
+        for artifacts, bundle in cases:
+            with self.subTest(artifacts=artifacts):
+                routes = _github_routes(runs={"workflow_runs": [_github_run()]}, artifacts=artifacts)
+                with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+                    live, "_json_request", side_effect=_route_response(routes)
+                ), patch.object(live, "_bytes_request", return_value=bundle):
+                    observations = live.github_release_gate()
+
+                artifact_observations = [item for item in observations if item["source"].startswith("GitHub Actions ") and item["source"] != "GitHub Actions"]
+                self.assertEqual([item["judgment"] for item in artifact_observations], ["inconclusive", "inconclusive", "inconclusive"])
 
     def test_graph_conditional_access_requires_an_enabled_global_mfa_policy(self):
         policy = {

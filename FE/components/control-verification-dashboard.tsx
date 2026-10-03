@@ -283,7 +283,7 @@ function observationRows(observations: LiveVerificationObservation[]): MatrixRow
       label: count > 1 ? `${item.target} (${count})` : item.target,
       cells: [
         { value: item.summary, source: `${item.reference}${item.finding_id ? ` · Finding ${item.finding_id}` : ""}`, status: judgmentStatus[item.judgment] ?? "평가 불가", href: isExternalReference(item.reference) ? item.reference : undefined },
-        { value: `${item.source}${item.kind ? ` · ${item.kind}` : ""}${item.severity ? ` · ${item.severity}` : ""}${item.simulated ? " · 시뮬레이션" : ""}`, source: `수집 ${formatObservedAt(item.observed_at)}` },
+        { value: `${item.source}${item.kind ? ` · ${item.kind}` : ""}${item.severity ? ` · ${item.severity}` : ""}${item.branch ? ` · ${item.branch}` : ""}${item.commit_sha ? ` · ${item.commit_sha.slice(0, 12)}` : ""}${item.simulated ? " · 시뮬레이션" : ""}`, source: `수집 ${formatObservedAt(item.observed_at)}` },
       ],
     };
   });

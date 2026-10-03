@@ -90,6 +90,29 @@ test("실시간 Test & Review가 API observation의 출처·대상·수집 시�
   assert.ok(markup.includes(`수집: ${formattedTime}`), "observed_at is not rendered in Asia/Seoul time");
 });
 
+test("브랜치별 CI/CD 관측은 branch·commit·run provenance를 함께 렌더링한다", () => {
+  const branch = "codex/app-e01-evidence-bundle";
+  const commit = "652e552ccd7619fa5ab2b3b4bf8bde84f911960d";
+  const markup = renderToStaticMarkup(React.createElement(LiveTestReview, {
+    error: null,
+    loading: false,
+    onRefresh: () => {},
+    verification: {
+      ...verification,
+      live_observations: [{
+        ...observation("GitHub Actions Trivy", `fixture-owner/fixture-repository:${branch}`, "https://github.com/fixture-owner/fixture-repository/actions/runs/43", "failed", "대상 커밋의 Trivy 보고서에 Critical finding 6건이 있습니다."),
+        branch,
+        commit_sha: commit,
+        workflow_run_id: "43",
+      }],
+    },
+  }));
+
+  assert.match(markup, new RegExp(`브랜치: ${branch}`));
+  assert.match(markup, new RegExp(commit.slice(0, 12)));
+  assert.match(markup, /run 43/);
+});
+
 test("통과·실패·평가 불가 판정은 서로 다른 badge variant로 표시된다", () => {
   const markup = renderReview();
 
