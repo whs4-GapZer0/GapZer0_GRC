@@ -208,9 +208,20 @@ def _controls_for_link(
             FROM grc.instance_controls AS control
             JOIN grc.instances AS instance ON instance.id = control.instance_id
             JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+            LEFT JOIN LATERAL (
+                SELECT decision.decision
+                FROM grc.applicability_decisions AS decision
+                WHERE decision.instance_control_id = control.id
+                ORDER BY decision.decided_at DESC, decision.id DESC
+                LIMIT 1
+            ) AS latest_applicability ON true
             """ + applicability + """
             WHERE common.control_key = ANY(%s)
               AND instance.lifecycle_status = 'active'
+              AND (
+                  latest_applicability.decision IS NULL
+                  OR latest_applicability.decision = 'applicable'
+              )
             """ + canary + " ORDER BY control.instance_id, control.id",
             params,
         ).fetchall()
