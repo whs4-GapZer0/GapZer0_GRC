@@ -235,15 +235,16 @@ class _SnapshotQuery:
 class _SnapshotConnection:
     """Minimal transaction double; provider and object storage stay mocked in tests."""
 
-    def __init__(self, latest_completed_at: datetime | None):
-        self.latest_completed_at = latest_completed_at
+    def __init__(self, latest_snapshot_at: datetime | None, manual_snapshot_at: datetime | None = None):
+        self.latest_snapshot_at = latest_snapshot_at
+        self.manual_snapshot_at = manual_snapshot_at
         self.executed: list[tuple[str, object]] = []
 
     def execute(self, statement, params=None):
         statement_text = str(statement)
         self.executed.append((statement_text, params))
-        if "FROM testing.test_runs" in statement_text:
-            return _SnapshotQuery({"completed_at": self.latest_completed_at} if self.latest_completed_at else None)
+        if "FROM testing.live_verification_snapshots" in statement_text:
+            return _SnapshotQuery({"collected_at": self.latest_snapshot_at} if self.latest_snapshot_at else None)
         if "FROM testing.test_definitions" in statement_text:
             return _SnapshotQuery()
         if "RETURNING id" in statement_text:
@@ -886,6 +887,27 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
             snapshots.next_scheduled_at("weekly", latest),
             datetime(2026, 10, 7, 3, 45, tzinfo=timezone.utc),
         )
+
+    def test_schedule_baseline_reads_only_prior_automatic_snapshot_not_manual_test_runs(self) -> None:
+        previous = datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc)
+        connection = _SnapshotConnection(previous)
+
+        self.assertEqual(snapshots._latest_completed_at(connection, self.control.id), previous)
+
+        statement = connection.executed[-1][0]
+        self.assertIn("FROM testing.live_verification_snapshots", statement)
+        self.assertNotIn("FROM testing.test_runs", statement)
+        self.assertIn("collection_trigger' IN ('initial', 'scheduled')", statement)
+
+    def test_later_manual_snapshot_does_not_move_monthly_schedule_baseline(self) -> None:
+        automatic = datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc)
+        manual = datetime(2026, 10, 20, 0, 0, tzinfo=timezone.utc)
+        connection = _SnapshotConnection(automatic, manual_snapshot_at=manual)
+
+        baseline = snapshots._latest_completed_at(connection, self.control.id)
+
+        self.assertEqual(baseline, automatic)
+        self.assertEqual(snapshots.next_scheduled_at("monthly", baseline), datetime(2026, 10, 29, 0, 0, tzinfo=timezone.utc))
 
     def test_due_cycle_persists_json_evidence_version_test_run_and_library_link(self) -> None:
         connection = _SnapshotConnection(datetime(2026, 8, 29, 0, 0, tzinfo=timezone.utc))

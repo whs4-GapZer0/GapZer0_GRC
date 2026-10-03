@@ -148,6 +148,7 @@ class DomainApiTest(unittest.TestCase):
             }
         self.assertEqual(legal_cadences["PHY-C-01"], "quarterly")
         self.assertEqual(legal_cadences["SUP-C-06"], "monthly")
+        self.assertEqual(legal_cadences["GOV-C-02"], "monthly")
         self.assertEqual(legal_cadences["SUP-C-02"], "event_driven")
         self.assertEqual(legal_cadences["SUP-C-05"], "daily")
         self.assertEqual(legal_cadences["SUP-E-04"], "ad_hoc")

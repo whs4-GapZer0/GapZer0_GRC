@@ -19,7 +19,8 @@
 
 * ``GOOGLE_SERVICE_ACCOUNT_JSON``: 읽기 전용 서비스 계정 키 JSON 문자열
   (spreadsheets.readonly + drive.readonly).  파일은 이 계정에 '뷰어'로만 공유한다.
-* ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 targets 파일 대신 쓸 JSON.
+* ``GOOGLE_SHEETS_TARGETS_JSON`` (선택): 저장소의 Sheet targets 파일 대신 쓸 JSON.
+  제품에 고정된 Drive 존재 확인 대상은 이 override로 제거되지 않는다.
 * ``GOOGLE_SHEETS_LOCAL_DIR`` (로컬 개발 전용): 구글 대신 이 폴더의 xlsx·docx를 읽는다.
   Drive에 업로드된 raw xlsx도 같은 in-memory parser로 읽는다.
 
@@ -83,6 +84,10 @@ CHIBBO_FAILED_CONTROL_KEYS = frozenset({"CON-C-05", "GOV-C-06", "GOV-C-09", "HRS
 
 class SheetsError(Exception):
     """화면에 그대로 보여도 되는(비밀값 없는) 수집 실패."""
+
+
+class DocumentMissingError(SheetsError):
+    """Drive reached the configured file, but it is not the required evidence."""
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +291,7 @@ class Targets:
     links_tab: str
     instances: dict[str, str]
     aliases: dict[str, str]
+    document_presence_checks: tuple["DocumentPresenceCheck", ...] = ()
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -308,6 +314,15 @@ def file_stem(name: str) -> str:
     return re.sub(r"\.(xlsx|docx|pdf)$", "", _header(name), flags=re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class DocumentPresenceCheck:
+    """An instance-scoped control whose evidence is one active Drive file."""
+
+    control_key: str
+    instance_id: str
+    file: str
+
+
 def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     """targets 설정. secret/환경변수의 GOOGLE_SHEETS_TARGETS_JSON이 있으면 우선한다."""
 
@@ -316,21 +331,78 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     except runtime_settings.RuntimeSettingsError:
         override = ""
     try:
-        payload = json.loads(override) if override else json.loads(TARGETS_FILE.read_text(encoding="utf-8"))
+        bundled = json.loads(TARGETS_FILE.read_text(encoding="utf-8"))
+        payload = json.loads(override) if override else bundled
     except (OSError, json.JSONDecodeError) as error:
         raise SheetsError("구글 시트 수집 설정(targets)을 읽지 못했습니다.") from error
+    if override and isinstance(payload, dict) and isinstance(bundled, dict):
+        # A runtime Sheet rule override must not silently disable the
+        # product-owned policy-document check.  Its exact Drive file mapping
+        # remains version-controlled with the mandatory check definition.
+        bundled_checks = bundled.get("document_presence_checks", [])
+        bundled_files = bundled.get("files", {})
+        configured_checks = payload.get("document_presence_checks", [])
+        configured_files = payload.get("files", {})
+        if (isinstance(bundled_checks, list) and isinstance(bundled_files, dict)
+                and isinstance(configured_checks, list) and isinstance(configured_files, dict)):
+            merged_checks = list(configured_checks)
+            merged_files = dict(configured_files)
+            configured_keys = {
+                (item.get("control_key"), item.get("instance_id"), item.get("file"))
+                for item in configured_checks if isinstance(item, dict)
+            }
+            for check in bundled_checks:
+                if not isinstance(check, dict):
+                    continue
+                check_key = (check.get("control_key"), check.get("instance_id"), check.get("file"))
+                if check_key not in configured_keys:
+                    merged_checks.append(check)
+                file = check.get("file")
+                if isinstance(file, str) and file in bundled_files:
+                    merged_files[file] = bundled_files[file]
+            payload = {
+                **payload,
+                "files": merged_files,
+                "document_presence_checks": merged_checks,
+            }
+    if not isinstance(payload, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
     rules = payload.get("rules", {})
-    files = {
-        key: FileTarget(key, str(value.get("drive_id") or "").strip(), str(value.get("local_file") or key))
-        for key, value in payload.get("files", {}).items()
-    }
+    raw_files = payload.get("files", {})
+    if not isinstance(rules, dict) or not isinstance(raw_files, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 rules 또는 files 형식이 올바르지 않습니다.")
+    files: dict[str, FileTarget] = {}
+    for key, value in raw_files.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
+            raise SheetsError("구글 시트 수집 설정(targets)의 files 형식이 올바르지 않습니다.")
+        files[key] = FileTarget(key, str(value.get("drive_id") or "").strip(), str(value.get("local_file") or key))
+    raw_instances = payload.get("instances", {})
+    raw_aliases = payload.get("instance_aliases", {})
+    if not isinstance(raw_instances, dict) or not isinstance(raw_aliases, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 인스턴스 형식이 올바르지 않습니다.")
+    checks: list[DocumentPresenceCheck] = []
+    raw_checks = payload.get("document_presence_checks", [])
+    if not isinstance(raw_checks, list):
+        raise SheetsError("document_presence_checks 형식이 올바르지 않습니다.")
+    for item in raw_checks:
+        if not isinstance(item, dict):
+            raise SheetsError("document_presence_checks 항목 형식이 올바르지 않습니다.")
+        control_key = _header(item.get("control_key")).upper()
+        instance_id = str(item.get("instance_id") or "").strip()
+        file = _header(item.get("file"))
+        if not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key) or not re.match(r"^\d{12}$", instance_id) or not file:
+            raise SheetsError("document_presence_checks 항목의 control_key, instance_id, file 값이 올바르지 않습니다.")
+        if file not in files:
+            raise SheetsError(f"document_presence_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
+        checks.append(DocumentPresenceCheck(control_key, instance_id, file))
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
         rules_tab=str(rules.get("tab") or "sheet_rules"),
         links_tab=str(rules.get("links_tab") or "control_links"),
-        instances={_header(key): str(value or "") for key, value in payload.get("instances", {}).items()},
-        aliases={_header(key): _header(value) for key, value in payload.get("instance_aliases", {}).items()},
+        instances={_header(key): str(value or "") for key, value in raw_instances.items()},
+        aliases={_header(key): _header(value) for key, value in raw_aliases.items()},
+        document_presence_checks=tuple(checks),
     )
 
 
@@ -650,9 +722,10 @@ def _violations(rule: SheetRule, table: Table, today: date, lookup: Lookup | Non
     return found, len(rows)
 
 
-def observation(target: str, reference: str, judgment: str, summary: str, **extra: str) -> dict[str, str]:
+def observation(target: str, reference: str, judgment: str, summary: str, *, source: str = SOURCE,
+                **extra: str) -> dict[str, str]:
     item = {
-        "source": SOURCE,
+        "source": source,
         "target": target,
         "reference": reference,
         "observed_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -705,11 +778,29 @@ class DocumentRef:
     fetch: Callable[[], bytes] = field(repr=False)
 
 
+@dataclass(frozen=True)
+class FilePresence:
+    """The metadata needed to attest an active Drive evidence file exists.
+
+    This intentionally does not fetch or parse document bytes: GOV-C-02 only
+    asserts the configured policy file is present, irrespective of its native
+    Drive MIME type.
+    """
+
+    key: str
+    filename: str
+    media_type: str
+    link: str
+
+
 class Source:
     def table(self, file: str, tab: str) -> Table:
         raise NotImplementedError
 
     def document(self, file: str) -> DocumentRef:
+        raise NotImplementedError
+
+    def presence(self, file: str) -> FilePresence:
         raise NotImplementedError
 
 
@@ -777,11 +868,20 @@ class GoogleDriveSource(Source):
         except Exception as error:  # 키 내용은 메시지에 넣지 않는다
             raise SheetsError("서비스 계정 키로 인증 토큰을 서명하지 못했습니다.") from error
         body = urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": f"{header}.{claims}.{b64(signature)}"}).encode()
-        payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        try:
+            payload = json.loads(self._request(token_uri, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        except json.JSONDecodeError as error:
+            raise SheetsError("Google 인증 토큰 응답 형식이 올바르지 않습니다.") from error
         token = payload.get("access_token") if isinstance(payload, dict) else None
-        if not token:
+        if not isinstance(token, str) or not token.strip():
             raise SheetsError("Google 인증 토큰을 받지 못했습니다.")
-        self._token = (token, time.time() + float(payload.get("expires_in", 3600)))
+        try:
+            expires_in = float(payload.get("expires_in", 3600))
+        except (TypeError, ValueError) as error:
+            raise SheetsError("Google 인증 토큰 만료 시간 형식이 올바르지 않습니다.") from error
+        if expires_in <= 0:
+            raise SheetsError("Google 인증 토큰 만료 시간이 올바르지 않습니다.")
+        self._token = (token, time.time() + expires_in)
         return token
 
     # -- HTTP --------------------------------------------------------------
@@ -816,25 +916,33 @@ class GoogleDriveSource(Source):
             raise SheetsError(f"'{target.key}'의 드라이브 ID가 설정되지 않았습니다.")
         return target, quote(target.drive_id, safe="")
 
-    def _drive_meta(self, file: str) -> Mapping[str, Any]:
+    def _drive_meta(self, file: str, *, enforce_download_size: bool = True) -> Mapping[str, Any]:
         target, quoted = self._drive_id(file)
 
         def load() -> Mapping[str, Any]:
             meta = self._json(
                 f"{DRIVE_API}/{quoted}",
-                [("fields", "id,name,mimeType,size"), ("supportsAllDrives", "true")],
+                [("fields", "id,name,mimeType,size,trashed"), ("supportsAllDrives", "true")],
             )
-            if not isinstance(meta, dict) or not isinstance(meta.get("mimeType"), str):
+            if (
+                not isinstance(meta, dict)
+                or meta.get("id") != target.drive_id
+                or not isinstance(meta.get("name"), str) or not meta["name"].strip()
+                or not isinstance(meta.get("mimeType"), str) or not meta["mimeType"].strip()
+                or not isinstance(meta.get("trashed"), bool)
+            ):
                 raise SheetsError("Google Drive 파일 메타데이터 형식이 올바르지 않습니다.")
+            return meta
+
+        meta = _cached(("drive-meta", target.drive_id), load)
+        if enforce_download_size:
             size = meta.get("size")
             try:
                 if size is not None and int(size) > MAX_BYTES:
                     raise SheetsError(f"Google Drive 파일이 허용 크기({MAX_BYTES} bytes)를 초과했습니다.")
             except (TypeError, ValueError) as error:
                 raise SheetsError("Google Drive 파일 크기 메타데이터 형식이 올바르지 않습니다.") from error
-            return meta
-
-        return _cached(("drive-meta", target.drive_id), load)
+        return meta
 
     # -- 시트 --------------------------------------------------------------
     def _sheet_meta(self, file: str) -> tuple[str, dict[str, int]]:
@@ -902,6 +1010,20 @@ class GoogleDriveSource(Source):
         return DocumentRef(target.key, f"{target.key}.xlsx", XLSX_MIME, fingerprint,
                            f"https://docs.google.com/spreadsheets/d/{target.drive_id}/edit", export)
 
+    def presence(self, file: str) -> FilePresence:
+        target, _ = self._drive_id(file)
+        meta = self._drive_meta(file, enforce_download_size=False)
+        if meta["trashed"]:
+            raise DocumentMissingError(f"'{target.key}' 파일이 휴지통에 있습니다.")
+        if meta["name"] != target.local_file:
+            raise DocumentMissingError(f"필수 파일명 '{target.local_file}'과(와) Drive 파일명이 일치하지 않습니다.")
+        return FilePresence(
+            target.key,
+            meta["name"],
+            meta["mimeType"],
+            f"https://drive.google.com/file/d/{target.drive_id}/view",
+        )
+
 
 class LocalSource(Source):
     """로컬 시험용: 증적 폴더의 xlsx·docx를 그대로 읽는다 (수식 값은 엑셀이 저장해 둔 값)."""
@@ -930,6 +1052,11 @@ class LocalSource(Source):
         data = path.read_bytes()
         media = DOCX_MIME if target.is_document else XLSX_MIME
         return DocumentRef(target.key, path.name, media, hashlib.sha256(data).hexdigest(), path.name, lambda: data)
+
+    def presence(self, file: str) -> FilePresence:
+        target, path = self._path(file)
+        media = DOCX_MIME if target.is_document else XLSX_MIME
+        return FilePresence(target.key, path.name, media, path.name)
 
 
 # ---------------------------------------------------------------------------
@@ -970,6 +1097,21 @@ def configured_targets(settings: Mapping[str, str] | None = None, source: Source
     return {(rule.control_key, instance_id) for rule in rules if (instance_id := targets.instance_id(rule.instance))}
 
 
+def document_presence_targets(settings: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
+    """Configured Drive-presence controls, independent of the sheet rule tab."""
+
+    targets = load_targets(settings)
+    return {
+        (check.control_key, check.instance_id)
+        for check in targets.document_presence_checks
+    }
+
+
+def has_document_presence_target(control_key: str, instance_id: str,
+                                 *, settings: Mapping[str, str] | None = None) -> bool:
+    return (control_key, instance_id) in document_presence_targets(settings)
+
+
 def instance_collection_mode(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
                              source: Source | None = None) -> str | None:
     """이 인스턴스의 이 통제에 규칙이 있으면 검증 방식을 돌려준다 (하나라도 하이브리드면 hybrid).
@@ -978,6 +1120,11 @@ def instance_collection_mode(control_key: str, instance_id: str, *, settings: Ma
     """
 
     targets = load_targets(settings)
+    if any(
+        check.control_key == control_key and check.instance_id == instance_id
+        for check in targets.document_presence_checks
+    ):
+        return "automated_collection"
     if instance_id not in targets.configured_instance_ids():
         return None
     rules = [rule for rule in load_rules(source or default_source(targets, settings), targets)
@@ -1026,6 +1173,70 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
     selected = [rule for rule in rules if rule.control_key == control_key and targets.instance_id(rule.instance) == instance_id]
     results = run_rules(active, selected, today=today)
     return [item for index in range(len(selected)) for item in results.get(index, [])]
+
+
+def collect_document_presence_for_instance(
+    control_key: str,
+    instance_id: str,
+    *,
+    settings: Mapping[str, str] | None = None,
+    source: Source | None = None,
+) -> list[dict[str, str]]:
+    """Collect metadata-only policy-document presence observations.
+
+    This collector never reads ``sheet_rules`` and never downloads document
+    bytes.  A reachable but trashed/renamed evidence file is a control
+    failure; credential, network and metadata-shape failures stay
+    inconclusive so they cannot masquerade as an absence.
+    """
+
+    try:
+        targets = load_targets(settings)
+    except SheetsError:
+        return []
+    checks = [
+        check for check in targets.document_presence_checks
+        if check.control_key == control_key and check.instance_id == instance_id
+    ]
+    if not checks:
+        return []
+    active = source or default_source(targets, settings)
+    results: list[dict[str, str]] = []
+    for check in checks:
+        try:
+            file = targets.file(check.file)
+            present = active.presence(file.key)
+        except DocumentMissingError as error:
+            results.append(observation(
+                check.file,
+                f"https://drive.google.com/file/d/{targets.file(check.file).drive_id}/view",
+                "failed",
+                f"필수 정책서가 존재하지 않습니다: {error}",
+                source="Google Drive",
+                kind="drive_document_presence",
+                finding_id=check.control_key,
+            ))
+        except SheetsError as error:
+            results.append(observation(
+                check.file,
+                check.file,
+                "inconclusive",
+                f"정책서 존재 여부를 확인하지 못했습니다: {error}",
+                source="Google Drive",
+                kind="drive_document_presence",
+                finding_id=check.control_key,
+            ))
+        else:
+            results.append(observation(
+                present.filename,
+                present.link,
+                "passed",
+                "필수 정책서 파일이 활성 상태로 존재합니다.",
+                source="Google Drive",
+                kind="drive_document_presence",
+                finding_id=check.control_key,
+            ))
+    return normalize_observations(results)
 
 
 def document_links(settings: Mapping[str, str] | None = None, source: Source | None = None,
