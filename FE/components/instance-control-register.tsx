@@ -45,7 +45,7 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
     <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
       <thead><tr className="border-b"><th className="p-4">Common Control</th><th className="p-4">도메인</th><th className="p-4">최신 시험</th><th className="p-4">담당자</th></tr></thead>
       <tbody>{filtered.map(row => <tr className="border-b" key={row.instance_control_id}>
-        <td className="p-4"><a className="underline" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></td>
+        <td className="p-4"><a className="no-underline transition-colors hover:text-accent-foreground" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></td>
         <td className="p-4">{row.common_control.domain}</td>
         <td className="p-4">
           <JudgmentBadge judgment={row.latest_judgment} />

@@ -18,7 +18,7 @@ export default async function InstancePage({ params }: { params: Promise<{ insta
   }
   const [instance, rows] = result;
   return <AppShell current="instances" title={instance.name}>
-    <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<a className="underline" href="/instances">목록으로</a>} />
+    <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<a className="no-underline transition-colors hover:text-accent-foreground" href="/instances">목록으로</a>} />
     {instance.instance_summary && <p className="rounded border bg-card p-4">준수율 {compliancePercent(instance.instance_summary.compliance)}% · 통제 {instance.instance_summary.provisioned_instance_controls}개 · Fail {instance.instance_summary.compliance.failed}개</p>}
     <AssignmentEditor path={"/instances/" + instanceId} />
     <InstanceControlRegister rows={rows} />
