@@ -5,6 +5,7 @@ import unittest
 import zipfile
 from datetime import date, datetime, timezone
 from io import BytesIO
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from gapzero.verification import live, sheet_documents, snapshots
@@ -101,6 +102,20 @@ def docx_bytes(*tables):
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {ns}><w:body>{body}</w:body></w:document>')
+    return buffer.getvalue()
+
+
+def xlsx_bytes(rows, *, tab="risk_register"):
+    import openpyxl
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = tab
+    for row in rows:
+        sheet.append(row)
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
     return buffer.getvalue()
 
 
@@ -268,8 +283,7 @@ class InstanceScopeTest(unittest.TestCase):
             ),
             ("02_통제운영대장", "risk_register"): table("risk_register", ["위험ID", "담당자"], ["R-08", None]),
             ("00_인스턴스_및_증적목록", "control_links"): table("control_links", ["파일", "통제 코드", "연결 인스턴스"],
-                                                            ["08_침해사고대응_및_복구절차서.pdf", "IEM-C-02", "치뽀 채용 서비스"],
-                                                            ["99_없는파일.pdf", "GOV-C-01", "치뽀컴퍼니 주식회사"]),
+                                                            ["08_침해사고대응_및_복구절차서.pdf", "IEM-C-02", "치뽀 채용 서비스"]),
         })
 
     def test_unconfigured_instance_reads_nothing(self):
@@ -299,6 +313,40 @@ class InstanceScopeTest(unittest.TestCase):
             ("02_통제운영대장", SERVICE, ("LCM-L-06",)),
             ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",)),
         ])
+
+    def test_document_links_canary_filter_excludes_other_instances(self):
+        links = sheets.document_links(settings(), self.source(), instance_id=COMPANY)
+        self.assertEqual([(link.file, link.instance_id) for link in links], [("02_통제운영대장", COMPANY)])
+
+    def test_control_link_provider_error_is_not_silently_ignored(self):
+        source = self.source()
+        original = source.table
+
+        def table_with_provider_failure(file, tab):
+            if tab == "control_links":
+                raise sheets.SheetsError("Google API에 연결하지 못했습니다.")
+            return original(file, tab)
+
+        source.table = table_with_provider_failure
+        with self.assertRaisesRegex(sheets.SheetsError, "연결"):
+            sheets.document_links(settings(), source)
+
+    def test_control_link_format_error_is_not_silently_ignored(self):
+        source = self.source()
+        source.tables[("00_인스턴스_및_증적목록", "control_links")] = table(
+            "control_links", ["파일", "통제 코드"], ["02_통제운영대장", "GOV-C-06"],
+        )
+        with self.assertRaisesRegex(sheets.SheetsError, "머리글"):
+            sheets.document_links(settings(), source)
+
+    def test_control_link_unknown_file_is_not_silently_ignored(self):
+        source = self.source()
+        source.tables[("00_인스턴스_및_증적목록", "control_links")] = table(
+            "control_links", ["파일", "통제 코드", "연결 인스턴스"],
+            ["99_없는파일.pdf", "GOV-C-01", "치뽀컴퍼니 주식회사"],
+        )
+        with self.assertRaisesRegex(sheets.SheetsError, "targets files"):
+            sheets.document_links(settings(), source)
 
 
 class InstanceModeTest(unittest.TestCase):
@@ -355,6 +403,7 @@ class GoogleDriveSourceTest(unittest.TestCase):
 
     def test_reads_sheet_values_and_builds_row_links(self):
         responses = [
+            {"id": "sheet-02", "name": "02_통제운영대장", "mimeType": sheets.GOOGLE_SHEETS_MIME, "size": "123"},
             {"properties": {"title": "02_통제운영대장"}, "sheets": [{"properties": {"title": "risk_register", "sheetId": 77}}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", "2026. 9. 30"]]}]},
             {"valueRanges": [{"values": [["위험ID", "기한"], ["R-1", 46295]]}]},
@@ -366,18 +415,74 @@ class GoogleDriveSourceTest(unittest.TestCase):
             risk = source.table("02_통제운영대장", "risk_register")
         self.assertEqual(risk.link(2), "https://docs.google.com/spreadsheets/d/sheet-02/edit#gid=77&range=A2")
         self.assertEqual(sheets.as_date(risk.rows[0][1]["기한"]), date(2026, 9, 30))
-        self.assertIn("valueRenderOption=FORMATTED_VALUE", urls[1])
-        self.assertIn("dateTimeRenderOption=SERIAL_NUMBER", urls[2])
+        self.assertIn("valueRenderOption=FORMATTED_VALUE", urls[2])
+        self.assertIn("dateTimeRenderOption=SERIAL_NUMBER", urls[3])
 
     def test_docx_is_downloaded_from_drive(self):
         data = docx_bytes([["대상", "기한", "담당", "근거"], ["고객사", "24시간", "칠은서", "계약"]])
         source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
-        with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", return_value=data) as request:
+        responses = [
+            json.dumps({"id": "doc-08", "name": "08.docx", "mimeType": sheets.DOCX_MIME, "size": str(len(data))}).encode(),
+            data,
+        ]
+        with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
             notice = source.table("08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한")
             ref = source.document("08_침해사고대응_및_복구절차서.docx")
-        self.assertIn("doc-08?alt=media", request.call_args_list[0].args[0])
+        self.assertIn("doc-08?alt=media", request.call_args_list[1].args[0])
         self.assertEqual(notice.link(2), "https://drive.google.com/file/d/doc-08/view")
         self.assertEqual(ref.fingerprint, sheets.hashlib.sha256(data).hexdigest())
+
+    def test_raw_xlsx_is_downloaded_and_parsed_from_drive(self):
+        data = xlsx_bytes([["위험ID", "기한"], ["R-1", datetime(2026, 9, 30)]])
+        source = sheets.GoogleDriveSource(sheets.load_targets(settings()), settings())
+        responses = [
+            json.dumps({"id": "sheet-02", "name": "02.xlsx", "mimeType": sheets.XLSX_MIME, "size": str(len(data))}).encode(),
+            data,
+        ]
+        with patch.object(source, "_access_token", return_value="token"), patch.object(source, "_request", side_effect=responses) as request:
+            risk = source.table("02_통제운영대장", "risk_register")
+            ref = source.document("02_통제운영대장")
+        self.assertEqual(risk.rows[0][1]["위험ID"].text, "R-1")
+        self.assertEqual(sheets.as_date(risk.rows[0][1]["기한"]), date(2026, 9, 30))
+        self.assertEqual(ref.media_type, sheets.XLSX_MIME)
+        self.assertIn("sheet-02?alt=media", request.call_args_list[1].args[0])
+
+    def test_xlsx_with_an_uncalculated_formula_is_not_a_false_rule_failure(self):
+        import openpyxl
+
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        sheet.title = "risk_register"
+        sheet.append(["위험ID", "기한"])
+        sheet.append(["R-1", "=DATE(2026,9,30)"])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        workbook.close()
+
+        with self.assertRaisesRegex(sheets.SheetsError, "수식 결과"):
+            sheets.xlsx_table(buffer.getvalue(), "02_통제운영대장", "risk_register", lambda row: "link")
+
+    def test_xlsx_archive_expansion_limit_is_a_safe_source_failure(self):
+        data = xlsx_bytes([["위험ID"], ["R-1"]])
+
+        with patch.object(sheets, "MAX_XLSX_UNCOMPRESSED_BYTES", 1), \
+             self.assertRaisesRegex(sheets.SheetsError, "압축 해제 크기"):
+            sheets.xlsx_table(data, "02_통제운영대장", "risk_register", lambda row: "link")
+
+    def test_local_xlsx_and_docx_are_read_as_binary_files(self):
+        docx = docx_bytes([["대상", "기한"], ["고객사", "24시간"]])
+        xlsx = xlsx_bytes([["위험ID", "담당자"], ["R-1", "담당자"]])
+        payload = json.loads(settings()["GOOGLE_SHEETS_TARGETS_JSON"])
+        payload["files"]["02_통제운영대장"]["local_file"] = "ledger.xlsx"
+        payload["files"]["08_침해사고대응_및_복구절차서.docx"]["local_file"] = "procedure.docx"
+        with TemporaryDirectory() as directory:
+            from pathlib import Path
+
+            Path(directory, "ledger.xlsx").write_bytes(xlsx)
+            Path(directory, "procedure.docx").write_bytes(docx)
+            source = sheets.LocalSource(directory, sheets.load_targets({"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload)}))
+            self.assertEqual(source.table("02_통제운영대장", "risk_register").rows[0][1]["위험ID"].text, "R-1")
+            self.assertEqual(source.table("08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한").rows[0][1]["대상"].text, "고객사")
 
     def test_local_directory_setting_replaces_google_drive(self):
         targets = sheets.load_targets(settings())
@@ -460,6 +565,47 @@ class DriveDocumentSyncTest(unittest.TestCase):
         connection = ScriptedConnection(lambda text, params: [])
         self.assertEqual(sheet_documents.sync_documents(connection, settings=settings(instances={})), [])
         self.assertEqual(connection.executed, [])
+
+    def test_control_links_error_is_returned_as_an_observable_document_failure(self):
+        source = FakeSource({
+            ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
+                ["1", "1", "IEM-C-12", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
+            ),
+            ("00_인스턴스_및_증적목록", "control_links"): table(
+                "control_links", ["파일", "통제 코드", "연결 인스턴스"],
+                ["99_없는파일.pdf", "IEM-C-12", "치뽀컴퍼니 주식회사"],
+            ),
+        })
+        connection = ScriptedConnection(lambda text, params: [])
+
+        result = sheet_documents.sync_documents(connection, settings=settings(), source=source, instance_id=COMPANY)
+
+        self.assertEqual(result[0]["status"], "unavailable")
+        self.assertEqual(result[0]["instance_id"], COMPANY)
+        self.assertIn("targets files", result[0]["error"])
+        self.assertEqual(connection.executed, [])
+
+    def test_instance_filter_never_queries_or_stores_other_instance(self):
+        source = FakeSource({
+            ("00_인스턴스_및_증적목록", "sheet_rules"): rules_table(
+                ["1", "1", "IEM-C-12", "", "치뽀컴퍼니 주식회사", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
+                ["2", "1", "IEM-C-12", "", "치뽀 채용지원 서비스", "08_침해사고대응_및_복구절차서.docx", "표: 대상, 기한", "필수칸", "기한", "", "", "전체", ""],
+            ),
+        }, documents={"08_침해사고대응_및_복구절차서.docx": docx_bytes([["대상", "기한"], ["고객사", "24시간"]])})
+
+        def answer(text, params):
+            if "FROM grc.instance_controls" in text:
+                self.assertEqual(params[0], COMPANY)
+                return [{"id": "090001000012", "control_key": "IEM-C-12"}]
+            if "FROM evidence.evidence_assets WHERE asset_key" in text or "FROM evidence.evidence_versions" in text or "FROM evidence.control_evidence_links" in text:
+                return []
+            return []
+
+        connection = ScriptedConnection(answer)
+        with patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version"):
+            result = sheet_documents.sync_documents(connection, settings=settings(), source=source, instance_id=COMPANY)
+        self.assertEqual([(item["file"], item["instance_id"]) for item in result], [("08_침해사고대응_및_복구절차서.docx", COMPANY)])
+        self.assertFalse(any(SERVICE in params for _, params in connection.executed if params))
 
 
 class SnapshotIntegrationTest(unittest.TestCase):
@@ -602,6 +748,28 @@ class RunDueSnapshotsTest(unittest.TestCase):
              patch.object(snapshots, "materialize_initial_snapshot_if_missing", side_effect=initial):
             snapshots.run_due_snapshots(ScriptedConnection(lambda text, params: []), only_instance_rules=True)
         self.assertEqual(seen, [("IAM-C-01", []), ("GOV-C-06", [])])
+
+    def test_instance_canary_never_materializes_another_instance(self):
+        other = snapshots.ScheduledControl(
+            id="090001000004", instance_id=SERVICE, common_control_id="080001000004",
+            control_key="LCM-L-06", title="LCM-L-06", frequency="daily",
+            created_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        )
+        seen = []
+
+        def initial(connection, control, **kwargs):
+            seen.append((control.instance_id, control.control_key))
+            return {"instance_control_id": control.id}
+
+        with patch.object(snapshots, "due_controls", return_value=[*self.controls(), other]), \
+             patch.object(snapshots.live, "instance_collector_targets", return_value={
+                 ("GOV-C-06", COMPANY), ("LCM-L-06", SERVICE),
+             }), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", side_effect=initial):
+            snapshots.run_due_snapshots(
+                ScriptedConnection(lambda text, params: []), only_instance_rules=True, instance_id=COMPANY,
+            )
+        self.assertEqual(seen, [(COMPANY, "GOV-C-06")])
 
 
 if __name__ == "__main__":

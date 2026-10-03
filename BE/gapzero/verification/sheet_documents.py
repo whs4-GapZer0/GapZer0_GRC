@@ -158,8 +158,13 @@ def sync_documents(
     collected_at: datetime | None = None,
     settings: Mapping[str, str] | None = None,
     source: google_sheets.Source | None = None,
+    instance_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Store changed Drive files as Evidence Versions and link them; return one entry per file."""
+    """Store changed Drive files as Evidence Versions and link them; return one entry per file.
+
+    ``instance_id`` is the worker canary boundary: source links and database
+    writes are limited to that configured GRC instance.
+    """
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     try:
@@ -167,12 +172,14 @@ def sync_documents(
         if not targets.configured_instance_ids():
             return []
         active = source or google_sheets.default_source(targets, settings)
-        links = google_sheets.document_links(settings, active)
+        links = google_sheets.document_links(settings, active, instance_id=instance_id)
     except google_sheets.SheetsError as error:
-        return [{"status": "unavailable", "error": str(error)}]
+        return [{"status": "unavailable", "instance_id": instance_id, "error": str(error)}]
 
     results: list[dict[str, Any]] = []
     for link in links:
+        if instance_id is not None and link.instance_id != instance_id:
+            continue
         controls = connection.execute(
             """
             SELECT control.id, common.control_key
