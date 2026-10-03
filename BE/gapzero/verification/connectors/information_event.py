@@ -70,6 +70,31 @@ class CollectorError(Exception):
     pass
 
 
+class ProviderHTTPError(CollectorError):
+    """Provider HTTP failure that keeps only the status and machine error code."""
+
+    def __init__(self, status: int, provider_code: str | None = None):
+        self.status = status
+        self.provider_code = provider_code
+        super().__init__(f"공급자 HTTP {status}")
+
+
+# Microsoft Graph returns this code for APIs that require Entra ID P1/P2.
+GRAPH_NON_PREMIUM_TENANT_ERROR = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
+
+
+def _provider_error_code(body: bytes) -> str | None:
+    if len(body) > 64 * 1024:
+        return None
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    detail = payload.get("error") if isinstance(payload, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return code if isinstance(code, str) and 0 < len(code) <= 128 and code.replace("_", "").isalnum() else None
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, msg, headers, newurl):  # type: ignore[override]
         raise CollectorError("리디렉션 응답은 허용되지 않습니다.")
@@ -91,7 +116,11 @@ def _default_transport(request: HttpRequest) -> HttpResponse:
                 raise CollectorError("응답 크기 제한을 초과했습니다.")
             return HttpResponse(response.status, body, response.url)
     except HTTPError as error:
-        raise CollectorError(f"공급자 HTTP {error.code}") from error
+        try:
+            body = error.read(64 * 1024 + 1)
+        except (OSError, ValueError):
+            body = b""
+        raise ProviderHTTPError(error.code, _provider_error_code(body if isinstance(body, bytes) else b"")) from error
     except (URLError, TimeoutError, OSError) as error:
         raise CollectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
 
@@ -110,10 +139,8 @@ def _response(request: HttpRequest, transport: Transport) -> Any:
         response = transport(request)
     except (TimeoutError, OSError) as error:
         raise CollectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
-    if response.status in (401, 403, 429):
-        raise CollectorError(f"공급자 HTTP {response.status}")
     if not 200 <= response.status < 300:
-        raise CollectorError(f"공급자 HTTP {response.status}")
+        raise ProviderHTTPError(response.status, _provider_error_code(response.body))
     _https(response.url, expected_host=urlparse(request.url).hostname)
     if len(response.body) > MAX_BYTES:
         raise CollectorError("응답 크기 제한을 초과했습니다.")
@@ -386,7 +413,11 @@ def _graph_token(config: Mapping[str, str] | None, transport: Transport) -> tupl
     tenant, client_id, secret, base = _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL")
     _https(base)
     token_url = f"https://login.microsoftonline.com/{quote(tenant, safe='')}/oauth2/v2.0/token"
-    body = urlencode({"client_id": client_id, "client_secret": secret, "scope": f"{base.rstrip('/')}/.default", "grant_type": "client_credentials"}).encode()
+    # Entra identifies Graph by its origin. A versioned API path such as
+    # ``/v1.0`` is not part of the resource and is rejected (AADSTS500011).
+    parsed = urlparse(base)
+    scope = f"{parsed.scheme}://{parsed.netloc}/.default"
+    body = urlencode({"client_id": client_id, "client_secret": secret, "scope": scope, "grant_type": "client_credentials"}).encode()
     payload = _response(HttpRequest("POST", token_url, {"Content-Type": "application/x-www-form-urlencoded"}, body), transport)
     token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not token:
@@ -421,8 +452,13 @@ def _wazuh_context(settings: Mapping[str, str], name: str) -> ssl.SSLContext:
         raise CollectorError("Wazuh CA bundle을 읽지 못했습니다.") from error
 
 
-def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime) -> tuple[str, list[dict[str, Any]]]:
+def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime, *, allow_truncated: bool = False) -> tuple[str, list[dict[str, Any]], int]:
     """Read a bounded alert window from the Wazuh *indexer*.
+
+    Returns ``(url, newest alerts, exact total)``. Correlation needs the
+    complete window and therefore rejects a truncated page. A finding-only
+    consumer may pass ``allow_truncated=True``: once one alert exists the
+    window is already a failure, and the exact total is still reported.
 
     The Wazuh server API manages agents, Syscollector, and FIM. Triggered
     alerts are stored in the ``wazuh-alerts-*`` index and must be queried from
@@ -457,11 +493,13 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
         or not isinstance(total_value, int)
         or total_value < 0
         or total_relation != "eq"
-        or total_value > MAX_ITEMS
-        or len(raw_items) != total_value
     ):
         raise CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
-    return url, [item["_source"] for item in raw_items]
+    complete = len(raw_items) == total_value and total_value <= MAX_ITEMS
+    truncated = total_value > MAX_ITEMS and len(raw_items) == MAX_ITEMS
+    if not complete and not (allow_truncated and truncated):
+        raise CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
+    return url, [item["_source"] for item in raw_items], total_value
 
 
 def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
@@ -471,8 +509,18 @@ def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *,
             raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
         token, base = _graph_token(config, transport)
         since = _now(now) - window
-        filter_value = quote(f"createdDateTime ge {since.isoformat().replace('+00:00', 'Z')}")
-        items = _graph_items(f"{base}/auditLogs/signIns?$filter={filter_value}&$top={MAX_ITEMS}", token, transport)
+        since_value = since.isoformat().replace('+00:00', 'Z')
+        filter_value = quote(f"createdDateTime ge {since_value}")
+        try:
+            items = _graph_items(f"{base}/auditLogs/signIns?$filter={filter_value}&$top={MAX_ITEMS}", token, transport)
+        except ProviderHTTPError as error:
+            if error.status != 403 or error.provider_code != GRAPH_NON_PREMIUM_TENANT_ERROR:
+                raise
+            # Entra ID Free tenants cannot read sign-in logs through Graph,
+            # but directory audit logs remain available for the same window.
+            audit_filter = quote(f"activityDateTime ge {since_value}")
+            audits = _graph_items(f"{base}/auditLogs/directoryAudits?$filter={audit_filter}&$top={MAX_ITEMS}", token, transport)
+            return normalize_observations([_obs("Microsoft Graph directory audits", "Entra tenant", f"{base}/auditLogs/directoryAudits", "inconclusive", f"Entra ID Free 테넌트라 sign-in 로그 API 대신 제한된 시간창의 디렉터리 감사 기록 {len(audits)}건을 읽었습니다. 승인 기준 없이는 통과로 판정하지 않습니다.", kind="directory_audit")])
         return normalize_observations([_obs("Microsoft Graph sign-ins", "Entra tenant", f"{base}/auditLogs/signIns", "inconclusive", f"{len(items)}건의 제한된 시간창 sign-in 기록을 읽었습니다. 승인 기준 없이는 통과로 판정하지 않습니다.", kind="sign_in")] )
     except CollectorError as error:
         return _inconclusive("Microsoft Graph sign-ins", "GRAPH_API_URL", error)
@@ -483,8 +531,10 @@ def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, tr
     try:
         if window <= timedelta() or window > timedelta(days=7):
             raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
-        url, alerts = _wazuh_alerts(config, transport, _now(now) - window)
+        url, alerts, total = _wazuh_alerts(config, transport, _now(now) - window, allow_truncated=True)
         results = []
+        if total > len(alerts):
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"시간창 내 Wazuh endpoint alert 총 {total}건 중 최근 {len(alerts)}건만 개별 기록했습니다.", kind="endpoint_alert"))
         for alert in alerts:
             alert_id = str(alert.get("id") or alert.get("timestamp") or "unknown")
             target = str(alert.get("agent", {}).get("name") if isinstance(alert.get("agent"), dict) else "endpoint")
@@ -506,7 +556,7 @@ def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, 
         token, graph = _graph_token(config, transport)
         since = _now(now) - window
         signins = _graph_items(f"{graph}/auditLogs/signIns?$top={MAX_ITEMS}", token, transport)
-        wazuh_url, alerts = _wazuh_alerts(config, transport, since)
+        wazuh_url, alerts, _total = _wazuh_alerts(config, transport, since)
         alert_text = json.dumps(alerts, ensure_ascii=False).lower()
         correlated = []
         for signin in signins:

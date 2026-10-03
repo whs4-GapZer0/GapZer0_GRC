@@ -295,10 +295,10 @@ Resources:
                     docker rm -f gapzero-proxy || true
                     docker rm -f gapzero-grc || true
                     docker rm -f gapzero-api || true
-                    docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
+                    docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
                     docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped "$app_image"
                     docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro "$proxy_image"
-                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
+                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e WAZUH_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
                     printf %s "$snapshot_worker_unit" > /etc/systemd/system/gapzero-snapshot-worker.service
                     chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service
                     systemctl daemon-reload
@@ -412,6 +412,15 @@ Resources:
                   - backup:ListRestoreJobs
                   - backup:ListRecoveryPointsByResource
                 Resource: '*'
+              - Sid: ListOnlyProwlerSourceArtifacts
+                # TVM-C-01 picks the newest fresh Prowler OCSF artifact, which
+                # needs ListObjectsV2 on this one prefix of the evidence bucket.
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt EvidenceBucket.Arn
+                Condition:
+                  StringLike:
+                    's3:prefix': exports/prowler/chibbo/*
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'
@@ -442,7 +451,10 @@ Resources:
       # A dynamic "latest" SSM AMI reference is resolved again on every stack
       # update and can replace this stateful deployment host unexpectedly.
       ImageId: !Ref WebInstanceAmiId
-      InstanceType: t3.micro
+      # The API/Next.js containers need more than the 1 GiB t3.micro headroom;
+      # keep the application host independent from the Wazuh manager and give
+      # the runtime enough memory to avoid OOM-killing Gunicorn workers.
+      InstanceType: t3.small
       IamInstanceProfile: !Ref WebInstanceProfile
       SecurityGroupIds:
         - !GetAtt WebSecurityGroup.GroupId

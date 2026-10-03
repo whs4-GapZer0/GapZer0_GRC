@@ -181,6 +181,72 @@ class InformationEventConnectorTest(unittest.TestCase):
         fresh = collect_event_source_freshness({k:v for k,v in CONFIG.items() if not k.startswith("WAZUH_")}, transport=Transport([]))
         self.assertEqual(fresh[0]["judgment"], "inconclusive")
 
+    def test_graph_activity_falls_back_to_directory_audits_on_entra_free(self):
+        non_premium = response({"error": {"code": "Authentication_RequestFromNonPremiumTenantOrB2CTenant", "message": "tenant detail"}}, "https://graph.example/v1.0/auditLogs/signIns", status=403)
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            non_premium,
+            response({"value": [{"id": "audit-1"}]}, "https://graph.example/v1.0/auditLogs/directoryAudits"),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z", transport.requests[2].url)
+        self.assertNotIn("tenant detail", str(result))
+
+    def test_alert_window_over_the_page_cap_is_still_a_failure_and_freshness_reads(self):
+        hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}}} for index in range(500)]
+        capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(len(result), 501)
+        self.assertTrue(all(item["judgment"] == "failed" for item in result))
+        self.assertIn("총 731건", result[0]["summary"])
+
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        fresh = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(fresh[0]["judgment"], "passed")
+
+    def test_correlation_still_requires_the_complete_alert_window(self):
+        hits = [{"_source": {"id": f"a{index}"}} for index in range(500)]
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response({"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_graph_wazuh_correlation(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
+    def test_inconsistent_alert_page_is_inconclusive(self):
+        broken = {"hits": {"total": {"value": 3, "relation": "eq"}, "hits": [{"_source": {"id": "a"}}]}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(broken, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
+    def test_graph_token_scope_uses_the_graph_origin_not_the_versioned_path(self):
+        from urllib.parse import parse_qs
+
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        form = parse_qs(transport.requests[0].body.decode())
+        self.assertEqual(form["scope"], ["https://graph.example/.default"])
+
+    def test_graph_activity_other_forbidden_errors_stay_inconclusive(self):
+        transport = Transport([
+            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
+            response({"error": {"code": "Authorization_RequestDenied"}}, "https://graph.example/v1.0/auditLogs/signIns", status=403),
+            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+        ])
+        result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+
     def test_azure_flow_log_aggregate_is_failed_when_rejected_count_exceeds_threshold(self):
         transport = Transport([response({
             "tables": [{
