@@ -22,6 +22,18 @@
   --accent: #edf6f3;
   --accent-foreground: #237565;
   --destructive: #cf4e45;
+  --judgment-pass-background: #f0fdf4;
+  --judgment-pass-foreground: #166534;
+  --judgment-pass-border: #86efac;
+  --judgment-fail-background: #fef2f2;
+  --judgment-fail-foreground: #b91c1c;
+  --judgment-fail-border: #fca5a5;
+  --judgment-pending-background: #fffbeb;
+  --judgment-pending-foreground: #92400e;
+  --judgment-pending-border: #fcd34d;
+  --judgment-neutral-background: #f1f5f9;
+  --judgment-neutral-foreground: #475569;
+  --judgment-neutral-border: #cbd5e1;
   --border: #e0e4df;
   --input: #d9ded8;
   --ring: #31b59f;
@@ -62,6 +74,18 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-judgment-pass-background: var(--judgment-pass-background);
+  --color-judgment-pass-foreground: var(--judgment-pass-foreground);
+  --color-judgment-pass-border: var(--judgment-pass-border);
+  --color-judgment-fail-background: var(--judgment-fail-background);
+  --color-judgment-fail-foreground: var(--judgment-fail-foreground);
+  --color-judgment-fail-border: var(--judgment-fail-border);
+  --color-judgment-pending-background: var(--judgment-pending-background);
+  --color-judgment-pending-foreground: var(--judgment-pending-foreground);
+  --color-judgment-pending-border: var(--judgment-pending-border);
+  --color-judgment-neutral-background: var(--judgment-neutral-background);
+  --color-judgment-neutral-foreground: var(--judgment-neutral-foreground);
+  --color-judgment-neutral-border: var(--judgment-neutral-border);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -382,6 +406,26 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .status-amber { color: #a66f1a; }
 .status-red { color: #bc433b; }
 .status-slate { color: #737c77; }
+.control-judgment-badge {
+  border-color: var(--judgment-neutral-border);
+  background: var(--judgment-neutral-background);
+  color: var(--judgment-neutral-foreground);
+}
+.control-judgment-badge[data-judgment="passed"] {
+  border-color: var(--judgment-pass-border);
+  background: var(--judgment-pass-background);
+  color: var(--judgment-pass-foreground);
+}
+.control-judgment-badge[data-judgment="failed"] {
+  border-color: var(--judgment-fail-border);
+  background: var(--judgment-fail-background);
+  color: var(--judgment-fail-foreground);
+}
+.control-judgment-badge[data-judgment="inconclusive"] {
+  border-color: var(--judgment-pending-border);
+  background: var(--judgment-pending-background);
+  color: var(--judgment-pending-foreground);
+}
 .dashboard-footer { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem 0 0; color: #9aa19d; font-size: 0.61rem; }
 
 @media (max-width: 1120px) {
