@@ -13,6 +13,19 @@ workflow:
   `exports/` versions expire after one day.
 - `gapzero/application-db`: a generated `gapzero_app` login secret. The EC2
   runtime role can read this secret but cannot read the RDS master secret.
+- `gapzero/runtime-deployment-configuration`: TLS, SAML metadata, and
+  authorization allowlist values. GitHub Actions writes a new encrypted
+  version from its protected secrets; EC2 reads it directly. SSM Run Command
+  payloads carry only this secret's ARN, never configuration values.
+- `gapzero-deploy-ec2`: a fixed SSM Command document. The GitHub OIDC role can
+  run only this document on `gapzero-web`, passing a SHA-shaped image revision
+  and a controlled database action through SSM environment-variable parameters;
+  it cannot invoke arbitrary remote shell commands.
+
+Release gate: apply the `bootstrap.yml` update and verify the deployment secret,
+the fixed SSM document, and the GitHub role policy before merging a workflow
+that references them. A main-branch deployment then writes the current protected
+configuration to Secrets Manager before invoking the document.
 - `gapzero-grc`: immutable-tag ECR repository. The deployment workflow stores
   the frontend, Flask API, and Nginx images here with distinct immutable tags.
 - `/opt/gapzero/auth/session-secret`: a 64-character Flask session-signing

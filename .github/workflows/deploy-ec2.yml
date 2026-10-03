@@ -64,23 +64,8 @@ jobs:
           test -n "$instance_id" && test "$instance_id" != "None"
 
           account_id="$(aws sts get-caller-identity --query Account --output text)"
-          db_host="$(aws rds describe-db-instances --db-instance-identifier "$RDS_IDENTIFIER" \
-            --query 'DBInstances[0].Endpoint.Address' --output text)"
-          db_admin_secret_arn="$(aws rds describe-db-instances --db-instance-identifier "$RDS_IDENTIFIER" \
-            --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)"
-          db_secret_arn="$(aws secretsmanager describe-secret --secret-id gapzero/application-db \
-            --query ARN --output text)"
-          evidence_bucket="gapzero-evidence-${account_id}-${AWS_REGION}"
-
-          test -n "$db_host" && test "$db_host" != "None"
-          test -n "$db_admin_secret_arn" && test "$db_admin_secret_arn" != "None"
-          test -n "$db_secret_arn" && test "$db_secret_arn" != "None"
           echo "instance_id=$instance_id" >> "$GITHUB_OUTPUT"
           echo "account_id=$account_id" >> "$GITHUB_OUTPUT"
-          echo "db_host=$db_host" >> "$GITHUB_OUTPUT"
-          echo "db_admin_secret_arn=$db_admin_secret_arn" >> "$GITHUB_OUTPUT"
-          echo "db_secret_arn=$db_secret_arn" >> "$GITHUB_OUTPUT"
-          echo "evidence_bucket=$evidence_bucket" >> "$GITHUB_OUTPUT"
 
       - name: Build new or reuse immutable application images
         id: image
@@ -167,10 +152,6 @@ jobs:
           TLS_CERT_B64: ${{ secrets.GAPZERO_TLS_CERT_B64 }}
           TLS_CA_BUNDLE_B64: ${{ secrets.GAPZERO_TLS_CA_BUNDLE_B64 }}
           TLS_PRIVATE_KEY_B64: ${{ secrets.GAPZERO_TLS_PRIVATE_KEY_B64 }}
-          EVIDENCE_BUCKET: ${{ steps.resources.outputs.evidence_bucket }}
-          DB_HOST: ${{ steps.resources.outputs.db_host }}
-          DB_SECRET_ARN: ${{ steps.resources.outputs.db_secret_arn }}
-          DB_ADMIN_SECRET_ARN: ${{ steps.resources.outputs.db_admin_secret_arn }}
           # Keep application code and its checked-in migration chain in sync on
           # ordinary push deployments. Manual dispatch remains explicit.
           DATABASE_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.database_action || 'migrate' }}
@@ -202,111 +183,36 @@ jobs:
           test -n "$SAML_METADATA_B64"
           test -n "$AUTH_ALLOWED_SUBJECTS$AUTH_ALLOWED_EMAIL_DOMAINS"
 
-          # Allowlist data is encoded before being inserted into the remote
-          # shell script. The session key is generated only on EC2.
+          # The deployment configuration is stored through Secrets Manager so
+          # the SSM Run Command contains only its ARN, never its values. The
+          # temporary file keeps values out of both shell arguments and logs.
           allowed_subjects_b64="$(printf %s "$AUTH_ALLOWED_SUBJECTS" | base64 | tr -d '\n')"
           allowed_domains_b64="$(printf %s "$AUTH_ALLOWED_EMAIL_DOMAINS" | base64 | tr -d '\n')"
+          export allowed_subjects_b64 allowed_domains_b64
+          runtime_deployment_config_file="$(mktemp)"
+          chmod 600 "$runtime_deployment_config_file"
+          trap 'rm -f "$runtime_deployment_config_file"' EXIT
+          jq -n '{
+            schema_version: 1,
+            tls_certificate_b64: env.TLS_CERT_B64,
+            tls_ca_bundle_b64: env.TLS_CA_BUNDLE_B64,
+            tls_private_key_b64: env.TLS_PRIVATE_KEY_B64,
+            saml_metadata_b64: env.SAML_METADATA_B64,
+            allowed_subjects_b64: env.allowed_subjects_b64,
+            allowed_domains_b64: env.allowed_domains_b64
+          }' > "$runtime_deployment_config_file"
+          aws secretsmanager put-secret-value \
+            --secret-id gapzero/runtime-deployment-configuration \
+            --secret-string "file://$runtime_deployment_config_file" >/dev/null
+          rm -f "$runtime_deployment_config_file"
+          trap - EXIT
 
-          snapshot_worker_unit="$(printf '%s\n' \
-            '[Unit]' \
-            'Description=GapZer0 scheduled Test and Review snapshot worker' \
-            'After=docker.service network-online.target' \
-            'Wants=network-online.target' \
-            '' \
-            '[Service]' \
-            'Type=oneshot' \
-            'TimeoutStartSec=10min' \
-            'StandardOutput=journal' \
-            'StandardError=journal' \
-            'SyslogIdentifier=gapzero-snapshot-worker' \
-            "Environment=AWS_REGION=${AWS_REGION}" \
-            "Environment=EVIDENCE_BUCKET=${EVIDENCE_BUCKET}" \
-            "Environment=DB_HOST=${DB_HOST}" \
-            "Environment=DB_NAME=${DB_NAME}" \
-            "Environment=DB_SECRET_ARN=${DB_SECRET_ARN}" \
-            'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' \
-            'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' \
-            "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" \
-            "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS ${API_IMAGE_URI} python live_verification_snapshot_worker.py")"
-          snapshot_worker_unit_b64="$(printf %s "$snapshot_worker_unit" | base64 | tr -d '\n')"
-
-          commands="$(jq -cn \
-            --arg region "$AWS_REGION" \
-            --arg registry "$registry" \
-            --arg image "$IMAGE_URI" \
-            --arg api_image "$API_IMAGE_URI" \
-            --arg proxy_image "$PROXY_IMAGE_URI" \
-            --arg evidence_bucket "$EVIDENCE_BUCKET" \
-            --arg db_host "$DB_HOST" \
-            --arg db_name "$DB_NAME" \
-            --arg db_secret_arn "$DB_SECRET_ARN" \
-            --arg db_admin_secret_arn "$DB_ADMIN_SECRET_ARN" \
-            --arg database_action "$DATABASE_ACTION" \
-            --arg certificate "$TLS_CERT_B64" \
-            --arg ca_bundle "$TLS_CA_BUNDLE_B64" \
-            --arg private_key "$TLS_PRIVATE_KEY_B64" \
-            --arg saml_metadata "$SAML_METADATA_B64" \
-            --arg allowed_subjects_b64 "$allowed_subjects_b64" \
-            --arg allowed_domains_b64 "$allowed_domains_b64" \
-            --arg snapshot_worker_unit "$snapshot_worker_unit_b64" '[
-            "set -euo pipefail",
-            "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
-            "systemctl disable --now gapzero-snapshot-worker.timer gapzero-snapshot-worker.service || true",
-            "rm -f /etc/systemd/system/gapzero-snapshot-worker.timer",
-            "if docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then docker rm -f gapzero-snapshot-worker; fi",
-            "# Prowler now runs on the isolated Chibbo Scanner EC2. Remove only the old web-host scheduler and runner; retained source artifacts remain in S3.",
-            "systemctl disable --now gapzero-prowler-chibbo-s3.timer gapzero-prowler-chibbo-s3.service || true",
-            "if docker container inspect gapzero-prowler-chibbo-s3 >/dev/null 2>&1; then docker rm -f gapzero-prowler-chibbo-s3; fi",
-            "rm -f /etc/systemd/system/gapzero-prowler-chibbo-s3.service /etc/systemd/system/gapzero-prowler-chibbo-s3.timer /usr/local/libexec/gapzero-run-prowler-chibbo-s3",
-            "systemctl daemon-reload",
-            "# Reclaim images and cache left by immutable SHA-tagged deployments before downloading a new image.",
-            "docker container prune --force",
-            "docker image prune --all --force",
-            "docker builder prune --all --force || true",
-            "docker pull \($image)",
-            "docker pull \($api_image)",
-            "docker pull \($proxy_image)",
-            "install -d -m 700 /opt/gapzero/tls",
-            "printf %s \"\($certificate)\" | base64 --decode > /opt/gapzero/tls/certificate.crt",
-            "printf %s \"\($ca_bundle)\" | base64 --decode > /opt/gapzero/tls/ca_bundle.crt",
-            "printf %s \"\($private_key)\" | base64 --decode > /opt/gapzero/tls/private.key",
-            "cat /opt/gapzero/tls/certificate.crt /opt/gapzero/tls/ca_bundle.crt > /opt/gapzero/tls/fullchain.pem",
-            "chmod 600 /opt/gapzero/tls/private.key",
-            "install -d -m 755 /opt/gapzero/auth",
-            "printf %s \"\($saml_metadata)\" | base64 --decode > /opt/gapzero/auth/iam-identity-center-metadata.xml",
-            "chmod 644 /opt/gapzero/auth/iam-identity-center-metadata.xml",
-            "if [ ! -s /opt/gapzero/auth/session-secret ]; then umask 077; head -c 48 /dev/urandom | base64 | tr -d \"\\n\" > /opt/gapzero/auth/session-secret; fi",
-            "printf %s \"\($allowed_subjects_b64)\" | base64 --decode > /opt/gapzero/auth/allowed-subjects",
-            "printf %s \"\($allowed_domains_b64)\" | base64 --decode > /opt/gapzero/auth/allowed-domains",
-            "chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains",
-            "chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains",
-            "docker network inspect gapzero-network >/dev/null 2>&1 || docker network create gapzero-network",
-            "case \"\($database_action)\" in",
-            "  bootstrap) docker run --rm --network gapzero-network -e \"AWS_REGION=\($region)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" -e \"DB_ADMIN_SECRET_ARN=\($db_admin_secret_arn)\" \($api_image) python database.py bootstrap ;;",
-            "  migrate) docker run --rm --network gapzero-network -e \"AWS_REGION=\($region)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" \($api_image) python database.py migrate ;;",
-            "  inspect) docker run --rm --network gapzero-network -e \"AWS_REGION=\($region)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" \($api_image) python database.py inspect ;;",
-            "  none) ;;",
-            "  *) echo \"Unsupported database action: \($database_action)\" >&2; exit 2 ;;",
-            "esac",
-            "docker rm -f gapzero-proxy || true",
-            "docker rm -f gapzero-grc || true",
-            "docker rm -f gapzero-api || true",
-            "docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e \"AWS_REGION=\($region)\" -e \"EVIDENCE_BUCKET=\($evidence_bucket)\" -e \"DB_HOST=\($db_host)\" -e \"DB_NAME=\($db_name)\" -e \"DB_SECRET_ARN=\($db_secret_arn)\" -e \"SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors\" -e \"GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json\" -e \"GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr\" -e \"GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata\" -e \"GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml\" -e \"GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret\" -e \"GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects\" -e \"GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains\" -v /opt/gapzero/auth:/opt/gapzero/auth:ro \($api_image)",
-            "docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped \($image)",
-            "docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro \($proxy_image)",
-            "printf %s \"\($snapshot_worker_unit)\" | base64 --decode > /etc/systemd/system/gapzero-snapshot-worker.service",
-            "chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service",
-            "systemctl daemon-reload",
-            "docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy",
-            "# The new containers retain their images; this releases images from the previous deployment.",
-            "docker image prune --all --force",
-            "docker builder prune --all --force || true",
-            "docker system df"
-          ]')"
+          parameters="$(IMAGE_REVISION="$GITHUB_SHA" DATABASE_ACTION="$DATABASE_ACTION" \
+            ./scripts/build-deployment-ssm-parameters.sh)"
           command_id="$(aws ssm send-command \
-            --document-name AWS-RunShellScript \
+            --document-name gapzero-deploy-ec2 \
             --instance-ids "$INSTANCE_ID" \
-            --parameters "$(jq -cn --argjson commands "$commands" '{commands: $commands}')" \
+            --parameters "$parameters" \
             --query 'Command.CommandId' --output text)"
 
           # The AWS CLI command-executed waiter only checks for about 100

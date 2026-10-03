@@ -178,6 +178,135 @@ Resources:
         - Key: Project
           Value: GapZer0
 
+  RuntimeDeploymentConfigurationSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: Deployment-time TLS and identity-provider configuration. The GitHub deployment role may add versions and the EC2 runtime role may only read them.
+    Properties:
+      Name: gapzero/runtime-deployment-configuration
+      Description: >-
+        GapZer0 deployment-time TLS, SAML metadata, and authorization allowlist
+        configuration. It is never passed in an SSM Run Command payload.
+      GenerateSecretString:
+        SecretStringTemplate: '{"schema_version":1}'
+        GenerateStringKey: bootstrap_nonce
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\\'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  GapZer0DeploymentCommandDocument:
+    Type: AWS::SSM::Document
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: Fixed command document for the GitHub deployment role. It accepts only an image revision and a database action, never arbitrary shell commands.
+    Properties:
+      Name: gapzero-deploy-ec2
+      DocumentType: Command
+      DocumentFormat: YAML
+      UpdateMethod: NewVersion
+      TargetType: /AWS::EC2::Instance
+      Content:
+        schemaVersion: '2.2'
+        description: Deploy a verified GapZer0 image revision to the provisioned EC2 host.
+        parameters:
+          ImageRevision:
+            type: String
+            description: Lowercase 40-character Git commit SHA used for immutable image tags.
+            interpolationType: ENV_VAR
+            allowedPattern: '^[0-9a-f]{40}$'
+          DatabaseAction:
+            type: String
+            description: Controlled database action to run before starting application containers.
+            interpolationType: ENV_VAR
+            allowedValues:
+              - bootstrap
+              - migrate
+              - inspect
+              - none
+        mainSteps:
+          - action: aws:runShellScript
+            name: deployGapZer0
+            precondition:
+              StringEquals:
+                - platformType
+                - Linux
+            inputs:
+              timeoutSeconds: '1200'
+              runCommand:
+                - !Sub |
+                    set -euo pipefail
+                    registry="${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}"
+                    image_revision="$SSM_ImageRevision"
+                    database_action="$SSM_DatabaseAction"
+                    app_image="$registry/gapzero-grc:$image_revision"
+                    api_image="$registry/gapzero-grc:api-$image_revision"
+                    proxy_image="$registry/gapzero-grc:nginx-$image_revision"
+                    evidence_bucket="${EvidenceBucket}"
+                    db_host="${Database.Endpoint.Address}"
+                    db_secret_arn="${ApplicationDatabaseSecret}"
+                    db_admin_secret_arn="${Database.MasterUserSecret.SecretArn}"
+
+                    aws ecr get-login-password --region ${AWS::Region} | docker login --username AWS --password-stdin "$registry"
+                    systemctl disable --now gapzero-snapshot-worker.timer gapzero-snapshot-worker.service || true
+                    rm -f /etc/systemd/system/gapzero-snapshot-worker.timer
+                    if docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then docker rm -f gapzero-snapshot-worker; fi
+                    # Prowler runs on the isolated Chibbo Scanner EC2. Remove only the old web-host scheduler and runner; retained source artifacts remain in S3.
+                    systemctl disable --now gapzero-prowler-chibbo-s3.timer gapzero-prowler-chibbo-s3.service || true
+                    if docker container inspect gapzero-prowler-chibbo-s3 >/dev/null 2>&1; then docker rm -f gapzero-prowler-chibbo-s3; fi
+                    rm -f /etc/systemd/system/gapzero-prowler-chibbo-s3.service /etc/systemd/system/gapzero-prowler-chibbo-s3.timer /usr/local/libexec/gapzero-run-prowler-chibbo-s3
+                    systemctl daemon-reload
+                    docker container prune --force
+                    docker image prune --all --force
+                    docker builder prune --all --force || true
+                    docker pull "$app_image"
+                    docker pull "$api_image"
+                    docker pull "$proxy_image"
+
+                    runtime_deployment_config="$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id gapzero/runtime-deployment-configuration --query SecretString --output text)"
+                    write_deployment_value() { local selector="$1" destination="$2"; jq -er "$selector" <<< "$runtime_deployment_config" | base64 --decode > "$destination"; }
+                    install -d -m 700 /opt/gapzero/tls
+                    write_deployment_value .tls_certificate_b64 /opt/gapzero/tls/certificate.crt
+                    write_deployment_value .tls_ca_bundle_b64 /opt/gapzero/tls/ca_bundle.crt
+                    write_deployment_value .tls_private_key_b64 /opt/gapzero/tls/private.key
+                    cat /opt/gapzero/tls/certificate.crt /opt/gapzero/tls/ca_bundle.crt > /opt/gapzero/tls/fullchain.pem
+                    chmod 600 /opt/gapzero/tls/private.key
+                    install -d -m 755 /opt/gapzero/auth
+                    write_deployment_value .saml_metadata_b64 /opt/gapzero/auth/iam-identity-center-metadata.xml
+                    chmod 644 /opt/gapzero/auth/iam-identity-center-metadata.xml
+                    if [ ! -s /opt/gapzero/auth/session-secret ]; then umask 077; head -c 48 /dev/urandom | base64 | tr -d "\n" > /opt/gapzero/auth/session-secret; fi
+                    write_deployment_value .allowed_subjects_b64 /opt/gapzero/auth/allowed-subjects
+                    write_deployment_value .allowed_domains_b64 /opt/gapzero/auth/allowed-domains
+                    unset runtime_deployment_config
+                    chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains
+                    chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains
+                    docker network inspect gapzero-network >/dev/null 2>&1 || docker network create gapzero-network
+                    case "$database_action" in
+                      bootstrap) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "DB_ADMIN_SECRET_ARN=$db_admin_secret_arn" "$api_image" python database.py bootstrap ;;
+                      migrate) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" "$api_image" python database.py migrate ;;
+                      inspect) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" "$api_image" python database.py inspect ;;
+                      none) ;;
+                      *) echo "Unsupported database action" >&2; exit 2 ;;
+                    esac
+                    docker rm -f gapzero-proxy || true
+                    docker rm -f gapzero-grc || true
+                    docker rm -f gapzero-api || true
+                    docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
+                    docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped "$app_image"
+                    docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro "$proxy_image"
+                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
+                    printf %s "$snapshot_worker_unit" > /etc/systemd/system/gapzero-snapshot-worker.service
+                    chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service
+                    systemctl daemon-reload
+                    docker ps --filter name=gapzero-api --filter name=gapzero-grc --filter name=gapzero-proxy
+                    docker image prune --all --force
+                    docker builder prune --all --force || true
+                    docker system df
+
   WebRuntimeRole:
     Type: AWS::IAM::Role
     Metadata:
@@ -231,6 +360,10 @@ Resources:
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref ApplicationDatabaseSecret
+              - Sid: ReadOnlyRuntimeDeploymentConfiguration
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref RuntimeDeploymentConfigurationSecret
               - !If
                 - AllowDatabaseBootstrapAdminSecretAccess
                 - Sid: TemporaryBootstrapReadOfRdsMasterSecret
@@ -415,10 +548,10 @@ Resources:
                 Action:
                   - rds:DescribeDBInstances
                 Resource: '*'
-              - Sid: DiscoverOnlyApplicationDatabaseSecret
+              - Sid: WriteOnlyRuntimeDeploymentConfiguration
                 Effect: Allow
-                Action: secretsmanager:DescribeSecret
-                Resource: !Ref ApplicationDatabaseSecret
+                Action: secretsmanager:PutSecretValue
+                Resource: !Ref RuntimeDeploymentConfigurationSecret
               - Sid: StartOnlyGapZer0Database
                 Effect: Allow
                 Action:
@@ -435,7 +568,7 @@ Resources:
                 Action: ssm:SendCommand
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}'
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${GapZer0DeploymentCommandDocument}'
 Outputs:
   GitHubDeployRoleArn:
     Description: Role assumed by the GitHub Actions workflow through OIDC.
