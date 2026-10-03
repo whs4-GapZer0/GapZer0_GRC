@@ -1,0 +1,86 @@
+"""Regression tests for the deployment-time secret transport boundary."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+DEPLOY_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "deploy-ec2.yml"
+BOOTSTRAP_TEMPLATE = REPOSITORY_ROOT / "infra" / "aws" / "bootstrap.yml"
+PARAMETER_BUILDER = REPOSITORY_ROOT / "scripts" / "build-deployment-ssm-parameters.sh"
+
+
+class DeploymentSecretBoundaryTests(unittest.TestCase):
+    def test_remote_ssm_command_reads_the_deployment_secret_by_arn(self) -> None:
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIn("--document-name gapzero-deploy-ec2", workflow)
+        self.assertIn("secretsmanager put-secret-value", workflow)
+        self.assertIn('"file://$runtime_deployment_config_file"', workflow)
+        self.assertNotIn("AWS-RunShellScript", workflow)
+
+    def test_remote_ssm_command_does_not_embed_deployment_secret_values(self) -> None:
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+
+        for forbidden in (
+            "--argjson commands",
+            "runtime_deployment_config=",
+            "write_deployment_value .tls_private_key_b64",
+            "write_deployment_value .saml_metadata_b64",
+        ):
+            self.assertNotIn(forbidden, workflow)
+
+    def test_serialized_ssm_parameters_exclude_deployment_secret_sentinels(self) -> None:
+        sentinels = {
+            "TLS_CERT_B64": "certificate-sentinel",
+            "TLS_CA_BUNDLE_B64": "ca-bundle-sentinel",
+            "TLS_PRIVATE_KEY_B64": "private-key-sentinel",
+            "SAML_METADATA_B64": "saml-metadata-sentinel",
+            "AUTH_ALLOWED_SUBJECTS": "subjects-sentinel",
+            "AUTH_ALLOWED_EMAIL_DOMAINS": "domains-sentinel",
+        }
+        completed = subprocess.run(
+            [str(PARAMETER_BUILDER)],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                **sentinels,
+                "IMAGE_REVISION": "a" * 40,
+                "DATABASE_ACTION": "migrate",
+            },
+        )
+        parameters = json.loads(completed.stdout)
+
+        self.assertEqual(parameters, {"ImageRevision": ["a" * 40], "DatabaseAction": ["migrate"]})
+        for sentinel in sentinels.values():
+            self.assertNotIn(sentinel, completed.stdout)
+
+    def test_template_scopes_runtime_read_and_deployment_write_to_one_secret(self) -> None:
+        template = BOOTSTRAP_TEMPLATE.read_text(encoding="utf-8")
+
+        self.assertIn("RuntimeDeploymentConfigurationSecret:", template)
+        self.assertIn("GapZer0DeploymentCommandDocument:", template)
+        self.assertIn("UpdateMethod: NewVersion", template)
+        self.assertIn("Name: gapzero/runtime-deployment-configuration", template)
+        self.assertIn("Sid: ReadOnlyRuntimeDeploymentConfiguration", template)
+        self.assertIn("Sid: WriteOnlyRuntimeDeploymentConfiguration", template)
+        self.assertIn("Action: secretsmanager:PutSecretValue", template)
+        self.assertIn("Resource: !Ref RuntimeDeploymentConfigurationSecret", template)
+        self.assertIn("interpolationType: ENV_VAR", template)
+        self.assertIn("allowedPattern: '^[0-9a-f]{40}$'", template)
+        self.assertNotIn("AWS-RunShellScript", template)
+
+    def test_fixed_document_preserves_keyless_google_runtime_configuration(self) -> None:
+        template = BOOTSTRAP_TEMPLATE.read_text(encoding="utf-8")
+
+        self.assertIn("GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json", template)
+        self.assertIn("-e GOOGLE_APPLICATION_CREDENTIALS", template)
+
+
+if __name__ == "__main__":
+    unittest.main()
