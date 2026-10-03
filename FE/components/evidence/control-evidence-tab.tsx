@@ -186,13 +186,6 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
       </CardContent>
     </Card>
 
-    <Card>
-      <CardContent className="grid gap-3 pt-6 text-sm sm:grid-cols-2">
-        <div><p className="font-semibold">증적 확인 (이 탭)</p><p className="mt-1 leading-6 text-muted-foreground">{automatedCollection ? "자동 수집된 Evidence Version과 원본 정보를 열람합니다. 수동 업로드·연결·검토는 수집기 기록의 무결성을 위해 제공하지 않습니다." : "요청한 대상·기간의 자료인지, 필수 항목과 서명이 있는지 확인합니다. 결과: 확인 완료 / 반려."}</p></div>
-        <div><p className="font-semibold">준수 판정 (검증·재시험 탭)</p><p className="mt-1 leading-6 text-muted-foreground">확인된 증적을 근거로 통제가 실제로 지켜졌는지 판단합니다. 결과: Pass / Fail / Partial.</p></div>
-      </CardContent>
-    </Card>
-
     <Dialog open={assignmentTarget !== null} onOpenChange={open => { if (!open) setAssignmentTarget(null); }}><DialogContent><DialogHeader><DialogTitle>증적 요청 담당자</DialogTitle><DialogDescription>요청 자료를 제출할 담당자를 지정합니다.</DialogDescription></DialogHeader>{assignmentTarget && <AssignmentEditor path={"/evidence-requests/" + assignmentTarget.id} onChanged={() => { setAssignmentTarget(null); void load().catch(error => setNotice(problemNotice(error))); }} />}</DialogContent></Dialog>
     {!automatedCollection && requestOpen ? <CreateRequestDialog defaultAssignee={ownerName} open={requestOpen} onOpenChange={setRequestOpen} onSubmit={(input) => run(async () => {
       const created = await createEvidenceRequest({ ...input, instance_control_id: instanceControlId });
