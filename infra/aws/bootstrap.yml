@@ -34,6 +34,12 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional exact cross-account Chibbo posture-read role ARN. Leave empty to use this account's GapZeroReadOnlyRole.
+  WebInstanceAmiId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-0870825cefcaafcc8
+    Description: >-
+      Approved ap-northeast-2 AMI for gapzero-web. Change this parameter only
+      in an explicit, planned instance replacement.
 
 Conditions:
   AllowDatabaseBootstrapAdminSecretAccess: !Equals [!Ref AllowDatabaseBootstrapAdminSecretAccess, 'true']
@@ -298,7 +304,9 @@ Resources:
       com.aws.cloudformation.Context:
         Description: SSM-managed runtime host using IMDSv2, including access from Docker containers.
     Properties:
-      ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+      # A dynamic "latest" SSM AMI reference is resolved again on every stack
+      # update and can replace this stateful deployment host unexpectedly.
+      ImageId: !Ref WebInstanceAmiId
       InstanceType: t3.micro
       IamInstanceProfile: !Ref WebInstanceProfile
       SecurityGroupIds:
@@ -319,6 +327,8 @@ Resources:
           Value: gapzero-web
         - Key: Project
           Value: GapZer0
+        - Key: GapZer0SnapshotScheduler
+          Value: 'true'
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash

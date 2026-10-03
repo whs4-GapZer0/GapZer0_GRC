@@ -1,0 +1,140 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  EventBridge Scheduler ownership of the GapZer0 live-verification snapshot
+  worker. The scheduler can invoke only the fixed SSM document on instances
+  explicitly tagged for this worker.
+
+Parameters:
+  ScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues:
+      - DISABLED
+      - ENABLED
+    Description: Deploy disabled, validate the SSM command once, then enable.
+
+Resources:
+  SnapshotWorkerScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: gapzero-live-verification
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: LiveVerificationSnapshots
+
+  SnapshotWorkerDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: gapzero-live-verification-snapshot-worker-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  SnapshotWorkerCommandDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: gapzero-run-live-verification-snapshot-worker
+      DocumentType: Command
+      DocumentFormat: YAML
+      TargetType: /AWS::EC2::Instance
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Start the fixed GapZer0 live-verification snapshot worker once.
+        mainSteps:
+          - action: aws:runShellScript
+            name: startSnapshotWorker
+            precondition:
+              StringEquals:
+                - platformType
+                - Linux
+            inputs:
+              timeoutSeconds: '600'
+              runCommand:
+                - systemctl start gapzero-snapshot-worker.service
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: LiveVerificationSnapshots
+
+  SnapshotWorkerSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: gapzero-live-verification-snapshot-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlySchedulerGroupCanAssumeThisRole
+            Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !GetAtt SnapshotWorkerScheduleGroup.Arn
+      Policies:
+        - PolicyName: RunOnlyTheSnapshotWorkerDocument
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: RunTheFixedDocumentOnly
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${SnapshotWorkerCommandDocument}'
+              - Sid: RunOnlyOnExplicitlyTaggedInstances
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+                Condition:
+                  StringEquals:
+                    'ssm:resourceTag/GapZer0SnapshotScheduler': 'true'
+              - Sid: DeliverUndeliverableInvocationsToTheDedicatedQueue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt SnapshotWorkerDeadLetterQueue.Arn
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: LiveVerificationSnapshots
+
+  SnapshotWorkerSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: gapzero-live-verification-snapshot-worker-every-15-minutes
+      GroupName: !Ref SnapshotWorkerScheduleGroup
+      Description: Starts the GapZer0 snapshot worker; the application decides which controls are due.
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      ScheduleExpression: rate(15 minutes)
+      State: !Ref ScheduleState
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ssm:sendCommand
+        RoleArn: !GetAtt SnapshotWorkerSchedulerRole.Arn
+        # Keep the scheduler payload free of credentials and output-destination
+        # configuration. Run Command keeps execution metadata, while the worker
+        # itself records verification snapshots as application evidence.
+        Input: !Sub >-
+          {"DocumentName":"${SnapshotWorkerCommandDocument}","Targets":[{"Key":"tag:GapZer0SnapshotScheduler","Values":["true"]}],"MaxConcurrency":"1","MaxErrors":"0","TimeoutSeconds":600,"Comment":"EventBridge Scheduler: GapZer0 live-verification snapshot worker"}
+        DeadLetterConfig:
+          Arn: !GetAtt SnapshotWorkerDeadLetterQueue.Arn
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 3600
+          MaximumRetryAttempts: 2
+
+Outputs:
+  ScheduleName:
+    Description: EventBridge Scheduler name for the snapshot worker.
+    Value: !Ref SnapshotWorkerSchedule
+  ScheduleGroupArn:
+    Description: Scheduler group that is allowed to assume the execution role.
+    Value: !GetAtt SnapshotWorkerScheduleGroup.Arn
+  CommandDocumentName:
+    Description: Fixed SSM Command document invoked by the scheduler.
+    Value: !Ref SnapshotWorkerCommandDocument
+  DeadLetterQueueUrl:
+    Description: Queue containing failed Scheduler deliveries.
+    Value: !Ref SnapshotWorkerDeadLetterQueue
