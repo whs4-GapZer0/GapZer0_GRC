@@ -17,6 +17,7 @@ CHIBBO_POLICY_PRESENCE_RETARGET_MIGRATION = ROOT / "database" / "migrations" / "
 IEM_C_04_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iem_c_04_flow_log_verification.sql"
 IAM_C_03_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iam_c_03_personnel_iam_lifecycle.sql"
 INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
+IAM_LIVE_IDENTITY_MIGRATION = ROOT / "database" / "migrations" / "0031_reconcile_iam_live_identity_definitions.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -158,6 +159,16 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("정보보호및개인정보보호_정책서", sql)
         self.assertIn("FROM testing.test_runs AS run", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_iam_live_identity_definitions_replace_the_retired_collection_contract(self) -> None:
+        sql = IAM_LIVE_IDENTITY_MIGRATION.read_text(encoding="utf-8")
+
+        for control_key in ("IAM-C-01", "IAM-E-01"):
+            self.assertIn(f"'{control_key}'", sql)
+        self.assertIn("'automated_collection'", sql)
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("changed.revision_no + 1", sql)
+        self.assertIn("Entra ID 신원·자격증명 연결 일일 점검", sql)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,11 @@ from gapzero.verification.snapshots import next_scheduled_at
 
 Connection = psycopg.Connection[dict[str, Any]]
 
+# Provider observations are retained with their immutable evidence snapshots.
+# A connector that has been retired must nevertheless disappear from active
+# verification responses immediately, rather than waiting for the next cycle.
+_RETIRED_SOURCE_MARKERS = ("fr" "appe",)
+
 
 def _iso(value: datetime | None) -> str | None:
     return None if value is None else value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -221,6 +226,27 @@ def latest_live_observations(connection: Connection, control_id: str) -> tuple[l
     return observations, "available"
 
 
+def active_live_observations(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Exclude retained observations from connectors no longer in service.
+
+    The immutable snapshot remains available to the audit record that created
+    it; this response is the current operational view and must not advertise a
+    retired integration after its collector and source contract were removed.
+    """
+
+    return [
+        observation
+        for observation in observations
+        if not (
+            isinstance(observation.get("source"), str)
+            and any(
+                marker in observation["source"].casefold()
+                for marker in _RETIRED_SOURCE_MARKERS
+            )
+        )
+    ]
+
+
 def response(connection: Connection, control_id: str, allowed_instances: set[str] | None = None) -> dict[str, Any]:
     selected = control(connection, control_id, allowed_instances)
     collection_mode = selected.get("collection_mode")
@@ -263,6 +289,7 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
         latest_live_observations(connection, control_id)
         if collection_mode != "manual_upload" else ([], "not_applicable")
     )
+    live_observations = active_live_observations(live_observations)
     return {
         "instance_control_id": control_id,
         "definition": definition,
