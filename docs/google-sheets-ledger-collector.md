@@ -63,7 +63,7 @@ cd BE
 
 1. BE 환경변수 (저장소 파일은 고치지 않고 환경변수로만 설정)
    - `GOOGLE_SHEETS_LOCAL_DIR=<증적 폴더 복사본>`: 구글 드라이브 대신 로컬 파일을 읽는다.
-   - `GOOGLE_SHEETS_TARGETS_JSON=<targets JSON>`: 자동 항목은 `scope: all_active_instances`를 쓴다. `instances`는 수동 `control_links`가 있을 때만 **로컬 DB의** 인스턴스 ID를 넣는다.
+   - `GOOGLE_SHEETS_TARGETS_JSON=<targets JSON>`: 자동 항목은 `scope: all_active_instances`를 쓴다. 명시 `instance_id` 자동 항목은 호환 파서가 읽더라도 운영 병합에서 제외한다. `instances`는 수동 `control_links`가 있을 때만 **로컬 DB의** 인스턴스 ID를 넣는다.
 2. 워커 canary 실행: `--instance-id`는 반드시 `--only-instance-rules`와 함께 쓴다. 전역 자동 항목이라도 이 조합에서는 지정한 활성 Instance Control 하나에만 Drive 검증과 증적 동기화를 수행하고 AWS·SaaS 연동 및 queued retest를 건너뛴다.
    ```bash
    cd BE

@@ -387,8 +387,10 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     except (OSError, json.JSONDecodeError) as error:
         raise SheetsError("구글 시트 수집 설정(targets)을 읽지 못했습니다.") from error
     if override and isinstance(payload, dict) and isinstance(bundled, dict):
-        # Runtime target overrides must not silently disable product-owned
-        # Drive checks or replace their reviewed Drive file mappings.
+        # Runtime target overrides may add global checks, but may never make
+        # an automatic Drive check instance-specific.  This keeps the
+        # production policy reviewable and prevents an older secret from
+        # silently restoring a stale per-instance collector.
         bundled_checks = bundled.get("document_presence_checks", [])
         bundled_due_checks = bundled.get("ledger_due_date_checks", [])
         bundled_supporting_documents = bundled.get("global_supporting_documents", [])
@@ -425,10 +427,23 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                         return True
                 return False
 
+            def is_legacy_instance_scoped_automatic_check(item: object) -> bool:
+                """Return true only for a valid-shape legacy static target.
+
+                Invalid scopes still flow to the normal parser so a broken
+                runtime setting remains visible instead of being ignored.
+                """
+
+                return (
+                    isinstance(item, dict)
+                    and not str(item.get("scope") or "").strip()
+                    and bool(str(item.get("instance_id") or "").strip())
+                )
+
             merged_checks = [
                 item for item in configured_checks
-                if not isinstance(item, dict)
-                or not superseded_by_product_check(item)
+                if not is_legacy_instance_scoped_automatic_check(item)
+                and not superseded_by_product_check(item)
             ]
             bundled_due_identities = {
                 (item.get("control_key"), item.get("file"), item.get("tab"), item.get("date_column"))
@@ -436,8 +451,11 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
             }
             merged_due_checks = [
                 item for item in configured_due_checks
-                if not isinstance(item, dict)
-                or (item.get("control_key"), item.get("file"), item.get("tab"), item.get("date_column")) not in bundled_due_identities
+                if not is_legacy_instance_scoped_automatic_check(item)
+                and (
+                    not isinstance(item, dict)
+                    or (item.get("control_key"), item.get("file"), item.get("tab"), item.get("date_column")) not in bundled_due_identities
+                )
             ]
             def supporting_identity(item: object) -> tuple[object, tuple[str, ...]] | None:
                 if not isinstance(item, dict) or not isinstance(item.get("control_keys"), list):
