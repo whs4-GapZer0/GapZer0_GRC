@@ -15,7 +15,7 @@ PREFIX = "exports/prowler/chibbo/"
 CONFIG = {"EVIDENCE_BUCKET": "gapzero-evidence"}
 
 
-def finding(*, check_id: str = "aws_rds_instance_public_access", status: str = "FAIL", uid: str = "finding-1") -> dict[str, object]:
+def finding(*, check_id: str = "rds_instance_no_public_access", status: str = "FAIL", uid: str = "finding-1") -> dict[str, object]:
     return {
         "class_uid": 2001,
         "status": "New",
@@ -90,6 +90,25 @@ class ProwlerConnectorTest(unittest.TestCase):
                 self.assertEqual(result[0]["judgment"], "inconclusive")
                 self.assertIn(expected, result[0]["summary"])
 
+    def test_uses_latest_fresh_artifact_that_contains_a_tvm_check(self) -> None:
+        tvm = PREFIX + "tvm.ocsf.json"
+        newer_s3 = PREFIX + "s3.ocsf.json"
+        client = _S3(
+            [
+                {"Key": tvm, "LastModified": NOW - timedelta(minutes=10)},
+                {"Key": newer_s3, "LastModified": NOW - timedelta(minutes=1)},
+            ],
+            {
+                tvm: json.dumps([finding(status="PASS")]).encode(),
+                newer_s3: json.dumps([finding(check_id="s3_bucket_default_encryption")]).encode(),
+            },
+        )
+
+        result = collect_tvm_c_01(CONFIG, s3_client=client, now=NOW)
+
+        self.assertEqual((client.get_request or {})["Key"], tvm)
+        self.assertEqual(result[0]["judgment"], "passed")
+
     def test_missing_bucket_is_unconnected_and_custom_uri_is_supported(self) -> None:
         no_config = collect_tvm_c_01({}, s3_client=_S3([], []), now=NOW)
         self.assertEqual(no_config[0]["connection_state"], "unconnected")
@@ -104,7 +123,7 @@ class ProwlerConnectorTest(unittest.TestCase):
         key = PREFIX + "latest.json"
         native = [{
             "FindingUniqueID": "native-1", "Provider": "aws", "AccountId": "account-a",
-            "ResourceId": "resource-a", "CheckID": "aws_rds_instance_public_access",
+            "ResourceId": "resource-a", "CheckID": "rds_instance_no_public_access",
             "Status": "PASS", "Severity": "High", "Timestamp": NOW.isoformat(),
         }]
         result = collect_tvm_c_01(

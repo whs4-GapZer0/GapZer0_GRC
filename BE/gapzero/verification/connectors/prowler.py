@@ -21,9 +21,9 @@ DEFAULT_MAX_AGE = timedelta(hours=48)
 MAX_LIST_PAGES = 5
 MAX_OBJECTS = 1_000
 TVM_C_01_CHECK_IDS = frozenset({
-    "aws_ec2_instance_older_than_specific_days",
-    "aws_ec2_instance_uses_approved_ami",
-    "aws_rds_instance_public_access",
+    "ec2_instance_older_than_specific_days",
+    "ec2_instance_with_outdated_ami",
+    "rds_instance_no_public_access",
 })
 AWS_CONFIG = Config(
     retries={"total_max_attempts": 2, "mode": "standard"},
@@ -87,7 +87,7 @@ def _s3_client(settings: Mapping[str, str]) -> Any:
     )
 
 
-def _latest_object(client: Any, bucket: str, prefix: str) -> Mapping[str, Any]:
+def _candidate_objects(client: Any, bucket: str, prefix: str) -> list[Mapping[str, Any]]:
     continuation: str | None = None
     candidates: list[Mapping[str, Any]] = []
     try:
@@ -125,7 +125,7 @@ def _latest_object(client: Any, bucket: str, prefix: str) -> Mapping[str, Any]:
         raise CollectorError("Prowler S3 보고서 목록을 읽지 못했습니다.") from error
     if not candidates:
         raise CollectorError("Prowler OCSF JSON 보고서가 아직 없습니다.")
-    return max(candidates, key=lambda item: item["LastModified"])
+    return sorted(candidates, key=lambda item: item["LastModified"], reverse=True)
 
 
 def _read_latest(client: Any, bucket: str, item: Mapping[str, Any]) -> tuple[tuple[NormalizedFinding, ...], str, datetime]:
@@ -204,14 +204,20 @@ def collect_tvm_c_01(
         settings = _settings(config)
         bucket, prefix = _location(settings)
         client = s3_client or _s3_client(settings)
-        item = _latest_object(client, bucket, prefix)
-        modified = item["LastModified"].astimezone(UTC)
-        if _now(now) - modified > _max_age(settings):
+        candidates = _candidate_objects(client, bucket, prefix)
+        maximum_age = _max_age(settings)
+        for item in candidates:
+            modified = item["LastModified"].astimezone(UTC)
+            if _now(now) - modified > maximum_age:
+                break
+            findings, reference, _modified = _read_latest(client, bucket, item)
+            mapped = [finding for finding in findings if finding.check_id in TVM_C_01_CHECK_IDS]
+            if mapped:
+                return normalize_observations(_observation(finding, reference) for finding in mapped)
+
+        newest = candidates[0]["LastModified"].astimezone(UTC)
+        if _now(now) - newest > maximum_age:
             raise CollectorError("Prowler OCSF JSON 보고서가 최신성 기준을 초과했습니다.")
-        findings, reference, _modified = _read_latest(client, bucket, item)
-        mapped = [finding for finding in findings if finding.check_id in TVM_C_01_CHECK_IDS]
-        if not mapped:
-            raise CollectorError("Prowler OCSF JSON 보고서에 TVM-C-01 허용 check 결과가 없습니다.")
-        return normalize_observations(_observation(finding, reference) for finding in mapped)
+        raise CollectorError("Prowler OCSF JSON 보고서에 TVM-C-01 허용 check 결과가 없습니다.")
     except CollectorError as error:
         return _inconclusive("PROWLER_REPORT_S3_URI|EVIDENCE_BUCKET/exports/prowler/chibbo/", str(error))
