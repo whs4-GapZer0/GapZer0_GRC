@@ -111,7 +111,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const [instanceId, setInstanceId] = useState(searchParams.get("instance") ?? "all");
   const [status, setStatus] = useState<StatusFilter>("all");
   // The collector adds a version per check, so the list opens on what people uploaded; the filter still shows the rest.
-  const [source, setSource] = useState<"all" | EvidenceSourceType>(EVIDENCE_API_MODE === "live" ? "manual_upload" : "all");
+  const [source, setSource] = useState<"all" | EvidenceSourceType>("all");
   const [query, setQuery] = useState("");
   const [detail, setDetail] = useState<EvidenceDetail | null>(initialDetail);
   const [job, setJob] = useState<CollectionJob | undefined>();

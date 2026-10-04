@@ -13,7 +13,7 @@ export default async function EvidencePage() {
   let initialDetail: EvidenceDetail | null = null;
   let initialNotice: Notice = null;
   try {
-    const [page, nextSummary, overduePage] = await Promise.all([listEvidence(EVIDENCE_API_MODE === "live" ? { source_type: "manual_upload" } : {}), getEvidenceSummary(), listEvidenceRequests({ due_state: "overdue" })]);
+    const [page, nextSummary, overduePage] = await Promise.all([listEvidence({}), getEvidenceSummary(), listEvidenceRequests({ due_state: "overdue" })]);
     items = page.data;
     summary = nextSummary;
     overdue = overduePage.data;
