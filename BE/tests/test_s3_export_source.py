@@ -117,6 +117,27 @@ class S3ExportSourceTest(unittest.TestCase):
         with self.assertRaisesRegex(sheets.SheetsError, "EVIDENCE_BUCKET"):
             s3_exports.S3ExportSource(targets(), {}, client=_S3([], {}), now=NOW).document("chibbo_tvm_export")
 
+    def test_listing_follows_continuation_pages(self) -> None:
+        class Paged(_S3):
+            def list_objects_v2(self, **request):
+                self.list_requests.append(request)
+                if "ContinuationToken" not in request:
+                    return {"Contents": [item("chibbo-tvm-a.xlsx", timedelta(hours=5))], "IsTruncated": True,
+                            "NextContinuationToken": "page-2"}
+                return {"Contents": [item("chibbo-tvm-b.xlsx", timedelta(hours=1))], "IsTruncated": False}
+
+        client = Paged([], {PREFIX + "chibbo-tvm-b.xlsx": workbook({"changes": [["instance_id"]]})})
+        self.assertEqual(self.source(client).document("chibbo_tvm_export").filename, "chibbo-tvm-b.xlsx")
+        self.assertEqual(client.list_requests[1]["ContinuationToken"], "page-2")
+
+        class Broken(_S3):
+            def list_objects_v2(self, **request):
+                return {"Contents": [], "IsTruncated": True}
+
+        sheets.clear_cache()
+        with self.assertRaisesRegex(sheets.SheetsError, "continuation"):
+            self.source(Broken([], {})).document("chibbo_tvm_export")
+
     def test_the_max_age_is_configurable_within_a_week(self) -> None:
         client = _S3([item("chibbo-tvm-x.xlsx", timedelta(hours=3))], {})
         with self.assertRaisesRegex(sheets.SheetsError, "최신성"):
