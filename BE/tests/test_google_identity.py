@@ -82,11 +82,12 @@ class GoogleIdentityTest(unittest.TestCase):
             directory.cleanup()
 
     def test_missing_wif_configuration_file_is_a_safe_error(self):
-        with patch.object(google_identity, "WIF_CREDENTIALS_PATH", Path("/missing/google-wif-credentials.json")):
+        missing = Path("/missing/google-wif-credentials.json")
+        with patch.object(google_identity, "WIF_CREDENTIALS_PATH", missing):
             with self.assertRaisesRegex(google_identity.GoogleIdentityError, "읽지 못했습니다"):
                 google_identity.access_token(
                     ("scope",),
-                    environment={google_identity.GOOGLE_APPLICATION_CREDENTIALS: "/missing/google-wif-credentials.json"},
+                    environment={google_identity.GOOGLE_APPLICATION_CREDENTIALS: str(missing)},  # same rendering on Windows
                 )
 
     def test_refresh_failure_and_expired_token_do_not_leak_underlying_details(self):

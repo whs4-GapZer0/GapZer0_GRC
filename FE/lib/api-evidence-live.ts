@@ -8,6 +8,8 @@
 import { ApiProblem } from "@/lib/api-problem";
 import { allInstances, listAllInstanceControls } from "@/lib/api-instance-service";
 import type {
+  AuditPackagePreview,
+  AuditPackageSummary,
   EvidenceAssetId,
   EvidenceDetail,
   EvidenceVersionDetail,
@@ -24,7 +26,7 @@ import type {
 
 /** Operations the server does not implement yet (Sprint 2). Fail clearly instead of guessing a body. */
 export function notYetAvailable(feature: string): never {
-  throw new ApiProblem(501, "NOT_IMPLEMENTED", `${feature} 기능은 아직 서버에 구현되지 않았습니다 (Sprint 2 예정).`);
+  throw new ApiProblem(501, "NOT_IMPLEMENTED", `${feature} 기능은 아직 서버에 구현되지 않았습니다.`);
 }
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -44,7 +46,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    if (response.status === 501) throw new ApiProblem(501, "NOT_IMPLEMENTED", "아직 서버에 구현되지 않은 기능입니다 (Sprint 2 예정).");
+    if (response.status === 501) throw new ApiProblem(501, "NOT_IMPLEMENTED", "아직 서버에 구현되지 않은 기능입니다.");
     if (response.status === 401) throw new ApiProblem(401, "AUTHENTICATION_REQUIRED", "로그인이 필요합니다. 페이지를 새로고침해 다시 로그인하세요.");
     throw new ApiProblem(response.status, body?.code ?? `HTTP_${response.status}`, body?.detail ?? `요청을 처리하지 못했습니다 (${response.status}).`);
   }
@@ -68,14 +70,25 @@ async function allRows<T>(path: string, params: object = {}): Promise<T[]> {
   return rows;
 }
 
+/** A file, a link (`original_url`, https only), or both. The server stores the file and keeps the link as a reference. */
+function sourceForm(input: { file?: unknown; original_url?: string }): FormData {
+  const form = new FormData();
+  if (input.file instanceof Blob) form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  else if (!input.original_url) throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하거나 원본 URL을 입력하세요.");
+  if (input.original_url) form.set("original_url", input.original_url);
+  return form;
+}
+
 const jsonPost = (body: unknown): RequestInit => ({
   method: "POST",
   headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
   body: JSON.stringify(body),
 });
 
-export function listEvidence(params: object): Promise<EvidenceLibraryItemPage> {
-  return call(`/evidence${query(params)}`);
+/** The screen has no "next page" control, so every row is loaded; otherwise the list stops at the server's default 50. */
+export async function listEvidence(params: object): Promise<EvidenceLibraryItemPage> {
+  const data = await allRows<EvidenceLibraryItem>("/evidence", params);
+  return { data, page: { next_cursor: null, limit: data.length, total_estimate: data.length } };
 }
 
 export function getEvidenceSummary(): Promise<EvidenceSummary> {
@@ -117,15 +130,9 @@ export type LiveUploadInput = {
 
 /** `POST /evidence-upload` (multipart). The server re-checks the file and stores it in S3 before recording it. */
 export function uploadEvidence(input: LiveUploadInput): Promise<EvidenceLibraryItem> {
-  if (!input.instance_control_id) throw new ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "현재(Sprint 1)는 통제 항목의 증적 탭에서만 업로드할 수 있습니다. 통제 없이 등록은 Sprint 2에 지원합니다.");
-  if (!(input.file instanceof Blob)) {
-    if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 Sprint 2에 지원합니다. 원본 파일을 첨부하세요.");
-    throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");
-  }
-  const form = new FormData();
-  form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  const form = sourceForm(input);
   form.set("title", input.title.trim());
-  form.set("instance_control_id", input.instance_control_id);
+  if (input.instance_control_id) form.set("instance_control_id", input.instance_control_id);  // none: library-only, reviewer required
   form.set("classification", input.classification ?? "internal");
   for (const key of ["evidence_request_id", "owner_instance_id", "expires_at", "coverage_start", "coverage_end"] as const) {
     if (input[key]) form.set(key, input[key]!);
@@ -149,12 +156,7 @@ export async function createEvidenceVersion(
   evidenceId: EvidenceAssetId,
   input: { file?: unknown; original_url?: string; expires_at?: string | null; coverage_start?: string | null; coverage_end?: string | null },
 ): Promise<EvidenceVersionDetail> {
-  if (!(input.file instanceof Blob)) {
-    if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.");
-    throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");
-  }
-  const form = new FormData();
-  form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  const form = sourceForm(input);
   for (const key of ["expires_at", "coverage_start", "coverage_end"] as const) {
     if (input[key]) form.set(key, input[key]!);
   }
@@ -162,6 +164,41 @@ export async function createEvidenceVersion(
 }
 
 /** `GET /evidence-versions/{versionId}/download` — presigned URL valid for five minutes. */
+/** `POST /audit-packages` — fixes the selection at `as_of_at`; the later ZIP contains exactly these versions. */
+export function createAuditPackage(instanceId: string, asOfAt: string): Promise<AuditPackagePreview> {
+  return call("/audit-packages", jsonPost({ instance_id: instanceId, as_of_at: asOfAt }));
+}
+
+/** `GET /audit-packages` — earlier bundles, newest first. */
+export async function listAuditPackages(instanceId?: string): Promise<AuditPackageSummary[]> {
+  return (await call<{ data: AuditPackageSummary[] }>(`/audit-packages${query({ instance_id: instanceId })}`)).data;
+}
+
+/** `GET /audit-packages/{packageId}` — the selection that was fixed when the bundle was made. */
+export function getAuditPackage(packageId: string): Promise<AuditPackagePreview> {
+  return call(`/audit-packages/${encodeURIComponent(packageId)}`);
+}
+
+/** `POST /evidence/{evidenceId}/archive` — out of the library; history is kept. */
+export async function archiveEvidence(evidenceId: string): Promise<void> {
+  await call(`/evidence/${encodeURIComponent(evidenceId)}/archive`, jsonPost({}));
+}
+
+/** `POST /evidence-requests/{requestId}/cancel` — only while it waits for a submission. */
+export async function cancelEvidenceRequest(requestId: string): Promise<void> {
+  await call(`/evidence-requests/${encodeURIComponent(requestId)}/cancel`, jsonPost({}));
+}
+
+/** `POST /evidence-versions/{versionId}/reviewer` — hand an unreviewed version to someone else. */
+export function setEvidenceVersionReviewer(versionId: string, reviewerId: string): Promise<EvidenceVersionDetail> {
+  return call(`/evidence-versions/${encodeURIComponent(versionId)}/reviewer`, jsonPost({ reviewer_id: reviewerId }));
+}
+
+/** `POST /audit-packages/{packageId}/exports` — short-lived link to the ZIP. */
+export function exportAuditPackage(packageId: string): Promise<{ url: string; expires_at: string; file_name: string }> {
+  return call(`/audit-packages/${encodeURIComponent(packageId)}/exports`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, signal: AbortSignal.timeout(120_000) });
+}
+
 export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise<{ url: string; expires_at: string; file_name: string }> {
   return call(`/evidence-versions/${versionId}/download`);
 }
@@ -213,16 +250,13 @@ export function createEvidenceRequest(input: {
  */
 export async function submitEvidenceRequest(
   requestId: EvidenceRequestId,
-  input: { mode: "new"; title?: string; file?: unknown; original_url?: string; expires_at?: string | null } | { mode: "existing" },
+  input: { mode: "new"; title?: string; file?: unknown; original_url?: string; expires_at?: string | null } | { mode: "existing"; evidence_asset_id: string },
 ): Promise<EvidenceRequest> {
-  if (input.mode === "existing") notYetAvailable("기존 증적 선택 제출");
-  if (!(input.file instanceof Blob)) {
-    if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.");
-    throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");
+  if (input.mode === "existing") {
+    return call(`/evidence-requests/${requestId}/submissions`, jsonPost({ evidence_asset_id: input.evidence_asset_id }));
   }
   // First submission and resubmission after a rejection use the same call; the server keeps earlier submissions.
-  const form = new FormData();
-  form.set("file", input.file, input.file instanceof File ? input.file.name : "evidence");
+  const form = sourceForm(input);
   if (input.title?.trim()) form.set("title", input.title.trim());
   if (input.expires_at) form.set("expires_at", input.expires_at);
   return call(`/evidence-requests/${requestId}/submissions`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: form, signal: AbortSignal.timeout(120_000) });

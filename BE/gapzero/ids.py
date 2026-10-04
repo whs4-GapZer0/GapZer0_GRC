@@ -21,6 +21,7 @@ EVIDENCE_LINK = "14"
 TEST_DEFINITION = "15"
 TEST_RUN = "16"
 RETEST = "21"
+AUDIT_PACKAGE = "25"
 
 _TABLES = {
     EVIDENCE_ASSET: ("evidence", "evidence_assets"),
@@ -30,6 +31,7 @@ _TABLES = {
     TEST_DEFINITION: ("testing", "test_definitions"),
     TEST_RUN: ("testing", "test_runs"),
     RETEST: ("workflow", "retests"),
+    AUDIT_PACKAGE: ("audit", "audit_packages"),
 }
 
 

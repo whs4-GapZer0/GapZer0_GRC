@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import unittest
@@ -33,6 +34,7 @@ class DeploymentSecretBoundaryTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, workflow)
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq (present on the CI runner)")
     def test_serialized_ssm_parameters_exclude_deployment_secret_sentinels(self) -> None:
         sentinels = {
             "TLS_CERT_B64": "certificate-sentinel",
@@ -43,7 +45,7 @@ class DeploymentSecretBoundaryTests(unittest.TestCase):
             "AUTH_ALLOWED_EMAIL_DOMAINS": "domains-sentinel",
         }
         completed = subprocess.run(
-            [str(PARAMETER_BUILDER)],
+            ["bash", str(PARAMETER_BUILDER)],
             check=True,
             capture_output=True,
             text=True,

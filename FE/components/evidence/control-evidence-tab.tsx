@@ -17,6 +17,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ActorReference, Classification, EvidenceLibraryItem, EvidenceRequest, InstanceControlEvidenceLinkItem, InstanceControlId, InstanceId } from "@/lib/api-types";
 import {
   EVIDENCE_API_MODE,
+  cancelEvidenceRequest,
   createEvidenceRequest,
   linkEvidence,
   listEvidenceRequests,
@@ -149,6 +150,7 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
                   {!automatedCollection && state === "not_submitted" && (EVIDENCE_API_MODE !== "live" || request.permissions?.can_execute) ? <Button onClick={() => setSubmitTarget(request)} size="sm" type="button"><FileUp aria-hidden="true" /> 제출</Button> : null}
                   {!automatedCollection && state === "rejected" && (EVIDENCE_API_MODE !== "live" || request.permissions?.can_execute) ? <Button onClick={() => setSubmitTarget(request)} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 재제출</Button> : null}
                   {!automatedCollection && state === "submitted" ? <span className="text-xs text-muted-foreground">확인자 확인 중</span> : null}
+                  {!automatedCollection && (state === "not_submitted" || state === "rejected") && canExecute ? <Button className="ml-2" onClick={() => { if (window.confirm(`'${request.title}' 요청을 취소합니다.`)) void run(async () => { await cancelEvidenceRequest(request.id); return `요청 취소: ${request.title}`; }); }} size="sm" type="button" variant="ghost">취소</Button> : null}
                 </TableCell>
               </TableRow>;
             })}

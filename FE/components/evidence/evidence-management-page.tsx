@@ -20,6 +20,8 @@ import type { ActorReference, Classification, CollectionJob, EvidenceDetail, Evi
 import {
   ApiProblem,
   EVIDENCE_API_MODE,
+  archiveEvidence,
+  setEvidenceVersionReviewer,
   createEvidenceRequest,
   createEvidenceVersion,
   getCollectionJob,
@@ -296,6 +298,14 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
             return `확인 완료: v${version.version_no}. 연결된 모든 통제의 사용 가능 버전에 반영했습니다.`;
           })}
           onReject={setRejectTarget}
+          onArchive={() => run(async () => {
+            await archiveEvidence(detail.id);
+            return `보관 처리: ${detail.title}. 목록에서 내렸고 버전과 이력은 남아 있습니다.`;
+          })}
+          onReviewer={(version, reviewer) => run(async () => {
+            await setEvidenceVersionReviewer(version.id, reviewer);
+            return `확인자 변경: v${version.version_no} → ${reviewer.display_name}`;
+          })}
         /> : <Card className="xl:sticky xl:top-4"><CardContent className="py-12 text-center text-sm text-muted-foreground">목록에서 증적을 선택하세요.</CardContent></Card>}
       </section>
     </>}
@@ -405,9 +415,12 @@ type PanelProps = {
   onLinkControls: () => void;
   onDownload: (version: EvidenceVersionDetail) => void;
   onCollect: () => void;
+  onArchive: () => void;
+  onReviewer: (version: EvidenceVersionDetail, reviewer: ActorReference) => void;
 };
 
-function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, onLinkControls, onDownload, onCollect }: PanelProps) {
+function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, onLinkControls, onDownload, onCollect, onArchive, onReviewer }: PanelProps) {
+  const { actors: reviewers } = useAssignableActors(true);
   const requestedVersion = useSearchParams().get("version");
   useEffect(() => {
     if (requestedVersion) document.getElementById("evidence-version-" + requestedVersion)?.scrollIntoView({ block: "center" });
@@ -439,6 +452,8 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {downloadable ? <Button onClick={() => onDownload(downloadable)} size="sm" type="button" variant="outline"><Download aria-hidden="true" /> 다운로드 v{downloadable.version_no}</Button> : null}
           {automatic && EVIDENCE_API_MODE !== "live" ? <Button disabled={job?.status === "running" || job?.status === "queued"} onClick={onCollect} size="sm" type="button" variant="outline"><RefreshCw aria-hidden="true" /> 지금 수집</Button> : null}
           {sourceUrl ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href={sourceUrl} rel="noreferrer" target="_blank"><ArrowRight aria-hidden="true" /> 원본 열기</a> : null}
+          {/* Only unused evidence can leave the library; a linked one must be unlinked first so no control loses it silently. */}
+          {!automatic && detail.usages.length === 0 ? <Button onClick={() => { if (window.confirm(`'${detail.title}'을(를) 목록에서 내립니다. 버전과 이력은 남습니다.`)) onArchive(); }} size="sm" type="button" variant="outline"><Archive aria-hidden="true" /> 보관 처리</Button> : null}
         </div>
         {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적입니다. 원본을 고치면 다음 수집 때 새 버전이 생기므로 여기서 파일을 올리지 않습니다.{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
 
@@ -457,6 +472,8 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
               <Button onClick={() => onAccept(pending)} size="sm" type="button"><CheckCircle2 aria-hidden="true" /> 확인 완료</Button>
               <Button onClick={() => onReject(pending)} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button>
             </div>}
+          {/* The submitter or the current reviewer can hand the check to someone else; the server decides who may. */}
+          {automatic ? null : <div className="mt-3 flex items-center gap-2 text-xs"><span className="shrink-0 text-muted-foreground">확인자 변경</span><Select value={pending.reviewer?.id ?? ""} onValueChange={(id) => { const next = reviewers.find((actor) => actor.id === id); if (next && next.id !== pending.reviewer?.id) onReviewer(pending, next); }}><SelectTrigger aria-label="확인자 변경" className="h-8 w-48"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
         </section> : null}
 
         <section aria-labelledby="version-history-title">
@@ -515,18 +532,19 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
   const ownerOptions = [...new Map([...instances.map((instance) => [instance.id, instance.name] as const), ...controls.map((control) => [control.instance_id, control.instance_name] as const)]).entries()];
   const owner = ownerId || firstControl?.instance_id || "";
   const source = sourcePayload(sourceValue);
-  const ready = Boolean(title.trim() && controlIds.length > 0 && (EVIDENCE_API_MODE === "live" || reviewer) && (source.file || source.original_url));
+  // Without a control the evidence only enters the library, so a reviewer and a managing scope must be named.
+  const ready = Boolean(title.trim() && (controlIds.length > 0 ? EVIDENCE_API_MODE === "live" || reviewer : reviewer && owner) && (source.file || source.original_url));
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader><DialogTitle>증적 등록</DialogTitle><DialogDescription>하나의 증적을 여러 통제 항목에 연결할 수 있습니다. 같은 파일을 통제마다 다시 올리지 마세요. 이미 등록된 파일이면 등록이 거부되고 기존 증적을 안내합니다.</DialogDescription></DialogHeader>
       <div className="grid gap-4 py-1">
         <div className="grid gap-1.5"><Label htmlFor="evidence-title">증적명 (필수)</Label><Input id="evidence-title" onChange={(event) => setTitle(event.target.value)} placeholder="예: 분기 권한 검토 결과" value={title} /></div>
-        <ControlPicker controls={controls} error={error} label="연결할 통제 항목 (필수, 여러 개 선택 가능)" onChange={setControlIds} value={controlIds} />
+        <ControlPicker controls={controls} error={error} label="연결할 통제 항목 (여러 개 선택 가능 · 비우면 확인자와 조직 범위 필수)" onChange={setControlIds} value={controlIds} />
         <EvidenceSourceFields value={sourceValue} onChange={setSourceValue} />
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={owner} onValueChange={setOwnerId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue placeholder="첫 통제 항목의 조직 범위" /></SelectTrigger><SelectContent>{ownerOptions.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent></Select></div>
-          <div className="grid gap-1.5"><Label>확인자 (필수)</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-1.5"><Label>확인자 {controlIds.length > 0 && EVIDENCE_API_MODE === "live" ? "(선택)" : "(필수)"}</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
           <ClassificationSelect onChange={setClassification} value={classification} />
           <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
           <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />

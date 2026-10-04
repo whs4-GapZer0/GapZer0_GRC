@@ -947,8 +947,7 @@ paths:
       summary: Submit or resubmit evidence for a request
       description: |
         새 파일(multipart) 또는 접근 가능한 기존 자산(JSON)을 제출한다. 버전 생성, 통제 연결, 제출 기록을
-        하나의 트랜잭션으로 처리하며 이전 제출과 반려 사유는 유지한다. 확인 대기·완료 요청은 409,
-        대상·기간 불일치는 422를 반환한다.
+        하나의 트랜잭션으로 처리하며 이전 제출과 반려 사유는 유지한다. 확인 대기·완료 요청은 409를 반환한다.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1010,7 +1009,122 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/CollectionJob' } }
         '404':
           $ref: '#/components/responses/NotFound'
+  /evidence/{evidenceId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      operationId: archiveEvidence
+      summary: Take a mistaken Evidence Asset out of the library; versions, reviews and files are kept
+      description: 등록자(자산 소유자)만 가능하다. 활성 연결이 남아 있거나 자동 수집 증적이면 409를 반환한다.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Archived
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { $ref: '#/components/schemas/Id' }
+                  status: { type: string, enum: [archived] }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /evidence-versions/{versionId}/reviewer:
+    parameters:
+      - $ref: '#/components/parameters/VersionId'
+    post:
+      tags: [Evidence]
+      operationId: setEvidenceVersionReviewer
+      summary: Hand an unreviewed Evidence Version to another reviewer
+      description: 제출자 또는 현재 확인자만 가능하다. 이미 검토된 버전과 자동 수집 증적은 409를 반환한다.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewer_id]
+              properties:
+                reviewer_id: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200':
+          description: Version with its new reviewer
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/EvidenceVersion' } }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /evidence-requests/{requestId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Evidence]
+      operationId: cancelEvidenceRequest
+      summary: Withdraw an Evidence Request that is still waiting for a submission
+      description: 요청자 또는 통제 담당자만 가능하다. 확인 대기 중이거나 완료된 요청은 409를 반환한다. 행과 제출 이력은 남는다.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { $ref: '#/components/schemas/Id' }
+                  status: { type: string, enum: [cancelled] }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /audit-packages:
+    get:
+      tags: [Evidence]
+      operationId: listAuditPackages
+      summary: Earlier audit evidence bundles, newest first (at most 20)
+      parameters:
+        - name: instance_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/InstanceId'
+      responses:
+        '200':
+          description: Bundles without their rows; open one with getAuditPackage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, page]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, instance, as_of_at, status, created_at]
+                      properties:
+                        id: { $ref: '#/components/schemas/Id' }
+                        instance: { $ref: '#/components/schemas/InstanceReference' }
+                        as_of_at: { $ref: '#/components/schemas/Timestamp' }
+                        status: { type: string, enum: [draft, sealed] }
+                        created_at: { $ref: '#/components/schemas/Timestamp' }
+                  page: { type: object }
     post:
       tags: [Evidence]
       operationId: createAuditPackage
@@ -1051,7 +1165,7 @@ paths:
     post:
       tags: [Evidence]
       operationId: exportAuditPackage
-      summary: Build the ZIP (files/, manifest.csv, missing.csv, bundle.json) and return a presigned URL
+      summary: Build the ZIP (files/, manifest.csv, missing.csv, tests.csv, bundle.json) and return a presigned URL
       description: 파일은 버전당 한 번만 포함하고, 저장된 SHA-256과 객체가 다르면 실패한다. ZIP은 임시 보관 후 정리한다.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
@@ -2836,6 +2950,14 @@ components:
               enum: [no_linked_evidence, no_accepted_version, accepted_after_as_of, expired_at_as_of, original_not_stored]
             - type: 'null'
         original_url: { type: [string, 'null'] }
+        test_status:
+          description: The control's latest finished test at as_of_at; null when it had none.
+          oneOf:
+            - { type: string, enum: [passed, failed, blocked, inconclusive] }
+            - { type: 'null' }
+        tested_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        test_run_id: { $ref: '#/components/schemas/NullableId' }
+        test_summary: { type: [string, 'null'] }
     AuditPackage:
       type: object
       required: [id, instance, as_of_at, time_zone, status, included_version_count, missing_control_count, reproducible_since, rows]

@@ -80,6 +80,16 @@ def validity_status(valid_until: date | None) -> str:
     return "expiring" if days_left <= EXPIRING_WINDOW_DAYS else "valid"
 
 
+def allowed_url(value: Any) -> str | None:
+    """A link registered instead of (or next to) a file. https only, so a stored reference is never a script or a local path."""
+    url = str(value or "").strip()
+    if not url:
+        return None
+    if not url.startswith("https://") or len(url) > 2048 or any(character.isspace() for character in url):
+        raise ApiProblem(422, "INVALID_URL", "원본 URL은 https://로 시작하는 2048자 이내 주소여야 합니다.")
+    return url
+
+
 def actor(user_id: str | None, display_name: str | None) -> dict[str, str] | None:
     return None if user_id is None else {"id": user_id, "display_name": display_name or user_id}
 
@@ -275,7 +285,7 @@ def _page(rows: list[dict[str, Any]], cursor: str | None, limit: int) -> dict[st
 
 def list_evidence(connection: Connection, *, q: str | None, instance_id: str | None, review_status: str | None,
                   validity: str | None, source_type: str | None, cursor: str | None, limit: int) -> dict[str, Any]:
-    clauses, params = ["true"], []
+    clauses, params = ["asset.status = 'active'"], []
     if q:
         clauses.append("(asset.title ILIKE %s OR asset.asset_key ILIKE %s)")
         params += [f"%{q}%", f"%{q}%"]
@@ -442,19 +452,24 @@ def prepare_version(connection: Connection, caller: Caller, evidence_id: str, fo
     end = kst_date(form["coverage_end"], "coverage_end") if form.get("coverage_end") else None
     if start and end and end < start:
         raise ApiProblem(422, "INVALID_COVERAGE", "대상 기간의 종료일이 시작일보다 빠릅니다.")
-    return {"asset": asset, "valid_until": valid_until, "coverage": (start, end)}
+    return {"asset": asset, "valid_until": valid_until, "coverage": (start, end), "original_url": allowed_url(form.get("original_url"))}
 
 
-def record_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
+def record_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], checked: CheckedFile | None, key: str | None,
                    storage_version_id: str | None, idempotency_key: str | None, *, authorized: bool = False) -> str:
-    """Append the next version. It starts unreviewed, so the usable version does not change until someone accepts it."""
+    """Append the next version. It starts unreviewed, so the usable version does not change until someone accepts it.
+
+    ``checked`` is None for a link-only version: the original stays at ``original_url`` and nothing is stored.
+    """
     plan = prepare_version(connection, caller, evidence_id, form, lock=True, authorized=authorized)
+    if checked is None and not plan["original_url"]:
+        raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
     previous = connection.execute(
         "SELECT version_no, metadata FROM evidence.evidence_versions WHERE evidence_asset_id = %s ORDER BY version_no DESC LIMIT 1", (evidence_id,)).fetchone()
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
     version_no = (previous["version_no"] if previous else 0) + 1
     metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
-                "storage_version_id": storage_version_id, "media_type": checked.media_type}
+                "storage_version_id": storage_version_id, "media_type": checked.media_type} if checked else {}
     if idempotency_key:
         metadata["idempotency_key"] = idempotency_key
     reviewer_id = (previous["metadata"] or {}).get("reviewer_id") if previous else None
@@ -463,10 +478,11 @@ def record_version(connection: Connection, caller: Caller, evidence_id: str, for
     connection.execute(
         """
         INSERT INTO evidence.evidence_versions
-            (id, evidence_asset_id, version_no, storage_reference, sha256, content_status, submitted_by, valid_until, metadata)
-        VALUES (%s, %s, %s, %s, %s, 'available', %s, %s, %s)
+            (id, evidence_asset_id, version_no, storage_reference, original_url, sha256, content_status, submitted_by, valid_until, metadata)
+        VALUES (%s, %s, %s, %s, %s, %s, 'available', %s, %s, %s)
         """,
-        (version_id, evidence_id, version_no, key, checked.digest, caller.id, plan["valid_until"], json.dumps(metadata, ensure_ascii=False)),
+        (version_id, evidence_id, version_no, key, plan["original_url"], checked.digest if checked else None, caller.id, plan["valid_until"],
+         json.dumps(metadata, ensure_ascii=False)),
     )
     start, end = plan["coverage"]
     if start or end:
@@ -475,7 +491,8 @@ def record_version(connection: Connection, caller: Caller, evidence_id: str, for
             (version_id, plan["asset"]["owner_instance_id"], start, end),
         )
     _audit(connection, plan["asset"]["owner_instance_id"], caller, "evidence.version.created", "evidence_version", version_id,
-           {"evidence_asset_id": evidence_id, "version_no": version_no, "sha256": checked.digest, "size_bytes": checked.size_bytes})
+           {"evidence_asset_id": evidence_id, "version_no": version_no, "sha256": checked.digest if checked else None,
+            "original_url": plan["original_url"]})
     return version_id
 
 
@@ -519,7 +536,7 @@ def request_submission(connection: Connection, caller: Caller, request_id: str, 
     return {"request": request, "asset_id": asset_id}
 
 
-def record_resubmission(connection: Connection, caller: Caller, request_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
+def record_resubmission(connection: Connection, caller: Caller, request_id: str, form: dict[str, Any], checked: CheckedFile | None, key: str | None,
                         storage_version_id: str | None, idempotency_key: str | None) -> None:
     """After a rejection: the next version of the same evidence, recorded as the next submission. Earlier ones stay."""
     target = request_submission(connection, caller, request_id, lock=True)
@@ -531,6 +548,101 @@ def record_resubmission(connection: Connection, caller: Caller, request_id: str,
         (request_id, version_id, (target["request"]["submission_no"] or 0) + 1, caller.id),
     )
     connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request_id,))
+
+
+def submit_existing(connection: Connection, caller: Caller, request_id: str, asset_id: str) -> None:
+    """Answer a request with evidence that is already checked. No file is uploaded again."""
+    request = request_submission(connection, caller, request_id, lock=True)["request"]
+    items = _load_assets(connection, "asset.id = %s AND asset.status = 'active'", (asset_id,))
+    if not items:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    usable = items[0]["usable_version"]
+    if usable is None:
+        raise ApiProblem(409, "NO_USABLE_VERSION", "확인 완료된 유효 버전이 없는 증적은 제출 자료로 선택할 수 없습니다.")
+    control_id = request["instance_control_id"]
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"evidence-link:{control_id}",))
+    if not connection.execute(
+            "SELECT 1 FROM evidence.control_evidence_links WHERE instance_control_id = %s AND evidence_asset_id = %s AND unlinked_at IS NULL",
+            (control_id, asset_id)).fetchone():
+        connection.execute(
+            "INSERT INTO evidence.control_evidence_links (id, instance_control_id, evidence_asset_id, link_mode, purpose, linked_by) VALUES (%s, %s, %s, 'rolling', 'primary', %s)",
+            (ids.next_id(connection, ids.EVIDENCE_LINK), control_id, asset_id, caller.id))
+    connection.execute(
+        "INSERT INTO evidence.evidence_request_submissions (request_id, evidence_version_id, submission_no, submitted_by) VALUES (%s, %s, %s, %s)",
+        (request_id, usable["id"], (request["submission_no"] or 0) + 1, caller.id))
+    connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request_id,))
+    _audit(connection, _control_instance(connection, control_id), caller, "evidence_request.submitted_existing", "evidence_request", request_id,
+           {"evidence_asset_id": asset_id, "evidence_version_id": usable["id"]})
+
+
+def cancel_request(connection: Connection, caller: Caller, request_id: str) -> dict[str, Any]:
+    """Withdraw a request made by mistake. The row and its submissions stay; it only leaves the open lists."""
+    target = connection.execute(
+        """
+        SELECT request.id, request.state, request.requested_by, request.instance_control_id, current.evidence_version_id AS current_version_id,
+               (SELECT decision FROM evidence.evidence_version_reviews
+                WHERE evidence_version_id = current.evidence_version_id ORDER BY reviewed_at DESC, id DESC LIMIT 1) AS current_decision
+        FROM evidence.evidence_requests AS request
+        LEFT JOIN evidence.v_request_current_submission AS current ON current.evidence_request_id = request.id
+        WHERE request.id = %s
+        """,
+        (request_id,),
+    ).fetchone()
+    if target is None:
+        raise ApiProblem(404, "EVIDENCE_REQUEST_NOT_FOUND", "증적 요청을 찾을 수 없습니다.")
+    if caller.id != target["requested_by"]:
+        require_control_executor(connection, caller.id, target["instance_control_id"])  # the requester, or the control's assignee
+    if target["state"] == "cancelled":
+        raise ApiProblem(409, "REQUEST_ALREADY_CANCELLED", "이미 취소된 요청입니다.")
+    if target["current_decision"] == "accepted" or (target["current_version_id"] and target["current_decision"] is None):
+        raise ApiProblem(409, "REQUEST_NOT_OPEN", "확인 대기 중이거나 완료된 요청은 취소할 수 없습니다.")
+    connection.execute("UPDATE evidence.evidence_requests SET state = 'cancelled', updated_at = now() WHERE id = %s", (request_id,))
+    _audit(connection, _control_instance(connection, target["instance_control_id"]), caller, "evidence_request.cancelled", "evidence_request", request_id, {})
+    return {"id": request_id, "status": "cancelled"}
+
+
+def archive_evidence(connection: Connection, caller: Caller, evidence_id: str) -> dict[str, Any]:
+    """Take evidence registered by mistake out of the library. Versions, reviews and files are kept for past audits."""
+    asset = connection.execute("SELECT id, owner_id, owner_instance_id, source_type, status FROM evidence.evidence_assets WHERE id = %s FOR UPDATE",
+                               (evidence_id,)).fetchone()
+    if asset is None:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    if asset["source_type"] == "connector":
+        raise ApiProblem(409, "AUTOMATIC_EVIDENCE", "자동 수집 증적은 보관 처리할 수 없습니다.")
+    require_assignee(caller.id, asset["owner_id"])
+    if asset["status"] != "active":
+        raise ApiProblem(409, "EVIDENCE_NOT_ACTIVE", "이미 보관 처리된 증적입니다.")
+    in_use = connection.execute(
+        "SELECT count(*) AS count FROM evidence.control_evidence_links WHERE evidence_asset_id = %s AND unlinked_at IS NULL", (evidence_id,)).fetchone()["count"]
+    if in_use:
+        raise ApiProblem(409, "EVIDENCE_IN_USE", f"통제 {in_use}곳에 연결된 증적입니다. 연결을 먼저 해제하세요.")
+    connection.execute("UPDATE evidence.evidence_assets SET status = 'archived', updated_at = now() WHERE id = %s", (evidence_id,))
+    _audit(connection, asset["owner_instance_id"], caller, "evidence.archived", "evidence_asset", evidence_id, {})
+    return {"id": evidence_id, "status": "archived"}
+
+
+def set_reviewer(connection: Connection, caller: Caller, version_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Hand an unreviewed version to another reviewer, e.g. when the assigned one is away."""
+    version = connection.execute("SELECT * FROM evidence.evidence_versions WHERE id = %s FOR UPDATE", (version_id,)).fetchone()
+    if version is None:
+        raise ApiProblem(404, "EVIDENCE_VERSION_NOT_FOUND", "증적 버전을 찾을 수 없습니다.")
+    asset = connection.execute("SELECT owner_id, owner_instance_id, source_type FROM evidence.evidence_assets WHERE id = %s", (version["evidence_asset_id"],)).fetchone()
+    if asset["source_type"] == "connector":
+        raise ApiProblem(409, "AUTOMATIC_EVIDENCE", "자동 수집 증적에는 확인자를 지정하지 않습니다.")
+    current = (version["metadata"] or {}).get("reviewer_id") or asset["owner_id"]
+    if caller.id != version["submitted_by"]:
+        require_assignee(caller.id, current)  # the submitter, or the reviewer handing it over
+    if connection.execute("SELECT 1 FROM evidence.evidence_version_reviews WHERE evidence_version_id = %s", (version_id,)).fetchone():
+        raise ApiProblem(409, "EVIDENCE_ALREADY_REVIEWED", "이미 검토 결과가 기록된 버전입니다.")
+    reviewer = connection.execute("SELECT id FROM iam.users WHERE id = %s AND status = 'active' AND id <> '010000000000'",
+                                  (body.get("reviewer_id"),)).fetchone()
+    if reviewer is None:
+        raise ApiProblem(422, "UNKNOWN_REVIEWER", "확인자를 찾을 수 없습니다.")
+    connection.execute("UPDATE evidence.evidence_versions SET metadata = metadata || %s::jsonb WHERE id = %s",
+                       (json.dumps({"reviewer_id": reviewer["id"]}), version_id))
+    _audit(connection, asset["owner_instance_id"], caller, "evidence.reviewer_changed", "evidence_version", version_id,
+           {"previous_reviewer_id": current, "reviewer_id": reviewer["id"]})
+    return version_detail(connection, version["evidence_asset_id"], version_id)
 
 
 def request_out(connection: Connection, request_id: str) -> dict[str, Any]:
@@ -579,7 +691,10 @@ def authorize_upload(connection: Connection, form: dict[str, Any], caller: Calle
     """Authorize a retry as well as a new upload, independently of task state."""
     control_id = form.get("instance_control_id")
     if not control_id:
-        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "연결할 통제 항목을 선택하세요.")
+        # Registered in the library first and linked later: someone must still be named to check it.
+        if not form.get("reviewer_id") or not form.get("owner_instance_id") or form.get("evidence_request_id") or form.get("retest_issue_id"):
+            raise ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자와 관리 조직 범위를 지정하세요.")
+        return
     if form.get("evidence_request_id"):
         row = connection.execute("SELECT assignee_id,instance_control_id FROM evidence.evidence_requests WHERE id=%s FOR SHARE",
                                  (form["evidence_request_id"],)).fetchone()
@@ -604,11 +719,13 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
     if classification not in CLASSIFICATIONS:
         raise ApiProblem(422, "INVALID_CLASSIFICATION", f"classification은 {', '.join(sorted(CLASSIFICATIONS))} 중 하나여야 합니다.")
     instance_control_id = form.get("instance_control_id")
-    if not instance_control_id:
-        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "연결할 통제 항목을 1개 이상 선택하세요.")
+    if not instance_control_id and (not form.get("reviewer_id") or not form.get("owner_instance_id")
+                                    or form.get("evidence_request_id") or form.get("retest_issue_id")):
+        raise ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자와 관리 조직 범위를 지정하세요.")
 
-    control = _require_instance_control(connection, instance_control_id)
-    extra_controls = list(dict.fromkeys(value for value in form.get("additional_instance_control_ids", []) if value and value != instance_control_id))
+    control = _require_instance_control(connection, instance_control_id) if instance_control_id else None
+    extra_controls = list(dict.fromkeys(value for value in form.get("additional_instance_control_ids", [])
+                                        if value and value != instance_control_id)) if control else []
     for extra in extra_controls:
         _require_instance_control(connection, extra)
 
@@ -629,7 +746,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
         if reviewer is None:
             raise ApiProblem(422, "UNKNOWN_REVIEWER", "확인자를 찾을 수 없습니다.")
 
-    owner_instance_id = form.get("owner_instance_id") or control["instance_id"]
+    owner_instance_id = form.get("owner_instance_id") or control["instance_id"]  # required above when there is no control
     if connection.execute("SELECT 1 FROM grc.instances WHERE id = %s", (owner_instance_id,)).fetchone() is None:
         raise ApiProblem(404, "INSTANCE_NOT_FOUND", "관리 조직 범위를 찾을 수 없습니다.")
 
@@ -660,7 +777,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
         if not issue or issue["instance_control_id"] != instance_control_id or request:
             raise ApiProblem(422, "INVALID_RETEST_EVIDENCE_TARGET", "재시험 과제와 증적 통제 항목이 일치해야 합니다.")
         require_issue_executor(connection, caller.id, retest_issue_id)
-    elif request is None:
+    elif request is None and control:
         require_control_executor(connection, caller.id, instance_control_id)
     for extra in extra_controls:
         require_control_executor(connection, caller.id, extra)
@@ -676,7 +793,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
     if coverage[0] and coverage[1] and coverage[1] < coverage[0]:
         raise ApiProblem(422, "INVALID_PERIOD", "대상 기간의 끝이 시작보다 빠릅니다.")
     return {"classification": classification, "control": control, "extra_controls": extra_controls, "request": request,
-            "retest_issue_id": retest_issue_id,
+            "retest_issue_id": retest_issue_id, "original_url": allowed_url(form.get("original_url")),
             "valid_until": valid_until, "coverage": coverage, "test_runs": test_runs, "reviewer": reviewer,
             "owner_instance_id": owner_instance_id}
 
@@ -701,9 +818,12 @@ def object_key() -> str:
     return f"evidence/{ids.TENANT}/{datetime.now(timezone.utc):%Y/%m}/{uuid.uuid4()}"
 
 
-def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], checked: CheckedFile, key: str,
+def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], checked: CheckedFile | None, key: str | None,
                   storage_version_id: str | None, title: str | None, idempotency_key: str | None) -> str:
-    """Insert asset, version, links, request submission and audit event in the caller's transaction."""
+    """Insert asset, version, links, request submission and audit event in the caller's transaction.
+
+    ``checked`` is None for a link-only registration: the original stays at ``plan["original_url"]``.
+    """
 
     control = plan["control"]
     # Upload streams outside a DB transaction. Recheck and lock the assignment
@@ -714,22 +834,24 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
         current = connection.execute("SELECT assignee_id FROM evidence.evidence_requests WHERE id=%s FOR UPDATE",
                                      (plan["request"]["id"],)).fetchone()
         require_assignee(caller.id, current["assignee_id"] if current else None)
-    else:
+    elif control:
         require_control_executor(connection, caller.id, control["id"])
     for extra in plan["extra_controls"]:
         require_control_executor(connection, caller.id, extra)
+    linked_controls = [control["id"], *plan["extra_controls"]] if control else []
     asset_id = ids.next_id(connection, ids.EVIDENCE_ASSET)
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
     connection.execute(
         """
         INSERT INTO evidence.evidence_assets (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification)
-        VALUES (%s, %s, %s, %s, %s, %s, 'manual_upload', %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (asset_id, f"EVD-{int(asset_id[-6:]):03d}", plan["owner_instance_id"], caller.id,
-         (title or "").strip() or checked.original_filename.rsplit(".", 1)[0], checked.media_type, plan["classification"]),
+         (title or "").strip() or (checked.original_filename.rsplit(".", 1)[0] if checked else plan["original_url"][:300]),
+         checked.media_type if checked else None, "manual_upload" if checked else "external_reference", plan["classification"]),
     )
     metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
-                "storage_version_id": storage_version_id, "media_type": checked.media_type}
+                "storage_version_id": storage_version_id, "media_type": checked.media_type} if checked else {}
     if idempotency_key:
         metadata["idempotency_key"] = idempotency_key
     if plan["reviewer"]:
@@ -737,18 +859,19 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
     connection.execute(
         """
         INSERT INTO evidence.evidence_versions
-            (id, evidence_asset_id, version_no, storage_reference, sha256, content_status, submitted_by, valid_until, metadata)
-        VALUES (%s, %s, 1, %s, %s, 'available', %s, %s, %s)
+            (id, evidence_asset_id, version_no, storage_reference, original_url, sha256, content_status, submitted_by, valid_until, metadata)
+        VALUES (%s, %s, 1, %s, %s, %s, 'available', %s, %s, %s)
         """,
-        (version_id, asset_id, key, checked.digest, caller.id, plan["valid_until"], json.dumps(metadata, ensure_ascii=False)),
+        (version_id, asset_id, key, plan["original_url"], checked.digest if checked else None, caller.id, plan["valid_until"],
+         json.dumps(metadata, ensure_ascii=False)),
     )
     start, end = plan["coverage"]
     if start or end:
         connection.execute(
             "INSERT INTO evidence.evidence_version_coverages (evidence_version_id, instance_id, coverage_start, coverage_end) VALUES (%s, %s, %s, %s)",
-            (version_id, control["instance_id"], start, end),
+            (version_id, control["instance_id"] if control else plan["owner_instance_id"], start, end),
         )
-    for instance_control_id in [control["id"], *plan["extra_controls"]]:
+    for instance_control_id in linked_controls:
         connection.execute(
             """
             INSERT INTO evidence.control_evidence_links (id, instance_control_id, evidence_asset_id, link_mode, purpose, linked_by)
@@ -771,9 +894,9 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
             (request["id"], version_id, (request["submission_no"] or 0) + 1, caller.id),
         )
         connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request["id"],))
-    _audit(connection, control["instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
-           {"evidence_asset_id": asset_id, "sha256": checked.digest, "size_bytes": checked.size_bytes, "storage_reference": key,
-            "instance_control_ids": [control["id"], *plan["extra_controls"]], "test_run_ids": plan["test_runs"]})
+    _audit(connection, control["instance_id"] if control else plan["owner_instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
+           {"evidence_asset_id": asset_id, "sha256": checked.digest if checked else None, "storage_reference": key, "original_url": plan["original_url"],
+            "instance_control_ids": linked_controls, "test_run_ids": plan["test_runs"]})
     return asset_id
 
 

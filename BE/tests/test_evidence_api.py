@@ -134,7 +134,7 @@ class EvidenceApiTest(unittest.TestCase):
         cases = [
             (self.upload(data=b"MZ\x90 exe", name="fake.pdf"), 422, "CONTENT_MISMATCH"),
             (self.upload(headers={}), 403, None),  # state change without the app's Origin
-            (self.upload(instance_control_id=""), 422, "INSTANCE_CONTROL_REQUIRED"),
+            (self.upload(instance_control_id=""), 422, "REVIEWER_REQUIRED"),
             (self.upload(instance_control_id="099999999999"), 404, "INSTANCE_CONTROL_NOT_FOUND"),
             (self.upload(classification="secret"), 422, "INVALID_CLASSIFICATION"),
         ]
@@ -390,8 +390,141 @@ class EvidenceApiTest(unittest.TestCase):
         }).get_json()
         self.assertEqual(self.submit(other["id"]).get_json()["code"], "ASSIGNEE_REQUIRED")
 
+    def accepted_asset(self, **fields) -> dict:
+        asset = self.upload(**fields).get_json()
+        review = self.client.post(f"/api/v1/evidence-versions/{asset['latest_version_id']}/reviews",
+                                  headers={**USER, "Idempotency-Key": str(uuid.uuid4())}, json={"decision": "accepted"})
+        self.assertEqual(review.status_code, 201, review.get_json())
+        return asset
+
+    def test_request_is_answered_with_existing_checked_evidence(self) -> None:
+        created = self.client.post("/api/v1/evidence-requests", headers=USER, json={
+            "instance_control_id": CONTROL, "title": "기존 증적 제출", "acceptance_criteria": "확인 완료본",
+            "requested_from_ids": [USER_ID], "due_at": "2026-12-31T14:59:59Z", "classification": "internal",
+        }).get_json()
+        path = f"/api/v1/evidence-requests/{created['id']}/submissions"
+        unchecked = self.upload().get_json()
+        self.assertEqual(self.client.post(path, headers=USER, json={"evidence_asset_id": unchecked["id"]}).get_json()["code"], "NO_USABLE_VERSION")
+        self.assertEqual(self.client.post(path, headers=USER, json={}).get_json()["code"], "EVIDENCE_REQUIRED")
+        asset = self.accepted_asset()
+        versions = self.count("SELECT count(*) FROM evidence.evidence_versions")
+        response = self.client.post(path, headers=USER, json={"evidence_asset_id": asset["id"]})
+        self.assertEqual(response.status_code, 201, response.get_json())
+        body = response.get_json()
+        self.assertEqual((body["display_state"], body["submissions"][0]["evidence_asset_id"]), ("completed", asset["id"]))
+        self.assertEqual(self.count("SELECT count(*) FROM evidence.evidence_versions"), versions)  # nothing uploaded again
+        self.assertEqual(self.client.post(path, headers=USER, json={"evidence_asset_id": asset["id"]}).get_json()["code"], "REQUEST_NOT_OPEN")
+
+    def test_audit_package_fixes_the_selection_and_exports_it(self) -> None:
+        import zipfile
+        pdf = unique_pdf()
+        asset = self.accepted_asset(data=pdf, name="감사 증적.pdf")
+        pending = self.upload().get_json()  # not checked yet: must be reported as missing, not included
+        with self.db.transaction() as connection:
+            instance_id = connection.execute("SELECT instance_id FROM grc.instance_controls WHERE id = %s", (CONTROL,)).fetchone()["instance_id"]
+        now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+        response = self.client.post("/api/v1/audit-packages", headers=USER, json={"instance_id": instance_id, "as_of_at": now})
+        self.assertEqual(response.status_code, 201, response.get_json())
+        package = response.get_json()
+        rows = {row["evidence_asset_id"]: row for row in package["rows"] if row["instance_control_id"] == CONTROL}
+        self.assertEqual((rows[asset["id"]]["result"], rows[asset["id"]]["version_no"]), ("included", 1))
+        self.assertEqual((rows[pending["id"]]["result"], rows[pending["id"]]["missing_reason"]), ("missing", "no_accepted_version"))
+        self.assertEqual(package["rows"][0]["result"], "missing")  # missing rows first
+        self.assertEqual(self.client.get(f"/api/v1/audit-packages/{package['id']}").get_json()["rows"], package["rows"])
+
+        stored: dict = {}
+
+        def keep(key, path, sha256_hex, content_type):
+            stored[key] = Path(path).read_bytes()
+
+        with patch.object(self.storage, "put_file", side_effect=keep), patch.object(self.storage, "presigned_get", return_value="https://example.test/zip"):
+            export = self.client.post(f"/api/v1/audit-packages/{package['id']}/exports", headers=USER)
+        self.assertEqual(export.status_code, 202, export.get_json())
+        archive = zipfile.ZipFile(io.BytesIO(next(iter(stored.values()))))
+        names = archive.namelist()
+        self.assertTrue({"manifest.csv", "missing.csv", "tests.csv", "bundle.json"} <= set(names))
+        self.assertIn("test_status", package["rows"][0])
+        listed = self.client.get(f"/api/v1/audit-packages?instance_id={instance_id}").get_json()["data"]
+        self.assertEqual((listed[0]["id"], listed[0]["status"]), (package["id"], "sealed"))
+        self.assertIn(pdf, [archive.read(name) for name in names if name.startswith("files/")])
+        self.assertEqual(self.client.get(f"/api/v1/audit-packages/{package['id']}").get_json()["status"], "sealed")
+
+        past = self.client.post("/api/v1/audit-packages", headers=USER, json={"instance_id": instance_id, "as_of_at": "2000-01-01T00:00:00Z"})
+        self.assertEqual(past.get_json()["code"], "AS_OF_BEFORE_HISTORY")
+        self.assertEqual(self.client.get("/api/v1/audit-packages/259999999999").status_code, 404)
+
+    def test_link_only_evidence_keeps_the_url_and_stores_nothing(self) -> None:
+        url = f"https://docs.example.test/{uuid.uuid4()}"
+        form = {"instance_control_id": CONTROL, "classification": "internal", "title": "외부 문서 링크", "original_url": url}
+        response = self.client.post("/api/v1/evidence-upload", headers=USER, data=form, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 201, response.get_json())
+        asset = response.get_json()
+        self.assertEqual(asset["source_type"], "link")
+        version = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions").get_json()["versions"][0]
+        self.assertEqual((version["storage_state"], version["original_url"], version["digest"]), ("not_stored", url, None))
+        download = self.client.get(f"/api/v1/evidence-versions/{version['id']}/download")
+        self.assertEqual(download.get_json()["code"], "ORIGINAL_NOT_STORED")
+        second = self.client.post(f"/api/v1/evidence/{asset['id']}/versions", headers=USER, data={"original_url": url + "/v2"},
+                                  content_type="multipart/form-data")
+        self.assertEqual((second.status_code, second.get_json()["version_no"]), (201, 2), second.get_json())
+        for bad in ("http://docs.example.test/a", "javascript:alert(1)", "https://a b"):
+            rejected = self.client.post("/api/v1/evidence-upload", headers=USER, data={**form, "original_url": bad}, content_type="multipart/form-data")
+            self.assertEqual(rejected.get_json()["code"], "INVALID_URL", bad)
+
+    def test_evidence_is_registered_without_a_control_when_a_reviewer_is_named(self) -> None:
+        with self.db.transaction() as connection:
+            instance_id = connection.execute("SELECT instance_id FROM grc.instance_controls WHERE id = %s", (CONTROL,)).fetchone()["instance_id"]
+        form = {"file": (io.BytesIO(unique_pdf()), "정책서.pdf"), "classification": "internal", "owner_instance_id": instance_id}
+        missing = self.client.post("/api/v1/evidence-upload", headers=USER, data=dict(form), content_type="multipart/form-data")
+        self.assertEqual(missing.get_json()["code"], "REVIEWER_REQUIRED")
+        form["file"] = (io.BytesIO(unique_pdf()), "정책서.pdf")
+        response = self.client.post("/api/v1/evidence-upload", headers=USER, data={**form, "reviewer_id": USER_ID}, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 201, response.get_json())
+        asset = response.get_json()
+        self.assertEqual((asset["active_usage_count"], asset["latest_version"]["reviewer"]["id"]), (0, USER_ID))
+
+    def test_archive_hides_unused_evidence_and_keeps_its_history(self) -> None:
+        asset = self.upload().get_json()
+        path = f"/api/v1/evidence/{asset['id']}/archive"
+        self.assertEqual(self.client.post(path, headers=USER).get_json()["code"], "EVIDENCE_IN_USE")
+        link = self.client.get(f"/api/v1/instance-controls/{CONTROL}/evidence-links?limit=100").get_json()["data"]
+        link_id = next(row["evidence_link"]["id"] for row in link if row["evidence_asset"]["id"] == asset["id"])
+        self.assertEqual(self.client.post(f"/api/v1/evidence-links/{link_id}/unlink", headers=USER).status_code, 200)
+        self.assertEqual(self.client.post(path, headers=USER).get_json(), {"id": asset["id"], "status": "archived"})
+        self.assertEqual(self.client.post(path, headers=USER).get_json()["code"], "EVIDENCE_NOT_ACTIVE")
+        listed = self.client.get(f"/api/v1/evidence?limit=100&q={asset['asset_key']}").get_json()["data"]
+        self.assertNotIn(asset["id"], [row["id"] for row in listed])
+        self.assertEqual(self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions").get_json()["status"], "archived")
+
+    def test_request_is_cancelled_only_while_it_waits_for_a_submission(self) -> None:
+        def new_request() -> str:
+            return self.client.post("/api/v1/evidence-requests", headers=USER, json={
+                "instance_control_id": CONTROL, "title": "잘못 만든 요청", "acceptance_criteria": "없음",
+                "requested_from_ids": [USER_ID], "due_at": "2026-12-31T14:59:59Z", "classification": "internal"}).get_json()["id"]
+        request_id = new_request()
+        path = f"/api/v1/evidence-requests/{request_id}/cancel"
+        self.assertEqual(self.client.post(path, headers=USER).get_json(), {"id": request_id, "status": "cancelled"})
+        self.assertEqual(self.client.post(path, headers=USER).get_json()["code"], "REQUEST_ALREADY_CANCELLED")
+        listed = self.client.get(f"/api/v1/evidence-requests?instance_control_id={CONTROL}&limit=100").get_json()["data"]
+        self.assertNotIn(request_id, [row["id"] for row in listed])
+        waiting = new_request()
+        self.assertEqual(self.submit(waiting).status_code, 201)
+        self.assertEqual(self.client.post(f"/api/v1/evidence-requests/{waiting}/cancel", headers=USER).get_json()["code"], "REQUEST_NOT_OPEN")
+
+    def test_reviewer_is_changed_until_the_version_is_reviewed(self) -> None:
+        asset = self.upload().get_json()
+        path = f"/api/v1/evidence-versions/{asset['latest_version_id']}/reviewer"
+        self.assertEqual(self.client.post(path, headers=USER, json={"reviewer_id": "019999999999"}).get_json()["code"], "UNKNOWN_REVIEWER")
+        changed = self.client.post(path, headers=USER, json={"reviewer_id": "010001000001"})
+        self.assertEqual((changed.status_code, changed.get_json()["reviewer"]["id"]), (200, "010001000001"), changed.get_json())
+        back = self.client.post(path, headers=USER, json={"reviewer_id": USER_ID})  # the submitter may still reassign
+        self.assertEqual(back.status_code, 200, back.get_json())
+        self.client.post(f"/api/v1/evidence-versions/{asset['latest_version_id']}/reviews",
+                         headers={**USER, "Idempotency-Key": str(uuid.uuid4())}, json={"decision": "accepted"})
+        self.assertEqual(self.client.post(path, headers=USER, json={"reviewer_id": "010001000001"}).get_json()["code"], "EVIDENCE_ALREADY_REVIEWED")
+
     def test_unimplemented_operations_stay_501(self) -> None:
-        self.assertEqual(self.client.post("/api/v1/audit-packages", headers=USER, json={}).status_code, 501)
+        self.assertEqual(self.client.post("/api/v1/evidence/110001000001/collection-jobs", headers=USER).status_code, 501)
 
 
 @unittest.skipUnless(LOCAL_STACK, "set GAPZERO_LOCAL_STACK=1 after docker compose up and BE/dev_setup.py")

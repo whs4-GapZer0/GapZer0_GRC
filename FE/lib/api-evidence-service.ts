@@ -11,6 +11,7 @@ import type {
   Classification,
   AuditPackageMissingReason,
   AuditPackagePreview,
+  AuditPackageSummary,
   AuditPackageRow,
   CollectionJob,
   EvidenceAssetId,
@@ -697,9 +698,6 @@ export async function submitEvidenceRequest(requestId: EvidenceRequestId, input:
   if (input.mode === "existing") {
     const usable = usableVersion(input.evidence_asset_id);
     if (!usable) throw new ApiProblem(409, "NO_USABLE_VERSION", "확인 완료된 유효 버전이 없는 증적은 제출 자료로 선택할 수 없습니다.");
-    if (request.target_period_end && usable.coverage_end && Date.parse(usable.coverage_end) < Date.parse(request.target_period_end) - 31 * DAY_MS) {
-      throw new ApiProblem(422, "PERIOD_MISMATCH", "요청한 대상 기간과 맞지 않는 증적입니다.");
-    }
     if (activeLinks((link) => link.instance_control_id === request.instance_control_id && link.evidence_asset_id === input.evidence_asset_id).length === 0) {
       insertLink(request.instance_control_id, input.evidence_asset_id);
     }
@@ -737,7 +735,7 @@ function missingReasonFor(versions: VersionRow[], asOf: Timestamp): AuditPackage
  * later ZIP (`POST /audit-packages/{id}/exports`) contains exactly these versions.
  */
 export async function createAuditPackage(instanceId: InstanceId, asOfAt: Timestamp): Promise<AuditPackagePreview> {
-  if (LIVE) live.notYetAvailable("감사 증적 묶음");
+  if (LIVE) return live.createAuditPackage(instanceId, asOfAt);
   if (Date.parse(asOfAt) < Date.parse(REPRODUCIBLE_SINCE)) throw new ApiProblem(422, "AS_OF_BEFORE_HISTORY", "연결 이력이 없는 기간이라 과거 상태를 재현할 수 없습니다.");
   if (Date.parse(asOfAt) > clock) throw new ApiProblem(422, "AS_OF_IN_FUTURE", "기준 일시는 현재 이전이어야 합니다.");
   const instance = findInstance(instanceId);
@@ -784,9 +782,48 @@ export async function createAuditPackage(instanceId: InstanceId, asOfAt: Timesta
   });
 }
 
+/** `GET /audit-packages` — the mock keeps no bundles. */
+export async function listAuditPackages(instanceId?: InstanceId): Promise<AuditPackageSummary[]> {
+  return LIVE ? live.listAuditPackages(instanceId) : [];
+}
+
+/** `GET /audit-packages/{packageId}` */
+export async function getAuditPackage(packageId: Id): Promise<AuditPackagePreview> {
+  if (LIVE) return live.getAuditPackage(packageId);
+  throw new ApiProblem(404, "NOT_FOUND", "감사 증적 묶음을 찾을 수 없습니다.");
+}
+
+/** `POST /evidence/{evidenceId}/archive` — unused evidence leaves the library; versions and history stay. */
+export async function archiveEvidence(evidenceId: EvidenceAssetId): Promise<void> {
+  if (LIVE) return live.archiveEvidence(evidenceId);
+  if (activeLinks((link) => link.evidence_asset_id === evidenceId).length > 0) throw new ApiProblem(409, "EVIDENCE_IN_USE", "통제에 연결된 증적입니다. 연결을 먼저 해제하세요.");
+  const index = db.assets.findIndex((row) => row.id === evidenceId);
+  if (index < 0) throw new ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.");
+  db.assets.splice(index, 1);
+}
+
+/** `POST /evidence-requests/{requestId}/cancel` — only while the request waits for a submission. */
+export async function cancelEvidenceRequest(requestId: EvidenceRequestId): Promise<void> {
+  if (LIVE) return live.cancelEvidenceRequest(requestId);
+  const index = db.requests.findIndex((row) => row.id === requestId);
+  if (index < 0) throw new ApiProblem(404, "NOT_FOUND", "증적 요청을 찾을 수 없습니다.");
+  const state = requestDisplayState(db.requests[index]);
+  if (state === "submitted" || state === "completed") throw new ApiProblem(409, "REQUEST_NOT_OPEN", "확인 대기 중이거나 완료된 요청은 취소할 수 없습니다.");
+  db.requests.splice(index, 1);
+}
+
+/** `POST /evidence-versions/{versionId}/reviewer` — until the version is reviewed. */
+export async function setEvidenceVersionReviewer(versionId: EvidenceVersionId, reviewer: ActorReference): Promise<void> {
+  if (LIVE) { await live.setEvidenceVersionReviewer(versionId, reviewer.id); return; }
+  const version = db.versions.find((row) => row.id === versionId);
+  if (!version) throw new ApiProblem(404, "NOT_FOUND", "증적 버전을 찾을 수 없습니다.");
+  if (version.review_status !== "pending_review") throw new ApiProblem(409, "ALREADY_REVIEWED", "이미 확인 결과가 기록된 버전입니다.");
+  version.reviewer = reviewer;
+}
+
 /** PROPOSED `POST /audit-packages/{packageId}/exports` — builds the ZIP on demand and returns a presigned URL. */
 export async function exportAuditPackage(packageId: Id): Promise<{ url: string; expires_at: Timestamp; file_name: string }> {
-  if (LIVE) live.notYetAvailable("감사 증적 묶음 내보내기");
+  if (LIVE) return live.exportAuditPackage(packageId);
   return { url: `https://gapzero-evidence.s3.ap-northeast-2.amazonaws.com/exports/${packageId}.zip?X-Amz-Expires=300`, expires_at: new Date(Date.parse(MOCK_NOW) + 300_000).toISOString(), file_name: `audit-package-${packageId}.zip` };
 }
 
