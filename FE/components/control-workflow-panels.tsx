@@ -19,6 +19,7 @@ import { useAssignment } from "@/lib/business-permissions";
 import { AssignmentEditor } from "@/components/assignment-editor";
 import type { InstanceControlRegisterRow } from "@/lib/api-types";
 import { endOfLocalDay } from "@/lib/evidence-display";
+import { CLOSURE_NOTE_MAX, closureErrorNotice, closureRequest, closureViewFor, retestAlreadyPassed } from "@/lib/issue-closure-model";
 import { allPages, type ControlIdentity, api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
 
 const statusLabels: Record<string, string> = { open: "등록", in_progress: "진행 중", pending_retest: "재시험 대기", closed: "종결", active: "승인된 예외", expired: "만료" };
@@ -169,6 +170,17 @@ function RetestEvidenceUploadDialog({ context, open, onOpenChange, onUploaded }:
   </Dialog>;
 }
 
+/** Why the retest form is not offered. A passing retest already decided the Issue, so another one is refused. */
+export function retestNotice(issue: Pick<IssueRecord, "status" | "closure_eligibility">, context: Pick<RetestContext, "permissions"> | null) {
+  if (issue.status === "closed") return "종결된 개선과제에는 재시험을 기록할 수 없습니다.";
+  if (issue.status === "pending_retest" && retestAlreadyPassed(issue)) {
+    if (context && !context.permissions.can_execute) return "통과한 재시험이 있어요. 종결은 개선과제 담당자만 할 수 있습니다.";
+    return issue.closure_eligibility.can_close ? "통과한 재시험이 있어요. 종결할 수 있습니다." : "통과한 재시험이 있어요. 종결 조건은 위 종결 안내에서 확인하세요.";
+  }
+  if (context && !context.permissions.can_execute) return "재시험 이력은 조회할 수 있으며, 실행은 개선과제 담당자만 가능합니다.";
+  return "재시험 결과는 재시험 대기 상태에서만 기록할 수 있습니다.";
+}
+
 function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revision: number; onSaved: (notice: string) => Promise<void> }) {
   const history = useApiList<RetestRecord>("/issues/" + encodeURIComponent(issue.id) + "/retests", revision);
   const automatedRequests = useApiList<AutomatedRetestRequest>("/issues/" + encodeURIComponent(issue.id) + "/automated-retests", revision);
@@ -258,7 +270,7 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
       </li>)}</ol>}
       {automatedRequests.error && <p role="alert" className="text-sm text-destructive">{automatedRequests.error}</p>}
       {!!automatedRequests.data.length && <section aria-label="자동 검증 대기" className="space-y-2"><p className="text-sm font-medium">자동 검증 대기</p><ol className="space-y-2">{automatedRequests.data.map(item => <li key={item.id}><Card className="gap-3 py-4"><CardContent className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><Badge variant={item.status === "failed" ? "destructive" : "secondary"}>{item.status === "failed" ? "자동 검증 요청 실패" : item.status === "dispatched" ? "자동 검증 진행 중" : "자동 검증 대기"}</Badge><time className="text-sm text-muted-foreground">{new Date(item.requested_at).toLocaleString("ko-KR")}</time></div><p className="text-sm">{item.test_definition_title}</p><p className="text-xs text-muted-foreground">외부 수집 연동 대기 · 요청자 {item.requested_by}</p></CardContent></Card></li>)}</ol></section>}
-      {issue.status === "pending_retest" && context?.permissions.can_execute ? <form onSubmit={submit} className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2">
+      {issue.status === "pending_retest" && !retestAlreadyPassed(issue) && context?.permissions.can_execute ? <form onSubmit={submit} className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2">
         <div className="grid gap-1.5 sm:col-span-2"><Label>시험 템플릿</Label>{testTemplate ? <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{testTemplate.title} · rev.{testTemplate.revision_no}</p><Badge variant="outline">{isHybrid ? "수동 증적 + 자동 수집" : isAutomated ? "자동 수집" : "수동 업로드"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{testTemplate.method} · {testTemplate.pass_criteria}</p></div> : <p className="text-sm text-destructive">이 통제에 활성 시험 템플릿이 없습니다. 템플릿 설정을 먼저 완료하세요.</p>}</div>
         {hybridProgress ? <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2"><span className="text-muted-foreground">완료 조건: 두 검증 모두 통과</span><Badge variant={hybridProgress.manual_passed ? "secondary" : "outline"}>수동 증적 검토 {hybridProgress.manual_passed ? "통과" : "대기"}</Badge><Badge variant={hybridProgress.automated_passed ? "secondary" : "outline"}>자동 검증 {hybridProgress.automated_passed ? "통과" : "대기"}</Badge></div> : null}
         {testDefinitionId && allowsManualResult ? <><div className="grid gap-1.5"><Label htmlFor="retest-outcome">결과</Label><Select value={outcome} onValueChange={value => setOutcome(value as RetestRecord["outcome"])}><SelectTrigger id="retest-outcome" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="passed">Pass</SelectItem><SelectItem value="failed">Fail</SelectItem><SelectItem value="inconclusive">판정 불가</SelectItem></SelectContent></Select></div><div className="grid gap-1.5"><Label htmlFor="retest-executed-at">실행 시각</Label><Input id="retest-executed-at" required type="datetime-local" max={dateTimeLocalValue()} value={executedAt} onChange={event => setExecutedAt(event.target.value)} /></div></> : null}
@@ -267,7 +279,7 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
         {testDefinitionId && allowsManualResult ? <div className="sm:col-span-2 grid gap-1.5"><Label htmlFor="retest-conclusion">결론</Label><Textarea id="retest-conclusion" required maxLength={10000} value={conclusion} onChange={event => setConclusion(event.target.value)} /></div> : null}
         {error && <p role="alert" className="sm:col-span-2 text-sm text-destructive">{error}</p>}
         {allowsManualResult ? <div className="sm:col-span-2"><Button disabled={busy || !testDefinitionId || !selectedEvidenceVersionIds.length} type="submit">{busy ? "저장 중…" : "재시험 결과 기록"}</Button></div> : null}
-      </form> : !contextLoading && <p className="border-t pt-3 text-sm text-muted-foreground">{context && !context.permissions.can_execute ? "재시험 이력은 조회할 수 있으며, 실행은 개선과제 담당자만 가능합니다." : "재시험 결과는 재시험 대기 상태에서만 기록할 수 있습니다."}</p>}
+      </form> : !contextLoading && <p className="border-t pt-3 text-sm text-muted-foreground">{retestNotice(issue, context)}</p>}
       {context ? <RetestEvidenceUploadDialog context={context} open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={async () => { setContextRevision(value => value + 1); }} /> : null}
     </CardContent>
   </Card>;
@@ -330,6 +342,71 @@ export function IssueTransitionActions({ issue, onTransitioned }: { issue: Issue
   </form>;
 }
 
+/** The irreversible last step before closing, shown inline instead of a browser dialog. */
+export function IssueCloseConfirm({ issueId, note, onNoteChange, onCancel, busy }: { issueId: string; note: string; onNoteChange: (note: string) => void; onCancel: () => void; busy: boolean }) {
+  return <fieldset disabled={busy} className="grid min-w-0 gap-3">
+    <p role="note" className="rounded-md border border-judgment-pending-border bg-judgment-pending-background p-3 text-sm text-judgment-pending-foreground">종결하면 되돌릴 수 없고, 다시 열 수 없습니다. 후속 조치가 필요하면 새 개선과제를 만드세요.</p>
+    <div className="grid gap-1.5">
+      <Label htmlFor={"issue-close-note-" + issueId}>종결 메모 (선택)</Label>
+      <Textarea id={"issue-close-note-" + issueId} maxLength={CLOSURE_NOTE_MAX} value={note} onChange={event => onNoteChange(event.target.value)} />
+      <p className="text-xs text-muted-foreground">{note.length} / {CLOSURE_NOTE_MAX}자</p>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <Button type="submit" variant="destructive">{busy ? "처리 중…" : "종결 확정"}</Button>
+      <Button type="button" variant="outline" onClick={onCancel}>취소</Button>
+    </div>
+  </fieldset>;
+}
+
+/** Closing, for the assignee once closure_eligibility allows it; otherwise why it cannot close yet. */
+export function IssueCloseAction({ issue, onTransitioned, onRefresh }: { issue: IssueRecord; onTransitioned: (notice: string) => Promise<void>; onRefresh: () => Promise<void> }) {
+  const view = closureViewFor(issue);
+  const [confirming, setConfirming] = useState(false);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const retry = useRef({ body: "", key: "" });
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const request = closureRequest(issue, note);
+    const fingerprint = JSON.stringify({ issue: issue.id, ...request.body, ...request.headers });
+    if (retry.current.body !== fingerprint) retry.current = { body: fingerprint, key: crypto.randomUUID() };
+    setBusy(true);
+    try {
+      await post<IssueRecord>(request.path, request.body, retry.current.key, request.headers);
+      // A completed closure must not be replayed by a later request with the same body.
+      retry.current = { body: "", key: "" };
+      setConfirming(false); setNote("");
+      await onTransitioned("개선과제를 종결했습니다.");
+    } catch (cause) {
+      const notice = closureErrorNotice(cause);
+      setError(notice.message);
+      if (notice.refresh) { setConfirming(false); await onRefresh(); }
+    } finally { setBusy(false); }
+  }
+
+  const alert = error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
+  if (view.kind === "none") return alert;
+  if (view.kind === "closed") return <section aria-label="개선과제 종결" className="grid gap-1 rounded-md border bg-muted/30 p-3 text-sm">
+    <p className="font-medium">종결된 개선과제</p>
+    <p className="text-muted-foreground">종결 시각 {view.closedAt ? <time dateTime={view.closedAt}>{new Date(view.closedAt).toLocaleString("ko-KR")}</time> : "기록 없음"} · 다시 열 수 없습니다.</p>
+    {alert}
+  </section>;
+  if (view.kind === "blocked") return <section aria-label="개선과제 종결" className="grid gap-1 rounded-md border p-3 text-sm">
+    <p className="font-medium">아직 종결할 수 없어요</p>
+    <ul className="list-disc pl-5 text-muted-foreground">{view.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+    {alert}
+  </section>;
+  return <form aria-label="개선과제 종결" onSubmit={submit} className="grid min-w-0 gap-2 rounded-md border p-3">
+    {confirming
+      ? <IssueCloseConfirm issueId={issue.id} note={note} onNoteChange={setNote} onCancel={() => { setConfirming(false); setError(""); }} busy={busy} />
+      : <div className="flex flex-wrap items-center gap-3"><p className="text-sm">통과한 재시험이 있어 종결할 수 있습니다.</p><Button type="button" onClick={() => setConfirming(true)}>종결</Button></div>}
+    {alert}
+  </form>;
+}
+
 export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
   const assignment = useAssignment(controlId ? "/instance-controls/" + encodeURIComponent(controlId) : null);
   const [revision, setRevision] = useState(0);
@@ -388,12 +465,13 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
       {tab === "issues" ? issues.data.map(issue => <TableRow className="border-b" key={issue.id}><TableCell className="p-3"><Button variant="link" className="h-auto min-h-6 justify-start p-0 text-left whitespace-normal text-foreground underline" onClick={() => selectIssue(issue.id)}>{issue.title}</Button><p className="mt-1 text-xs">{issue.instance_control.common_control.control_key} · {issue.instance_control.common_control.title}</p><p className="text-xs text-muted-foreground">{issue.instance_control.instance_name}</p></TableCell><TableCell className="p-3">{issue.owner.display_name}<p>{(issue.due_at?.slice(0, 10) ?? "미지정")}</p></TableCell><TableCell className="p-3"><StatusBadge status={statusLabels[issue.status] ?? issue.status} /><p className="mt-1 text-xs text-muted-foreground">{issue.workstream === "exception_review" ? "예외 검토" : "개선"}</p></TableCell></TableRow>) : visibleExceptions.map(item => <TableRow className="border-b" key={item.id}><TableCell className="p-3"><Button variant="link" className="h-auto min-h-6 justify-start p-0 text-left whitespace-normal text-foreground underline" disabled={!item.issue_id} onClick={() => item.issue_id && selectIssue(item.issue_id)}>{item.instance_control.name}</Button><p className="text-xs">{item.instance_control.instance_name}</p><p>{item.exception_type === "risk_acceptance" ? "위험수용" : "보상통제"}</p></TableCell><TableCell className="p-3">재검토 {(item.review_at?.slice(0, 10) ?? "미지정")}<p>만료 {(item.expiry_at?.slice(0, 10) ?? "미지정")}</p></TableCell><TableCell className="p-3"><StatusBadge status={item.status === "active" ? "예외 적용 (이행률 제외)" : item.status === "open" ? "승인 대기" : statusLabels[item.status] ?? item.status} /></TableCell></TableRow>)}
       {(tab === "issues" ? !issues.data.length : !visibleExceptions.length) && <TableRow><TableCell className="p-8 text-center" colSpan={3}>{issues.loading || exceptions.loading ? "조회 중입니다." : "등록된 항목이 없습니다."}</TableCell></TableRow>}
     </TableBody></Table></div>
-    {selected && <section aria-label="개선과제 상세" className="space-y-3 rounded-lg border bg-card p-4"><h3 className="font-semibold">{selected.title}</h3><p>{selected.description}</p><div className="rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">개선 대상 통제: {selected.instance_control.common_control.control_key} · {selected.instance_control.common_control.title}</p><p className="mt-1 text-muted-foreground">조직 범위: {selected.instance_control.instance_name}</p></div><p className="text-sm">{selected.owner.display_name} · {(selected.due_at?.slice(0, 10) ?? "미지정")}</p><p className="text-sm">종결 가능 여부: {selected.closure_eligibility.can_close ? "가능" : "검증 필요"}</p><Link className="block underline" href={"/control-items/" + selected.instance_control_id}>통제 인스턴스 상세</Link>
+    {selected && <section aria-label="개선과제 상세" className="space-y-3 rounded-lg border bg-card p-4"><h3 className="font-semibold">{selected.title}</h3><p>{selected.description}</p><div className="rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">개선 대상 통제: {selected.instance_control.common_control.control_key} · {selected.instance_control.common_control.title}</p><p className="mt-1 text-muted-foreground">조직 범위: {selected.instance_control.instance_name}</p></div><p className="text-sm">{selected.owner.display_name} · {(selected.due_at?.slice(0, 10) ?? "미지정")}</p><div className="flex flex-wrap items-center gap-2 text-sm"><span className="text-muted-foreground">상태</span><StatusBadge status={statusLabels[selected.status] ?? selected.status} /></div><Link className="block underline" href={"/control-items/" + selected.instance_control_id}>통제 인스턴스 상세</Link>
       {selected.status === "open" && selected.alert_id && selected.permissions?.can_execute && <Button variant="outline" onClick={() => convert(selected, selected.workstream === "remediation" ? "exception" : "issue")}>{selected.workstream === "remediation" ? "예외로 전환" : "개선과제로 전환"}</Button>}
       <IssueTransitionActions key={selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} />
+      <IssueCloseAction key={"close-" + selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} onRefresh={async () => { setRevision(value => value + 1); await selectIssue(selected.id); }} />
       <AssignmentEditor path={"/issues/" + selected.id} onChanged={() => { void selectIssue(selected.id); setRevision(value => value + 1); }} />
       <RetestHistory issue={selected} revision={revision} onSaved={message => refreshSelected(selected.id, message)} />
-      <p className="text-xs text-muted-foreground">최종 종결과 예외 승인 전환은 별도 API 계약 후 제공합니다.</p>
+      <p className="text-xs text-muted-foreground">예외 승인 전환은 별도 API 계약 후 제공합니다.</p>
     </section>}
   </div>;
 }
