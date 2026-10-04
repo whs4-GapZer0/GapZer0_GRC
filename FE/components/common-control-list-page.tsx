@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { RotateCcw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { FrameworkReleaseBadge, ReleaseHistory } from "@/components/framework-navigation";
 import type { FrameworkRelease } from "@/lib/api-framework-service";
+import { sortFrameworkControls } from "@/lib/framework-order";
 
 const classes = { common: "Common", enhancement: "Enhancement", local: "Local" } as const;
 export function CommonControlListPage({ release }: { release: FrameworkRelease }) {
@@ -23,7 +24,7 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const requested = params.get("control");
-  const controls = release.common_controls;
+  const controls = useMemo(() => sortFrameworkControls(release.common_controls), [release.common_controls]);
   const active = controls.find(control => control.id === (selected ?? requested) || control.control_key === (selected ?? requested));
   const validClass = Object.keys(classes).includes(selectedClass) ? selectedClass : "all";
   const keyword = query.trim().toLowerCase();

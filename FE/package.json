@@ -12,7 +12,7 @@
     "start:ec2": "vinext start --hostname 0.0.0.0 --port 3000",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "test:workflow": "node --experimental-strip-types --test tests/local-workflow.test.mjs",
-    "test:framework": "node --experimental-strip-types --test tests/framework-navigation.test.mjs",
+    "test:framework": "node --experimental-strip-types --test tests/framework-navigation.test.mjs tests/framework-order.test.mjs",
     "test:ai": "node --experimental-strip-types --test tests/ai-assist.test.mjs tests/ai-proxy.test.mjs"
   },
   "dependencies": {
