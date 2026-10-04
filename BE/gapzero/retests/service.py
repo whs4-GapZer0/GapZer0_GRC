@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 import psycopg
 
-from gapzero import ids
+from gapzero import ids, issue_closure
 from gapzero.auth import Caller
 from gapzero.authorization import can_read, capabilities, issue_assignee, require_issue_executor
 from gapzero.errors import ApiProblem
@@ -1050,8 +1050,9 @@ def transition_status(
     """Move an Issue forward: open → in_progress, then in_progress → pending_retest.
 
     Handing an Issue over for retest records when that retest is due on the
-    verification alert the Issue was raised from.  Closing is not part of this
-    transition; a decided retest clears the due date (see _clear_retest_due).
+    verification alert the Issue was raised from.  Closing is close_issue
+    (POST /issues/{issueId}/closure); a decided retest clears the due date (see
+    _clear_retest_due).
     """
 
     allowed = {"to_status", "retest_due_at", "note"}
@@ -1138,6 +1139,89 @@ def transition_status(
     result = _issue_resource(connection, principal, issue_id)
     connection.execute(
         "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'transitionIssueStatus',%s,%s,%s,200)",
+        (caller.id, idempotency_key, fingerprint, json.dumps(result)),
+    )
+    return result, False
+
+
+def close_issue(
+    connection: Connection,
+    caller: Caller,
+    principal: dict[str, object],
+    issue_id: str,
+    body: dict[str, object],
+    idempotency_key: str,
+    if_match: str | None = None,
+) -> tuple[dict[str, object], bool]:
+    """Close a pending_retest Issue that has a passing retest; closed Issues never reopen.
+
+    The closure rule is shared with closure_eligibility (gapzero.issue_closure),
+    so an Issue closes exactly when its eligibility says it can.  The alert's
+    retest_due_at was already cleared by the decided retest, and its
+    resolution_state was set when the Issue was raised, so the alert is untouched.
+    """
+
+    unexpected = sorted(set(body) - {"note"})
+    if unexpected:
+        raise ApiProblem(422, "INVALID_ISSUE_CLOSURE_REQUEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
+    note = body.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > 2000):
+        raise ApiProblem(422, "INVALID_ISSUE_CLOSURE_REQUEST", "note는 2000자 이하 문자열이어야 합니다.")
+
+    fingerprint = hashlib.sha256(
+        json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    require_issue_executor(connection, caller.id, issue_id)
+    saved = connection.execute(
+        "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='closeIssue' AND key=%s FOR UPDATE",
+        (caller.id, idempotency_key),
+    ).fetchone()
+    if saved:
+        if saved["fingerprint"] != fingerprint:
+            raise ApiProblem(409, "IDEMPOTENCY_KEY_REUSED", "같은 Idempotency-Key에 다른 종결 요청을 보낼 수 없습니다.")
+        return json.loads(saved["response"]), True
+
+    issue = connection.execute(
+        "SELECT id, instance_control_id, record_version FROM workflow.issues WHERE id=%s FOR UPDATE",
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    expected_version = _if_match_version(if_match)
+    if expected_version is not None and expected_version != issue["record_version"]:
+        raise ApiProblem(412, "ISSUE_VERSION_MISMATCH", "다른 사용자가 개선과제를 먼저 변경했습니다. 새로고침 후 다시 시도하세요.")
+
+    now = datetime.now(timezone.utc)
+    eligibility = issue_closure.eligibility(connection, [issue_id], now)[issue_id]
+    if not eligibility["can_close"]:
+        raise ApiProblem(
+            409,
+            "ISSUE_NOT_CLOSABLE",
+            "재시험 대기 상태이고 통과한 재시험이 있으며 진행 중인 예외가 없는 개선과제만 종결할 수 있습니다.",
+            extra={"details": {"blockers": eligibility["blockers"]}},
+        )
+
+    record_version = connection.execute(
+        """
+        UPDATE workflow.issues
+        SET status='closed', closed_at=%s, updated_at=%s, updated_by=%s, record_version=record_version+1
+        WHERE id=%s
+        RETURNING record_version
+        """,
+        (now, now, caller.id, issue_id),
+    ).fetchone()["record_version"]
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'issue_status_changed','issue',%s,%s,%s,%s)
+        """,
+        (f"issue-status-{issue_id}-{record_version}", issue["instance_control_id"], issue_id,
+         "개선과제 종결 (재시험 대기 → 종결)" + (f": {note.strip()}" if note and note.strip() else ""), now, caller.id),
+    )
+
+    result = _issue_resource(connection, principal, issue_id)
+    connection.execute(
+        "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'closeIssue',%s,%s,%s,200)",
         (caller.id, idempotency_key, fingerprint, json.dumps(result)),
     )
     return result, False

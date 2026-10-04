@@ -51,7 +51,7 @@ def assignment_handler(kind):
         identifier = params[param]
         writing = request.method == "POST"
         with current_app.config["DOMAIN_STORE"].transaction(write=writing) as s:
-            _, assignee = _target(s, kind, identifier, writing)
+            target, assignee = _target(s, kind, identifier, writing)
             if writing:
                 # Check current ownership before idempotency replay or any mutation.
                 require_assignee(p["actor_id"], assignee)
@@ -73,6 +73,8 @@ def assignment_handler(kind):
                     if saved["fingerprint"] != fingerprint:
                         raise ApiProblem(409, "IDEMPOTENCY_KEY_REUSED", "같은 키에 다른 담당자를 지정할 수 없습니다.")
                     return jsonify(json.loads(saved["response"]))
+                if kind == "issue" and target["status"] == "closed":
+                    raise ApiProblem(409, "ISSUE_CLOSED", "종결된 개선과제의 담당자는 바꿀 수 없습니다.")
                 s.execute(f"UPDATE {table} SET {field}=? WHERE id=?", (selected, identifier))
                 s.insert("grc_assignment_events", {"id": secrets.token_hex(16), "resource_type": kind,
                          "resource_id": identifier, "previous_assignee_id": assignee, "assignee_id": selected,

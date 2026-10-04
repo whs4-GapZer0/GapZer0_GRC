@@ -3,6 +3,7 @@ import base64
 import json
 import secrets
 from gapzero.authorization import can_read, capabilities
+from gapzero import issue_closure
 from datetime import datetime, timedelta, timezone
 
 
@@ -140,16 +141,30 @@ def instance_json(s, row, include=False):
     return value
 
 
-def issue_json(s, row, p):
+def closure_eligibilities(s, ids):
+    """closure_eligibility for a batch of Issues; PostgreSQL answers with one query.
+
+    The SQLite demo has no retest records, so nothing there can close.
+    """
+    if s.postgres:
+        return issue_closure.eligibility(s.connection, ids)
+    return {}
+
+
+def issue_json(s, row, p, eligibility=None):
     ic = control(s, row["instance_control_id"], p)
-    blockers = ["no_passing_retest"]
-    if row["status"] != "pending_retest":
-        blockers.append("issue_not_in_pending_retest")
-    if row["workstream"] == "exception_review":
-        blockers.append("exception_workstream_active")
+    if eligibility is None:
+        eligibility = closure_eligibilities(s, [row["id"]]).get(row["id"])
+    if eligibility is None:
+        blockers = ["no_passing_retest"]
+        if row["status"] != "pending_retest":
+            blockers.append("issue_not_in_pending_retest")
+        if row["workstream"] == "exception_review":
+            blockers.append("exception_workstream_active")
+        eligibility = {"can_close": False, "passing_retest_id": None, "blockers": blockers}
     return {**row, **meta(row), "instance_control": reference(s, ic), "owner": actor(s, row["owner_id"]),
             "permissions": capabilities(p["actor_id"], row["owner_id"] or ic["owner_id"]),
-            "closed_at": row.get("closed_at"), "closure_eligibility": {"can_close": False, "passing_retest_id": None, "blockers": blockers}}
+            "closed_at": row.get("closed_at"), "closure_eligibility": eligibility}
 
 
 def exception_json(s, row, p):
@@ -683,10 +698,12 @@ def execute(s, operation, params, data, p, args):
         table = "grc_issues" if is_issue else "grc_exceptions"
         rows = s.all(f"SELECT r.*, ic.instance_id AS scope_id FROM {table} r JOIN grc_instance_controls ic ON ic.id=r.instance_control_id ORDER BY r.id")
         results = []
+        # One batch query for every Issue's closure_eligibility instead of one per row.
+        eligibilities = closure_eligibilities(s, [row["id"] for row in rows]) if is_issue else {}
         for row in rows:
             if not permitted(p, row.pop("scope_id")):
                 continue
-            value = issue_json(s, row, p) if is_issue else exception_json(s, row, p)
+            value = issue_json(s, row, p, eligibilities.get(row["id"])) if is_issue else exception_json(s, row, p)
             keys = ("status", "owner_id", "instance_control_id", "workstream") if is_issue else ("status", "instance_control_id", "expiry_state")
             if any(args.get(key) and value.get(key) != args[key] for key in keys):
                 continue
