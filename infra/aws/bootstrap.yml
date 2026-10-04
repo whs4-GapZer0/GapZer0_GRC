@@ -412,6 +412,19 @@ Resources:
                   - backup:ListRestoreJobs
                   - backup:ListRecoveryPointsByResource
                 Resource: '*'
+              - Sid: ReadRdsRecoveryPointsForAwsBackup
+                # CON-C-01 lists an RDS instance's recovery points through AWS
+                # Backup. For RDS, Backup reads the snapshots and automated
+                # (PITR) backups with the caller's permissions, so without
+                # these describe calls ListRecoveryPointsByResource returns
+                # AccessDenied "Insufficient privileges".
+                Effect: Allow
+                Action:
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBSnapshots
+                  - rds:DescribeDBClusterSnapshots
+                  - rds:DescribeDBInstanceAutomatedBackups
+                Resource: '*'
               - Sid: ListOnlyProwlerSourceArtifacts
                 # TVM-C-01 picks the newest fresh Prowler OCSF artifact, which
                 # needs ListObjectsV2 on this one prefix of the evidence bucket.
