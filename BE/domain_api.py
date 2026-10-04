@@ -10,7 +10,7 @@ from flask import current_app, jsonify, request
 from domain_service import DomainError, actor, control, execute, stamp
 from gapzero.authorization import can_execute
 
-IMPLEMENTED = {"listInstances", "createInstance", "getInstance", "getInstanceControlSummary",
+IMPLEMENTED = {"listInstances", "createInstance", "getInstance", "getInstanceOverview", "getInstanceControlSummary",
                "listInstanceControlRegister", "getInstanceControl",
                "listInstanceControlVerificationAlerts", "getInstanceControlTimeline",
                "listIssues", "createIssueRecord", "getIssue", "listExceptions", "createExceptionRecord"}
