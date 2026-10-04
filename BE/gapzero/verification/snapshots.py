@@ -675,13 +675,6 @@ def _write_snapshot(
     collection_mode: str | None,
 ) -> dict[str, Any]:
     judgment = judgment_for(observations)
-    automated_judgment = judgment
-    # TVM is a genuine hybrid contract. A passing export comparison alone
-    # must not mark the whole control passed before a human reviews this
-    # exact snapshot and its pinned source versions.
-    tvm_hybrid = control.control_key in live.tvm.ROLES
-    if tvm_hybrid and judgment == 'passed':
-        judgment = 'inconclusive'
     payload = {
         "schema_version": SNAPSHOT_SCHEMA,
         "instance_control_id": control.id,
@@ -692,8 +685,6 @@ def _write_snapshot(
         "judgment": judgment,
         "live_observations": observations,
     }
-    if tvm_hybrid:
-        payload["automated_judgment"] = automated_judgment
     if source_version_ids:
         payload["source_evidence_version_ids"] = list(source_version_ids)
     if collection_mode:
@@ -728,8 +719,6 @@ def _write_snapshot(
                 item.get("connection_state") == SETUP_RETRY_CONNECTION_STATE for item in observations
             ),
         }
-        if tvm_hybrid:
-            metadata["automated_judgment"] = automated_judgment
         if collection_mode:
             metadata["instance_collection_mode"] = collection_mode
         connection.execute(
@@ -746,8 +735,6 @@ def _write_snapshot(
         test_run_id = ids.next_id(connection, ids.TEST_RUN)
         trigger_label = "수동 저장" if trigger == "manual" else "자동 수집"
         summary = f"{trigger_label} Test & Review 스냅샷: {len(observations)}건 ({judgment})"
-        if tvm_hybrid and automated_judgment == 'passed':
-            summary += " · 자동 대조 통과, 동일 스냅샷의 수동 검토 대기"
         connection.execute(
             """
             INSERT INTO testing.test_runs

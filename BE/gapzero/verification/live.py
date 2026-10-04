@@ -3478,7 +3478,7 @@ def instance_collection_mode(control_key: str, instance_id: str) -> str | None:
 
     try:
         if (control_key, instance_id) in tvm.configured_targets():
-            return "hybrid_collection"
+            return "automated_collection"
         return google_sheets.instance_collection_mode(control_key, instance_id)
     except google_sheets.SheetsError:
         return None

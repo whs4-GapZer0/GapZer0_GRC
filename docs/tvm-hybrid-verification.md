@@ -1,6 +1,8 @@
-# TVM 변경·도입·이벤트 하이브리드 검증
+# TVM 변경·도입·이벤트 자동 검증
 
-`TVM-C-06`, `TVM-E-03`, `TVM-E-04`는 자동 원본 대조와 수동 검토를 함께 수행한다. 기존 Drive/XLSX 읽기, 증적 버전 보관, 일일 스냅샷, 수동 체크리스트 및 하이브리드 재시험을 재사용한다. `sheet_rules`는 실행하지 않는다.
+`TVM-C-06`, `TVM-E-03`, `TVM-E-04`는 자동 원본 대조만으로 판정한다. 기존 Drive/XLSX 읽기, 증적 버전 보관, 일일 스냅샷을 재사용한다. `sheet_rules`는 실행하지 않는다.
+
+> 2026-10-04 migration 0038부터 수동 체크리스트를 쓰지 않는다. 0030의 하이브리드(자동 대조 + 수동 검토) 계약은 이전 revision과 시험 이력으로만 남는다. 아래 표의 "수동 확인" 열은 현재 시험 범위가 아니다.
 
 ## 자동 검증 범위
 
@@ -83,9 +85,9 @@ outcome은 `true_positive`, `false_positive`, `false_negative`, `investigating`�
 
 모든 설정된 원본 파일은 기존 `judgment_basis` 경로로 GRC에 복사하고, 정확한 Evidence Version을 해당 자동 Test Run의 `source_document`로 연결한다. 스냅샷의 자동 판정은 복사한 바이트와 SHA-256을 확인한 뒤 그 고정 원본에서 수행한다. native Sheet도 보관한 XLSX를 읽으므로 복사 이후 편집이 시험 입력을 바꾸지 않는다. 원본 보관 실패도 판정 불가 관측으로 남긴다. 스냅샷은 원본 참조·기간·검사 건수·위반 관측과 `rule_version`을 보존한다.
 
-자동 대조가 통과해도 **전체 시험은 수동 검토 대기(`inconclusive`)**다. Test & Review에서 **최신 자동 스냅샷 Evidence Version**을 선택하고, 그 스냅샷에 고정된 원본을 검토한 뒤 발행된 체크리스트를 저장한다. 해당 스냅샷의 자동 대조가 통과했고 원본이 연결되어 있으며 체크리스트 전체가 확인된 경우에만 전체 `passed`가 된다. 오래된 스냅샷이나 원본 파일만 검토한 결과는 새로운 자동 실패를 덮어쓰지 못한다. 새 일일 스냅샷은 해당 기간의 검토를 다시 기다린다.
+스냅샷의 자동 대조 결과가 곧 전체 시험 결과다. 자동 대조가 통과하면 `passed`, 위반이 있으면 `failed`, 원본·기간·최신성이 부족하면 `inconclusive`다. 수동 체크리스트 저장은 받지 않는다.
 
-기존 시험 정의가 없으면 migration 0030이 발행한다. 기존 정의가 있으면 새 revision을 추가하고 이전 revision·시험 이력을 보존한다. 기존 비어 있지 않은 수동 체크리스트는 유지한다. 개발 seed도 hybrid_collection과 일치한다.
+기존 시험 정의가 없으면 migration 0030이 발행하고, migration 0038이 `automated_collection`·빈 체크리스트 revision을 추가한다. 시험 이력이 있는 이전 revision은 바꾸지 않고 보존한다. 개발 seed도 automated_collection과 일치한다.
 
 ## 검증 및 운영 반영
 
@@ -94,4 +96,4 @@ $env:PYTHONPATH = 'BE'
 BE/.venv/Scripts/python.exe -m unittest discover -s BE/tests -p 'test_tvm_verification.py' -v
 ```
 
-운영에서는 실제 source 파일 및 instance_id 설정과 원본 내보내기가 필요하다. 자격증명·실제 검사 결과·가짜 대상 ID는 코드에 넣지 않는다. 설정 후 기존 워커의 `--only-instance-rules --instance-id <실제 ID>`로 canary를 실행하고 원본 Evidence Version 연결·자동 결과·수동 체크리스트·다른 인스턴스 미영향을 확인한다. main 배포는 기존 workflow의 migration 경로로 시험 정의를 반영한다.
+운영에서는 실제 source 파일 및 instance_id 설정과 원본 내보내기가 필요하다. 자격증명·실제 검사 결과·가짜 대상 ID는 코드에 넣지 않는다. 설정 후 기존 워커의 `--only-instance-rules --instance-id <실제 ID>`로 canary를 실행하고 원본 Evidence Version 연결·자동 결과·다른 인스턴스 미영향을 확인한다. main 배포는 기존 workflow의 migration 경로로 시험 정의를 반영한다.

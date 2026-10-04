@@ -12,7 +12,6 @@ from gapzero import ids
 from gapzero.auth import Caller
 from gapzero.errors import ApiProblem
 from gapzero.verification.snapshots import next_scheduled_at
-from gapzero.verification.connectors import tvm
 
 
 Connection = psycopg.Connection[dict[str, Any]]
@@ -84,30 +83,8 @@ def record_result(
     at = (completed_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     total = len(checklist)
     judgment = "passed" if len(checked) == total else "failed"
-    if judgment == "passed" and selected.get("control_key") in tvm.ROLES:
-        # Review the latest automatic snapshot, which pins all judgment-source
-        # Evidence Versions. An older snapshot or a standalone ledger review
-        # cannot override a newer failure or stand in for the automatic half.
-        automatic = connection.execute(
-            """SELECT snapshot.evidence_version_id,
-                      version.metadata->>'automated_judgment' AS automated_judgment,
-                      EXISTS (SELECT 1 FROM testing.test_run_evidence AS source
-                              WHERE source.test_run_id=snapshot.test_run_id
-                                AND source.purpose='source_document') AS has_sources
-               FROM testing.live_verification_snapshots AS snapshot
-               JOIN evidence.evidence_versions AS version ON version.id=snapshot.evidence_version_id
-               WHERE snapshot.instance_control_id=%s
-               ORDER BY snapshot.collected_at DESC,snapshot.test_run_id DESC LIMIT 1""",
-            (selected["id"],),
-        ).fetchone()
-        if automatic is None or automatic["evidence_version_id"] != evidence["id"] or not automatic["has_sources"]:
-            judgment = "inconclusive"
-        elif automatic["automated_judgment"] != "passed":
-            judgment = "failed" if automatic["automated_judgment"] == "failed" else "inconclusive"
     test_run_id = ids.next_id(connection, ids.TEST_RUN)
     summary = f"수동 증적 체크리스트: {len(checked)}/{total}개 확인"
-    if selected.get("control_key") in tvm.ROLES and len(checked) == total and judgment != "passed":
-        summary += " · 최신 자동 스냅샷 및 원본 증적의 통과 확인 필요"
     connection.execute(
         """INSERT INTO testing.test_runs
                 (id,instance_control_id,test_definition_revision_id,executed_by,status,finding_summary,started_at,completed_at)
