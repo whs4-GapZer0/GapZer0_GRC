@@ -533,6 +533,31 @@ def record_resubmission(connection: Connection, caller: Caller, request_id: str,
     connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request_id,))
 
 
+def submit_existing(connection: Connection, caller: Caller, request_id: str, asset_id: str) -> None:
+    """Answer a request with evidence that is already checked. No file is uploaded again."""
+    request = request_submission(connection, caller, request_id, lock=True)["request"]
+    items = _load_assets(connection, "asset.id = %s AND asset.status = 'active'", (asset_id,))
+    if not items:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    usable = items[0]["usable_version"]
+    if usable is None:
+        raise ApiProblem(409, "NO_USABLE_VERSION", "확인 완료된 유효 버전이 없는 증적은 제출 자료로 선택할 수 없습니다.")
+    control_id = request["instance_control_id"]
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"evidence-link:{control_id}",))
+    if not connection.execute(
+            "SELECT 1 FROM evidence.control_evidence_links WHERE instance_control_id = %s AND evidence_asset_id = %s AND unlinked_at IS NULL",
+            (control_id, asset_id)).fetchone():
+        connection.execute(
+            "INSERT INTO evidence.control_evidence_links (id, instance_control_id, evidence_asset_id, link_mode, purpose, linked_by) VALUES (%s, %s, %s, 'rolling', 'primary', %s)",
+            (ids.next_id(connection, ids.EVIDENCE_LINK), control_id, asset_id, caller.id))
+    connection.execute(
+        "INSERT INTO evidence.evidence_request_submissions (request_id, evidence_version_id, submission_no, submitted_by) VALUES (%s, %s, %s, %s)",
+        (request_id, usable["id"], (request["submission_no"] or 0) + 1, caller.id))
+    connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request_id,))
+    _audit(connection, _control_instance(connection, control_id), caller, "evidence_request.submitted_existing", "evidence_request", request_id,
+           {"evidence_asset_id": asset_id, "evidence_version_id": usable["id"]})
+
+
 def request_out(connection: Connection, request_id: str) -> dict[str, Any]:
     control_id = connection.execute("SELECT instance_control_id FROM evidence.evidence_requests WHERE id = %s", (request_id,)).fetchone()["instance_control_id"]
     return next(row for row in _load_requests(connection, control_id) if row["id"] == request_id)

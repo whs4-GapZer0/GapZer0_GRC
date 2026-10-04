@@ -8,6 +8,7 @@
 import { ApiProblem } from "@/lib/api-problem";
 import { allInstances, listAllInstanceControls } from "@/lib/api-instance-service";
 import type {
+  AuditPackagePreview,
   EvidenceAssetId,
   EvidenceDetail,
   EvidenceVersionDetail,
@@ -162,6 +163,16 @@ export async function createEvidenceVersion(
 }
 
 /** `GET /evidence-versions/{versionId}/download` — presigned URL valid for five minutes. */
+/** `POST /audit-packages` — fixes the selection at `as_of_at`; the later ZIP contains exactly these versions. */
+export function createAuditPackage(instanceId: string, asOfAt: string): Promise<AuditPackagePreview> {
+  return call("/audit-packages", jsonPost({ instance_id: instanceId, as_of_at: asOfAt }));
+}
+
+/** `POST /audit-packages/{packageId}/exports` — short-lived link to the ZIP. */
+export function exportAuditPackage(packageId: string): Promise<{ url: string; expires_at: string; file_name: string }> {
+  return call(`/audit-packages/${encodeURIComponent(packageId)}/exports`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, signal: AbortSignal.timeout(120_000) });
+}
+
 export async function getEvidenceDownload(versionId: EvidenceVersionId): Promise<{ url: string; expires_at: string; file_name: string }> {
   return call(`/evidence-versions/${versionId}/download`);
 }
@@ -213,9 +224,11 @@ export function createEvidenceRequest(input: {
  */
 export async function submitEvidenceRequest(
   requestId: EvidenceRequestId,
-  input: { mode: "new"; title?: string; file?: unknown; original_url?: string; expires_at?: string | null } | { mode: "existing" },
+  input: { mode: "new"; title?: string; file?: unknown; original_url?: string; expires_at?: string | null } | { mode: "existing"; evidence_asset_id: string },
 ): Promise<EvidenceRequest> {
-  if (input.mode === "existing") notYetAvailable("기존 증적 선택 제출");
+  if (input.mode === "existing") {
+    return call(`/evidence-requests/${requestId}/submissions`, jsonPost({ evidence_asset_id: input.evidence_asset_id }));
+  }
   if (!(input.file instanceof Blob)) {
     if (input.original_url) throw new ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.");
     throw new ApiProblem(422, "FILE_REQUIRED", "업로드할 파일을 선택하세요.");

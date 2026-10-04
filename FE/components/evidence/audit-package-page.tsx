@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { AuditPackagePreview } from "@/lib/api-types";
-import { exportAuditPackage, createAuditPackage } from "@/lib/api-evidence-service";
+import { EVIDENCE_API_MODE, exportAuditPackage, createAuditPackage } from "@/lib/api-evidence-service";
 import { formatDate, formatDateTime, missingReasonLabel } from "@/lib/evidence-display";
 
 const bundleLayout = [
@@ -24,8 +24,8 @@ const bundleLayout = [
 
 export function AuditPackagePage({ instances }: { instances: Array<{ id: string; name: string }> }) {
   const [instanceId, setInstanceId] = useState(instances[0]?.id ?? "");
-  const [date, setDate] = useState("2026-09-01");
-  const [time, setTime] = useState("00:00");
+  const [date, setDate] = useState(() => EVIDENCE_API_MODE === "live" ? new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10) : "2026-09-01");
+  const [time, setTime] = useState(() => EVIDENCE_API_MODE === "live" ? new Date(Date.now() + 9 * 3_600_000).toISOString().slice(11, 16) : "00:00");
   const [preview, setPreview] = useState<AuditPackagePreview | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
 
@@ -41,7 +41,14 @@ export function AuditPackagePage({ instances }: { instances: Array<{ id: string;
 
   const download = async () => {
     if (!preview) return;
-    const link = await exportAuditPackage(preview.id);
+    let link;
+    try {
+      link = await exportAuditPackage(preview.id);
+    } catch (error) {
+      setNotice(problemNotice(error));
+      return;
+    }
+    if (EVIDENCE_API_MODE === "live") window.location.assign(link.url);
     setNotice({ kind: "ok", message: `ZIP 생성 완료: ${link.file_name}. 미리보기에서 고정한 ${preview.included_version_count}개 버전이 그대로 담기며, 다운로드 링크는 5분간 유효합니다.` });
   };
 

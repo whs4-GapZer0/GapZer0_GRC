@@ -14,7 +14,7 @@ from flask import Response, jsonify, request
 from gapzero import db, storage
 from gapzero.auth import current_user
 from gapzero.errors import ApiProblem
-from gapzero.evidence import file_check, service
+from gapzero.evidence import audit_package, file_check, service
 
 REVIEW_FILTERS = {"pending_review", "accepted", "rejected", "needs_information", "no_version"}
 VALIDITY_FILTERS = {"valid", "expiring", "expired", "no_expiry", "no_usable_version"}
@@ -236,7 +236,12 @@ def create_evidence_version(evidenceId: str) -> tuple[Response, int]:  # noqa: N
 
 def submit_evidence_request(requestId: str) -> tuple[Response, int]:  # noqa: N803
     if request.is_json:
-        raise ApiProblem(422, "NOT_SUPPORTED_YET", "기존 증적을 골라 제출하는 기능은 아직 지원하지 않습니다. 파일을 첨부하세요.")
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not body.get("evidence_asset_id"):
+            raise ApiProblem(422, "EVIDENCE_REQUIRED", "제출할 증적(evidence_asset_id)을 지정하세요.")
+        with db.transaction() as connection:
+            service.submit_existing(connection, current_user(connection), requestId, body["evidence_asset_id"])
+            return jsonify(service.request_out(connection, requestId)), 201
     with db.transaction() as connection:
         caller = current_user(connection)
         target = service.request_submission(connection, caller, requestId)
@@ -288,7 +293,29 @@ def get_evidence_download(versionId: str) -> Response:  # noqa: N803
         return jsonify(service.download_link(connection, current_user(connection), versionId))
 
 
+def create_audit_package() -> tuple[Response, int, dict[str, str]]:
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiProblem(400, "INVALID_JSON", "JSON 본문이 필요합니다.")
+    with db.transaction() as connection:
+        created = audit_package.create(connection, current_user(connection), body)
+    return jsonify(created), 201, {"Location": f"/api/v1/audit-packages/{created['id']}"}
+
+
+def get_audit_package(packageId: str) -> Response:  # noqa: N803
+    with db.transaction() as connection:
+        return jsonify(audit_package.get(connection, packageId))
+
+
+def export_audit_package(packageId: str) -> tuple[Response, int]:  # noqa: N803
+    with db.transaction() as connection:
+        return jsonify(audit_package.export(connection, current_user(connection), packageId)), 202
+
+
 HANDLERS = {
+    "createAuditPackage": create_audit_package,
+    "getAuditPackage": get_audit_package,
+    "exportAuditPackage": export_audit_package,
     "reviewEvidenceVersion": review_evidence_version,
     "getEvidenceDownload": get_evidence_download,
     "createEvidenceVersion": create_evidence_version,

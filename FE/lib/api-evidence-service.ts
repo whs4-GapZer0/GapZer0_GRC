@@ -737,7 +737,7 @@ function missingReasonFor(versions: VersionRow[], asOf: Timestamp): AuditPackage
  * later ZIP (`POST /audit-packages/{id}/exports`) contains exactly these versions.
  */
 export async function createAuditPackage(instanceId: InstanceId, asOfAt: Timestamp): Promise<AuditPackagePreview> {
-  if (LIVE) live.notYetAvailable("감사 증적 묶음");
+  if (LIVE) return live.createAuditPackage(instanceId, asOfAt);
   if (Date.parse(asOfAt) < Date.parse(REPRODUCIBLE_SINCE)) throw new ApiProblem(422, "AS_OF_BEFORE_HISTORY", "연결 이력이 없는 기간이라 과거 상태를 재현할 수 없습니다.");
   if (Date.parse(asOfAt) > clock) throw new ApiProblem(422, "AS_OF_IN_FUTURE", "기준 일시는 현재 이전이어야 합니다.");
   const instance = findInstance(instanceId);
@@ -786,7 +786,7 @@ export async function createAuditPackage(instanceId: InstanceId, asOfAt: Timesta
 
 /** PROPOSED `POST /audit-packages/{packageId}/exports` — builds the ZIP on demand and returns a presigned URL. */
 export async function exportAuditPackage(packageId: Id): Promise<{ url: string; expires_at: Timestamp; file_name: string }> {
-  if (LIVE) live.notYetAvailable("감사 증적 묶음 내보내기");
+  if (LIVE) return live.exportAuditPackage(packageId);
   return { url: `https://gapzero-evidence.s3.ap-northeast-2.amazonaws.com/exports/${packageId}.zip?X-Amz-Expires=300`, expires_at: new Date(Date.parse(MOCK_NOW) + 300_000).toISOString(), file_name: `audit-package-${packageId}.zip` };
 }
 
