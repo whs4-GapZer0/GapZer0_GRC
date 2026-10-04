@@ -230,7 +230,7 @@ class PhysicalConnectorTest(TestCase):
         if "timeseries" in url:
             return {"doorState": [{"ts": int((NOW - timedelta(minutes=1)).timestamp() * 1000), "value": "locked"}]}
         if "/api/alarm/" in url:
-            return {"data": [{"status": "CLEARED"}]}
+            return {"data": [{"status": "CLEARED_UNACK", "cleared": True}], "hasNext": False}
         raise AssertionError(url)
 
     def test_resolved_binding_and_safe_simulator_pass_with_simulation_label(self):
@@ -254,7 +254,7 @@ class PhysicalConnectorTest(TestCase):
                 return {"custom_fields": {"physical_door_id": "door-a", "thingsboard_device_id": "tb-42"}}
             if "timeseries" in url:
                 return {"doorState": [{"ts": int((NOW - timedelta(hours=1)).timestamp() * 1000), "value": "locked"}]}
-            return {"data": [{"status": "ACTIVE"}]}
+            return {"data": [{"status": "ACTIVE_UNACK", "cleared": False}], "hasNext": False}
         results = collect_phy_c_01(http_get=alarm, now=lambda: NOW)
         self.assertEqual(results[-1]["judgment"], "inconclusive")
         with patch.dict(os.environ, {"THINGSBOARD_API_URL": "http://bad.example"}, clear=False):
@@ -277,3 +277,101 @@ class PhysicalConnectorTest(TestCase):
             return {"data": "not-a-list"}
         results = collect_phy_c_01(http_get=malformed, now=lambda: NOW)
         self.assertEqual(results[-1]["judgment"], "inconclusive")
+
+    def _door(self, state, alarm_pages=None):
+        """A binding-valid getter whose door reports ``state`` and the given alarm pages."""
+
+        calls = []
+        pages = alarm_pages if alarm_pages is not None else [{"data": [], "hasNext": False}]
+
+        def get(url, headers):
+            calls.append((url, dict(headers)))
+            if "/api/dcim/devices/42/" in url:
+                return {"custom_fields": {"physical_door_id": "door-a", "thingsboard_device_id": "tb-42"}}
+            if "timeseries" in url:
+                return {"doorState": [{"ts": int((NOW - timedelta(minutes=1)).timestamp() * 1000), "value": state}]}
+            if "/api/alarm/" in url:
+                page = int(url.rsplit("page=", 1)[1].split("&", 1)[0])
+                return pages[page]
+            raise AssertionError(url)
+        return get, calls
+
+    def test_netbox_v2_token_uses_bearer_and_legacy_token_keeps_token_scheme(self):
+        for token, expected in (("nbt_abc.def", "Bearer nbt_abc.def"), ("0123456789abcdef", "Token 0123456789abcdef")):
+            with self.subTest(token=token), patch.dict(os.environ, {"NETBOX_API_TOKEN": token}, clear=False):
+                get, calls = self._door("locked")
+                collect_phy_c_01(http_get=get, now=lambda: NOW)
+                netbox_headers = [headers for url, headers in calls if "/api/dcim/" in url]
+                self.assertEqual(netbox_headers[0]["Authorization"], expected)
+
+    def test_thingsboard_api_key_is_preferred_over_jwt(self):
+        with patch.dict(os.environ, {"THINGSBOARD_API_KEY": "tb-api-key"}, clear=False):
+            get, calls = self._door("locked")
+            results = collect_phy_c_01(http_get=get, now=lambda: NOW)
+        tb_headers = {headers["X-Authorization"] for url, headers in calls if "thingsboard.example" in url}
+        self.assertEqual(tb_headers, {"ApiKey tb-api-key"})
+        self.assertEqual(results[-1]["judgment"], "passed")
+        get, calls = self._door("locked")
+        collect_phy_c_01(http_get=get, now=lambda: NOW)
+        self.assertEqual({headers["X-Authorization"] for url, headers in calls if "thingsboard.example" in url}, {"Bearer tb-token"})
+
+    def test_missing_thingsboard_credentials_are_unconnected(self):
+        with patch.dict(os.environ, {"THINGSBOARD_API_TOKEN": "", "THINGSBOARD_API_KEY": ""}, clear=False):
+            results = collect_phy_c_01(http_get=self._get, now=lambda: NOW)
+        self.assertEqual(results[0]["judgment"], "inconclusive")
+        self.assertEqual(results[0]["connection_state"], "unconnected")
+
+    def test_alarm_pages_are_read_with_mandatory_page_until_has_next_is_false(self):
+        pages = [{"data": [], "hasNext": True}, {"data": [{"status": "ACTIVE_UNACK", "cleared": False}], "hasNext": False}]
+        get, calls = self._door("locked", pages)
+        results = collect_phy_c_01(http_get=get, now=lambda: NOW)
+        alarm_urls = [url for url, _ in calls if "/api/alarm/" in url]
+        self.assertEqual(len(alarm_urls), 2)
+        self.assertTrue(all("searchStatus=ACTIVE" in url and "pageSize=100" in url for url in alarm_urls))
+        self.assertIn("page=0", alarm_urls[0])
+        self.assertIn("page=1", alarm_urls[1])
+        self.assertEqual(results[-1]["judgment"], "failed")
+
+    def test_missing_has_next_or_endless_alarm_pages_are_inconclusive(self):
+        get, _ = self._door("locked", [{"data": []}])
+        self.assertEqual(collect_phy_c_01(http_get=get, now=lambda: NOW)[-1]["judgment"], "inconclusive")
+        get, _ = self._door("locked", [{"data": [], "hasNext": True}] * 50)
+        self.assertEqual(collect_phy_c_01(http_get=get, now=lambda: NOW)[-1]["judgment"], "inconclusive")
+
+    def test_cleared_alarm_variants_are_not_active(self):
+        for alarm in ({"status": "CLEARED_ACK"}, {"status": "CLEARED_UNACK"}, {"status": "ACTIVE_ACK", "cleared": True}):
+            with self.subTest(alarm=alarm):
+                get, _ = self._door("locked", [{"data": [alarm], "hasNext": False}])
+                self.assertEqual(collect_phy_c_01(http_get=get, now=lambda: NOW)[-1]["judgment"], "passed")
+
+    def test_forced_and_open_states_fail(self):
+        for state in ("forced", "open", "unlocked"):
+            with self.subTest(state=state):
+                get, _ = self._door(state)
+                self.assertEqual(collect_phy_c_01(http_get=get, now=lambda: NOW)[-1]["judgment"], "failed")
+
+    def test_private_ca_bundles_are_used_and_a_bad_bundle_is_inconclusive(self):
+        from gapzero.verification.connectors import continuity_physical as module
+
+        sentinel = {}
+
+        def fake_context(settings, name, label):
+            sentinel[name] = object()
+            return sentinel[name]
+
+        seen = []
+
+        def fake_json_get(url, headers, *, context=None):
+            seen.append((url, context))
+            return self._door("locked")[0](url, headers)
+
+        with patch.object(module, "_ca_context", side_effect=fake_context), patch.object(module, "_json_get", side_effect=fake_json_get):
+            results = collect_phy_c_01(now=lambda: NOW)
+        self.assertEqual(results[-1]["judgment"], "passed")
+        self.assertTrue(all(context is sentinel["NETBOX_CA_BUNDLE"] for url, context in seen if "netbox.example" in url))
+        self.assertTrue(all(context is sentinel["THINGSBOARD_CA_BUNDLE"] for url, context in seen if "thingsboard.example" in url))
+
+        with patch.dict(os.environ, {"THINGSBOARD_CA_BUNDLE": "-----BEGIN CERTIFICATE-----\nnot-a-cert\n-----END CERTIFICATE-----"}, clear=False):
+            results = collect_phy_c_01(now=lambda: NOW)
+        self.assertEqual(results[0]["judgment"], "inconclusive")
+        self.assertIn("ThingsBoard CA", results[0]["summary"])

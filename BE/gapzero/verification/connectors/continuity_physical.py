@@ -84,13 +84,17 @@ def _safe_next(base_url: str, next_url: str) -> str:
     return candidate
 
 
-def _json_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
-    """Perform one TLS-verified, non-redirecting bounded GET request."""
+def _json_get(url: str, headers: dict[str, str], *, context: ssl.SSLContext | None = None) -> dict[str, Any]:
+    """Perform one TLS-verified, non-redirecting bounded GET request.
+
+    ``context`` only widens the trust store (for a private CA); certificate
+    and host-name verification always stay on.
+    """
 
     _https_url(url, "외부 API")
     request = Request(url, headers={**headers, "Accept": "application/json"}, method="GET")
     try:
-        opener = build_opener(_NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
+        opener = build_opener(_NoRedirect(), HTTPSHandler(context=context or ssl.create_default_context()))
         with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             if response.geturl() != url:
                 raise ConnectorError("외부 API가 리디렉션을 반환했습니다.")
@@ -423,7 +427,81 @@ def _page_values(get: Callable[[str, dict[str, str]], dict[str, Any]], url: str,
     return values, False
 
 
-def collect_phy_c_01(*, http_get: Callable[[str, dict[str, str]], dict[str, Any]] = _json_get, now: Callable[[], datetime] = _now) -> list[dict[str, Any]]:
+def _ca_context(settings: Mapping[str, str], name: str, label: str) -> ssl.SSLContext:
+    """Verified TLS context, optionally trusting a private CA.
+
+    ``name`` may hold a PEM string (as stored in the connector secret) or a
+    mounted CA-file path.  An absent value uses only the system trust store.
+    """
+
+    bundle = settings.get(name, "").strip()
+    try:
+        if not bundle:
+            return ssl.create_default_context()
+        if "-----BEGIN CERTIFICATE-----" in bundle:
+            return ssl.create_default_context(cadata=bundle)
+        return ssl.create_default_context(cafile=bundle)
+    except (OSError, ssl.SSLError, ValueError) as error:
+        raise ConnectorError(f"{label} CA 번들을 검증할 수 없습니다.") from error
+
+
+def _netbox_headers(token: str) -> dict[str, str]:
+    """NetBox v2 tokens (``nbt_``) use Bearer; legacy v1 tokens use Token."""
+
+    scheme = "Bearer" if token.startswith("nbt_") else "Token"
+    return {"Authorization": f"{scheme} {token}"}
+
+
+def _thingsboard_headers(settings: Mapping[str, str]) -> dict[str, str]:
+    """Prefer a non-expiring-per-session ThingsBoard 4.3+ API key over a JWT."""
+
+    api_key = settings.get("THINGSBOARD_API_KEY", "").strip()
+    if api_key:
+        return {"X-Authorization": f"ApiKey {api_key}"}
+    token = settings.get("THINGSBOARD_API_TOKEN", "").strip()
+    if token:
+        return {"X-Authorization": f"Bearer {token}"}
+    return {}
+
+
+def _thingsboard_active_alarms(
+    get: Callable[[str, dict[str, str]], dict[str, Any]], base_url: str, device_id: str, headers: dict[str, str],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read every page of a device's ACTIVE alarms; ``page`` is mandatory."""
+
+    alarms: list[dict[str, Any]] = []
+    for page_no in range(MAX_PAGES):
+        query = urlencode({"searchStatus": "ACTIVE", "pageSize": 100, "page": page_no})
+        page = get(f"{base_url}/api/alarm/DEVICE/{quote(device_id, safe='')}?{query}", headers)
+        rows = page.get("data")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ConnectorError("ThingsBoard alarm 목록 응답 형식이 올바르지 않습니다.")
+        alarms.extend(rows)
+        if len(alarms) > MAX_ITEMS:
+            return alarms[:MAX_ITEMS], False
+        has_next = page.get("hasNext")
+        if not isinstance(has_next, bool):
+            raise ConnectorError("ThingsBoard alarm 페이지 정보(hasNext)가 없습니다.")
+        if not has_next:
+            return alarms, True
+    return alarms, False
+
+
+def _alarm_is_active(alarm: Mapping[str, Any]) -> bool:
+    """ThingsBoard reports CLEARED_ACK/CLEARED_UNACK; prefer its boolean flag."""
+
+    cleared = alarm.get("cleared")
+    if isinstance(cleared, bool):
+        return not cleared
+    status = str(alarm.get("status", "")).upper()
+    return not (status.startswith("CLEARED") or status == "RESOLVED")
+
+
+UNSAFE_DOOR_STATES = frozenset({"open", "unlocked", "alarm", "forced"})
+SAFE_DOOR_STATES = frozenset({"closed", "locked"})
+
+
+def collect_phy_c_01(*, http_get: Callable[[str, dict[str, str]], dict[str, Any]] | None = None, now: Callable[[], datetime] = _now) -> list[dict[str, Any]]:
     """PHY-C-01: bind a NetBox physical door to simulated ThingsBoard telemetry."""
 
     try:
@@ -432,10 +510,17 @@ def collect_phy_c_01(*, http_get: Callable[[str, dict[str, str]], dict[str, Any]
         netbox = _https_url(settings.get("NETBOX_API_URL", ""), "NetBox")
         netbox_token = settings.get("NETBOX_API_TOKEN", "").strip()
         thingsboard = _https_url(settings.get("THINGSBOARD_API_URL", ""), "ThingsBoard")
-        thingsboard_token = settings.get("THINGSBOARD_API_TOKEN", "").strip()
+        thingsboard_headers = _thingsboard_headers(settings)
         max_age = float(settings.get("PHYSICAL_DOOR_TELEMETRY_MAX_AGE_MINUTES", "15"))
-        if not isinstance(bindings, list) or not bindings or not netbox_token or not thingsboard_token or max_age <= 0:
+        if not isinstance(bindings, list) or not bindings or not netbox_token or not thingsboard_headers or max_age <= 0:
             raise ConfigurationError("물리 출입문 binding, HTTPS API URL, 토큰, telemetry 최대 시간을 구성해야 합니다.")
+        if http_get is None:
+            netbox_context = _ca_context(settings, "NETBOX_CA_BUNDLE", "NetBox")
+            thingsboard_context = _ca_context(settings, "THINGSBOARD_CA_BUNDLE", "ThingsBoard")
+            netbox_get = lambda url, headers: _json_get(url, headers, context=netbox_context)  # noqa: E731
+            thingsboard_get = lambda url, headers: _json_get(url, headers, context=thingsboard_context)  # noqa: E731
+        else:
+            netbox_get = thingsboard_get = http_get
         results: list[dict[str, Any]] = []
         for binding in bindings:
             if not isinstance(binding, dict):
@@ -445,29 +530,28 @@ def collect_phy_c_01(*, http_get: Callable[[str, dict[str, str]], dict[str, Any]
             tb_id = str(binding.get("thingsboard_device_id") or "")
             if not all((door_id, device_id, tb_id)):
                 raise ConnectorError("물리 출입문 binding에 door_id, netbox_device_id, thingsboard_device_id가 필요합니다.")
-            netbox_row = http_get(f"{netbox}/api/dcim/devices/{device_id}/", {"Authorization": f"Token {netbox_token}"})
+            netbox_row = netbox_get(f"{netbox}/api/dcim/devices/{quote(device_id, safe='')}/", _netbox_headers(netbox_token))
             fields = netbox_row.get("custom_fields")
             if not isinstance(fields, dict) or str(fields.get("physical_door_id") or "") != door_id or str(fields.get("thingsboard_device_id") or "") != tb_id:
                 results.append(_observation("NetBox physical door binding", door_id, f"netbox:device/{device_id}", "inconclusive", "NetBox 물리 위치·도어·ThingsBoard 시뮬레이터 binding이 일치하지 않습니다."))
                 results.append(_observation("ThingsBoard simulated door", door_id, f"thingsboard:device/{tb_id}", "inconclusive", "NetBox binding이 확인되지 않아 시뮬레이터 telemetry를 신뢰할 수 없습니다.", simulated=True))
                 continue
             results.append(_observation("NetBox physical door binding", door_id, f"netbox:device/{device_id}", "passed", "NetBox의 물리 위치·도어·ThingsBoard 시뮬레이터 binding이 확인되었습니다."))
-            headers = {"X-Authorization": f"Bearer {thingsboard_token}"}
-            telemetry = http_get(f"{thingsboard}/api/plugins/telemetry/DEVICE/{tb_id}/values/timeseries?keys=doorState,lastSeen", headers)
-            alarms, complete = _page_values(http_get, f"{thingsboard}/api/alarm/DEVICE/{tb_id}?pageSize=100", headers)
+            telemetry = thingsboard_get(f"{thingsboard}/api/plugins/telemetry/DEVICE/{quote(tb_id, safe='')}/values/timeseries?keys=doorState,lastSeen", thingsboard_headers)
+            alarms, complete = _thingsboard_active_alarms(thingsboard_get, thingsboard, tb_id, thingsboard_headers)
             state_rows = telemetry.get("doorState") if isinstance(telemetry.get("doorState"), list) else []
             latest = state_rows[0] if state_rows and isinstance(state_rows[0], dict) else None
             timestamp = _dt((latest or {}).get("ts"))
             if timestamp is None and isinstance((latest or {}).get("ts"), (int, float)):
                 timestamp = datetime.fromtimestamp(float(latest["ts"]) / 1000, tz=timezone.utc)
             state = str((latest or {}).get("value") or "").lower()
-            active_alarm = any(str(row.get("status", "")).upper() not in {"CLEARED", "RESOLVED"} for row in alarms)
+            active_alarm = any(_alarm_is_active(row) for row in alarms)
             ref = f"thingsboard:device/{tb_id}"
             if not complete or timestamp is None or now().astimezone(timezone.utc) - timestamp > timedelta(minutes=max_age):
                 results.append(_observation("ThingsBoard simulated door", door_id, ref, "inconclusive", "시뮬레이터 telemetry 또는 alarm 페이지가 완전하지 않거나 오래되었습니다.", simulated=True))
-            elif active_alarm or state in {"open", "unlocked", "alarm"}:
+            elif active_alarm or state in UNSAFE_DOOR_STATES:
                 results.append(_observation("ThingsBoard simulated door", door_id, ref, "failed", "시뮬레이터가 활성 alarm 또는 안전하지 않은 도어 상태를 보고했습니다.", simulated=True))
-            elif state in {"closed", "locked"}:
+            elif state in SAFE_DOOR_STATES:
                 results.append(_observation("ThingsBoard simulated door", door_id, ref, "passed", "NetBox binding이 확인된 시뮬레이터 도어가 안전 상태이며 활성 alarm이 없습니다.", simulated=True))
             else:
                 results.append(_observation("ThingsBoard simulated door", door_id, ref, "inconclusive", "시뮬레이터 도어 상태를 해석하지 못했습니다.", simulated=True))
