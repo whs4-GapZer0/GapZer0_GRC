@@ -146,6 +146,7 @@ export function buildEvidenceControlItems(
           sourceType: latest.source_type,
           connector: latest.connector,
           classification: latest.classification,
+          latestCollectedAt: latest.latest_version?.submitted_at ?? null,
           relations: [...relations.values()],
         },
         activity: activityTime(latest),
