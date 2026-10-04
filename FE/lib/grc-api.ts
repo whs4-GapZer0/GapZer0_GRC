@@ -26,11 +26,15 @@ export type IssueRecord = {
   id: string; instance_control_id: string; alert_id: string | null; title: string; description: string;
   owner_id: string; owner: { id: string; display_name: string }; due_at: string | null;
   status: string; workstream: string; created_at: string;
+  /** Sent back as If-Match (`"<record_version>"`, the ETag form) on conditional writes. */
+  record_version: number;
+  closed_at: string | null;
   instance_control: {
     id: string; name: string; instance_name: string;
     common_control: { id: string; control_key: string; title: string; domain: string };
   };
-  closure_eligibility: { can_close: boolean; blockers: string[] };
+  /** Same rule as POST /issues/{issueId}/closure; it does not consider who is asking. */
+  closure_eligibility: { can_close: boolean; passing_retest_id: string | null; blockers: string[] };
 };
 export type RetestRecord = {
   id: string; issue_id: string; test_definition_id: string;
@@ -99,7 +103,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = await response.json().catch(() => null);
   // ApiProblem extends Error with the same message, so callers that only read
   // `.message` are unchanged; callers that need the HTTP status can read it.
-  if (!response.ok) throw new ApiProblem(response.status, body?.code ?? "", body?.detail ?? "API 요청 실패 (" + response.status + ")");
+  if (!response.ok) throw new ApiProblem(response.status, body?.code ?? "", body?.detail ?? "API 요청 실패 (" + response.status + ")", body?.details);
   return body as T;
 }
 export async function allPages<T>(path: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T[]> {
@@ -119,8 +123,9 @@ export async function allPages<T>(path: string, signal?: AbortSignal, init: Requ
   } while (cursor);
   return data;
 }
-export function post<T>(path: string, body: unknown, key: string) {
-  return api<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(body) });
+/** JSON POST with an Idempotency-Key; `headers` adds request-specific ones such as If-Match. */
+export function post<T>(path: string, body: unknown, key: string, headers: Record<string, string> = {}) {
+  return api<T>(path, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(body) });
 }
 
 export function getInstanceControlVerification(instanceControlId: InstanceControlId, signal?: AbortSignal) {

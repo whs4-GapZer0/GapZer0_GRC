@@ -26,7 +26,7 @@ function issue(overrides = {}) {
     owner: { id: "010000000001", display_name: "담당자" }, due_at: null,
     status: "open", workstream: "remediation", created_at: "2026-10-04T00:00:00Z",
     instance_control: { id: "090001000001", name: "fixture", instance_name: "fixture", common_control: { id: "080000000001", control_key: "GOV-C-01", title: "fixture", domain: "Governance" } },
-    closure_eligibility: { can_close: false, blockers: [] },
+    closure_eligibility: { can_close: false, passing_retest_id: null, blockers: [] },
     permissions: { can_read: true, can_execute: true, assignee_id: "010000000001" },
     ...overrides,
   };
