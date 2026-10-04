@@ -134,6 +134,62 @@ export type InstanceControlVerification = {
   live_observation_state?: "available" | "pending" | "unavailable" | "not_applicable";
 };
 
+/** IAM-C-01 comparison policy (`gapzero.iam-c-01/v1`), stored as append-only versions. */
+export type IdentityJoinPolicy = {
+  schema: "gapzero.iam-c-01/v1";
+  join_strategy: "entra-upn-login" | "entra-email-login";
+  aliases?: Array<{ entra: string; aws?: string; github?: string }>;
+  service_account_patterns?: string[];
+  service_accounts?: Array<{ provider: IdentityJoinProvider; name: string; owner: string; reviewed_at?: string }>;
+  service_owner_rule?: "owner-and-review" | "owner-only";
+  max_review_age_days?: number;
+  exceptions?: Array<{ provider: IdentityJoinProvider; name: string; reason: string; expires_at: string }>;
+};
+
+export type IdentityJoinProvider = "aws" | "github";
+
+export type IdentityJoinAccount = {
+  provider: IdentityJoinProvider;
+  name: string;
+  /** Normalized login that groups one person's accounts across providers. */
+  group: string;
+  kind: "person" | "service";
+  has_access: boolean;
+  judgment: "passed" | "failed" | "inconclusive";
+  summary: string;
+  entra_user_id: string | null;
+  basis: "alias" | "join" | "service" | "exception" | null;
+  suggestion: { action: "link" | "service"; reason: string; entra_user_id: string | null } | null;
+};
+
+/** Response of `GET /instance-controls/{instanceControlId}/identity-join` (read-only, live provider read). */
+export type IdentityJoinWorkspace = {
+  instance_control_id: InstanceControlId;
+  control_key: "IAM-C-01";
+  policy: IdentityJoinPolicy;
+  version: number;
+  policy_source: "database" | "connector_secret" | "recommended";
+  policy_problem: string | null;
+  updated_by: string | null;
+  updated_at: Timestamp | null;
+  storage_ready: boolean;
+  github_target: string;
+  /** Server date (YYYY-MM-DD) used for review dates and exception expiry. */
+  today: string;
+  entra_users: Array<{ id: string; label: string; upn: string; enabled: boolean }>;
+  accounts: IdentityJoinAccount[];
+  source_errors: Partial<Record<"entra" | IdentityJoinProvider, string>>;
+  permissions: { can_execute: boolean };
+};
+
+export type IdentityJoinPolicyVersionReceipt = {
+  instance_control_id: InstanceControlId;
+  control_key: "IAM-C-01";
+  version: number;
+  created_by: string;
+  created_at: Timestamp;
+};
+
 /** Immutable receipt from explicitly saving the current provider observations. */
 export type LiveVerificationSnapshotReceipt = {
   instance_control_id: InstanceControlId;

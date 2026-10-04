@@ -424,7 +424,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   // Prowler results are read by the scheduled collector straight from the
   // scanner's private S3 exports, so no control shows a manual import form.
   const testTabConfiguration = control.id === "IAM-C-01"
-    ? <IamComparisonRules />
+    ? <IamComparisonRules instanceControlId={instanceControlId} onApplied={refreshVerification} />
     : control.id === "SNS-C-01"
       ? <NetBoxNetworkBaselineSummary observations={verification?.live_observations ?? []} />
     : undefined;

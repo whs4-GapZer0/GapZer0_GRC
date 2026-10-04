@@ -17,11 +17,12 @@ from gapzero import db
 from gapzero.auth import Caller, current_user
 from gapzero.authorization import capabilities, control_assignee, request_actor_id, require_control_executor
 from gapzero.errors import ApiProblem
-from gapzero.verification import live, manual, service, sheet_documents, snapshots
+from gapzero.verification import identity_join_store, live, manual, service, sheet_documents, snapshots
 
 
 MATERIALIZE_OPERATION = "verification.materialize_live_snapshot"
 MANUAL_RESULT_OPERATION = "verification.record_manual_result"
+IDENTITY_JOIN_POLICY_OPERATION = "verification.save_identity_join_policy"
 
 
 @dataclass(frozen=True)
@@ -234,8 +235,84 @@ def record_manual_verification_result(instanceControlId: str) -> tuple[Response,
     return jsonify(receipt), 201
 
 
+def _identity_join_control(connection: Any, instance_control_id: str) -> dict[str, Any]:
+    selected = service.control(connection, instance_control_id, None)
+    if selected["control_key"] != identity_join_store.CONTROL_KEY:
+        raise ApiProblem(404, "IDENTITY_JOIN_NOT_APPLICABLE", "계정 대조 설정은 IAM-C-01 통제에만 있습니다.")
+    return selected
+
+
+def get_identity_join_workspace(instanceControlId: str) -> Response:  # noqa: N803
+    """Read-only: current policy plus the real accounts judged and suggested under it."""
+
+    with db.transaction() as connection:
+        _identity_join_control(connection, instanceControlId)
+        ready = identity_join_store.storage_ready(connection)
+        saved = identity_join_store.latest(connection)
+        permissions = capabilities(request_actor_id(), control_assignee(connection, instanceControlId))
+    # Provider reads happen outside the database transaction.
+    sources = live.iam_c_01_sources()
+    secret_raw = ""
+    if saved is None:
+        try:
+            secret_raw = live._connector_value(live.iam_c_01.POLICY_KEY)
+        except live.ConnectorError:
+            secret_raw = ""
+    payload = identity_join_store.workspace(
+        saved=saved,
+        secret_policy_raw=secret_raw,
+        entra=sources.entra,
+        providers={"aws": sources.aws, "github": sources.github},
+        github_target=sources.github_target,
+        today=datetime.now(timezone.utc).date(),
+        storage_is_ready=ready,
+    )
+    payload["instance_control_id"] = instanceControlId
+    payload["permissions"] = {"can_execute": bool(permissions["can_execute"])}
+    return jsonify(payload)
+
+
+def save_identity_join_policy(instanceControlId: str) -> tuple[Response, int]:  # noqa: N803
+    """Append one policy version; collectors use it from the next collection."""
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or isinstance(body.get("base_version"), bool) or not isinstance(body.get("base_version"), int):
+        raise ApiProblem(400, "INVALID_JSON", "base_version(정수)과 policy(객체)를 담은 JSON 본문이 필요합니다.")
+    idempotency_key = _idempotency_key()
+    fingerprint = _fingerprint(instanceControlId, body)
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        require_control_executor(connection, caller.id, instanceControlId)
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"identity-join-policy-request:{caller.id}:{idempotency_key}",),
+        )
+        previous = _previous_receipt(
+            connection, caller=caller, idempotency_key=idempotency_key, fingerprint=fingerprint,
+            operation=IDENTITY_JOIN_POLICY_OPERATION,
+        )
+        if previous is not None:
+            return jsonify(previous.response), previous.status
+        _identity_join_control(connection, instanceControlId)
+        saved = identity_join_store.save(connection, actor_id=caller.id, base_version=body["base_version"], policy=body.get("policy"))
+        receipt = {
+            "instance_control_id": instanceControlId,
+            "control_key": identity_join_store.CONTROL_KEY,
+            "version": saved.version,
+            "created_by": saved.created_by,
+            "created_at": saved.created_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        }
+        _record_receipt(
+            connection, caller=caller, idempotency_key=idempotency_key, fingerprint=fingerprint,
+            receipt=receipt, operation=IDENTITY_JOIN_POLICY_OPERATION,
+        )
+    return jsonify(receipt), 201
+
+
 HANDLERS = {
     "getInstanceControlVerification": get_instance_control_verification,
     "materializeLiveVerificationSnapshot": materialize_live_verification_snapshot,
     "recordManualVerificationResult": record_manual_verification_result,
+    "getIdentityJoinWorkspace": get_identity_join_workspace,
+    "saveIdentityJoinPolicy": save_identity_join_policy,
 }
