@@ -256,7 +256,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
                     <Button className="h-auto w-full min-w-0 justify-start overflow-hidden p-0 text-left text-foreground hover:no-underline" onClick={() => select(item.id)} type="button" variant="link">
                       <span className="min-w-0"><span className="block truncate font-semibold">{item.title}</span><span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.asset_key} · {item.owner_instance?.name}<span className="hidden xl:inline 2xl:hidden"> · {sourceLabel(item.source_type, item.connector)}</span></span></span>
                     </Button>
-                    {webLink(item.latest_version?.original_url) ? <a className="mt-1 inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline" href={webLink(item.latest_version?.original_url)!} rel="noreferrer" target="_blank">{item.source_type === "connector" ? "Drive 원본 열기" : "원본 링크 열기"} <ArrowRight className="size-3" aria-hidden="true" /></a> : null}
+                    {webLink(item.latest_version?.original_url) ? <a className={cn(buttonVariants({ size: "sm", variant: "outline" }), "mt-1.5 h-7 px-2 text-xs")} href={webLink(item.latest_version?.original_url)!} rel="noreferrer" target="_blank">{item.source_type === "connector" ? "Drive 원본 열기" : "원본 링크 열기"} <ArrowRight className="size-3" aria-hidden="true" /></a> : null}
                   </TableCell>
                   <TableCell className="text-sm">
                     <span className="font-semibold">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</span>
@@ -448,6 +448,9 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
       </CardHeader>
       <CardContent className="space-y-5 pt-5">
         <div className="flex flex-wrap gap-2">
+          {/* Collected evidence is judged in the control's test tab: the first thing offered is the way there. */}
+          {automatic ? detail.usages.slice(0, 3).map((usage) => <a className={buttonVariants({ size: "sm" })} href={`/control-items/${usage.instance_control_id}?tab=test`} key={usage.evidence_link_id}><ShieldCheck aria-hidden="true" /> 판정 보기 · {usage.common_control.control_key}</a>) : null}
+          {automatic && detail.usages.length > 3 ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href="#usage-title">외 {detail.usages.length - 3}개 통제</a> : null}
           {automatic ? null : <Button onClick={onNewVersion} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 새 버전 등록</Button>}
           <Button onClick={onLinkControls} size="sm" type="button" variant="outline"><Link2 aria-hidden="true" /> 다른 통제에 연결</Button>
           {downloadable ? <Button onClick={() => onDownload(downloadable)} size="sm" type="button" variant="outline"><Download aria-hidden="true" /> 다운로드 v{downloadable.version_no}</Button> : null}
@@ -456,7 +459,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {/* Only unused evidence can leave the library; a linked one must be unlinked first so no control loses it silently. */}
           {!automatic && detail.usages.length === 0 ? <Button onClick={() => { if (window.confirm(`'${detail.title}'을(를) 목록에서 내립니다. 버전과 이력은 남습니다.`)) onArchive(); }} size="sm" type="button" variant="outline"><Archive aria-hidden="true" /> 보관 처리</Button> : null}
         </div>
-        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적입니다. 이 자료로 통제가 지켜졌는지(Pass/Fail)는 아래 &lsquo;연결된 통제&rsquo;의 <strong>판정 보기</strong>에서 확인합니다. 원본을 고치면 다음 수집 때 새 버전이 생기므로 여기서 파일을 올리지 않습니다.{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
+        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적 · Pass/Fail은 <strong>판정 보기</strong>에서 확인 · 수정은 Drive 원본에서{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
 
         {detail.source_type === "connector" && job ? <div className="rounded-lg border p-3 text-sm">
           <div className="flex items-center justify-between gap-2"><span className="font-medium">최근 수집 작업</span><EvidenceBadge label={collectionStatusLabel[job.status]} tone={job.status === "failed" ? "danger" : job.status === "succeeded" ? "ok" : "wait"} /></div>
