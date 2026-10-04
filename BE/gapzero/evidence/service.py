@@ -685,6 +685,15 @@ def find_idempotent_upload(connection: Connection, caller: Caller, idempotency_k
     return row["evidence_asset_id"] if row else None
 
 
+def _require_retest_issue_executor(connection: Connection, actor_id: str, issue_id: str) -> None:
+    """Only the Issue's assignee adds retest evidence, and never to a closed Issue."""
+
+    require_issue_executor(connection, actor_id, issue_id)
+    row = connection.execute("SELECT status FROM workflow.issues WHERE id=%s", (issue_id,)).fetchone()
+    if row and row["status"] == "closed":
+        raise ApiProblem(409, "ISSUE_CLOSED", "종결된 개선과제에는 재시험 증적을 올릴 수 없습니다.")
+
+
 def authorize_upload(connection: Connection, form: dict[str, Any], caller: Caller) -> None:
     """Authorize a retry as well as a new upload, independently of task state."""
     control_id = form.get("instance_control_id")
@@ -703,7 +712,7 @@ def authorize_upload(connection: Connection, form: dict[str, Any], caller: Calle
         row = connection.execute("SELECT instance_control_id FROM workflow.issues WHERE id=%s", (form["retest_issue_id"],)).fetchone()
         if not row or row["instance_control_id"] != control_id:
             raise ApiProblem(422, "INVALID_RETEST_EVIDENCE_TARGET", "재시험 과제와 통제 항목이 일치해야 합니다.")
-        require_issue_executor(connection, caller.id, form["retest_issue_id"])
+        _require_retest_issue_executor(connection, caller.id, form["retest_issue_id"])
     else:
         require_control_executor(connection, caller.id, control_id)
     for extra in set(form.get("additional_instance_control_ids", [])) - {control_id}:
@@ -774,7 +783,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
         issue = connection.execute("SELECT instance_control_id FROM workflow.issues WHERE id=%s", (retest_issue_id,)).fetchone()
         if not issue or issue["instance_control_id"] != instance_control_id or request:
             raise ApiProblem(422, "INVALID_RETEST_EVIDENCE_TARGET", "재시험 과제와 증적 통제 항목이 일치해야 합니다.")
-        require_issue_executor(connection, caller.id, retest_issue_id)
+        _require_retest_issue_executor(connection, caller.id, retest_issue_id)
     elif request is None and control:
         require_control_executor(connection, caller.id, instance_control_id)
     for extra in extra_controls:
@@ -827,7 +836,7 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
     # Upload streams outside a DB transaction. Recheck and lock the assignment
     # immediately before recording, so reassignment during storage cannot write.
     if plan.get("retest_issue_id"):
-        require_issue_executor(connection, caller.id, plan["retest_issue_id"])
+        _require_retest_issue_executor(connection, caller.id, plan["retest_issue_id"])
     elif plan["request"]:
         current = connection.execute("SELECT assignee_id FROM evidence.evidence_requests WHERE id=%s FOR UPDATE",
                                      (plan["request"]["id"],)).fetchone()

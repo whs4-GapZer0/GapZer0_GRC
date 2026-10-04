@@ -1420,7 +1420,7 @@ paths:
       summary: Move an Issue open → in_progress → pending_retest, recording the retest due date on its verification alert
       description: >-
         Only the transitions open → in_progress and in_progress → pending_retest
-        are allowed; closing is a separate contract. Moving to pending_retest
+        are allowed; closing is closeIssue (POST /issues/{issueId}/closure). Moving to pending_retest
         records retest_due_at on the Issue's verification alert (default: 7 days
         after the transition). A decided retest clears that due date.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
@@ -1444,6 +1444,48 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}/closure:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    post:
+      tags: [Issues]
+      operationId: closeIssue
+      summary: Close a pending_retest Issue that has a passing retest
+      description: >-
+        Only the Issue's assignee may close it. The Issue must be pending_retest,
+        have at least one passing retest, and have no exception in progress (one
+        awaiting approval, or approved and not yet expired); exactly when
+        closure_eligibility.can_close is true. Otherwise the response is 409
+        ISSUE_NOT_CLOSABLE with details.blockers. A closed Issue never reopens:
+        it accepts no further transition, retest, retest evidence or assignment
+        change; follow-up work is a new Issue. Idempotency-Key is required and
+        replays the stored response for the same body. If-Match is optional; a
+        stale record_version is rejected with 412. The verification alert is not
+        changed: the decided retest already cleared its retest_due_at.
+        PostgreSQL only; the SQLite demo returns 501.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        $ref: '#/components/requestBodies/CloseIssue'
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssueClosureConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '501':
+          $ref: '#/components/responses/PostgresRequired'
 components:
   securitySchemes:
     iamIdentityCenterSession:
@@ -1833,6 +1875,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/IssueStatusTransitionRequest'
+    CloseIssue:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/IssueClosureRequest'
   responses:
     BadRequest:
       description: Invalid request parameter
@@ -2005,6 +2053,25 @@ components:
       description: Lifecycle, duplicate, or idempotency conflict
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    IssueClosureConflict:
+      description: >-
+        ISSUE_NOT_CLOSABLE when the Issue cannot be closed (details.blockers says
+        why; an already closed Issue reports issue_not_in_pending_retest), or
+        IDEMPOTENCY_KEY_REUSED when the key was used with another body.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  details:
+                    type: object
+                    required: [blockers]
+                    properties:
+                      blockers:
+                        type: array
+                        items: { $ref: '#/components/schemas/IssueClosureBlocker' }
     PreconditionFailed:
       description: If-Match does not name the resource's current record_version
       content:
@@ -3247,17 +3314,39 @@ components:
             - $ref: '#/components/schemas/Timestamp'
             - type: 'null'
         note: { type: string, maxLength: 2000 }
+    IssueClosureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note: { type: string, maxLength: 2000, description: Recorded with the issue_status_changed event. }
     IssueClosureEligibility:
       type: object
+      description: >-
+        Whether closeIssue would accept this Issue now, computed by the same rule.
+        can_close is true exactly when blockers is empty. It does not consider who
+        is asking; permissions.can_execute says whether the caller may close.
+        The SQLite demo has no retest records and always reports can_close false.
       required: [can_close, passing_retest_id, blockers]
       properties:
         can_close: { type: boolean }
-        passing_retest_id: { $ref: '#/components/schemas/NullableId' }
+        passing_retest_id:
+          description: The most recent passing retest of this Issue (by executed_at), or null when none passed.
+          allOf:
+            - $ref: '#/components/schemas/NullableId'
         blockers:
           type: array
-          items:
-            type: string
-            enum: [no_passing_retest, latest_retest_not_passed, issue_not_in_pending_retest, exception_workstream_active]
+          items: { $ref: '#/components/schemas/IssueClosureBlocker' }
+    IssueClosureBlocker:
+      type: string
+      enum: [no_passing_retest, latest_retest_not_passed, issue_not_in_pending_retest, exception_workstream_active]
+      description: >-
+        no_passing_retest: no retest of this Issue has passed.
+        issue_not_in_pending_retest: the Issue is not pending_retest (open,
+        in_progress, or already closed).
+        exception_workstream_active: an exception linked to this Issue is awaiting
+        approval, or is approved and not yet expired (an expired one does not block).
+        latest_retest_not_passed: reserved and currently never reported, because
+        no retest can be recorded after one has passed.
     VerificationAlert:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'

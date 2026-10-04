@@ -88,10 +88,19 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 | Evidence Version | pending_upload → uploaded → scanning → available → pending_review → accepted 또는 rejected / needs_information; quarantined·rejected scan은 검토 불가 |
 | Evidence Request | draft → open → submitted → in_review → accepted 또는 rejected / cancelled. 기한 초과는 상태 전이가 아닌 서버 계산 `due_state=overdue` |
 | Verification Result | planned → running → passed 또는 failed 또는 blocked. failed 자체는 개선과제·예외를 자동 생성하지 않음 |
-| Improvement Issue | open → in_progress → pending_retest → closed. 재시험 failed는 in_progress로, closed는 passing retest가 있을 때만 가능 |
+| Improvement Issue | open → in_progress → pending_retest → closed. 재시험 failed는 in_progress로, closed는 passing retest가 있을 때만 가능. closed에서는 어떤 전환도 없음(재오픈 없음) |
 | Exception | open → active → expired 또는 closed |
 
 서버는 상태 건너뛰기, 만료된 예외의 재활성화, passing retest 없이 이슈를 종결하는 요청을 409 Conflict로 거부한다.
+
+Issue 종결(`POST /issues/{issueId}/closure`, `closeIssue`) 규칙:
+
+- Issue 담당자만 종결할 수 있다(다른 Issue 실행 API와 같은 담당자 규칙, 아니면 403).
+- Issue가 pending_retest이고, 그 Issue의 재시험 중 통과(passed)한 것이 1건 이상 있어야 한다.
+- 그 Issue에 연결된 예외 중 진행 중인 것이 없어야 한다. 승인 대기이거나, 승인되었고 아직 만료되지 않은 예외가 진행 중이다. 만료된 예외는 막지 않는다.
+- 조건을 못 채우면 409 `ISSUE_NOT_CLOSABLE`이고 `details.blockers`에 이유를 담는다. 같은 판정이 Issue 응답의 `closure_eligibility`로 미리 보인다.
+- 종결은 되돌릴 수 없다. 종결된 Issue에는 상태 전환, 재시험, 재시험 증적 업로드, 담당자 변경을 할 수 없고(409), 후속 조치가 필요하면 새 Issue를 만든다.
+- Idempotency-Key는 필수, If-Match는 선택이며 record_version이 다르면 412다.
 
 ## 4. 공통 HTTP 계약
 
@@ -112,7 +121,7 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 | Cookie `session` | 내부 사용자 API | IAM Identity Center SAML 로그인 뒤 서버가 발급한 짧은 수명의 HttpOnly 세션 |
 | X-Organization-Id | 향후 다중 테넌트 계약 | 현행 단일 회사의 권한 원천이나 공통 필수 헤더가 아님 |
 | Idempotency-Key | POST 동작 | 중복 실행 방지 |
-| If-Match | 종결 등 상태 변경 | 낙관적 동시성 제어 |
+| If-Match | 종결 등 상태 변경(`closeIssue`, `transitionIssueStatus`는 선택, 보내면 다를 때 412) | 낙관적 동시성 제어 |
 | X-Correlation-Id | 선택 | 요청·작업·감사 추적 연결 |
 
 ### 4.3 오류 형식
@@ -351,6 +360,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | GET | /issues/{issueId}/retests | 완료된 재시험 결과 이력 |
 | GET/POST | /issues/{issueId}/automated-retests | 자동 요청 조회/생성 |
 | POST | /issues/{issueId}/status-transitions | open → in_progress → pending_retest |
+| POST | /issues/{issueId}/closure | 개선과제 종결(통과한 재시험 필요, 재오픈 없음) |
 | GET/POST | /exceptions | 예외 관리 전역 목록/등록 |
 
 단일 템플릿·수동/자동/hybrid·증적 고정·완료/대기의 구분은 [재시험 계약](retest-contract.md)을 따른다. 통과 결과는 과제를 자동 종결하지 않는다.
