@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, CheckCircle2, ClipboardList, FilePlus2, FileUp, Link2, Search, Send, Unlink, XCircle } from "lucide-react";
 
@@ -57,6 +58,7 @@ type ControlEvidenceTabProps = {
  * linked. Reuse of an existing asset is a first-class action so no file is uploaded twice.
  */
 export function ControlEvidenceTab({ automatedCollection = false, instanceControlId, instanceId, ownerName }: ControlEvidenceTabProps) {
+  const requestedNotification = useSearchParams().get("request");
   const assignment = useAssignment("/instance-controls/" + instanceControlId);
   const canExecute = EVIDENCE_API_MODE === "live" ? assignment.data?.permissions.can_execute === true : true;
   const [requests, setRequests] = useState<EvidenceRequest[]>([]);
@@ -108,6 +110,10 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
     return `확인 완료: ${item.evidence_asset.title} v${latest.version_no}`;
   });
 
+  useEffect(() => {
+    if (!loading && requestedNotification) document.getElementById("evidence-request-" + requestedNotification)?.scrollIntoView({ block: "center" });
+  }, [loading, requestedNotification]);
+
   const openRequests = requests.filter((request) => request.display_state !== "completed");
   const doneRequests = requests.filter((request) => request.display_state === "completed");
 
@@ -130,7 +136,7 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
               const history = request.submissions ?? [];
               const lastRejected = state === "rejected" ? history.at(-1)?.review_comment : null;
               const overdue = request.due_state === "overdue";
-              return <TableRow key={request.id}>
+              return <TableRow key={request.id} className={requestedNotification === request.id ? "bg-primary/10 ring-1 ring-inset ring-primary" : undefined} id={"evidence-request-" + request.id}>
                 <TableCell className="px-4 py-3 align-top">
                   <p className="font-semibold">{request.title}</p>
                   {request.target_period_start || request.target_period_end ? <p className="mt-1 text-xs text-muted-foreground">대상 기간 {formatDate(request.target_period_start)} ~ {formatDate(request.target_period_end)}</p> : null}

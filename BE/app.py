@@ -41,10 +41,12 @@ from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
 from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
 from gapzero.ai_assist.handlers import HANDLERS as AI_HANDLERS
 from gapzero.assignments import HANDLERS as ASSIGNMENT_HANDLERS
+from gapzero.notifications import HANDLERS as NOTIFICATION_HANDLERS
 
 # operationId -> view function for PostgreSQL-backed operations. Add each area's
 # handlers here; unlisted operations stay 501 (the SAML guard still applies).
 HANDLERS = {
+    **NOTIFICATION_HANDLERS,
     **ASSIGNMENT_HANDLERS,
     **FRAMEWORK_HANDLERS,
     **EVIDENCE_HANDLERS,

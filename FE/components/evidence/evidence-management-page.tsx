@@ -408,6 +408,10 @@ type PanelProps = {
 };
 
 function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, onLinkControls, onDownload, onCollect }: PanelProps) {
+  const requestedVersion = useSearchParams().get("version");
+  useEffect(() => {
+    if (requestedVersion) document.getElementById("evidence-version-" + requestedVersion)?.scrollIntoView({ block: "center" });
+  }, [requestedVersion, detail.id]);
   const latest = detail.versions[0];
   const usable = detail.versions.find((version) => version.id === detail.usable_version_id);
   const pending = detail.versions.find((version) => version.review_status === "pending_review");
@@ -458,7 +462,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
         <section aria-labelledby="version-history-title">
           <h2 className="flex items-center gap-1.5 text-sm font-semibold" id="version-history-title"><History className="size-4" aria-hidden="true" /> 버전 이력</h2>
           <ol className="mt-2 space-y-2">
-            {detail.versions.map((version) => <li className={cn("rounded-lg border p-3 text-sm", version.id === detail.usable_version_id && "border-primary/50")} key={version.id}>
+            {detail.versions.map((version) => <li id={"evidence-version-" + version.id} className={cn("rounded-lg border p-3 text-sm", version.id === detail.usable_version_id && "border-primary/50", version.id === requestedVersion && "bg-primary/5 ring-2 ring-primary")} key={version.id}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2"><strong>v{version.version_no}</strong>{version.id === detail.usable_version_id ? <Badge variant="secondary">사용 가능</Badge> : null}</span>
                 <EvidenceBadge label={version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
