@@ -566,6 +566,32 @@ export type EvidenceRequestPage = {
 };
 
 /** PROPOSED. Response of `GET /evidence/summary`. */
+/** `GET /evidence/connector-sources`: one control whose latest Test & Review snapshot used the source. */
+export type EvidenceConnectorSourceUsage = {
+  instance_control_id: InstanceControlId;
+  instance: { id: InstanceId; name: string; type?: string };
+  common_control: { control_key: string; title: string };
+  collected_at: Timestamp | null;
+  /** This source's observations in the snapshot, not the control's overall result. */
+  judgment: "passed" | "failed" | "inconclusive";
+  observation_count: number;
+  /** `unconnected`: every observation of this source reported missing connector settings. */
+  connection_state: "connected" | "unconnected";
+  snapshot_evidence_version_id: EvidenceVersionId;
+};
+
+/** A connector (AWS IAM Credential Report, Trivy …) whose result lives only inside per-control snapshots. */
+export type EvidenceConnectorSource = {
+  source: string;
+  latest_collected_at: Timestamp | null;
+  usages: EvidenceConnectorSourceUsage[];
+};
+
+export type EvidenceConnectorSourceList = {
+  as_of: Timestamp;
+  data: EvidenceConnectorSource[];
+};
+
 export type EvidenceSummary = {
   as_of: Timestamp;
   pending_review: number;

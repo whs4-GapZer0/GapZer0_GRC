@@ -1,7 +1,7 @@
-import { EVIDENCE_API_MODE, getEvidence, listEvidence } from "@/lib/api-evidence-service";
+import { EVIDENCE_API_MODE, getEvidence, listEvidence, listEvidenceConnectorSources } from "@/lib/api-evidence-service";
 import { listAllInstanceControls } from "@/lib/api-instance-service";
 import { getInstanceControlRegisterResponse } from "@/lib/grc-mock-data";
-import type { EvidenceDetail, EvidenceLibraryItem, EvidenceSourceType, LatestJudgment } from "@/lib/api-types";
+import type { EvidenceConnectorSource, EvidenceDetail, EvidenceLibraryItem, EvidenceSourceType, LatestJudgment } from "@/lib/api-types";
 
 export type EvidenceControlJudgment = LatestJudgment | "unknown";
 
@@ -15,21 +15,27 @@ export type EvidenceControlRelation = {
   linkMode: "rolling" | "snapshot";
   judgment: EvidenceControlJudgment;
   testedAt: string | null;
+  /** Set when the control uses this item through its latest Test & Review snapshot (connector source). */
+  collection?: { collectedAt: string | null; connected: boolean };
 };
 
 export type EvidenceControlMapItem = {
+  /** `evidence`: a stored Evidence Asset. `connector`: a source known only from Test & Review snapshots. */
+  kind: "evidence" | "connector";
   evidenceId: string;
   assetKey: string;
   title: string;
   sourceType: EvidenceSourceType;
   connector: "mock" | "aws_iam" | "github" | null | undefined;
-  classification: "public" | "internal" | "confidential" | "restricted";
+  classification: "public" | "internal" | "confidential" | "restricted" | null;
+  latestCollectedAt?: string | null;
   relations: EvidenceControlRelation[];
 };
 
 export type EvidenceControlMapSnapshot = {
   asOf: string;
   items: EvidenceControlMapItem[];
+  notices?: string[];
 };
 
 export type ControlStatus = {
@@ -53,7 +59,11 @@ const FILE_EXTENSION = /\.(docx?|xlsx?|pptx?|pdf|csv|json|txt|hwpx?|zip)$/i;
  */
 export async function loadEvidenceControlMap(): Promise<EvidenceControlMapSnapshot> {
   // Snapshots are the newest assets, so they would crowd real evidence out of a single page.
-  const library = (await listAllEvidence()).filter((item) => !isTestReviewSnapshot(item));
+  const [libraryResult, sourcesResult] = await Promise.allSettled([listAllEvidence(), listEvidenceConnectorSources()]);
+  if (libraryResult.status === "rejected") throw libraryResult.reason;
+  const library = libraryResult.value.filter((item) => !isTestReviewSnapshot(item));
+  const connectorSources = sourcesResult.status === "fulfilled" ? sourcesResult.value.data : [];
+  const notices = sourcesResult.status === "rejected" ? ["자동 수집 연동 목록을 불러오지 못해 저장된 증적만 표시합니다."] : [];
   const detailResults = await settleWithConcurrency(library, (item) => getEvidence(item.id));
   const details = detailResults.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value] : []);
 
@@ -62,10 +72,13 @@ export async function loadEvidenceControlMap(): Promise<EvidenceControlMapSnapsh
     throw firstFailure?.reason ?? new Error("증적 연결 정보를 불러오지 못했습니다.");
   }
 
-  const instanceIds = [...new Set(details.flatMap((detail) => detail.usages.map((usage) => usage.instance.id)))];
+  const instanceIds = [...new Set([
+    ...details.flatMap((detail) => detail.usages.map((usage) => usage.instance.id)),
+    ...connectorSources.flatMap((source) => source.usages.map((usage) => usage.instance.id)),
+  ])];
   const controlStatuses = await loadControlStatuses(instanceIds);
 
-  return { asOf: new Date().toISOString(), items: buildEvidenceControlItems(details, controlStatuses) };
+  return { asOf: new Date().toISOString(), items: buildEvidenceControlItems(details, controlStatuses, connectorSources), notices };
 }
 
 /**
@@ -86,8 +99,16 @@ export function evidenceIdentity(title: string): string {
  * recently submitted asset. Controls from every duplicate are kept so the control
  * table still lists each Instance scope; a control linked to several duplicates is
  * shown once, using the link of the newest asset.
+ *
+ * Connector sources (AWS IAM Credential Report, Trivy …) become their own rows. Once
+ * a source is also stored as an Evidence Asset with the same name, its controls are
+ * folded into that asset's row instead of being listed twice.
  */
-export function buildEvidenceControlItems(details: EvidenceDetail[], controlStatuses: Map<string, ControlStatus>): EvidenceControlMapItem[] {
+export function buildEvidenceControlItems(
+  details: EvidenceDetail[],
+  controlStatuses: Map<string, ControlStatus>,
+  connectorSources: EvidenceConnectorSource[] = [],
+): EvidenceControlMapItem[] {
   const groups = new Map<string, EvidenceDetail[]>();
   for (const detail of details) {
     if (isTestReviewSnapshot(detail)) continue;
@@ -95,10 +116,9 @@ export function buildEvidenceControlItems(details: EvidenceDetail[], controlStat
     groups.set(key, [...(groups.get(key) ?? []), detail]);
   }
 
-  return [...groups.values()]
+  const evidenceItems = [...groups.values()]
     .map((group) => [...group].sort((left, right) => activityTime(right) - activityTime(left)))
-    .sort((left, right) => activityTime(right[0]) - activityTime(left[0]))
-    .map((group) => {
+    .map((group): RankedItem => {
       const latest = group[0];
       const relations = new Map<string, EvidenceControlRelation>();
       for (const detail of group) {
@@ -118,16 +138,65 @@ export function buildEvidenceControlItems(details: EvidenceDetail[], controlStat
         }
       }
       return {
-        evidenceId: latest.id,
-        assetKey: latest.asset_key,
-        title: latest.title,
-        sourceType: latest.source_type,
-        connector: latest.connector,
-        classification: latest.classification,
-        relations: [...relations.values()].sort((left, right) => left.controlKey.localeCompare(right.controlKey) || left.instanceName.localeCompare(right.instanceName, "ko")),
+        item: {
+          kind: "evidence",
+          evidenceId: latest.id,
+          assetKey: latest.asset_key,
+          title: latest.title,
+          sourceType: latest.source_type,
+          connector: latest.connector,
+          classification: latest.classification,
+          relations: [...relations.values()],
+        },
+        activity: activityTime(latest),
       };
     });
+
+  const byIdentity = new Map(evidenceItems.map((entry) => [evidenceIdentity(entry.item.title), entry]));
+  const connectorItems: RankedItem[] = [];
+  for (const source of connectorSources) {
+    const relations = source.usages.map((usage): EvidenceControlRelation => ({
+      instanceControlId: usage.instance_control_id,
+      instanceId: usage.instance.id,
+      instanceName: usage.instance.name,
+      controlKey: usage.common_control.control_key,
+      controlTitle: usage.common_control.title,
+      linkedAt: usage.collected_at ?? "",
+      linkMode: "rolling",
+      ...(controlStatuses.get(usage.instance_control_id) ?? { judgment: "unknown", testedAt: null }),
+      collection: { collectedAt: usage.collected_at, connected: usage.connection_state === "connected" },
+    }));
+    const stored = byIdentity.get(evidenceIdentity(source.source));
+    if (stored) {
+      const known = new Set(stored.item.relations.map((relation) => relation.instanceControlId));
+      stored.item.relations.push(...relations.filter((relation) => !known.has(relation.instanceControlId)));
+      continue;
+    }
+    connectorItems.push({
+      item: {
+        kind: "connector",
+        evidenceId: `connector:${source.source}`,
+        assetKey: "",
+        title: source.source,
+        sourceType: "connector",
+        connector: null,
+        classification: null,
+        latestCollectedAt: source.latest_collected_at,
+        relations,
+      },
+      activity: Date.parse(source.latest_collected_at ?? "") || 0,
+    });
+  }
+
+  return [...evidenceItems, ...connectorItems]
+    .sort((left, right) => right.activity - left.activity)
+    .map(({ item }) => ({
+      ...item,
+      relations: [...item.relations].sort((left, right) => left.controlKey.localeCompare(right.controlKey) || left.instanceName.localeCompare(right.instanceName, "ko")),
+    }));
 }
+
+type RankedItem = { item: EvidenceControlMapItem; activity: number };
 
 function activityTime(item: EvidenceLibraryItem): number {
   return Date.parse(item.latest_version?.submitted_at ?? item.created_at) || 0;

@@ -14,7 +14,7 @@ import sys
 from gapzero import db
 from gapzero.retests.service import run_pending_automated_retests
 from gapzero.verification.sheet_documents import source_evidence_context, sync_documents
-from gapzero.verification.snapshots import run_due_snapshots
+from gapzero.verification.snapshots import index_missing_snapshot_sources, run_due_snapshots
 
 
 def parse_time(value: str | None) -> datetime | None:
@@ -60,6 +60,15 @@ def main(argv: list[str] | None = None) -> int:
             source_evidence_errors=source_errors,
         )
         retests = [] if args.only_instance_rules else run_pending_automated_retests(connection, completed_at=at)
+    source_index: dict[str, int] | None = None
+    index_errors: list[dict[str, str]] = []
+    if not args.only_instance_rules:
+        # Derived 사내 관리 index of older snapshots; never blocks collection.
+        try:
+            with db.transaction() as connection:
+                source_index = index_missing_snapshot_sources(connection)
+        except Exception as error:  # noqa: BLE001 - reported, the snapshots above are already committed
+            index_errors.append({"source": "snapshot_source_index", "error": type(error).__name__, "detail": str(error)[:300]})
     snapshot_errors = [item for item in created if "error" in item]
     document_errors = [
         {
@@ -72,9 +81,12 @@ def main(argv: list[str] | None = None) -> int:
         for item in documents
         if item.get("status") in {"error", "unavailable"} or "error" in item
     ]
-    errors = [*snapshot_errors, *document_errors]
+    errors = [*snapshot_errors, *document_errors, *index_errors]
     snapshots = [item for item in created if "error" not in item]
-    print(json.dumps({"created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests, "documents": documents}, ensure_ascii=False))
+    print(json.dumps({
+        "created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests, "documents": documents,
+        "source_index": source_index,
+    }, ensure_ascii=False))
     return 1 if args.instance_id and errors else 0
 
 

@@ -1207,3 +1207,62 @@ def delete_object_quietly(key: str) -> None:
         storage.delete(key)
     except Exception:  # noqa: BLE001 - cleanup must not replace the DB error being raised
         logger.exception("Could not delete orphaned evidence object %s; remove it manually", key)
+
+
+# --- connector sources (사내 관리) ------------------------------------------------
+
+# Drive files are stored as their own Evidence Assets; listing them again as a
+# connector source would show the same document twice.
+DOCUMENT_SOURCES = frozenset({"Google Drive", "Google Drive personnel", "TVM evidence exports"})
+
+
+def list_connector_sources(connection: Connection) -> dict[str, Any]:
+    """Connector sources used by each control's latest Test & Review snapshot.
+
+    Most connectors (AWS IAM Credential Report, Trivy, Prowler …) keep their
+    result only inside the per-control snapshot, so they have no Evidence Asset
+    of their own.  This read groups the controls by the source they were
+    verified with, using the append-only index from migration 0039.  A snapshot
+    that was not indexed yet is simply absent until the worker reaches it.
+    """
+
+    rows = connection.execute(
+        """
+        WITH latest AS (
+            SELECT DISTINCT ON (snapshot.instance_control_id)
+                   snapshot.test_run_id, snapshot.instance_control_id, snapshot.collected_at, snapshot.evidence_version_id
+            FROM testing.live_verification_snapshots AS snapshot
+            ORDER BY snapshot.instance_control_id, snapshot.collected_at DESC, snapshot.test_run_id DESC
+        )
+        SELECT source.source, source.judgment, source.observation_count, source.unconnected_count,
+               latest.instance_control_id, latest.collected_at, latest.evidence_version_id,
+               control.instance_id, instance.name AS instance_name, instance.instance_type,
+               common.control_key, common.title AS control_title
+        FROM latest
+        JOIN testing.live_verification_snapshot_sources AS source ON source.test_run_id = latest.test_run_id
+        JOIN grc.instance_controls AS control ON control.id = latest.instance_control_id
+        JOIN grc.instances AS instance ON instance.id = control.instance_id
+        JOIN catalog.common_controls AS common ON common.id = control.common_control_id
+        WHERE NOT (source.source = ANY(%s))
+        ORDER BY source.source, common.control_key, instance.name, latest.instance_control_id
+        """,
+        (sorted(DOCUMENT_SOURCES),),
+    ).fetchall()
+    sources: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = sources.setdefault(row["source"], {"source": row["source"], "latest_collected_at": None, "usages": []})
+        collected_at = iso(row["collected_at"])
+        if item["latest_collected_at"] is None or (collected_at or "") > item["latest_collected_at"]:
+            item["latest_collected_at"] = collected_at
+        item["usages"].append({
+            "instance_control_id": row["instance_control_id"],
+            "instance": {"id": row["instance_id"], "name": row["instance_name"], "type": INSTANCE_TYPE_TO_API.get(row["instance_type"], row["instance_type"])},
+            "common_control": {"control_key": row["control_key"], "title": row["control_title"]},
+            "collected_at": collected_at,
+            "judgment": row["judgment"],
+            "observation_count": row["observation_count"],
+            "connection_state": "unconnected" if row["unconnected_count"] >= row["observation_count"] else "connected",
+            "snapshot_evidence_version_id": row["evidence_version_id"],
+        })
+    data = sorted(sources.values(), key=lambda item: (item["latest_collected_at"] or "", item["source"]), reverse=True)
+    return {"as_of": iso(datetime.now(timezone.utc)), "data": data}

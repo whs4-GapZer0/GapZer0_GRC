@@ -11,6 +11,7 @@ import type {
   AuditPackagePreview,
   AuditPackageSummary,
   EvidenceAssetId,
+  EvidenceConnectorSourceList,
   EvidenceDetail,
   EvidenceVersionDetail,
   EvidenceVersionId,
@@ -89,6 +90,10 @@ const jsonPost = (body: unknown): RequestInit => ({
 export async function listEvidence(params: object): Promise<EvidenceLibraryItemPage> {
   const data = await allRows<EvidenceLibraryItem>("/evidence", params);
   return { data, page: { next_cursor: null, limit: data.length, total_estimate: data.length } };
+}
+
+export function listEvidenceConnectorSources(): Promise<EvidenceConnectorSourceList> {
+  return call("/evidence/connector-sources");
 }
 
 export function getEvidenceSummary(): Promise<EvidenceSummary> {

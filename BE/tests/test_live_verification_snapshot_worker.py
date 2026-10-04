@@ -16,16 +16,46 @@ class SnapshotWorkerTests(unittest.TestCase):
     instance_id = "030001000001"
     other_instance_id = "030001000002"
 
-    def run_worker(self, argv, *, snapshots=None, documents=None):
+    def run_worker(self, argv, *, snapshots=None, documents=None, index=None):
         stream = io.StringIO()
+        index = index or {"return_value": {"indexed": 0, "unavailable": 0, "deferred": 0}}
         with patch.object(worker.db, "is_configured", return_value=True), \
              patch.object(worker.db, "transaction", side_effect=lambda: nullcontext(object())), \
              patch.object(worker, "run_due_snapshots", return_value=snapshots or []) as run_due, \
              patch.object(worker, "sync_documents", return_value=documents or []) as sync, \
              patch.object(worker, "run_pending_automated_retests", return_value=[]) as retests, \
+             patch.object(worker, "index_missing_snapshot_sources", **index) as indexed, \
              redirect_stdout(stream):
             status = worker.main(argv)
+        self.indexed = indexed
         return status, json.loads(stream.getvalue()), run_due, sync, retests
+
+    def test_regular_run_indexes_older_snapshot_sources_after_collection(self):
+        status, result, _run_due, _sync, _retests = self.run_worker(
+            [], index={"return_value": {"indexed": 12, "unavailable": 1, "deferred": 0}},
+        )
+
+        self.assertEqual(status, 0)
+        self.indexed.assert_called_once()
+        self.assertEqual(result["source_index"], {"indexed": 12, "unavailable": 1, "deferred": 0})
+        self.assertEqual(result["errors"], [])
+
+    def test_source_index_failure_is_reported_without_failing_the_run(self):
+        status, result, _run_due, _sync, _retests = self.run_worker(
+            [], index={"side_effect": RuntimeError("relation does not exist")},
+        )
+
+        self.assertEqual(status, 0)
+        self.assertIsNone(result["source_index"])
+        self.assertEqual(result["errors"], [
+            {"source": "snapshot_source_index", "error": "RuntimeError", "detail": "relation does not exist"},
+        ])
+
+    def test_canary_does_not_touch_the_source_index(self):
+        _status, result, _run_due, _sync, _retests = self.run_worker(["--only-instance-rules", "--instance-id", self.instance_id])
+
+        self.indexed.assert_not_called()
+        self.assertIsNone(result["source_index"])
 
     def test_canary_passes_exact_instance_to_snapshots_and_document_sync(self):
         status, result, run_due, sync, retests = self.run_worker(
