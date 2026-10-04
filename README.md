@@ -2,6 +2,9 @@
 
 # GapZer0_GRC
 
+AI API 연결과 가상 데이터 검증 방법은 [AI 연결 가이드](docs/ai-api-connection-guide.md)를 참고하세요.
+API 키·비용 및 AWS 운영 배포 담당자는 육은서님입니다.
+
 ### 커밋 메세지 양식
 
 ```

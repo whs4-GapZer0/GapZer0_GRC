@@ -17,6 +17,12 @@ workflow:
   authorization allowlist values. GitHub Actions writes a new encrypted
   version from its protected secrets; EC2 reads it directly. SSM Run Command
   payloads carry only this secret's ARN, never configuration values.
+- `gapzero/ai-assist`: independently operator-managed AI API key and spending
+  configuration, initially disabled. The EC2 role reads it; GitHub deployment
+  never writes it. Only the API receives a validated temporary env file.
+  Yuk Eunseo owns key/billing and deployment. See the
+  [AI connection guide](../../docs/ai-api-connection-guide.md) for local synthetic
+  verification, internal data approval and the stack-update/app-deploy order.
 - `gapzero-deploy-ec2`: a fixed SSM Command document. The GitHub OIDC role can
   run only this document on `gapzero-web`, passing a SHA-shaped image revision
   and a controlled database action through SSM environment-variable parameters;
@@ -98,7 +104,8 @@ rotates every 15 minutes so no control is starved. Provider failures
 
 The application image includes `BE/database.py` and the checked-in SQL files
 under `database/migrations/`.
-The default push deployment does not run a database action. To initialize a new
+The default main-branch push deployment runs `migrate`. Manual dispatch selects
+its database action explicitly (default `none`). To initialize a new
 database, update the stack with `AllowDatabaseBootstrapAdminSecretAccess=true`,
 then run the workflow manually with `database_action=bootstrap` exactly once.
 That operation creates the `gapzero` database and `gapzero_app` user, then

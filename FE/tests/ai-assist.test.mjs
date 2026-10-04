@@ -47,6 +47,20 @@ test('rejects mismatched targets, missing citations, wrong section sets, and uns
   await assert.rejects(generateAi('instance', '030001000001', crypto.randomUUID()), error => error.status === 502);
 });
 
+test('known errors distinguish activation, policy, usage and provider without displaying raw details', async () => {
+  for (const [status, code, expected] of [
+    [503, 'AI_DISABLED', '활성화'], [503, 'AI_DATA_POLICY_NOT_APPROVED', '전송 승인'],
+    [503, 'AI_NOT_CONFIGURED', '모델·키·예산'], [503, 'AI_USAGE_UNAVAILABLE', '사용량'],
+    [503, 'AI_PROVIDER_UNAVAILABLE', '응답'], [429, 'AI_DAILY_LIMIT', '자정'], [429, 'AI_BUSY', '진행 중'],
+  ]) {
+    globalThis.fetch = async () => json({ code, detail: 'secret key / provider raw response' }, status);
+    await assert.rejects(generateAi('control', id, crypto.randomUUID()), error =>
+      error.status === status && error.message.includes(expected) && !error.message.includes('secret'));
+  }
+  globalThis.fetch = async () => json({ code: 'unknown-secret-sentinel', detail: 'secret' }, 503);
+  await assert.rejects(generateAi('control', id, crypto.randomUUID()), error => !error.message.includes('secret'));
+});
+
 test('subscriptions, target construction, and mutations never auto-generate', () => {
   let calls = 0;
   const session = new AiSession('control', id, async () => { calls++; return result; });

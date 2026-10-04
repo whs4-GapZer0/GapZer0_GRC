@@ -2,7 +2,9 @@
 
 통제 인스턴스 상세와 메인 대시보드에서 사용자가 요청한 시점의 운영 DB 기록을 요약한다. 통제 판정, 증적 검토, 개선과제와 예외의 상태를 변경하지 않는다. [기획안](./ai-assist-feature-plan.md)의 두 화면을 구현하며 알림·전역 검색·자동 조치는 포함하지 않는다.
 
-**기본 상태는 비활성화다.** 모델 제공자·모델명·운영 한도는 아직 선택하지 않았다. 코드에는 교체 가능한 제공자 경계와 OpenAI Responses 어댑터를 제공한다. 실제 제공자 호출이나 운영 DB 마이그레이션은 이 구현 작업에서 실행하지 않는다.
+**운영 기본 상태는 비활성화다.** OpenAI Responses·`gpt-6-luna`·일일 $5를 기본 설정으로 선택했다.
+가상 데이터 로컬 검증을 먼저 진행하고, 실제 운영 메타데이터 전송은 팀 내부 승인 후 허용한다.
+API 키·비용 및 AWS 설정·배포는 육은서님이 담당한다. [실연결 가이드](./ai-api-connection-guide.md)를 참고한다.
 
 ## 화면과 생성 흐름
 
@@ -74,6 +76,11 @@ FE API 프록시는 이 두 생성 경로에만 60초 타임아웃을 사용한�
 
 ## 활성화 설정과 비용 제한
 
+2026-10-05 확정: Responses 유지, `gpt-6-luna`, 전체 일일 예산 기본 $5,
+가상 데이터 우선 검증, 실제 운영 메타데이터는 내부 승인 후 전송.
+API 키·비용과 AWS 운영 배포는 육은서님이 담당한다.
+실행 명령과 키 전달 절차는 [AI 연결 가이드](./ai-api-connection-guide.md)를 따른다.
+
 BE 프로세스 환경변수만 사용한다. `.env`는 애플리케이션이 자동 로딩하지 않으므로 기존 실행 방식으로 전달한다. FE에 비밀키를 넣지 않는다.
 
 | 환경변수 | 설정 |
@@ -81,11 +88,12 @@ BE 프로세스 환경변수만 사용한다. `.env`는 애플리케이션이 �
 | `GAPZERO_AI_ENABLED` | 기본 `false`; 실제 활성화 때만 `true` |
 | `GAPZERO_AI_DATA_POLICY_APPROVED` | 제공자의 데이터 전송·보존 정책 확인 후에만 `true` |
 | `GAPZERO_AI_PROVIDER` | 어댑터 키. 현재 기본 어댑터는 `openai` |
-| `GAPZERO_AI_MODEL` / `GAPZERO_AI_API_KEY` | 선택 모델 / BE 비밀키. 기본값 없음 |
-| `GAPZERO_AI_USER_DAILY_LIMIT` / `GAPZERO_AI_GLOBAL_DAILY_LIMIT` | 양의 정수. 서울 날짜별 사용자·전체 호출 제한 |
-| `GAPZERO_AI_DAILY_TOKEN_LIMIT` | 전체 일일 예약 토큰 한도 |
-| `GAPZERO_AI_DAILY_BUDGET_USD` | 전체 일일 예약 비용 한도 |
-| `GAPZERO_AI_INPUT_USD_PER_MILLION` / `GAPZERO_AI_OUTPUT_USD_PER_MILLION` | 선택 모델의 입력/출력 가격 이상으로 설정. 자동 가격 조회 없음 |
+| `GAPZERO_AI_MODEL` / `GAPZERO_AI_API_KEY` | 기본 모델 `gpt-6-luna` / BE 비밀키 기본값 없음 |
+| `GAPZERO_AI_USER_DAILY_LIMIT` / `GAPZERO_AI_GLOBAL_DAILY_LIMIT` | 조정 가능한 시작값 10 / 50. 서울 날짜별 사용자·전체 호출 제한 |
+| `GAPZERO_AI_DAILY_TOKEN_LIMIT` | 전체 일일 예약 토큰 한도. 기본 1260000 |
+| `GAPZERO_AI_DAILY_BUDGET_USD` | 전체 일일 예약 비용 한도. 기본 $5, 설정 변경 가능 |
+| `GAPZERO_AI_INPUT_USD_PER_MILLION` / `GAPZERO_AI_OUTPUT_USD_PER_MILLION` | Luna 기본 $0.10 / $0.50. 다른 모델은 명시적으로 설정. 자동 가격 조회 없음 |
+| `GAPZERO_AI_CACHE_WRITE_USD_PER_MILLION` | Luna 기본 $0.125. 입력과 캐시 쓰기 중 높은 단가로 예약 |
 | `GAPZERO_AI_MAX_INPUT_BYTES` | 기본 24000. 지시·스키마·메시지 여유분을 포함한 입력 상한 |
 | `GAPZERO_AI_MAX_OUTPUT_TOKENS` | 기본 1200, 허용 128~2000 |
 | `GAPZERO_AI_TIMEOUT_SECONDS` | 기본 20, 허용 1~20. 제공자 네트워크 타임아웃 |
@@ -136,4 +144,6 @@ npm run build
 
 클린 설치 시 `npm audit` 경고도 확인해야 한다. 현재 lockfile은 AI 구현 전과 같으며, 2026-10-01 검사에서 13개 패키지 경고(critical 1, high 7, moderate 3, low 2)가 나왔다. 이는 의존성 감사 결과이며 이 앱에서 각 취약점이 실제로 노출되는지 검증한 결과는 아니다. Next.js·React 서버 패키지·Vite/vinext 등의 영향 및 업데이트 호환성 검토가 별도로 필요하다. 검증 과정에서 자동 의존성 업데이트나 `npm audit fix --force`는 실행하지 않는다.
 
-운영 활성화 전에는 모델/단가/정책 선택, `0019` 적용·앱 권한 확인, 실제 SSO 세션과 데이터의 근거 이동 확인이 남는다. 기능 기본 비활성화 요청에 따라 실제 유료 모델 검증과 운영 활성화는 수행하지 않는다.
+운영 활성화 전에는 육은서님의 키 등록, 가상 데이터 실API 검증, `0019` 적용·앱 권한 확인,
+실제 운영 메타데이터 전송의 팀 내부 승인, 실제 SSO 세션의 근거 이동 확인이 남는다.
+키가 없는 자동 검증은 고정 제공자를 사용하며 실제 OpenAI 연결 검증의 성공을 의미하지 않는다.

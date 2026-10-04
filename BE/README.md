@@ -28,6 +28,11 @@ PYTHONPATH=BE python3 -m unittest discover -s BE/tests -v
 
 ## AI operational assistance
 
+The approved model is `gpt-6-luna` through OpenAI Responses. The default daily
+budget is $5 and is configurable. Start with the dedicated local synthetic
+database; Yuk Eunseo owns the key, billing and AWS deployment. Commands and
+secret registration are in the [AI connection guide](../docs/ai-api-connection-guide.md).
+
 AI operational assistance is disabled by default. Its two bodyless, authenticated
 POST endpoints, provider adapter, usage migration and activation settings are
 documented in [AI assistance implementation](../docs/ai-assist-implementation.md).

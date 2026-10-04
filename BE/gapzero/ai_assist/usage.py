@@ -15,7 +15,8 @@ def day_bounds(now):
 def reservation(settings):
     # UTF-8 bytes conservatively bound input tokens; include instructions/schema.
     tokens = settings.input_bytes + settings.output_tokens
-    cost = int((settings.input_bytes * settings.input_rate + settings.output_tokens * settings.output_rate)
+    cost = int((settings.input_bytes * max(settings.input_rate, settings.cache_write_rate)
+                + settings.output_tokens * settings.output_rate)
                .to_integral_value(rounding=ROUND_CEILING))
     return tokens, cost  # USD/million tokens == micro-USD/token
 
@@ -25,14 +26,15 @@ class PostgresUsageStore:
         self.connection_factory = connection_factory
 
     def reserve(self, actor_id, key, operation, target_id, settings):
-        now = datetime.now(timezone.utc)
-        start, end = day_bounds(now)
         tokens, cost = reservation(settings)
         try:
             with self.connection_factory() as connection:
                 with connection.cursor() as cursor:
                     cursor.execute("SET LOCAL statement_timeout = '3s'")
                     cursor.execute("SELECT pg_advisory_xact_lock(730034)")
+                    # A waiter can cross KST midnight while acquiring the lock.
+                    now = datetime.now(timezone.utc)
+                    start, end = day_bounds(now)
                     cursor.execute("SELECT 1 FROM ai_assist.requests WHERE actor_id=%s AND request_key=%s", (actor_id, key))
                     if cursor.fetchone():
                         raise ApiProblem(409, "AI_DUPLICATE_REQUEST", "이미 처리된 요청입니다. 새 요청은 생성 버튼으로 시작하세요.")
