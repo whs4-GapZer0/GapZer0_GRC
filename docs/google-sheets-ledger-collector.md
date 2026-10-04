@@ -18,6 +18,7 @@
     - 규칙 파일(및 `다른탭대조` 대상 파일)은 그 인스턴스 통제의 판정 원본(`judgment_basis`)으로 Evidence Version에 고정된다. PDF는 보조 증적(`global_supporting_documents`)으로만 연결한다.
     - 제품 규칙은 코드와 함께 배포되며, 런타임 targets 덮어쓰기가 같은 `rule_id`를 바꾸거나 지울 수 없다(추가만 가능). 규칙이 참조하는 대장은 증적 폴더의 정확한 파일명으로 찾으며, 판정과 원본 보관이 같은 업로드를 쓴다.
     - 통제·문서·탭 매핑과 기대 결과는 기획 문서 '1003 수동 점검 — 연결 없음 통제 증적·검증 매핑'을 따른다.
+    - 시스템 통제(CON·SUP·AST)를 사내 HR·자산관리처럼 플랫폼 밖 시스템 인스턴스에서 판정할 때는 `14_시스템_운영기록.xlsx`(복구시험·용량·공급자 활동·HW·데이터 수명주기)의 그 인스턴스 행만 쓴다. 규칙마다 인스턴스 하나와 조건 `관련 인스턴스 = <GRC 인스턴스 이름>`을 둔다.
 - `08_침해사고대응_및_복구절차서.docx` 존재 확인은 `IEM-C-03`·`IEM-C-18`·`IEM-E-04`에 같은 자동 증적 원본을 쓰되, 각각의 활성 Instance Control에만 별도 Test Run을 만든다.
 - `IAM-C-03`의 자동 절반은 `05_인원·권한_관리대장.xlsx`의 `personnel` 탭에서 사번·퇴사일을 읽고, IAM 사람 계정의 `EmployeeId`·`AccountType=human` 태그와 대조한다. 기준일(KST)이 `퇴사일 + offboarding_sla_days`를 지난 뒤 콘솔 비밀번호, Access Key, 서비스별 자격증명, CodeCommit SSH 키 또는 서명 인증서가 하나라도 활성 상태이면 `failed`다. 최소권한·직무분리는 같은 통제의 수동 체크리스트로 계속 검토하므로 `hybrid_collection`이다.
 - 이름·이메일·IAM username 추정 매칭은 하지 않는다. 사번·퇴사일·IAM 계정 유형 태그·EmployeeId 태그가 없거나 모호하면 `inconclusive`이며, 서비스 계정은 `AccountType=service`로 명시해 이 사람-퇴직 대조에서 제외한다.
