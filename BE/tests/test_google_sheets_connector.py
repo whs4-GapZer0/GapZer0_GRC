@@ -569,9 +569,15 @@ class InstanceScopeTest(unittest.TestCase):
             ("08_침해사고대응_및_복구절차서.docx", None, ("IEM-C-03", "IEM-C-18", "IEM-E-04"), "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",), "supporting"),
             (RECOVERY_REPORT_FILE, None, ("CON-C-02", "CON-C-08", "CON-E-02"), "supporting"),
+            (TVM_C_06_FILE, PRODUCT_ASSET, ("TVM-C-06",), "judgment_basis"),
+            (TVM_C_06_FILE, PRODUCT_HR, ("TVM-C-06",), "judgment_basis"),
             (TVM_C_06_FILE, COMPANY, ("TVM-C-06",), "judgment_basis"),
             (TVM_C_06_FILE, PLATFORM, ("TVM-C-06",), "judgment_basis"),
+            (TVM_E_03_FILE, PRODUCT_ASSET, ("TVM-E-03",), "judgment_basis"),
+            (TVM_E_03_FILE, PRODUCT_HR, ("TVM-E-03",), "judgment_basis"),
             (TVM_E_03_FILE, PLATFORM, ("TVM-E-03",), "judgment_basis"),
+            (TVM_E_04_FILE, PRODUCT_ASSET, ("TVM-E-04",), "judgment_basis"),
+            (TVM_E_04_FILE, PRODUCT_HR, ("TVM-E-04",), "judgment_basis"),
             (TVM_E_04_FILE, PLATFORM, ("TVM-E-04",), "judgment_basis"),
         ])
         self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
@@ -2393,15 +2399,15 @@ class ProductLedgerRuleTest(unittest.TestCase):
         targets = sheets.load_targets({})
         controls = {check.control_key for check in targets.ledger_rule_checks}
 
-        self.assertEqual(len(controls), 77)
+        self.assertEqual(len(controls), 89)
         self.assertTrue({"GOV-C-06", "CON-C-05", "LCM-L-09", "IAM-E-01", "AST-C-06", "HRS-C-01"} <= controls)
-        self.assertFalse(controls & {"GOV-E-01", "SUP-C-01", "SUP-C-04", "CON-C-03", "IEM-C-09", "PHY-C-02"})
+        self.assertTrue({"GOV-E-01", "SUP-C-01", "SUP-C-04", "CON-C-03", "IEM-C-09", "PHY-C-02"} <= controls)
         self.assertEqual(targets.rule_instance_ids(),
-                         {PRODUCT_COMPANY, PRODUCT_SERVICE, PRODUCT_PLATFORM, PRODUCT_ASSET})
+                         {PRODUCT_COMPANY, PRODUCT_SERVICE, PRODUCT_PLATFORM, PRODUCT_HR, PRODUCT_ASSET})
         pairs = sheets.configured_targets({})
         self.assertIn(("CON-C-02", PRODUCT_PLATFORM), pairs)
-        self.assertNotIn(("CON-C-02", PRODUCT_HR), pairs)
-        self.assertNotIn(("CON-C-02", PRODUCT_ASSET), pairs)
+        self.assertIn(("CON-C-02", PRODUCT_HR), pairs)
+        self.assertIn(("CON-C-02", PRODUCT_ASSET), pairs)
         self.assertEqual(sheets.all_active_instance_ledger_controls({}), {"IAM-E-01"})
         self.assertEqual(sheets.instance_collection_mode("AST-C-06", PRODUCT_PLATFORM, settings={}), "hybrid_collection")
         self.assertEqual(sheets.instance_collection_mode("GOV-C-06", PRODUCT_COMPANY, settings={}), "hybrid_collection")
@@ -2412,6 +2418,41 @@ class ProductLedgerRuleTest(unittest.TestCase):
                     "07_변경·취약점_관리대장"):
             self.assertEqual(targets.file(key).drive_folder_id, POLICY_FOLDER_ID, key)
         self.assertNotEqual(targets.file("05_인원·권한_관리대장").drive_id, DEVICE_LEDGER_FILE_ID)
+
+    def test_every_instance_control_left_without_a_provider_on_1004_is_now_judged(self):
+        """The 33 (control, instance) pairs GRC refused as LIVE_PROVIDER_NOT_CONFIGURED.
+
+        System controls on the HR and asset-management systems read their own
+        rows in 14_시스템_운영기록 or the TVM exports (instance_id), never the
+        platform's evidence.
+        """
+
+        from gapzero.verification.connectors import tvm
+
+        system = ("CON-C-02", "CON-C-03", "CON-C-08", "CON-E-02", "SUP-C-01", "TVM-C-06", "TVM-E-03", "TVM-E-04")
+        refused = {
+            *((control, PRODUCT_ASSET) for control in system),
+            *((control, PRODUCT_HR) for control in (*system, "AST-C-07", "AST-E-02")),
+            *((control, PRODUCT_COMPANY) for control in ("GOV-E-01", "CON-E-01", "ISA-C-04", "IEM-C-09", "IEM-C-10",
+                                                         "IEM-C-13", "IEM-E-03", "PHY-C-02", "SUP-C-04")),
+            ("CON-C-08", PRODUCT_SERVICE),
+            *((control, PRODUCT_PLATFORM) for control in ("AST-C-07", "AST-E-02", "CON-C-03", "CON-C-08", "SUP-C-01")),
+        }
+        self.assertEqual(len(refused), 33)
+        judged = sheets.configured_targets({}) | tvm.configured_targets({})
+        self.assertEqual(refused - judged, set())
+
+        targets = sheets.load_targets({})
+        operations = targets.file("14_시스템_운영기록")
+        self.assertEqual((operations.drive_id, operations.drive_folder_id, operations.local_file),
+                         ("", POLICY_FOLDER_ID, "14_시스템_운영기록.xlsx"))
+        names = {PRODUCT_PLATFORM: "치뽀 채용관리 플랫폼 시스템", PRODUCT_HR: "치뽀 사내 HR 시스템",
+                 PRODUCT_ASSET: "치뽀 자산관리 시스템"}
+        for check in targets.ledger_rule_checks:
+            if check.file == "14_시스템_운영기록":
+                # One instance per rule, and only that instance's rows.
+                self.assertEqual(len(check.instance_ids), 1, check.rule_id)
+                self.assertIn(f"관련 인스턴스 = {names[check.instance_ids[0]]}", check.condition, check.rule_id)
 
     def test_rules_never_drop_a_published_manual_checklist(self):
         """A control published with Test & Review questions stays hybrid.

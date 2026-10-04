@@ -404,13 +404,21 @@ class TVMBundledDriveTargetsTests(unittest.TestCase):
 
     COMPANY = "033957805657"
     PLATFORM = "038485873836"
+    HR = "033659450142"
+    ASSET = "032037214549"
     FOLDER = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
-    EXPECTED = {
-        ("TVM-C-06", PLATFORM): "11_TVM-C-06_변경·예외_검증원본",
-        ("TVM-C-06", COMPANY): "11_TVM-C-06_변경·예외_검증원본",
-        ("TVM-E-03", PLATFORM): "12_TVM-E-03_도입·무결성_검증원본",
-        ("TVM-E-04", PLATFORM): "13_TVM-E-04_보안이벤트_분석원본",
+    FILES = {
+        "TVM-C-06": "11_TVM-C-06_변경·예외_검증원본",
+        "TVM-E-03": "12_TVM-E-03_도입·무결성_검증원본",
+        "TVM-E-04": "13_TVM-E-04_보안이벤트_분석원본",
     }
+    # Every system instance has its own rows (instance_id) in the same export.
+    SYSTEMS = {
+        ("TVM-C-06", PLATFORM): FILES["TVM-C-06"], ("TVM-C-06", HR): FILES["TVM-C-06"], ("TVM-C-06", ASSET): FILES["TVM-C-06"],
+        ("TVM-E-03", PLATFORM): FILES["TVM-E-03"], ("TVM-E-03", HR): FILES["TVM-E-03"], ("TVM-E-03", ASSET): FILES["TVM-E-03"],
+        ("TVM-E-04", PLATFORM): FILES["TVM-E-04"], ("TVM-E-04", HR): FILES["TVM-E-04"], ("TVM-E-04", ASSET): FILES["TVM-E-04"],
+    }
+    EXPECTED = {**SYSTEMS, ("TVM-C-06", COMPANY): FILES["TVM-C-06"]}
 
     @staticmethod
     def override(**payload):
@@ -432,9 +440,10 @@ class TVMBundledDriveTargetsTests(unittest.TestCase):
             self.assertTrue(target.drive_id)
             self.assertEqual(target.drive_folder_id, self.FOLDER)
             self.assertEqual(target.local_file, f"{file}.xlsx")
-        # HR and asset-management systems are not configured: per the evidence
-        # list their system controls are linked only where evidence exists.
-        self.assertEqual({instance for _, instance in self.EXPECTED}, {self.COMPANY, self.PLATFORM})
+        # The HR and asset-management systems are judged from their own rows
+        # in the same exports, so no system instance is left unconnected.
+        self.assertEqual({instance for _, instance in self.EXPECTED}, {self.COMPANY, self.PLATFORM, self.HR, self.ASSET})
+        self.assertTrue({self.HR, self.ASSET} <= targets.configured_instance_ids())
 
     def test_runtime_secret_without_tvm_checks_keeps_bundled_checks_files_and_instances(self):
         targets = sheets.load_targets(self.override())
@@ -452,13 +461,15 @@ class TVMBundledDriveTargetsTests(unittest.TestCase):
             tvm_checks=[runtime],
         ))
         self.assertEqual(self.identities(targets)[("TVM-E-03", self.PLATFORM)], {file})
-        self.assertEqual(len(tvm.checks(targets)), 4)
+        self.assertEqual(len(tvm.checks(targets)), len(self.EXPECTED))
 
     def test_conflicting_runtime_instance_skips_bundled_check_instead_of_breaking_document_links(self):
         other = "039999999999"
         config = self.override(instances={"치뽀컴퍼니 주식회사": self.COMPANY, "치뽀 채용관리 플랫폼 시스템": other})
         targets = sheets.load_targets(config)
-        self.assertEqual(set(self.identities(targets)), {("TVM-C-06", self.COMPANY)})
+        self.assertEqual(set(self.identities(targets)),
+                         {("TVM-C-06", self.COMPANY), *((control, instance) for control, instance in self.SYSTEMS
+                                                         if instance != self.PLATFORM)})
         self.assertNotIn(self.PLATFORM, targets.configured_instance_ids())
         links = sheets.document_links(config, Source({}), instance_id=self.COMPANY)
         self.assertIn(("11_TVM-C-06_변경·예외_검증원본", self.COMPANY, ("TVM-C-06",), "judgment_basis"),

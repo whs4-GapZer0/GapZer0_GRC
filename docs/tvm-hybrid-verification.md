@@ -22,18 +22,19 @@
 
 ### 치뽀컴퍼니 Drive 구성
 
-제품 기본 설정(`google_sheets_targets.json`)은 치뽀컴퍼니 증적 폴더(`1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm`)의 raw XLSX 3개를 등록한다. 런타임 secret에 `tvm_checks`가 없어도 이 4개 대상과 필요한 파일·인스턴스 ID가 병합된다. secret이 같은 인스턴스 이름에 다른 ID를 지정했거나 같은 `(control_key, instance_id)`를 직접 설정했으면 그 기본 대상은 병합하지 않는다.
+제품 기본 설정(`google_sheets_targets.json`)은 치뽀컴퍼니 증적 폴더(`1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm`)의 raw XLSX 3개를 등록한다. 런타임 secret에 `tvm_checks`가 없어도 이 10개 대상과 필요한 파일·인스턴스 ID가 병합된다. secret이 같은 인스턴스 이름에 다른 ID를 지정했거나 같은 `(control_key, instance_id)`를 직접 설정했으면 그 기본 대상은 병합하지 않는다.
 
 | 파일 | 통제 · 인스턴스 | 탭 |
 |---|---|---|
-| `11_TVM-C-06_변경·예외_검증원본.xlsx` | TVM-C-06 · 채용관리 플랫폼 시스템(`038485873836`), 치뽀컴퍼니 주식회사(`033957805657`) | changes, executions, exceptions, coverage |
-| `12_TVM-E-03_도입·무결성_검증원본.xlsx` | TVM-E-03 · 채용관리 플랫폼 시스템 | intakes, suppliers, verifications, hardware, deployments, coverage |
-| `13_TVM-E-04_보안이벤트_분석원본.xlsx` | TVM-E-04 · 채용관리 플랫폼 시스템 | events, cti, assets, rules, tuning, coverage |
+| `11_TVM-C-06_변경·예외_검증원본.xlsx` | TVM-C-06 · 채용관리 플랫폼 시스템(`038485873836`), 치뽀컴퍼니 주식회사(`033957805657`), 사내 HR 시스템(`033659450142`), 자산관리 시스템(`032037214549`) | changes, executions, exceptions, coverage |
+| `12_TVM-E-03_도입·무결성_검증원본.xlsx` | TVM-E-03 · 채용관리 플랫폼·사내 HR·자산관리 시스템 | intakes, suppliers, verifications, hardware, deployments, coverage |
+| `13_TVM-E-04_보안이벤트_분석원본.xlsx` | TVM-E-04 · 채용관리 플랫폼·사내 HR·자산관리 시스템 | events, cti, assets, rules, tuning, coverage |
 
 - 각 파일의 첫 탭 `안내`는 사람이 읽는 설명이며 수집기는 읽지 않는다. 데이터 탭은 1행 머리글, 모든 셀은 텍스트, 시각은 `+09:00` ISO 8601이다.
 - 기간은 90일, 최신성은 24시간이다. 파일마다 `drive_folder_id`가 있으므로 같은 이름으로 폴더에 다시 올리면 GRC가 가장 최근 파일을 Evidence Version으로 보관해 판정한다. **coverage는 매일 00:00 KST 이후 다시 내보내야** 하며, 갱신하지 않으면 다음 날부터 평가 불가가 된다.
 - 행 데이터는 00·06·07 관리대장과 같은 인물·자산·변경(CHG)·취약점(VUL) ID를 쓴다. 07 change_log의 긴급 변경 CHG-005·CHG-007은 사후 승인이므로 TVM-C-06(플랫폼)은 자동 대조에서 실패한다. 이는 의도된 실제 발견사항이다.
-- 00 증적목록 규칙대로 시스템 통제는 증적이 실제로 나오는 채용관리 플랫폼 시스템에만 연결한다. 사내 HR 시스템·자산관리 시스템의 TVM-C-06·E-03·E-04는 GRC에서 적용 제외로 처리한다.
+- 시스템 인스턴스마다 자기 범위의 행(`instance_id`)으로 판정한다. 사내 HR 시스템은 Microsoft 365·Entra ID(A-09) 변경·FIDO2 키 도입·Entra 로그인 이벤트, 자산관리 시스템은 NetBox(A-13)·노트북(A-12) 변경·이미지 도입·NetBox 이벤트다. 다른 인스턴스의 원본으로 판정하지 않는다.
+- 생성기는 grc 프로젝트 문서 `claude/chippo-ledgers.py`(openpyxl)이다. `python chippo-ledgers.py OUT_DIR 033957805657 038485873836 033659450142 032037214549`로 11~14를 만들고 같은 이름으로 폴더에 올린다.
 
 검사 기간은 **당일 00:00 KST 이전의 완료된 N일**이다. 당일 진행 중인 이벤트는 다음 일일 수집에서 검사한다. 예외의 만료·재검토는 현재 실행 시각으로 판단한다. 기존 공식 주기 C-06/E-04 `ad_hoc`, E-03 `event_driven`은 유지하며, 설정된 대상의 스냅샷은 기존 워커가 매일 수집한다.
 

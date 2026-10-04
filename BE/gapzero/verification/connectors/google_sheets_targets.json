@@ -1,5 +1,5 @@
 {
-  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. drive_folder_id가 있으면 존재 확인·대장 표 읽기·증적 보관 모두 그 폴더 바로 아래에서 local_file과 이름이 정확히 같은 가장 최근 수정 파일을 쓰고 drive_id는 쓰지 않는다. 교체 업로드로 파일 ID가 바뀌어도 이름만 같으면 따라간다. raw XLSX를 Google Sheet로 변환하지 않는다. sheet_rules 탭과 rules 설정은 원본 자료로만 보존하며 현재 GRC 판정에는 사용하지 않는다. 통제별 자동 판정 규칙은 이 파일의 ledger_rule_checks(검토된 규칙, 인스턴스 명시 또는 all_active_instances)만 쓴다. 자동 document_presence_checks·ledger_due_date_checks·personnel_iam_lifecycle_checks는 scope=all_active_instances로 실제 활성 Instance Control에만 적용한다. IAM 사람 계정은 EmployeeId·AccountType 태그로만 personnel 원장과 연결하며 이름·이메일·username 추정 매칭은 금지한다. instances는 수동 보조 증적 control_links의 인스턴스 이름과 tvm_checks의 instance_id를 GRC instance_id로 연결할 때 쓴다. tvm_checks는 TVM-C-06·E-03·E-04 하이브리드 원본 대조이며 원본 파일은 drive_folder_id 폴더에서 같은 이름의 최신 파일을 Evidence Version으로 보관해 판정한다. 인증은 AWS Workload Identity Federation이며 서비스 계정 개인 키는 저장하지 않는다.",
+  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. drive_folder_id가 있으면 존재 확인·대장 표 읽기·증적 보관 모두 그 폴더 바로 아래에서 local_file과 이름이 정확히 같은 가장 최근 수정 파일을 쓰고 drive_id는 쓰지 않는다. 교체 업로드로 파일 ID가 바뀌어도 이름만 같으면 따라간다. raw XLSX를 Google Sheet로 변환하지 않는다. sheet_rules 탭과 rules 설정은 원본 자료로만 보존하며 현재 GRC 판정에는 사용하지 않는다. 통제별 자동 판정 규칙은 이 파일의 ledger_rule_checks(검토된 규칙, 인스턴스 명시 또는 all_active_instances)만 쓴다. 자동 document_presence_checks·ledger_due_date_checks·personnel_iam_lifecycle_checks는 scope=all_active_instances로 실제 활성 Instance Control에만 적용한다. IAM 사람 계정은 EmployeeId·AccountType 태그로만 personnel 원장과 연결하며 이름·이메일·username 추정 매칭은 금지한다. instances는 수동 보조 증적 control_links의 인스턴스 이름과 tvm_checks의 instance_id를 GRC instance_id로 연결할 때 쓴다. tvm_checks는 TVM-C-06·E-03·E-04 하이브리드 원본 대조이며 원본 파일은 drive_folder_id 폴더에서 같은 이름의 최신 파일을 Evidence Version으로 보관해 판정한다. 14_시스템_운영기록은 시스템 인스턴스별 복구시험·용량 점검·공급자 활동 점검·하드웨어·데이터 수명주기 기록이며 '관련 인스턴스' 열(GRC 인스턴스 이름)로 범위를 나누고, 규칙은 조건으로 해당 인스턴스 행만 판정한다. tvm_checks 원본 11~13은 instance_id 열로 법인·플랫폼·사내 HR·자산관리 행을 구분한다. 인증은 AWS Workload Identity Federation이며 서비스 계정 개인 키는 저장하지 않는다.",
   "rules": {"file": "00_인스턴스_및_증적목록", "tab": "sheet_rules", "links_tab": "control_links"},
   "files": {
     "00_인스턴스_및_증적목록": {"drive_id": "", "local_file": "00_인스턴스_및_증적목록.xlsx"},
@@ -19,14 +19,15 @@
     "03_개인정보처리방침.pdf": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "03_개인정보처리방침.pdf"},
     "08_침해사고대응_및_복구절차서.pdf": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "08_침해사고대응_및_복구절차서.pdf"},
     "09_점검·훈련·복구시험_결과보고서.pdf": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "09_점검·훈련·복구시험_결과보고서.pdf"},
-    "10_서약·계약_서식집.pdf": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "10_서약·계약_서식집.pdf"}
+    "10_서약·계약_서식집.pdf": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "10_서약·계약_서식집.pdf"},
+    "14_시스템_운영기록": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "14_시스템_운영기록.xlsx"}
   },
   "instances": {
     "치뽀컴퍼니 주식회사": "033957805657",
     "치뽀 채용지원 서비스": "",
     "치뽀 채용관리 플랫폼 시스템": "038485873836",
-    "치뽀 사내 HR 시스템": "",
-    "치뽀 자산관리 시스템": ""
+    "치뽀 사내 HR 시스템": "033659450142",
+    "치뽀 자산관리 시스템": "032037214549"
   },
   "instance_aliases": {
     "치뽀 채용 서비스": "치뽀 채용지원 서비스",
@@ -49,9 +50,7 @@
     {"file": "03_개인정보처리방침.pdf", "control_keys": ["INF-L-01", "LCM-L-01"]},
     {"file": "08_침해사고대응_및_복구절차서.pdf", "control_keys": ["CON-E-01", "GOV-C-07", "IEM-C-09", "IEM-C-10", "IEM-C-12", "IEM-C-13", "IEM-C-16", "IEM-E-03", "SUP-C-07"]},
     {"file": "09_점검·훈련·복구시험_결과보고서.pdf", "control_keys": ["CON-C-08", "INF-L-02", "ISA-C-02", "ISA-C-03", "ISA-C-04", "LCM-L-02"]},
-    {"file": "10_서약·계약_서식집.pdf", "control_keys": ["AST-C-03", "HRS-C-03", "LCM-E-01", "SUP-C-04", "SUP-C-05"]},
-    {"file": "05_인원·권한_관리대장", "control_keys": ["PHY-C-02"]},
-    {"file": "06_자산·공급자_관리대장", "control_keys": ["PHY-C-02"]}
+    {"file": "10_서약·계약_서식집.pdf", "control_keys": ["AST-C-03", "HRS-C-03", "LCM-E-01", "SUP-C-04", "SUP-C-05"]}
   ],
   "tvm_checks": [
     {
@@ -88,6 +87,74 @@
     },
     {
       "schema": "gapzero.tvm/v1", "control_key": "TVM-E-04", "instance_id": "038485873836",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "coverage"},
+        "events": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "events"},
+        "cti": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "cti"},
+        "assets": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "assets"},
+        "rules": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "rules"},
+        "tuning": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "tuning"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-C-06", "instance_id": "033659450142",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "coverage"},
+        "changes": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "changes"},
+        "executions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "executions"},
+        "exceptions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "exceptions"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-C-06", "instance_id": "032037214549",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "coverage"},
+        "changes": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "changes"},
+        "executions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "executions"},
+        "exceptions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "exceptions"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-03", "instance_id": "033659450142",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "coverage"},
+        "intakes": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "intakes"},
+        "suppliers": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "suppliers"},
+        "verifications": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "verifications"},
+        "hardware": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "hardware"},
+        "deployments": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "deployments"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-03", "instance_id": "032037214549",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "coverage"},
+        "intakes": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "intakes"},
+        "suppliers": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "suppliers"},
+        "verifications": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "verifications"},
+        "hardware": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "hardware"},
+        "deployments": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "deployments"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-04", "instance_id": "033659450142",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "coverage"},
+        "events": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "events"},
+        "cti": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "cti"},
+        "assets": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "assets"},
+        "rules": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "rules"},
+        "tuning": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "tuning"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-04", "instance_id": "032037214549",
       "window_days": 90, "max_age_hours": 24,
       "sources": {
         "coverage": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "coverage"},
@@ -246,6 +313,84 @@
     {"rule_id": "ISA-C-05.3", "control_key": "ISA-C-05", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 버전, 일자, 내용, 승인", "kind": "필수칸", "columns": ["일자"], "rows": "마지막 행", "description": "절차서 최근 개정 일자 기재", "collection_mode": "hybrid_collection"},
     {"rule_id": "IAM-E-01.1", "control_key": "IAM-E-01", "scope": "all_active_instances", "file": "05_인원·권한_관리대장", "tab": "personnel", "kind": "필수칸", "columns": ["사번", "업무 이메일", "입사일", "상태"], "description": "구성원 신원 기록(사번·업무 계정)"},
     {"rule_id": "IAM-E-01.2", "control_key": "IAM-E-01", "scope": "all_active_instances", "file": "05_인원·권한_관리대장", "tab": "personnel", "kind": "필수칸", "columns": ["퇴사일"], "condition": "상태 = 퇴사", "description": "퇴사자 퇴사일 기록"},
-    {"rule_id": "IAM-E-01.3", "control_key": "IAM-E-01", "scope": "all_active_instances", "file": "05_인원·권한_관리대장", "tab": "access_log", "kind": "필수칸", "columns": ["승인자", "처리일"], "condition": "구분 = 부여", "description": "자격증명 부여 승인·처리 기록"}
+    {"rule_id": "IAM-E-01.3", "control_key": "IAM-E-01", "scope": "all_active_instances", "file": "05_인원·권한_관리대장", "tab": "access_log", "kind": "필수칸", "columns": ["승인자", "처리일"], "condition": "구분 = 부여", "description": "자격증명 부여 승인·처리 기록"},
+    {"rule_id": "CON-C-02.2", "control_key": "CON-C-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "최근갱신", "columns": ["시험일"], "value": "183", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "반기 1회 이상 복구 시험(정책서 제11조)"},
+    {"rule_id": "CON-C-02.3", "control_key": "CON-C-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "값", "columns": ["판정"], "value": "부적합", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "복구 시험 판정에 부적합 없음"},
+    {"rule_id": "CON-C-02.4", "control_key": "CON-C-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "필수칸", "columns": ["RTO 목표", "RTO 실적", "RPO 목표", "RPO 실적", "판정"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "복구 목표 대비 실적 기록"},
+    {"rule_id": "CON-C-02.5", "control_key": "CON-C-02", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "최근갱신", "columns": ["시험일"], "value": "183", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "반기 1회 이상 복구 시험(정책서 제11조)"},
+    {"rule_id": "CON-C-02.6", "control_key": "CON-C-02", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "값", "columns": ["판정"], "value": "부적합", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "복구 시험 판정에 부적합 없음"},
+    {"rule_id": "CON-C-02.7", "control_key": "CON-C-02", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "필수칸", "columns": ["RTO 목표", "RTO 실적", "RPO 목표", "RPO 실적", "판정"], "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "복구 목표 대비 실적 기록"},
+    {"rule_id": "CON-E-02.2", "control_key": "CON-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "최근갱신", "columns": ["시험일"], "value": "183", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "반기 1회 이상 복원 검증"},
+    {"rule_id": "CON-E-02.3", "control_key": "CON-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "필수칸", "columns": ["무결성 확인", "정상화 확인"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "복원 자산 무결성·정상 운영 확인 기록"},
+    {"rule_id": "CON-E-02.4", "control_key": "CON-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "값포함", "columns": ["무결성 확인"], "value": "불일치", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "복원 무결성 대조 불일치 없음"},
+    {"rule_id": "CON-E-02.5", "control_key": "CON-E-02", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "최근갱신", "columns": ["시험일"], "value": "183", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "반기 1회 이상 복원 검증"},
+    {"rule_id": "CON-E-02.6", "control_key": "CON-E-02", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "필수칸", "columns": ["무결성 확인", "정상화 확인"], "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "복원 자산 무결성·정상 운영 확인 기록"},
+    {"rule_id": "CON-E-02.7", "control_key": "CON-E-02", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "값포함", "columns": ["무결성 확인"], "value": "불일치", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "복원 무결성 대조 불일치 없음"},
+    {"rule_id": "CON-C-08.1", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["036282962276", "038485873836"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 목표, 실제, 판정", "kind": "필수칸", "columns": ["판정"], "description": "복구시험 항목별 판정 기록"},
+    {"rule_id": "CON-C-08.2", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["036282962276", "038485873836"], "file": "02_통제운영대장", "tab": "meeting_minutes", "kind": "행없음", "columns": ["결정 사항"], "condition": "결정 사항 포함 RPO|복구", "description": "복구 결과·잔여 위험(RPO 초과)에 대한 경영진 결정 기록"},
+    {"rule_id": "CON-C-08.3", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["036282962276", "038485873836"], "file": "02_통제운영대장", "tab": "risk_register", "kind": "필수칸", "columns": ["담당자", "대응 계획", "기한", "상태"], "condition": "영역 = CON", "description": "가용성·복구 위험의 대응 계획 관리"},
+    {"rule_id": "CON-C-08.4", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "행없음", "columns": ["시험 ID"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "복구 후 운영 상태 점검 기록"},
+    {"rule_id": "CON-C-08.5", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "필수칸", "columns": ["잔여 위험·후속조치", "확인자"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "잔여 위험과 후속조치 확인"},
+    {"rule_id": "CON-C-08.6", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "행없음", "columns": ["시험 ID"], "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "복구 후 운영 상태 점검 기록"},
+    {"rule_id": "CON-C-08.7", "control_key": "CON-C-08", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "recovery_tests", "kind": "필수칸", "columns": ["잔여 위험·후속조치", "확인자"], "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "잔여 위험과 후속조치 확인"},
+    {"rule_id": "CON-C-03.1", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["038485873836"], "file": "06_자산·공급자_관리대장", "tab": "asset_inventory", "kind": "필수칸", "columns": ["상세", "A", "등급"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "플랫폼 자산의 사양·가용성 등급 기록"},
+    {"rule_id": "CON-C-03.2", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "최근갱신", "columns": ["점검일"], "value": "45", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "월 1회 용량·성능 점검"},
+    {"rule_id": "CON-C-03.3", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "값", "columns": ["판정"], "value": "초과", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "용량 임계치 초과 없음"},
+    {"rule_id": "CON-C-03.4", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "필수칸", "columns": ["임계치", "측정값", "판정"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "지표별 임계치·측정값 기록"},
+    {"rule_id": "CON-C-03.5", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "최근갱신", "columns": ["점검일"], "value": "45", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "월 1회 용량·성능 점검"},
+    {"rule_id": "CON-C-03.6", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "값", "columns": ["판정"], "value": "초과", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "용량 임계치 초과 없음"},
+    {"rule_id": "CON-C-03.7", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "필수칸", "columns": ["임계치", "측정값", "판정"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "지표별 임계치·측정값 기록"},
+    {"rule_id": "CON-C-03.8", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "최근갱신", "columns": ["점검일"], "value": "45", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "월 1회 용량·성능 점검"},
+    {"rule_id": "CON-C-03.9", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "값", "columns": ["판정"], "value": "초과", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "용량 임계치 초과 없음"},
+    {"rule_id": "CON-C-03.10", "control_key": "CON-C-03", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "capacity", "kind": "필수칸", "columns": ["임계치", "측정값", "판정"], "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "지표별 임계치·측정값 기록"},
+    {"rule_id": "SUP-C-01.1", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["038485873836"], "file": "06_자산·공급자_관리대장", "tab": "supplier_register", "kind": "값포함", "columns": ["평가 결과"], "value": "부적합", "condition": "핵심 공급자 = 예", "description": "핵심 공급자 평가 결과에 부적합 없음"},
+    {"rule_id": "SUP-C-01.2", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "supplier_monitoring", "kind": "최근갱신", "columns": ["점검일"], "value": "45", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "월 1회 공급자 활동 점검"},
+    {"rule_id": "SUP-C-01.3", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "supplier_monitoring", "kind": "필수칸", "columns": ["원본 로그", "이상 징후 건수", "조치", "점검자"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "점검 원본·이상 징후·조치 기록"},
+    {"rule_id": "SUP-C-01.4", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "supplier_monitoring", "kind": "최근갱신", "columns": ["점검일"], "value": "45", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "월 1회 공급자 활동 점검"},
+    {"rule_id": "SUP-C-01.5", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "supplier_monitoring", "kind": "필수칸", "columns": ["원본 로그", "이상 징후 건수", "조치", "점검자"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "점검 원본·이상 징후·조치 기록"},
+    {"rule_id": "SUP-C-01.6", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "supplier_monitoring", "kind": "최근갱신", "columns": ["점검일"], "value": "45", "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "월 1회 공급자 활동 점검"},
+    {"rule_id": "SUP-C-01.7", "control_key": "SUP-C-01", "scope": "instances", "instance_ids": ["032037214549"], "file": "14_시스템_운영기록", "tab": "supplier_monitoring", "kind": "필수칸", "columns": ["원본 로그", "이상 징후 건수", "조치", "점검자"], "condition": "관련 인스턴스 = 치뽀 자산관리 시스템", "description": "점검 원본·이상 징후·조치 기록"},
+    {"rule_id": "AST-C-07.4", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "행없음", "columns": ["기록 ID"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "하드웨어 수명주기 기록", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.5", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "필수칸", "columns": ["담당자", "확인자", "증적"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "단계별 담당·확인·증적", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.6", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "두열같음", "columns": ["담당자"], "value": "확인자", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "담당자와 확인자 분리", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.7", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "값아님", "columns": ["정보 삭제·초기화"], "value": "완료", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템; 단계 = 폐기|재사용|반납", "description": "폐기·재사용·반납 전 정보 삭제 완료", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.8", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "행없음", "columns": ["기록 ID"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "하드웨어 수명주기 기록", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.9", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "필수칸", "columns": ["담당자", "확인자", "증적"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "단계별 담당·확인·증적", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.10", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "두열같음", "columns": ["담당자"], "value": "확인자", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "담당자와 확인자 분리", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-C-07.11", "control_key": "AST-C-07", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "hw_lifecycle", "kind": "값아님", "columns": ["정보 삭제·초기화"], "value": "완료", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템; 단계 = 폐기|재사용|반납", "description": "폐기·재사용·반납 전 정보 삭제 완료", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.2", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "행없음", "columns": ["기록 ID"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "시스템 데이터 수명주기 기록", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.3", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "값", "columns": ["상태"], "value": "기한 경과", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템", "description": "보유기간 경과 미처리 없음", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.4", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "비교", "columns": ["예정일"], "value": "< 오늘", "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템; 상태 = 예정", "description": "예정일이 지난 미처리 건 없음", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.5", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["038485873836"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "필수칸", "columns": ["처리일", "처리자", "확인자", "증적"], "condition": "관련 인스턴스 = 치뽀 채용관리 플랫폼 시스템; 상태 = 완료", "description": "처리 완료 건의 처리·확인·증적", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.6", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "행없음", "columns": ["기록 ID"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "시스템 데이터 수명주기 기록", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.7", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "값", "columns": ["상태"], "value": "기한 경과", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템", "description": "보유기간 경과 미처리 없음", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.8", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "비교", "columns": ["예정일"], "value": "< 오늘", "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템; 상태 = 예정", "description": "예정일이 지난 미처리 건 없음", "collection_mode": "hybrid_collection"},
+    {"rule_id": "AST-E-02.9", "control_key": "AST-E-02", "scope": "instances", "instance_ids": ["033659450142"], "file": "14_시스템_운영기록", "tab": "data_lifecycle", "kind": "필수칸", "columns": ["처리일", "처리자", "확인자", "증적"], "condition": "관련 인스턴스 = 치뽀 사내 HR 시스템; 상태 = 완료", "description": "처리 완료 건의 처리·확인·증적", "collection_mode": "hybrid_collection"},
+    {"rule_id": "GOV-E-01.1", "control_key": "GOV-E-01", "scope": "instances", "instance_ids": ["033957805657"], "file": "01_정보보호및개인정보보호_정책서.docx", "tab": "표: 범위, 유형, 대상", "kind": "필수칸", "columns": ["범위", "유형", "대상"], "description": "정책 적용 범위(법인·서비스·시스템) 정의", "collection_mode": "hybrid_collection"},
+    {"rule_id": "GOV-E-01.2", "control_key": "GOV-E-01", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "risk_appetite", "kind": "필수칸", "columns": ["허용 한계(수치 기준)", "초과 시 조치", "승인일자", "승인자"], "description": "미션에 맞춘 위험허용치 승인", "collection_mode": "hybrid_collection"},
+    {"rule_id": "GOV-E-01.3", "control_key": "GOV-E-01", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "stakeholders", "kind": "필수칸", "columns": ["요구사항", "반영한 정책·통제", "최근 소통일"], "description": "이해관계자 기대의 정책 반영", "collection_mode": "hybrid_collection"},
+    {"rule_id": "CON-E-01.1", "control_key": "CON-E-01", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 역할, 담당, 대리, 연락 채널", "kind": "필수칸", "columns": ["담당", "대리", "연락 채널"], "description": "복구 연락망 역할별 담당·대리·채널"},
+    {"rule_id": "CON-E-01.2", "control_key": "CON-E-01", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 대상, 기한, 담당, 근거", "kind": "필수칸", "columns": ["기한", "담당"], "description": "대상별 통지 기한·담당"},
+    {"rule_id": "CON-E-01.3", "control_key": "CON-E-01", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "stakeholders", "kind": "필수칸", "columns": ["최근 소통일", "소통 내용"], "condition": "이해관계자 포함 고객사", "description": "고객사에 조치 결과 전달 기록"},
+    {"rule_id": "ISA-C-04.1", "control_key": "ISA-C-04", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 번호, 발견사항, 등급, 관련 영역, 개선계획(담당·기한)", "kind": "필수칸", "columns": ["등급", "개선계획(담당·기한)"], "description": "운영 점검 발견사항의 개선계획", "collection_mode": "hybrid_collection"},
+    {"rule_id": "ISA-C-04.2", "control_key": "ISA-C-04", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 내용", "kind": "행없음", "columns": ["항목"], "condition": "항목 = 재발 방지", "description": "사고 운영에서 재발 방지 개선 식별", "collection_mode": "hybrid_collection"},
+    {"rule_id": "ISA-C-04.3", "control_key": "ISA-C-04", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "meeting_minutes", "kind": "필수칸", "columns": ["후속조치(담당·기한)"], "description": "경영진 회의 후속조치 담당·기한", "collection_mode": "hybrid_collection"},
+    {"rule_id": "IEM-C-09.1", "control_key": "IEM-C-09", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 내용", "kind": "필수칸", "columns": ["내용"], "description": "사고 기록 항목별 내용(접수·원인·영향·조치) 기록"},
+    {"rule_id": "IEM-C-09.2", "control_key": "IEM-C-09", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 내용", "kind": "행없음", "columns": ["항목"], "condition": "항목 = 영향 분석", "description": "사고 조사 결과(영향 분석) 기록"},
+    {"rule_id": "IEM-C-09.3", "control_key": "IEM-C-09", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 역할, 담당, 대리, 연락 채널", "kind": "행없음", "columns": ["역할"], "condition": "역할 포함 조사", "description": "사고 조사 책임자 지정"},
+    {"rule_id": "IEM-C-10.1", "control_key": "IEM-C-10", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 내용", "kind": "행없음", "columns": ["내용"], "condition": "항목 = 영향 분석; 내용 포함 접속기록", "description": "접속기록 기반 사고 데이터 분석 기록"},
+    {"rule_id": "IEM-C-10.2", "control_key": "IEM-C-10", "scope": "instances", "instance_ids": ["033957805657"], "file": "06_자산·공급자_관리대장", "tab": "asset_inventory", "kind": "행없음", "columns": ["자산명"], "condition": "자산명 포함 audit-logs", "description": "사고 조사용 로그 보관 자산(chippo-audit-logs)"},
+    {"rule_id": "IEM-C-13.1", "control_key": "IEM-C-13", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 역할, 담당, 대리, 연락 채널", "kind": "행없음", "columns": ["역할"], "condition": "역할 포함 대외 통지 승인", "description": "대외 사고 정보 공유 승인권자 지정"},
+    {"rule_id": "IEM-C-13.2", "control_key": "IEM-C-13", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 역할, 담당, 대리, 연락 채널", "kind": "필수칸", "columns": ["연락 채널"], "description": "사고 정보 공유 채널 지정"},
+    {"rule_id": "IEM-C-13.3", "control_key": "IEM-C-13", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 대상, 기한, 담당, 근거", "kind": "필수칸", "columns": ["대상", "기한", "담당", "근거"], "description": "통지 대상·기한·담당·근거"},
+    {"rule_id": "IEM-E-03.1", "control_key": "IEM-E-03", "scope": "instances", "instance_ids": ["033957805657"], "file": "08_침해사고대응_및_복구절차서.docx", "tab": "표: 등급, 기준, 선언·보고, 예시", "kind": "필수칸", "columns": ["기준", "선언·보고"], "description": "사고 등급 분류 기준과 선언·보고"},
+    {"rule_id": "IEM-E-03.2", "control_key": "IEM-E-03", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 내용", "kind": "행없음", "columns": ["항목"], "condition": "항목 = 접수", "description": "사고 접수 기록"},
+    {"rule_id": "IEM-E-03.3", "control_key": "IEM-E-03", "scope": "instances", "instance_ids": ["033957805657"], "file": "09_점검·훈련·복구시험_결과보고서.docx", "tab": "표: 항목, 내용", "kind": "행없음", "columns": ["항목"], "condition": "항목 = 사고번호·등급", "description": "사고 초기 등급 분류 기록"},
+    {"rule_id": "PHY-C-02.1", "control_key": "PHY-C-02", "scope": "instances", "instance_ids": ["033957805657"], "file": "05_인원·권한_관리대장", "tab": "device_assignment", "kind": "필수칸", "columns": ["디스크 암호화", "화면잠금(5분)"], "condition": "반납일 = (공란)", "description": "사용 중 단말의 분실·도난 대비 보호"},
+    {"rule_id": "PHY-C-02.2", "control_key": "PHY-C-02", "scope": "instances", "instance_ids": ["033957805657"], "file": "06_자산·공급자_관리대장", "tab": "supplier_register", "kind": "행없음", "columns": ["제공 서비스"], "condition": "제공 서비스 포함 출입", "description": "출입 통제 위탁 공급자(공유오피스) 관리"},
+    {"rule_id": "PHY-C-02.3", "control_key": "PHY-C-02", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "risk_register", "kind": "필수칸", "columns": ["대응방식", "대응 계획", "기한"], "condition": "영역 = PHY", "description": "물리 위험 대응 계획 (담당자는 GOV-C-06에서 판정)"},
+    {"rule_id": "SUP-C-04.1", "control_key": "SUP-C-04", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "raci_matrix", "kind": "행없음", "columns": ["활동"], "condition": "활동 포함 공급자", "description": "공급자 관리 역할·책임(RACI)"},
+    {"rule_id": "SUP-C-04.2", "control_key": "SUP-C-04", "scope": "instances", "instance_ids": ["033957805657"], "file": "02_통제운영대장", "tab": "document_register", "kind": "행없음", "columns": ["문서명"], "condition": "문서명 포함 처리위탁 계약서 체결본", "description": "고객사와 체결한 위탁계약서(양 당사자 책임)"},
+    {"rule_id": "SUP-C-04.3", "control_key": "SUP-C-04", "scope": "instances", "instance_ids": ["033957805657"], "file": "06_자산·공급자_관리대장", "tab": "supplier_register", "kind": "필수칸", "columns": ["위탁·재위탁", "계약·약관"], "condition": "핵심 공급자 = 예", "description": "핵심 공급자의 위탁 관계·계약 기록"}
   ]
 }
