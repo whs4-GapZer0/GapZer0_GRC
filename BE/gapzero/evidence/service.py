@@ -259,6 +259,8 @@ def _matches(item: dict[str, Any], review_status: str | None, validity: str | No
                 return False
         elif latest is None or latest["review_status"] != review_status:
             return False
+        elif review_status == "pending_review" and item["source_type"] == "connector":
+            return False  # same rule as the summary count: the collector's versions are not waiting for a person
     if validity:
         if validity == "no_usable_version":
             return usable is None
