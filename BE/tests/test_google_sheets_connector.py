@@ -1172,6 +1172,84 @@ class GoogleDriveSourceTest(unittest.TestCase):
                      self.assertRaises(expected):
                     source.presence("01_정보보호및개인정보보호_정책서.docx")
 
+    def ledger_folder_settings(self):
+        values = personnel_iam_lifecycle_settings()
+        payload = json.loads(values["GOOGLE_SHEETS_TARGETS_JSON"])
+        payload["files"]["05_인원·권한_관리대장"] = {
+            "drive_id": DEVICE_LEDGER_FILE_ID,
+            "drive_folder_id": POLICY_FOLDER_ID,
+            "local_file": "05_인원·권한_관리대장.xlsx",
+        }
+        values["GOOGLE_SHEETS_TARGETS_JSON"] = json.dumps(payload, ensure_ascii=False)
+        return values
+
+    @staticmethod
+    def ledger_file(file_id, *, modified, **overrides):
+        return policy_file(file_id, modified=modified, **{
+            "name": "05_인원·권한_관리대장.xlsx", "mimeType": sheets.XLSX_MIME, **overrides,
+        })
+
+    def test_ledger_table_follows_the_newest_same_name_upload_in_the_evidence_folder(self):
+        data = xlsx_bytes([["사번", "퇴사일"], ["E01", None]], tab="personnel")
+        search = policy_search(
+            self.ledger_file(DEVICE_LEDGER_FILE_ID, modified="2026-10-01T06:54:40Z"),
+            self.ledger_file("replacement-ledger-id", modified="2026-10-04T00:46:53Z"),
+        )
+        values = self.ledger_folder_settings()
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        urls: list[str] = []
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", side_effect=lambda url, **_: urls.append(url) or (json.dumps(search).encode() if len(urls) == 1 else data)):
+            ledger = source.table("05_인원·권한_관리대장", "personnel")
+            ref = source.document("05_인원·권한_관리대장")
+
+        self.assertEqual(ledger.rows[0][1]["사번"].text, "E01")
+        self.assertEqual(ledger.link(2), "https://drive.google.com/file/d/replacement-ledger-id/view")
+        self.assertIn("/drive/v3/files?", urls[0])
+        self.assertIn("/drive/v3/files/replacement-ledger-id?alt=media", urls[1])
+        self.assertFalse(any(DEVICE_LEDGER_FILE_ID in url for url in urls))
+        # The judgment and the pinned evidence copy read the same upload.
+        self.assertEqual(ref.link, "https://drive.google.com/file/d/replacement-ledger-id/view")
+        self.assertEqual(len(urls), 2)
+
+    def test_ledger_table_treats_a_renamed_copy_as_missing(self):
+        values = self.ledger_folder_settings()
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", return_value=json.dumps(policy_search()).encode()) as request, \
+             self.assertRaisesRegex(sheets.DocumentMissingError, "05_인원·권한_관리대장.xlsx"):
+            source.table("05_인원·권한_관리대장", "personnel")
+        request.assert_called_once()
+        self.assertNotIn(DEVICE_LEDGER_FILE_ID, request.call_args.args[0])
+
+    def test_folder_native_sheet_reads_the_resolved_spreadsheet_id(self):
+        values = self.ledger_folder_settings()
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        responses = [
+            policy_search(self.ledger_file("native-ledger-id", modified="2026-10-04T00:00:00Z", mimeType=sheets.GOOGLE_SHEETS_MIME)),
+            {"properties": {"title": "05"}, "sheets": [{"properties": {"title": "personnel", "sheetId": 5}}]},
+            {"valueRanges": [{"values": [["사번", "퇴사일"], ["E01", ""]]}]},
+            {"valueRanges": [{"values": [["사번", "퇴사일"], ["E01", ""]]}]},
+        ]
+        urls: list[str] = []
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", side_effect=lambda url, **_: urls.append(url) or json.dumps(responses.pop(0)).encode()):
+            ledger = source.table("05_인원·권한_관리대장", "personnel")
+
+        self.assertEqual(ledger.link(2), "https://docs.google.com/spreadsheets/d/native-ledger-id/edit#gid=5&range=A2")
+        self.assertTrue(all("/spreadsheets/native-ledger-id" in url for url in urls[1:]))
+
+    def test_bundled_personnel_ledger_is_resolved_by_folder_and_name(self):
+        bundled = json.loads(sheets.TARGETS_FILE.read_text(encoding="utf-8"))
+        ledger = bundled["files"]["05_인원·권한_관리대장"]
+        self.assertEqual(ledger["drive_folder_id"], POLICY_FOLDER_ID)
+        self.assertEqual(ledger["local_file"], "05_인원·권한_관리대장.xlsx")
+        self.assertEqual(ledger["drive_id"], "")
+        # An older runtime secret that still pins the previous upload ID must
+        # not take the bundled personnel ledger back to direct-ID mode.
+        target = sheets.load_targets(personnel_iam_lifecycle_settings()).file("05_인원·권한_관리대장")
+        self.assertEqual((target.drive_id, target.drive_folder_id), ("", POLICY_FOLDER_ID))
+
     def test_xlsx_with_an_uncalculated_formula_is_not_a_false_rule_failure(self):
         import openpyxl
 
@@ -1333,7 +1411,8 @@ class GoogleDriveSourceTest(unittest.TestCase):
         self.assertEqual(targets.file("01_정보보호및개인정보보호_정책서.docx").drive_folder_id, POLICY_FOLDER_ID)
         lifecycle = targets.personnel_iam_lifecycle_checks[0]
         self.assertEqual((lifecycle.employee_id_tag, lifecycle.account_type_tag), ("EmployeeId", "AccountType"))
-        self.assertEqual(targets.file(lifecycle.file).drive_id, DEVICE_LEDGER_FILE_ID)
+        self.assertEqual(targets.file(lifecycle.file).drive_id, "")
+        self.assertEqual(targets.file(lifecycle.file).drive_folder_id, POLICY_FOLDER_ID)
 
     def test_runtime_presence_override_for_another_instance_does_not_replace_chibbo_policy_target(self):
         override = {
