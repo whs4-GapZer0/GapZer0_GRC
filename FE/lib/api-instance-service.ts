@@ -1,4 +1,4 @@
-import type { Id, Instance, InstanceControlRegister, InstanceControlSummary, InstanceId, InstancePage, InstanceType, LatestJudgment } from "@/lib/api-types";
+import type { Id, Instance, InstanceControlRegister, InstanceControlSummary, InstanceId, InstanceOverview, InstancePage, InstanceType, LatestJudgment } from "@/lib/api-types";
 import { api, allPages } from "@/lib/grc-api";
 export const API_BASE_URL = "/api/v1";
 export type ListInstancesParams = { cursor?: string; limit?: number; q?: string; type?: InstanceType; owner_id?: Id; include?: "instance_summary" };
@@ -14,6 +14,9 @@ export function allInstances(): Promise<Instance[]> {
 }
 export function getInstance(instanceId: InstanceId): Promise<Instance> {
   return api("/instances/" + encodeURIComponent(instanceId));
+}
+export function getInstanceOverview(instanceId: InstanceId): Promise<InstanceOverview> {
+  return api("/instances/" + encodeURIComponent(instanceId) + "/overview");
 }
 export function getInstanceControlSummary(instanceId: InstanceId): Promise<InstanceControlSummary> {
   return api("/instances/" + encodeURIComponent(instanceId) + "/control-summary");

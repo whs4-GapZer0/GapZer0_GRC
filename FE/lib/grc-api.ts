@@ -8,6 +8,7 @@ import type {
   ManualVerificationResultReceipt,
   ManualVerificationResultRequest,
 } from "@/lib/api-types";
+import { ApiProblem } from "@/lib/api-problem";
 
 export type Page<T> = { data: T[]; page: { next_cursor: string | null; limit: number; total_estimate?: number } };
 export type ControlIdentity = {
@@ -96,7 +97,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error("API에 연결할 수 없습니다. 백엔드가 실행 중인지 확인하세요.");
   }
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.detail ?? "API 요청 실패 (" + response.status + ")");
+  // ApiProblem extends Error with the same message, so callers that only read
+  // `.message` are unchanged; callers that need the HTTP status can read it.
+  if (!response.ok) throw new ApiProblem(response.status, body?.code ?? "", body?.detail ?? "API 요청 실패 (" + response.status + ")");
   return body as T;
 }
 export async function allPages<T>(path: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T[]> {
