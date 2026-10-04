@@ -186,7 +186,7 @@ function toLibraryItem(asset: AssetRow): EvidenceLibraryItem {
   const instance = findInstance(asset.owner_instance_id);
   return {
     ...meta(asset.id, asset.created_at, asset.created_by),
-    asset_key: `EVD-${asset.id.slice(-3)}`,
+    asset_key: asset.asset_key ?? `EVD-${asset.id.slice(-3)}`,
     title: asset.title,
     media_type: asset.media_type,
     source_type: asset.source_type,
