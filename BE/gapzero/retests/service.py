@@ -5,12 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 import psycopg
 
-from gapzero import ids
+from gapzero import ids, issue_closure
 from gapzero.auth import Caller
 from gapzero.authorization import can_read, capabilities, issue_assignee, require_issue_executor
 from gapzero.errors import ApiProblem
@@ -102,10 +102,27 @@ def _response(row: dict[str, Any], evidence_version_ids: list[str]) -> dict[str,
 
 SYSTEM_ACTOR_ID = "010000000000"
 COMPONENT_LABEL = {"manual": "수동 증적 검토", "automated": "자동 검증"}
+# Deadline given to a retest when the assignee hands an Issue over without one.
+DEFAULT_RETEST_WINDOW = timedelta(days=7)
+# The public status pending_retest is stored as the workflow state `resolved`.
+ISSUE_TRANSITIONS = {("open", "in_progress"), ("in_progress", "resolved")}
+PUBLIC_TO_STORED_STATUS = {"in_progress": "in_progress", "pending_retest": "resolved"}
 
 
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _clear_retest_due(connection: Connection, issue_id: str) -> None:
+    """A decided retest ends the wait, whether it reopened or passed the Issue."""
+
+    connection.execute(
+        """
+        UPDATE workflow.verification_alerts SET retest_due_at=NULL
+        WHERE id=(SELECT alert_id FROM workflow.issues WHERE id=%s) AND retest_due_at IS NOT NULL
+        """,
+        (issue_id,),
+    )
 
 
 def _open_component_passed(connection: Connection, issue_id: str, component: str) -> bool:
@@ -250,6 +267,7 @@ def _decide_hybrid(
             "UPDATE testing.test_runs SET status='blocked', finding_summary='재시험이 확정되어 자동 검증을 취소했습니다.' WHERE id=%s",
             (pending["test_run_id"],),
         )
+    _clear_retest_due(connection, issue_id)
     if outcome != "passed":
         connection.execute(
             "UPDATE workflow.issues SET status='in_progress',updated_at=now(),updated_by=%s,record_version=record_version+1 WHERE id=%s",
@@ -680,6 +698,7 @@ def record(
             (test_run_id, evidence_version_id),
         )
 
+    _clear_retest_due(connection, issue_id)
     if outcome != "passed":
         connection.execute(
             "UPDATE workflow.issues SET status='in_progress',updated_at=now(),updated_by=%s,record_version=record_version+1 WHERE id=%s",
@@ -921,6 +940,7 @@ def complete_automated(
         """,
         (retest_id, issue_id, test_run_id, request_row["test_definition_id"], outcome, at, SYSTEM_ACTOR_ID, summary, SYSTEM_ACTOR_ID),
     ).fetchone()
+    _clear_retest_due(connection, issue_id)
     if outcome != "passed":
         connection.execute(
             "UPDATE workflow.issues SET status='in_progress',updated_at=now(),updated_by=%s,record_version=record_version+1 WHERE id=%s",
@@ -979,3 +999,229 @@ def run_pending_automated_retests(
         if result is not None:
             results.append(result)
     return results
+
+
+def _transition_timestamp(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at는 시간대를 포함한 RFC 3339 시각이어야 합니다.")
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at는 시간대를 포함한 RFC 3339 시각이어야 합니다.") from error
+    if result.tzinfo is None:
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at에 시간대(예: Z, +09:00)를 포함하세요.")
+    return result.astimezone(timezone.utc)
+
+
+def _if_match_version(if_match: str | None) -> int | None:
+    """Return the record_version an If-Match header names; None when the header is absent."""
+
+    if if_match is None:
+        return None
+    value = if_match.strip()
+    if value.startswith("W/"):
+        value = value[2:]
+    value = value.strip('"')
+    if not value.isdigit():
+        raise ApiProblem(400, "INVALID_IF_MATCH", "If-Match에는 개선과제의 record_version(ETag)을 보내세요.")
+    return int(value)
+
+
+def _issue_resource(connection: Connection, principal: dict[str, object], issue_id: str) -> dict[str, object]:
+    """Render the Issue exactly as GET /issues/{issueId} does."""
+
+    from domain_service import issue_json
+    from domain_store import Session
+
+    connection.execute("SET LOCAL search_path TO workflow_api, public")
+    session = Session(connection, True)
+    return issue_json(session, session.one("SELECT * FROM grc_issues WHERE id=?", (issue_id,)), principal)
+
+
+def transition_status(
+    connection: Connection,
+    caller: Caller,
+    principal: dict[str, object],
+    issue_id: str,
+    body: dict[str, object],
+    idempotency_key: str,
+    if_match: str | None = None,
+) -> tuple[dict[str, object], bool]:
+    """Move an Issue forward: open → in_progress, then in_progress → pending_retest.
+
+    Handing an Issue over for retest records when that retest is due on the
+    verification alert the Issue was raised from.  Closing is close_issue
+    (POST /issues/{issueId}/closure); a decided retest clears the due date (see
+    _clear_retest_due).
+    """
+
+    allowed = {"to_status", "retest_due_at", "note"}
+    unexpected = sorted(set(body) - allowed)
+    if unexpected:
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
+    to_status = body.get("to_status")
+    if to_status not in PUBLIC_TO_STORED_STATUS:
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "to_status는 in_progress 또는 pending_retest여야 합니다.")
+    note = body.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > 2000):
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "note는 2000자 이하 문자열이어야 합니다.")
+    requested_due = body.get("retest_due_at")
+    if requested_due is not None and to_status != "pending_retest":
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at는 pending_retest로 전환할 때만 지정할 수 있습니다.")
+    due_at = _transition_timestamp(requested_due) if requested_due is not None else None
+
+    fingerprint = hashlib.sha256(
+        json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    require_issue_executor(connection, caller.id, issue_id)
+    saved = connection.execute(
+        "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='transitionIssueStatus' AND key=%s FOR UPDATE",
+        (caller.id, idempotency_key),
+    ).fetchone()
+    if saved:
+        if saved["fingerprint"] != fingerprint:
+            raise ApiProblem(409, "IDEMPOTENCY_KEY_REUSED", "같은 Idempotency-Key에 다른 상태 전환 요청을 보낼 수 없습니다.")
+        return json.loads(saved["response"]), True
+
+    issue = connection.execute(
+        """
+        SELECT id, instance_control_id, status, workstream, alert_id, record_version
+        FROM workflow.issues WHERE id=%s FOR UPDATE
+        """,
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    expected_version = _if_match_version(if_match)
+    if expected_version is not None and expected_version != issue["record_version"]:
+        raise ApiProblem(412, "ISSUE_VERSION_MISMATCH", "다른 사용자가 개선과제를 먼저 변경했습니다. 새로고침 후 다시 시도하세요.")
+    if issue["workstream"] == "exception_review" or connection.execute(
+        "SELECT 1 FROM workflow.exceptions WHERE issue_id=%s AND status IN ('pending_approval', 'active')",
+        (issue_id,),
+    ).fetchone():
+        raise ApiProblem(409, "EXCEPTION_WORKSTREAM_ACTIVE", "예외 검토 중인 개선과제는 상태를 전환할 수 없습니다.")
+    target = PUBLIC_TO_STORED_STATUS[to_status]
+    if (issue["status"], target) not in ISSUE_TRANSITIONS:
+        raise ApiProblem(409, "INVALID_ISSUE_TRANSITION", "개선과제는 open → in_progress → pending_retest 순서로만 전환할 수 있습니다.")
+
+    now = datetime.now(timezone.utc)
+    summary = "개선 조치 시작" if target == "in_progress" else "재시험 요청"
+    if target == "resolved":
+        if issue["alert_id"] is None:
+            raise ApiProblem(422, "ISSUE_HAS_NO_ALERT", "검증 경고와 연결되지 않은 개선과제에는 재시험 기한을 기록할 수 없습니다.")
+        if due_at is not None and due_at < now:
+            raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at는 전환 시각 이후여야 합니다.")
+        due_at = due_at or now + DEFAULT_RETEST_WINDOW
+        connection.execute(
+            "UPDATE workflow.verification_alerts SET retest_due_at=%s WHERE id=%s",
+            (due_at, issue["alert_id"]),
+        )
+        summary += f" (기한 {_iso(due_at)})"
+
+    record_version = connection.execute(
+        """
+        UPDATE workflow.issues
+        SET status=%s, updated_at=%s, updated_by=%s, record_version=record_version+1
+        WHERE id=%s
+        RETURNING record_version
+        """,
+        (target, now, caller.id, issue_id),
+    ).fetchone()["record_version"]
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'issue_status_changed','issue',%s,%s,%s,%s)
+        """,
+        (f"issue-status-{issue_id}-{record_version}", issue["instance_control_id"], issue_id,
+         summary + (f": {note.strip()}" if note and note.strip() else ""), now, caller.id),
+    )
+
+    result = _issue_resource(connection, principal, issue_id)
+    connection.execute(
+        "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'transitionIssueStatus',%s,%s,%s,200)",
+        (caller.id, idempotency_key, fingerprint, json.dumps(result)),
+    )
+    return result, False
+
+
+def close_issue(
+    connection: Connection,
+    caller: Caller,
+    principal: dict[str, object],
+    issue_id: str,
+    body: dict[str, object],
+    idempotency_key: str,
+    if_match: str | None = None,
+) -> tuple[dict[str, object], bool]:
+    """Close a pending_retest Issue that has a passing retest; closed Issues never reopen.
+
+    The closure rule is shared with closure_eligibility (gapzero.issue_closure),
+    so an Issue closes exactly when its eligibility says it can.  The alert's
+    retest_due_at was already cleared by the decided retest, and its
+    resolution_state was set when the Issue was raised, so the alert is untouched.
+    """
+
+    unexpected = sorted(set(body) - {"note"})
+    if unexpected:
+        raise ApiProblem(422, "INVALID_ISSUE_CLOSURE_REQUEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
+    note = body.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > 2000):
+        raise ApiProblem(422, "INVALID_ISSUE_CLOSURE_REQUEST", "note는 2000자 이하 문자열이어야 합니다.")
+
+    fingerprint = hashlib.sha256(
+        json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    require_issue_executor(connection, caller.id, issue_id)
+    saved = connection.execute(
+        "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='closeIssue' AND key=%s FOR UPDATE",
+        (caller.id, idempotency_key),
+    ).fetchone()
+    if saved:
+        if saved["fingerprint"] != fingerprint:
+            raise ApiProblem(409, "IDEMPOTENCY_KEY_REUSED", "같은 Idempotency-Key에 다른 종결 요청을 보낼 수 없습니다.")
+        return json.loads(saved["response"]), True
+
+    issue = connection.execute(
+        "SELECT id, instance_control_id, record_version FROM workflow.issues WHERE id=%s FOR UPDATE",
+        (issue_id,),
+    ).fetchone()
+    if issue is None:
+        raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
+    expected_version = _if_match_version(if_match)
+    if expected_version is not None and expected_version != issue["record_version"]:
+        raise ApiProblem(412, "ISSUE_VERSION_MISMATCH", "다른 사용자가 개선과제를 먼저 변경했습니다. 새로고침 후 다시 시도하세요.")
+
+    now = datetime.now(timezone.utc)
+    eligibility = issue_closure.eligibility(connection, [issue_id], now)[issue_id]
+    if not eligibility["can_close"]:
+        raise ApiProblem(
+            409,
+            "ISSUE_NOT_CLOSABLE",
+            "재시험 대기 상태이고 통과한 재시험이 있으며 진행 중인 예외가 없는 개선과제만 종결할 수 있습니다.",
+            extra={"details": {"blockers": eligibility["blockers"]}},
+        )
+
+    record_version = connection.execute(
+        """
+        UPDATE workflow.issues
+        SET status='closed', closed_at=%s, updated_at=%s, updated_by=%s, record_version=record_version+1
+        WHERE id=%s
+        RETURNING record_version
+        """,
+        (now, now, caller.id, issue_id),
+    ).fetchone()["record_version"]
+    connection.execute(
+        """
+        INSERT INTO workflow.control_events(id,instance_control_id,type,subject_type,subject_id,summary,occurred_at,actor_id)
+        VALUES (%s,%s,'issue_status_changed','issue',%s,%s,%s,%s)
+        """,
+        (f"issue-status-{issue_id}-{record_version}", issue["instance_control_id"], issue_id,
+         "개선과제 종결 (재시험 대기 → 종결)" + (f": {note.strip()}" if note and note.strip() else ""), now, caller.id),
+    )
+
+    result = _issue_resource(connection, principal, issue_id)
+    connection.execute(
+        "INSERT INTO workflow.idempotency(actor_id,operation,key,fingerprint,response,status) VALUES (%s,'closeIssue',%s,%s,%s,200)",
+        (caller.id, idempotency_key, fingerprint, json.dumps(result)),
+    )
+    return result, False

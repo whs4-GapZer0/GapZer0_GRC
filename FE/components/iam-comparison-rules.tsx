@@ -43,7 +43,7 @@ function AccountChips({ accounts }: { accounts: IdentityJoinAccount[] }) {
     {accounts.map((account) => <li className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-0.5 text-xs" key={account.provider + account.name}>
       <span className="text-muted-foreground">{CHIP_LABEL[account.provider]}</span>
       <span className="font-mono">{account.name}</span>
-      {account.judgment === "passed" ? <CheckCircle2 aria-label="통과" className="size-3.5 text-emerald-600" /> : null}
+      {account.judgment === "passed" ? <CheckCircle2 aria-label="통과" className="size-3.5 text-judgment-pass-foreground" /> : null}
       {account.provider === "aws" && !account.has_access ? <span className="text-muted-foreground">로그인 수단 없음</span> : null}
     </li>)}
   </ul>;
@@ -141,7 +141,7 @@ export function IdentityJoinBoard(props: BoardProps) {
 
   return <div className="space-y-5">
     <dl className="grid grid-cols-3 gap-2 sm:gap-3" aria-label="대조 요약">
-      <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><CheckCircle2 aria-hidden="true" className="hidden size-4 text-emerald-600 sm:block" />통과</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{passedAccounts}개</dd></div>
+      <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><CheckCircle2 aria-hidden="true" className="hidden size-4 text-judgment-pass-foreground sm:block" />통과</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{passedAccounts}개</dd></div>
       <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><AlertCircle aria-hidden="true" className="hidden size-4 text-destructive sm:block" />확인 필요</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{failedAccounts}개</dd><dd className="text-xs text-muted-foreground">{attention.length}명</dd></div>
       <div className="rounded-lg border p-3"><dt className="flex items-center gap-1.5 text-xs text-muted-foreground sm:text-sm"><RefreshCw aria-hidden="true" className="hidden size-4 sm:block" />원천 오류</dt><dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{errors.length}건</dd></div>
     </dl>

@@ -3,6 +3,7 @@ import base64
 import json
 import secrets
 from gapzero.authorization import can_read, capabilities
+from gapzero import issue_closure
 from datetime import datetime, timedelta, timezone
 
 
@@ -105,16 +106,14 @@ def approved_exception_control_ids(s, instance_id, at):
 def metric(rows, approved_ids=(), at=None):
     at, ids = at or now(), {row["id"] for row in rows}
     approved = ids & set(approved_ids)
-    # An active, unexpired exception is visible as an exception rather than a
-    # pass.  It must not inflate the pass numerator or remain in the
-    # compliance denominator; expired exceptions are not supplied here and
-    # therefore reappear as their latest test judgment.
-    eligible_rows = [row for row in rows if row["id"] not in approved]
-    passed = sum(row["judgment"] == "passed" for row in eligible_rows)
+    # The denominator is every provisioned control (보강안 §1).  An active,
+    # unexpired exception is reported separately in approved_exceptions and
+    # never counts as a pass; the control keeps its latest test judgment.
+    passed = sum(row["judgment"] == "passed" for row in rows)
     return dict(as_of=at, calculation_version="latest-effective-v1", numerator=passed,
-                denominator=len(eligible_rows), passed=passed,
-                failed=sum(row["judgment"] == "failed" for row in eligible_rows),
-                untested=sum(row["judgment"] is None for row in eligible_rows),
+                denominator=len(rows), passed=passed,
+                failed=sum(row["judgment"] == "failed" for row in rows),
+                untested=sum(row["judgment"] is None for row in rows),
                 approved_exceptions=len(approved))
 
 
@@ -142,16 +141,30 @@ def instance_json(s, row, include=False):
     return value
 
 
-def issue_json(s, row, p):
+def closure_eligibilities(s, ids):
+    """closure_eligibility for a batch of Issues; PostgreSQL answers with one query.
+
+    The SQLite demo has no retest records, so nothing there can close.
+    """
+    if s.postgres:
+        return issue_closure.eligibility(s.connection, ids)
+    return {}
+
+
+def issue_json(s, row, p, eligibility=None):
     ic = control(s, row["instance_control_id"], p)
-    blockers = ["no_passing_retest"]
-    if row["status"] != "pending_retest":
-        blockers.append("issue_not_in_pending_retest")
-    if row["workstream"] == "exception_review":
-        blockers.append("exception_workstream_active")
+    if eligibility is None:
+        eligibility = closure_eligibilities(s, [row["id"]]).get(row["id"])
+    if eligibility is None:
+        blockers = ["no_passing_retest"]
+        if row["status"] != "pending_retest":
+            blockers.append("issue_not_in_pending_retest")
+        if row["workstream"] == "exception_review":
+            blockers.append("exception_workstream_active")
+        eligibility = {"can_close": False, "passing_retest_id": None, "blockers": blockers}
     return {**row, **meta(row), "instance_control": reference(s, ic), "owner": actor(s, row["owner_id"]),
             "permissions": capabilities(p["actor_id"], row["owner_id"] or ic["owner_id"]),
-            "closed_at": row.get("closed_at"), "closure_eligibility": {"can_close": False, "passing_retest_id": None, "blockers": blockers}}
+            "closed_at": row.get("closed_at"), "closure_eligibility": eligibility}
 
 
 def exception_json(s, row, p):
@@ -271,15 +284,15 @@ def list_instances_page(s, p, args):
         FROM grc_instance_controls ic
         JOIN paged p ON p.id=ic.instance_id
         LEFT JOIN latest_tests t ON t.instance_control_id=ic.id
-        LEFT JOIN approved_exception_controls exception ON exception.instance_control_id=ic.id
-        WHERE exception.instance_control_id IS NULL
         GROUP BY ic.instance_id
     ), open_issues AS (
         SELECT ic.instance_id, COUNT(*) AS count
         FROM grc_issues issue
         JOIN grc_instance_controls ic ON ic.id=issue.instance_control_id
         JOIN paged p ON p.id=ic.instance_id
-        WHERE issue.status!='closed'
+        -- A bound value: the store rewrites a literal 'closed' in any query that
+        -- mentions grc_exceptions to the exception status 'cancelled'.
+        WHERE issue.status!=?
         GROUP BY ic.instance_id
     ), approved_exceptions AS (
         SELECT ic.instance_id, COUNT(*) AS count
@@ -301,7 +314,7 @@ def list_instances_page(s, p, args):
     LEFT JOIN approved_exceptions exceptions ON exceptions.instance_id=p.id
     ORDER BY p.id"""
     # One extra row proves that another SQL page exists without computing it.
-    rows = s.all(query, (*values, cursor, cursor, limit + 1, at))
+    rows = s.all(query, (*values, cursor, cursor, limit + 1, at, "closed"))
     has_next = len(rows) > limit
     rows = rows[:limit]
     if rows:
@@ -328,6 +341,66 @@ def list_instances_page(s, p, args):
     return {"data": data, "page": {"limit": limit,
             "next_cursor": next_cursor(data[-1]["id"]) if data and has_next else None,
             "total_estimate": total_estimate}}
+
+
+COVERAGE_METRIC = "usable_evidence_control_coverage"
+
+
+def instance_overview(s, row, p):
+    """GET /instances/{instanceId}/overview, evaluated once at the request time (PostgreSQL only)."""
+
+    from gapzero.evidence import service as evidence_service
+
+    at = now()
+    states = s.all("""SELECT state.instance_control_id, state.control_key, state.operational_state,
+            state.state_group, state.usable_evidence_count, mode.collection_mode
+        FROM grc.instance_control_states(?::timestamptz) AS state
+        LEFT JOIN grc.instance_control_collection_modes(?::timestamptz) AS mode
+          ON mode.instance_control_id = state.instance_control_id
+        WHERE state.instance_id = ?
+        ORDER BY state.control_key, state.instance_control_id""", (at, at, row["id"]))
+    groups = {"healthy": 0, "needs_attention": 0, "testing": 0}
+    for state in states:
+        groups[state["state_group"]] += 1
+
+    # Automated-collection controls are judged by their test run, not by a
+    # reviewed Evidence Version, so they are not in the evidence denominator.
+    excluded = [state for state in states if state["collection_mode"] == "automated_collection"]
+    eligible = [state for state in states if state["collection_mode"] != "automated_collection"]
+    coverage = dict(as_of=at, calculation_version="usable-evidence-v1", metrics=[dict(
+        name=COVERAGE_METRIC,
+        numerator=sum(state["usable_evidence_count"] > 0 for state in eligible),
+        denominator=len(eligible),
+        excluded_count=len(excluded),
+        exclusions=[f"{state['control_key']} ({state['instance_control_id']}): automated_collection" for state in excluded],
+        note="Controls with at least one usable (accepted, unexpired) Evidence Version. "
+             "Automated-collection controls are excluded because their test run judges the evidence.",
+    )])
+
+    approved_ids = approved_exception_control_ids(s, row["id"], at)
+    compliance = metric(rows_for_instance(s, row["id"]), approved_ids, at)
+    issues = s.one("""SELECT COUNT(*) AS open,
+            COALESCE(SUM(CASE WHEN i.severity IN ('critical','high') THEN 1 ELSE 0 END), 0) AS high_critical
+        FROM grc_issues i JOIN grc_instance_controls ic ON ic.id=i.instance_control_id
+        WHERE ic.instance_id=? AND i.status!='closed'""", (row["id"],))
+    # Same rule as the exception_active state (0041): approved and not expired at as_of.
+    exceptions = s.one("""SELECT COUNT(*) AS n FROM grc_exceptions e
+        JOIN grc_instance_controls ic ON ic.id=e.instance_control_id
+        WHERE ic.instance_id=? AND e.status='active'
+          AND e.expiry_at IS NOT NULL AND e.expiry_at > ?::timestamptz""", (row["id"], at))
+    evidence = evidence_service.summary(s.connection, instance_id=row["id"])
+    total = len(states)
+    return dict(
+        instance=instance_json(s, row, True), as_of=at,
+        linked_instance_controls=dict(total=total, **groups),
+        coverage=coverage, compliance=compliance,
+        evidence=dict(due=evidence["due_requests"], overdue=evidence["overdue_requests"], approved=evidence["approved_evidence"]),
+        tests=dict(passed=compliance["passed"], failed=compliance["failed"],
+                   pending=total - compliance["passed"] - compliance["failed"],
+                   retest_due=sum(state["operational_state"] == "retest_due" for state in states)),
+        issues=dict(open=int(issues["open"]), high_critical=int(issues["high_critical"]),
+                    active_exceptions=int(exceptions["n"])),
+    )
 
 
 def control_compliance(s, instance_id, approved_ids, at):
@@ -575,6 +648,11 @@ def execute(s, operation, params, data, p, args):
         return instance_json(s, row, True)
     if operation == "listInstances":
         return list_instances_page(s, p, args)
+    if operation == "getInstanceOverview":
+        if not s.postgres:
+            from gapzero.errors import ApiProblem
+            raise ApiProblem(501, "OVERVIEW_POSTGRES_REQUIRED", "인스턴스 개요는 PostgreSQL 개발 환경에서 사용할 수 있습니다.")
+        return instance_overview(s, instance(s, params["instanceId"], p), p)
     if operation in {"getInstance", "getInstanceControlSummary", "listInstanceControlRegister"}:
         row = instance(s, params["instanceId"], p)
         if operation == "getInstance":
@@ -620,10 +698,12 @@ def execute(s, operation, params, data, p, args):
         table = "grc_issues" if is_issue else "grc_exceptions"
         rows = s.all(f"SELECT r.*, ic.instance_id AS scope_id FROM {table} r JOIN grc_instance_controls ic ON ic.id=r.instance_control_id ORDER BY r.id")
         results = []
+        # One batch query for every Issue's closure_eligibility instead of one per row.
+        eligibilities = closure_eligibilities(s, [row["id"] for row in rows]) if is_issue else {}
         for row in rows:
             if not permitted(p, row.pop("scope_id")):
                 continue
-            value = issue_json(s, row, p) if is_issue else exception_json(s, row, p)
+            value = issue_json(s, row, p, eligibilities.get(row["id"])) if is_issue else exception_json(s, row, p)
             keys = ("status", "owner_id", "instance_control_id", "workstream") if is_issue else ("status", "instance_control_id", "expiry_state")
             if any(args.get(key) and value.get(key) != args[key] for key in keys):
                 continue

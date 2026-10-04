@@ -1,18 +1,18 @@
 "use client";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
+import { FormField as Field } from "@/components/form-field";
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useLocalWorkflow } from "@/hooks/use-local-workflow";
 import { createIssue, exceptionReview, statusLabel, todayInSeoul, transition, type Command, type ControlOption, type Issue } from "@/lib/local-workflow";
 
-const selectClass = "h-10 w-full rounded-md border bg-background px-3 text-sm";
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{label}{children}</label>;
-}
 function Details({ issue, run, now }: { issue: Issue; run: (command: Command) => void; now: Date }) {
   const [note, setNote] = useState("");
   const [expiresOn, setExpiresOn] = useState("");
@@ -36,7 +36,7 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
       <p>{issue.exception.kind === "risk_acceptance" ? "위험수용" : "보상통제"} · {issue.exception.status}</p>
       <p>승인자: {issue.exception.approver} · 만료일: {issue.exception.expiresOn}</p>
       <p className="whitespace-pre-wrap">{issue.exception.rationale}</p>
-      {review && <p className="font-semibold text-amber-800">담당자 {issue.owner} / 승인자 {issue.exception.approver}: 재검토 후 재승인하거나 개선을 재개하세요.</p>}
+      {review && <p className="font-semibold text-judgment-pending-foreground">담당자 {issue.owner} / 승인자 {issue.exception.approver}: 재검토 후 재승인하거나 개선을 재개하세요.</p>}
     </div>}
     {issue.state !== "closed" && <>
       <Field label="결정·예외·재시험 근거"><Textarea value={note} onChange={event => setNote(event.target.value)} /></Field>
@@ -45,7 +45,7 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
         <Field label="조치 근거 (증적 버전 ID 또는 문서 참조)"><Input value={evidence} onChange={event => setEvidence(event.target.value)} /></Field>
         <Button onClick={() => run({ type: "request_retest", remediation, evidence })}>조치 저장 및 재시험 요청</Button>
         <hr />
-        <Field label="예외 유형"><select className={selectClass} value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="risk_acceptance">위험수용</option><option value="compensating_control">보상통제</option></select></Field>
+        <Field label="예외 유형"><NativeSelect value={kind} onChange={event => setKind(event.target.value as typeof kind)}><NativeSelectOption value="risk_acceptance">위험수용</NativeSelectOption><NativeSelectOption value="compensating_control">보상통제</NativeSelectOption></NativeSelect></Field>
         <Field label="예외 승인자"><Input value={approver} onChange={event => setApprover(event.target.value)} /></Field>
         <Field label="예외 만료일"><Input type="date" min={todayInSeoul(now)} value={expiresOn} onChange={event => setExpiresOn(event.target.value)} /></Field>
         <Button variant="outline" onClick={() => run({ type: "request_exception", kind, approver, expiresOn, rationale: note })}>예외 요청</Button>
@@ -130,20 +130,20 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
     {error && <p role="alert" className="mb-4 text-destructive">{error}</p>}
     {failure && <p role="alert" className="mb-4 text-destructive">{failure}</p>}
     {notice && <p role="status" className="mb-4">{notice}</p>}
-    <section className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950" aria-label="예외 만료 알림">
+    <section className="mb-4 rounded-lg border border-judgment-pending-border bg-judgment-pending-background p-4 text-judgment-pending-foreground" aria-label="예외 만료 알림">
       <h2 className="font-semibold">만료·7일 이내 재검토 대상 {notifications.length}건</h2>
       {notifications.length ? <ul className="mt-2 space-y-2">{notifications.map(record => <li key={record.id}>
-        <button type="button" className="text-left underline" onClick={() => { setFilter("review"); setInstanceFilter("all"); setSelectedId(record.id); }}>{record.instanceName} · {record.controlTitle} · {record.exception?.expiresOn} · 담당자 {record.owner} / 승인자 {record.exception?.approver}</button>
+        <Button variant="link" type="button" className="h-auto min-h-6 justify-start p-0 text-left whitespace-normal text-foreground underline" onClick={() => { setFilter("review"); setInstanceFilter("all"); setSelectedId(record.id); }}>{record.instanceName} · {record.controlTitle} · {record.exception?.expiresOn} · 담당자 {record.owner} / 승인자 {record.exception?.approver}</Button>
       </li>)}</ul> : <p className="mt-1 text-sm">재검토 대상 예외가 없습니다.</p>}
     </section>
     <details className="mb-4 rounded-lg border bg-card p-4" open={records.length === 0 || undefined}>
       <summary className="cursor-pointer font-semibold">실패 시험에서 개선과제 생성</summary>
       <form onSubmit={create}><fieldset disabled={!ready || !!error} className="mt-4 grid min-w-0 gap-3 md:grid-cols-2">
-        <Field label="Instance · Common Control"><select required className={selectClass} value={controlId} onChange={event => {
+        <Field label="Instance · Common Control"><NativeSelect required value={controlId} onChange={event => {
           setControlId(event.target.value);
           const control = controls.find(item => item.controlId === event.target.value);
           setOwner(control?.owner ?? "");
-        }}>{failedControls.map(control => <option key={control.controlId} value={control.controlId}>{control.instanceName} · {control.controlTitle} (실패)</option>)}</select></Field>
+        }}>{failedControls.map(control => <NativeSelectOption key={control.controlId} value={control.controlId}>{control.instanceName} · {control.controlTitle} (실패)</NativeSelectOption>)}</NativeSelect></Field>
         <Field label="담당자"><Input required value={owner} onChange={event => setOwner(event.target.value)} /></Field>
         <Field label="개선 기한"><Input required type="date" min={todayInSeoul(now)} value={dueOn} onChange={event => setDueOn(event.target.value)} /></Field>
         <Field label="개선 사유"><Textarea required value={rationale} onChange={event => setRationale(event.target.value)} /></Field>
@@ -152,15 +152,15 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
       </fieldset></form>
     </details>
     <div className="mb-4 flex flex-wrap gap-3">
-      <Field label="Instance 필터"><select className={selectClass} value={instanceFilter} onChange={event => setInstanceFilter(event.target.value)}><option value="all">전체 Instance</option>{instanceOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></Field>
-      <Field label="과제 상태 필터"><select className={selectClass} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">전체 과제</option><option value="open">미완료</option><option value="exceptions">예외</option><option value="review">재검토 필수</option><option value="closed">종결</option></select></Field>
+      <Field label="Instance 필터"><NativeSelect value={instanceFilter} onChange={event => setInstanceFilter(event.target.value)}><NativeSelectOption value="all">전체 Instance</NativeSelectOption>{instanceOptions.map(([id, name]) => <NativeSelectOption key={id} value={id}>{name}</NativeSelectOption>)}</NativeSelect></Field>
+      <Field label="과제 상태 필터"><NativeSelect value={filter} onChange={event => setFilter(event.target.value)}><NativeSelectOption value="all">전체 과제</NativeSelectOption><NativeSelectOption value="open">미완료</NativeSelectOption><NativeSelectOption value="exceptions">예외</NativeSelectOption><NativeSelectOption value="review">재검토 필수</NativeSelectOption><NativeSelectOption value="closed">종결</NativeSelectOption></NativeSelect></Field>
     </div>
     <section className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(20rem,1fr)]">
       <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
-        <table className="w-full text-left text-sm"><thead><tr className="border-b"><th className="p-3">Instance / 통제</th><th className="p-3">담당자 / 기한</th><th className="p-3">상태</th></tr></thead>
-          <tbody>{visible.map(record => <tr className={selected?.id === record.id ? "border-b bg-muted" : "border-b"} key={record.id}><td className="p-3"><button type="button" aria-pressed={selected?.id === record.id} className="text-left underline" onClick={() => setSelectedId(record.id)}>{record.controlTitle}</button><p className="mt-1 text-xs">{record.instanceName}</p></td><td className="p-3">{record.owner}<p>{record.dueOn}</p></td><td className="p-3">{statusLabel(record, now)}</td></tr>)}
-          {!visible.length && <tr><td colSpan={3} className="p-8 text-center">{ready ? "조건에 맞는 과제가 없습니다." : "로컬 과제를 불러오는 중입니다."}</td></tr>}</tbody>
-        </table>
+        <Table className="table-auto min-w-[36rem] w-full text-left text-sm"><TableHeader><TableRow className="border-b"><TableHead className="p-3">Instance / 통제</TableHead><TableHead className="p-3">담당자 / 기한</TableHead><TableHead className="p-3">상태</TableHead></TableRow></TableHeader>
+          <TableBody>{visible.map(record => <TableRow className={selected?.id === record.id ? "border-b bg-muted" : "border-b"} key={record.id}><TableCell className="p-3"><Button variant="link" type="button" aria-pressed={selected?.id === record.id} className="h-auto min-h-6 justify-start p-0 text-left whitespace-normal text-foreground underline" onClick={() => setSelectedId(record.id)}>{record.controlTitle}</Button><p className="mt-1 text-xs">{record.instanceName}</p></TableCell><TableCell className="p-3">{record.owner}<p>{record.dueOn}</p></TableCell><TableCell className="p-3"><StatusBadge status={statusLabel(record, now)} /></TableCell></TableRow>)}
+          {!visible.length && <TableRow><TableCell colSpan={3} className="p-8 text-center">{ready ? "조건에 맞는 과제가 없습니다." : "로컬 과제를 불러오는 중입니다."}</TableCell></TableRow>}</TableBody>
+        </Table>
       </div>
       {selected && <Details key={selected.id + ":" + selected.history.length} issue={selected} run={run} now={now} />}
     </section>

@@ -1,0 +1,4 @@
+/output/npm-cache/
+/output/design-system-qa/runtime/
+/output/design-system-qa/*.log
+/output/design-system-qa/failure.png

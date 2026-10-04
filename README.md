@@ -1,6 +1,11 @@
-> 2026-09-27 Sprint 1 전용 버전: 실행 방법과 현재 구현 범위는 [Sprint 1 안내](docs/sprint1-guide.md)를 먼저 확인하세요.
-
 # GapZer0_GRC
+
+GapZer0 Framework 기반의 GRC 운영 대시보드와 업무 API 프로젝트입니다.
+기능별 공식 문서는 [프로젝트 문서 안내](docs/README.md),
+팀원 PC의 실행 환경은 [로컬 개발 안내](docs/local-development-guide.md)를 참고하세요.
+
+
+과거 기획·Sprint·QA·스크럼 자료는 [개발 이력 요약](docs/development-history-summary.md)에 통합했습니다.
 
 ### 커밋 메세지 양식
 

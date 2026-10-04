@@ -36,21 +36,23 @@ test("자동 수집 통제는 수동 증적 변경을 숨기고 Evidence Version
   assert.match(evidence, /!automatedCollection \? <div className="flex flex-wrap gap-2">/);
   assert.match(evidence, /Evidence Version 보기/);
   assert.match(evidence, /automatedCollection \? "자동 수집된 Evidence Version과 원본 정보를 확인합니다\."/);
-  assert.match(evidence, /!automatedCollection \? <Button aria-label=\{`\$\{item\.evidence_asset\.title\} 연결 해제`\}/);
+  assert.match(evidence, /!automatedCollection && !collected \? <Button[^>]*aria-label=\{`\$\{item\.evidence_asset\.title\} 연결 해제`\}/);
 });
 
-test("증적 등록은 라이브 환경에서 mock 확인자를 선택하지 않고 미배정으로 표시한다", async () => {
+test("증적 등록은 라이브 사용자 디렉터리를 사용하고 미지정 확인자를 구분한다", async () => {
   const [controlEvidence, management, shared] = await Promise.all([
     source("components/evidence/control-evidence-tab.tsx"),
     source("components/evidence/evidence-management-page.tsx"),
-    source("components/evidence/evidence-shared.tsx"),
+    source("lib/business-permissions.ts"),
   ]);
 
   for (const file of [controlEvidence, management]) {
-    assert.match(file, /EVIDENCE_API_MODE === "live" \? \[\] : assignableActors/);
-    assert.match(file, /미배정/);
+    assert.match(file, /useAssignableActors\(/);
+    assert.doesNotMatch(file, /import.*assignableActors.*from/);
   }
-  assert.doesNotMatch(shared, /SHA-256을 계산한 뒤 비공개 저장소/);
+  assert.match(management, /reviewer\?\.display_name \?\? "미지정"/);
+  assert.match(shared, /process\.env\.NEXT_PUBLIC_EVIDENCE_API === "live"/);
+  assert.match(shared, /live \? \[\] : assignableActors/);
 });
 
 test("프레임워크 목록은 작은 Control key와 읽기 쉬운 제목 계층을 사용한다", async () => {
@@ -58,5 +60,5 @@ test("프레임워크 목록은 작은 Control key와 읽기 쉬운 제목 계�
 
   assert.match(list, /font-mono text-xs tracking-wide/);
   assert.match(list, /text-sm font-medium leading-6/);
-  assert.match(list, /text-teal-700/);
+  assert.match(list, /text-accent-foreground/);
 });

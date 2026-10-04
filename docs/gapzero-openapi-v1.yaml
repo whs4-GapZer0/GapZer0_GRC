@@ -30,6 +30,20 @@ tags:
 security:
   - iamIdentityCenterSession: []
 paths:
+  /business-audit:
+    get:
+      operationId: listBusinessAudit
+      summary: Who changed assignments, uploaded, requested or reviewed evidence
+      parameters:
+        - {name: instance_id, in: query, schema: {type: string, pattern: '^[0-9]{12}$'}}
+        - {name: actor_id, in: query, schema: {type: string, pattern: '^[0-9]{12}$'}}
+        - {name: action, in: query, schema: {type: string, enum: [assignment.changed, evidence.uploaded, evidence.version.created, evidence_request.created, evidence_request.submitted_existing, evidence.reviewed, evidence.reviewer_changed]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Read-only business history with actor, time, target and decision or assignee change}
+        '400': {description: Invalid filter or cursor}
+        '401': {description: Sign-in required}
   /notifications:
     get:
       operationId: listNotifications
@@ -373,7 +387,12 @@ paths:
     get:
       tags: [Organization]
       operationId: getInstanceOverview
-      summary: "Return the live instance-detail overview: coverage, control counts, evidence/test/issue state, and next review window"
+      summary: "Return the live instance-detail overview: control states, evidence coverage, compliance, evidence/test/issue counts"
+      description: >-
+        Every signed-in member who can read the Instance can read its overview.
+        All counts are computed at as_of (the request time) from PostgreSQL;
+        the local SQLite demo answers 501 OVERVIEW_POSTGRES_REQUIRED.
+      x-authorization-policy: saml-member-read
       responses:
         '200':
           description: Operational summary for a legal entity, service, or system instance
@@ -381,8 +400,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InstanceOverview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/PostgresRequired'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
   /instances/{instanceId}/instance-controls:
     parameters:
       - $ref: '#/components/parameters/InstanceId'
@@ -1386,6 +1411,81 @@ paths:
                 $ref: '#/components/schemas/AutomatedRetestRequest'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}/status-transitions:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    post:
+      tags: [Issues]
+      operationId: transitionIssueStatus
+      summary: Move an Issue open → in_progress → pending_retest, recording the retest due date on its verification alert
+      description: >-
+        Only the transitions open → in_progress and in_progress → pending_retest
+        are allowed; closing is closeIssue (POST /issues/{issueId}/closure). Moving to pending_retest
+        records retest_due_at on the Issue's verification alert (default: 7 days
+        after the transition). A decided retest clears that due date.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        $ref: '#/components/requestBodies/TransitionIssueStatus'
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}/closure:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    post:
+      tags: [Issues]
+      operationId: closeIssue
+      summary: Close a pending_retest Issue that has a passing retest
+      description: >-
+        Only the Issue's assignee may close it. The Issue must be pending_retest,
+        have at least one passing retest, and have no exception in progress (one
+        awaiting approval, or approved and not yet expired); exactly when
+        closure_eligibility.can_close is true. Otherwise the response is 409
+        ISSUE_NOT_CLOSABLE with details.blockers. A closed Issue never reopens:
+        it accepts no further transition, retest, retest evidence or assignment
+        change; follow-up work is a new Issue. Idempotency-Key is required and
+        replays the stored response for the same body. If-Match is optional; a
+        stale record_version is rejected with 412. The verification alert is not
+        changed: the decided retest already cleared its retest_due_at.
+        PostgreSQL only; the SQLite demo returns 501.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        $ref: '#/components/requestBodies/CloseIssue'
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssueClosureConflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '501':
+          $ref: '#/components/responses/PostgresRequired'
 components:
   securitySchemes:
     iamIdentityCenterSession:
@@ -1446,6 +1546,13 @@ components:
       schema:
         type: string
         format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: The record_version from the resource's ETag. A stale value is rejected with 412.
+      schema:
+        type: string
     InstanceId:
       name: instanceId
       in: path
@@ -1762,6 +1869,18 @@ components:
             required: [test_definition_id]
             properties:
               test_definition_id: { $ref: '#/components/schemas/Id' }
+    TransitionIssueStatus:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/IssueStatusTransitionRequest'
+    CloseIssue:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/IssueClosureRequest'
   responses:
     BadRequest:
       description: Invalid request parameter
@@ -1918,12 +2037,43 @@ components:
       description: Authentication required or invalid
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    PostgresRequired:
+      description: The operation needs the PostgreSQL workflow schema and is unavailable in the local SQLite demo (code OVERVIEW_POSTGRES_REQUIRED)
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    StorageUnavailable:
+      description: The database operation could not be completed
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     NotFound:
       description: Resource does not exist or is not discoverable to caller
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Conflict:
       description: Lifecycle, duplicate, or idempotency conflict
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    IssueClosureConflict:
+      description: >-
+        ISSUE_NOT_CLOSABLE when the Issue cannot be closed (details.blockers says
+        why; an already closed Issue reports issue_not_in_pending_retest), or
+        IDEMPOTENCY_KEY_REUSED when the key was used with another body.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  details:
+                    type: object
+                    required: [blockers]
+                    properties:
+                      blockers:
+                        type: array
+                        items: { $ref: '#/components/schemas/IssueClosureBlocker' }
+    PreconditionFailed:
+      description: If-Match does not name the resource's current record_version
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     ValidationError:
@@ -2118,22 +2268,42 @@ components:
               readOnly: true
     InstanceOverview:
       type: object
-      required: [instance, as_of, linked_instance_controls, coverage, compliance, evidence, tests, issues, next_review_window]
+      required: [instance, as_of, linked_instance_controls, coverage, compliance, evidence, tests, issues]
       properties:
         instance: { $ref: '#/components/schemas/Instance' }
         as_of: { $ref: '#/components/schemas/Timestamp' }
         linked_instance_controls:
           type: object
+          description: >-
+            Instance Controls grouped by their operational state from
+            grc.instance_control_states(as_of): healthy = operating,
+            testing = under_review, needs_attention = exception_active,
+            retest_due, issue_open, evidence_due or not_ready.
+            total = healthy + needs_attention + testing.
           required: [total, healthy, needs_attention, testing]
           properties:
             total: { type: integer, minimum: 0 }
             healthy: { type: integer, minimum: 0 }
             needs_attention: { type: integer, minimum: 0 }
             testing: { type: integer, minimum: 0 }
-        coverage: { $ref: '#/components/schemas/CoverageMetricSet' }
-        compliance: { $ref: '#/components/schemas/InstanceComplianceMetric' }
+        coverage:
+          allOf:
+            - $ref: '#/components/schemas/CoverageMetricSet'
+          description: >-
+            One metric, usable_evidence_control_coverage: controls with at least
+            one usable (accepted, unexpired) Evidence Version over the linked
+            controls. Controls whose effective collection mode is
+            automated_collection are excluded from the denominator and listed in
+            exclusions, because their evidence is judged by the test run rather
+            than by review. Hybrid controls stay in the denominator. This is
+            evidence readiness, not a pass rate.
+        compliance:
+          allOf:
+            - $ref: '#/components/schemas/InstanceComplianceMetric'
+          description: Same metric as instance_summary.compliance.
         evidence:
           type: object
+          description: Evidence workload from the evidence summary for this Instance (requests waiting on time / overdue, and evidence assets with a usable version).
           required: [due, overdue, approved]
           properties:
             due: { type: integer, minimum: 0 }
@@ -2143,19 +2313,37 @@ components:
           type: object
           required: [passed, failed, pending, retest_due]
           properties:
-            passed: { type: integer, minimum: 0 }
-            failed: { type: integer, minimum: 0 }
-            pending: { type: integer, minimum: 0 }
-            retest_due: { type: integer, minimum: 0 }
+            passed: { type: integer, minimum: 0, description: Same as compliance.passed. }
+            failed: { type: integer, minimum: 0, description: Same as compliance.failed. }
+            pending:
+              type: integer
+              minimum: 0
+              description: All linked controls minus passed minus failed (untested, or latest test blocked/inconclusive).
+            retest_due:
+              type: integer
+              minimum: 0
+              description: Controls whose operational_state is retest_due. Such a control can also be counted in failed.
         issues:
           type: object
           required: [open, high_critical, active_exceptions]
           properties:
-            open: { type: integer, minimum: 0 }
-            high_critical: { type: integer, minimum: 0 }
-            active_exceptions: { type: integer, minimum: 0 }
+            open:
+              type: integer
+              minimum: 0
+              description: Issues whose status is not closed (open, in_progress or pending_retest), the same rule as instance_summary.open_issues.
+            high_critical:
+              type: integer
+              minimum: 0
+              description: Issues that are not closed and whose severity is critical or high.
+            active_exceptions:
+              type: integer
+              minimum: 0
+              description: Exceptions whose status is active and whose expires_at is set and later than as_of, the same rule as the exception_active state. No approval operation exists yet, so this is 0 until one is added.
         next_review_window:
           type: object
+          description: >-
+            Planned. Provided after the per-control review cadence data is
+            migrated; not included in the response in this release.
           required: [due_before, instance_control_ids]
           properties:
             due_before: { $ref: '#/components/schemas/Timestamp' }
@@ -2190,14 +2378,14 @@ components:
         denominator:
           type: integer
           minimum: 0
-          description: All Instance Controls automatically provisioned for the Instance.
+          description: All Instance Controls automatically provisioned for the Instance, including controls under an approved exception.
         passed: { type: integer, minimum: 0 }
         failed: { type: integer, minimum: 0 }
         untested: { type: integer, minimum: 0 }
         approved_exceptions:
           type: integer
           minimum: 0
-          description: Reported separately and never added to numerator.
+          description: Controls with an active, unexpired exception. Reported separately; they stay in the denominator and an exception never counts as a pass.
     InstanceControlSummary:
       type: object
       required: [instance_id, as_of, compliance, domains, top_failures]
@@ -3114,17 +3302,51 @@ components:
                 - type: string
                 - type: 'null'
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
+    IssueStatusTransitionRequest:
+      type: object
+      additionalProperties: false
+      required: [to_status]
+      properties:
+        to_status: { type: string, enum: [in_progress, pending_retest] }
+        retest_due_at:
+          description: Only with pending_retest. Must not be earlier than the transition; defaults to 7 days after it.
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        note: { type: string, maxLength: 2000 }
+    IssueClosureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note: { type: string, maxLength: 2000, description: Recorded with the issue_status_changed event. }
     IssueClosureEligibility:
       type: object
+      description: >-
+        Whether closeIssue would accept this Issue now, computed by the same rule.
+        can_close is true exactly when blockers is empty. It does not consider who
+        is asking; permissions.can_execute says whether the caller may close.
+        The SQLite demo has no retest records and always reports can_close false.
       required: [can_close, passing_retest_id, blockers]
       properties:
         can_close: { type: boolean }
-        passing_retest_id: { $ref: '#/components/schemas/NullableId' }
+        passing_retest_id:
+          description: The most recent passing retest of this Issue (by executed_at), or null when none passed.
+          allOf:
+            - $ref: '#/components/schemas/NullableId'
         blockers:
           type: array
-          items:
-            type: string
-            enum: [no_passing_retest, latest_retest_not_passed, issue_not_in_pending_retest, exception_workstream_active]
+          items: { $ref: '#/components/schemas/IssueClosureBlocker' }
+    IssueClosureBlocker:
+      type: string
+      enum: [no_passing_retest, latest_retest_not_passed, issue_not_in_pending_retest, exception_workstream_active]
+      description: >-
+        no_passing_retest: no retest of this Issue has passed.
+        issue_not_in_pending_retest: the Issue is not pending_retest (open,
+        in_progress, or already closed).
+        exception_workstream_active: an exception linked to this Issue is awaiting
+        approval, or is approved and not yet expired (an expired one does not block).
+        latest_retest_not_passed: reserved and currently never reported, because
+        no retest can be recorded after one has passed.
     VerificationAlert:
       allOf:
         - $ref: '#/components/schemas/ResourceMeta'

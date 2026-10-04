@@ -1,4 +1,4 @@
-# 실제 보안 수집기와 Test & Review 화면 보강
+# 실제 보안 수집기와 Test & Review 연동 계약
 
 > 이 문서는 기존 OpenAPI와 설계 문서를 대체하지 않는다. Secure configuration,
 > System and network security, Identity and access management, Application security의
@@ -13,7 +13,7 @@ Control 상세의 **검증·재시험** 탭이며, 사용자는 각 행에서 �
 | 통제 영역 | 우선 실제 수집원 | 최초 판정 범위 |
 | --- | --- | --- |
 | Secure configuration (`SCF-*`) | AWS S3/KMS, Wazuh API | S3 공개 차단·기본 암호화, Wazuh agent/수집 상태 |
-| System and network security (`SNS-*`) | AWS EC2 Security Groups | 인터넷 전체에 열린 SSH/RDP 인바운드 규칙 |
+| System and network security (`SNS-*`) | AWS VPC/SG/NACL/Route/Flow Log + NetBox | 승인된 네트워크 기준선과 실제 구성 대조 |
 | Identity and access management (`IAM-*`) | AWS IAM Credential Report, Microsoft Graph | AWS IAM MFA, Entra 사용자·애플리케이션 설정 |
 | Application security (`APP-*`) | GitHub REST API·Actions evidence bundle | 기본 브랜치 보호, 동일 SHA의 Trivy·Semgrep·SBOM |
 
@@ -24,6 +24,9 @@ Prowler가 아직 설치되지 않은 환경에서도 동일한 실제 AWS 설�
 있고 SCF-C-02의 승인 기준선·관리 대상 agent가 빠진 경우는 **수집 불가**가 아니라
 검증 가능한 통제 결함이므로 `개선 필요`로 표시한다. 인증·권한·TLS·네트워크 때문에
 원본을 읽지 못한 경우에만 `평가 불가`와 구성 방법을 표시한다.
+
+SNS-C-01의 실제 판정·TLS·승인 포트 경계는 [NetBox 기준선 계약](netbox-network-baseline-contract.md)을 따른다.
+이 문서의 등록 기능·설정 예시는 운영 배포 완료나 외부 계정 승인을 뜻하지 않는다.
 
 ## 2. 자격증명 원칙
 

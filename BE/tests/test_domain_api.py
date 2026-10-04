@@ -25,15 +25,18 @@ def mapped_control_count(s, instance_type):
 
 
 class ComplianceMetricTest(unittest.TestCase):
-    def test_active_exception_is_excluded_without_counting_as_pass(self):
+    def test_active_exception_stays_in_the_denominator_without_counting_as_pass(self):
         result = metric([
             {"id": "passed", "judgment": "passed"},
             {"id": "exception", "judgment": "failed"},
             {"id": "failed", "judgment": "failed"},
         ], {"exception"}, datetime(2026, 10, 3, tzinfo=timezone.utc))
-        self.assertEqual(result["denominator"], 2)
+        # 보강안 §1: the denominator is every provisioned control; the
+        # exception is reported separately and is not a pass.
+        self.assertEqual(result["denominator"], 3)
+        self.assertEqual(result["numerator"], 1)
         self.assertEqual(result["passed"], 1)
-        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["failed"], 2)
         self.assertEqual(result["approved_exceptions"], 1)
 
 

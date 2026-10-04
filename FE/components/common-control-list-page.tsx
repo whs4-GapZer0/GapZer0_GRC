@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { RotateCcw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { FrameworkReleaseBadge, ReleaseHistory } from "@/components/framework-navigation";
 import type { FrameworkRelease } from "@/lib/api-framework-service";
+import { sortFrameworkControls } from "@/lib/framework-order";
 
 const classes = { common: "Common", enhancement: "Enhancement", local: "Local" } as const;
 export function CommonControlListPage({ release }: { release: FrameworkRelease }) {
@@ -23,7 +24,7 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const requested = params.get("control");
-  const controls = release.common_controls;
+  const controls = useMemo(() => sortFrameworkControls(release.common_controls), [release.common_controls]);
   const active = controls.find(control => control.id === (selected ?? requested) || control.control_key === (selected ?? requested));
   const validClass = Object.keys(classes).includes(selectedClass) ? selectedClass : "all";
   const keyword = query.trim().toLowerCase();
@@ -57,7 +58,7 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
         <Select value={["isms", "csf", "both"].includes(mapping) ? mapping : "all"} onValueChange={setMapping}><SelectTrigger aria-label="매핑 기준 필터" className="w-full sm:w-56"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">전체 매핑</SelectItem><SelectItem value="isms">ISMS-P 연결</SelectItem><SelectItem value="csf">NIST CSF 연결</SelectItem><SelectItem value="both">양쪽 모두 연결</SelectItem></SelectContent></Select>
       </div>
       <Table className="min-w-[40rem]"><colgroup><col className="w-[34%]" /><col className="w-[66%]" /></colgroup><TableHeader><TableRow><TableHead className="px-5">CONTROL</TableHead><TableHead className="px-5">CONTROL STATEMENT</TableHead></TableRow></TableHeader><TableBody>
-        {visible.map(control => <TableRow key={control.id}><TableCell className="px-5 py-4"><Button variant="link" onClick={() => setSelected(control.id)} className="h-auto w-full min-w-0 flex-col items-start gap-1.5 p-0 text-left whitespace-normal"><span className="max-w-full font-mono text-xs tracking-wide wrap-anywhere text-muted-foreground">{control.control_key}</span><span className="w-full min-w-0 text-sm font-medium leading-6 wrap-anywhere text-teal-700 underline-offset-4 hover:text-teal-800 dark:text-teal-300 dark:hover:text-teal-200">{control.title}</span></Button></TableCell><TableCell className="px-5 py-4 text-sm leading-6 text-muted-foreground"><span className="block whitespace-pre-line wrap-anywhere">{control.statement}</span></TableCell></TableRow>)}
+        {visible.map(control => <TableRow key={control.id}><TableCell className="px-5 py-4"><Button variant="link" onClick={() => setSelected(control.id)} className="h-auto w-full min-w-0 flex-col items-start gap-1.5 p-0 text-left whitespace-normal"><span className="max-w-full font-mono text-xs tracking-wide wrap-anywhere text-muted-foreground">{control.control_key}</span><span className="w-full min-w-0 text-sm font-medium leading-6 wrap-anywhere text-accent-foreground underline-offset-4 hover:underline">{control.title}</span></Button></TableCell><TableCell className="px-5 py-4 text-sm leading-6 text-muted-foreground"><span className="block whitespace-pre-line wrap-anywhere">{control.statement}</span></TableCell></TableRow>)}
         {!visible.length && <TableRow><TableCell colSpan={2} className="h-32 text-center">{controls.length ? "조건에 맞는 Common Control이 없습니다." : "이 release에 등록된 통제가 없습니다."}</TableCell></TableRow>}
       </TableBody></Table>
     </Card>

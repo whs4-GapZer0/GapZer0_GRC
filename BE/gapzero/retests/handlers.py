@@ -91,7 +91,47 @@ def create_retest(issueId: str) -> tuple[Response, int, dict[str, str]]:  # noqa
     return jsonify(result), status, {"Location": f"/api/v1/issues/{issueId}/retests/{result['id']}"}
 
 
+def transition_issue_status(issueId: str) -> tuple[Response, int, dict[str, str]]:  # noqa: N803 - OpenAPI path parameter name
+    if current_app.config.get("LOCAL_DEMO"):
+        raise ApiProblem(501, "RETEST_POSTGRES_REQUIRED", "개선과제 상태 전환은 PostgreSQL 개발 환경에서 사용할 수 있습니다.")
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "JSON 객체 본문이 필요합니다.")
+    try:
+        idempotency_key = str(UUID(request.headers.get("Idempotency-Key", "")))
+    except ValueError as error:
+        raise ApiProblem(422, "IDEMPOTENCY_KEY_REQUIRED", "UUID 형식 Idempotency-Key가 필요합니다.") from error
+    principal = _principal()
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        result, _replayed = service.transition_status(
+            connection, caller, principal, issueId, body, idempotency_key, request.headers.get("If-Match"),
+        )
+    return jsonify(result), 200, {"ETag": f'"{result["record_version"]}"'}
+
+
+def close_issue(issueId: str) -> tuple[Response, int, dict[str, str]]:  # noqa: N803 - OpenAPI path parameter name
+    if current_app.config.get("LOCAL_DEMO"):
+        raise ApiProblem(501, "RETEST_POSTGRES_REQUIRED", "개선과제 종결은 PostgreSQL 개발 환경에서 사용할 수 있습니다.")
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiProblem(422, "INVALID_ISSUE_CLOSURE_REQUEST", "JSON 객체 본문이 필요합니다.")
+    try:
+        idempotency_key = str(UUID(request.headers.get("Idempotency-Key", "")))
+    except ValueError as error:
+        raise ApiProblem(422, "IDEMPOTENCY_KEY_REQUIRED", "UUID 형식 Idempotency-Key가 필요합니다.") from error
+    principal = _principal()
+    with db.transaction() as connection:
+        caller = current_user(connection)
+        result, _replayed = service.close_issue(
+            connection, caller, principal, issueId, body, idempotency_key, request.headers.get("If-Match"),
+        )
+    return jsonify(result), 200, {"ETag": f'"{result["record_version"]}"'}
+
+
 HANDLERS = {
+    "transitionIssueStatus": transition_issue_status,
+    "closeIssue": close_issue,
     "getIssueRetestContext": get_retest_context,
     "listIssueRetests": list_retests,
     "listAutomatedRetests": list_automated_retests,

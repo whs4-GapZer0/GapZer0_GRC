@@ -1,0 +1,1144 @@
+{
+  "baseline": "5961472",
+  "before": {
+    "files": 45,
+    "affectedFiles": [
+      "app/legacy-test-review-preview/page.tsx",
+      "components/ai-assist.tsx",
+      "components/api-improvements-page.tsx",
+      "components/common-control-list-page.tsx",
+      "components/control-item-detail-page.tsx",
+      "components/control-workflow-panels.tsx",
+      "components/iam-comparison-rules.tsx",
+      "components/improvement-exception-page.tsx",
+      "components/instance-control-register.tsx",
+      "components/instance-list-page.tsx",
+      "components/live-test-review.tsx",
+      "components/operations-dashboard.tsx"
+    ],
+    "counts": {
+      "palette-color": 32,
+      "raw-ui": 127
+    },
+    "findings": [
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 29,
+        "column": 27,
+        "rule": "palette-color",
+        "message": "border-amber-300 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 29,
+        "column": 27,
+        "rule": "palette-color",
+        "message": "bg-amber-50 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 29,
+        "column": 27,
+        "rule": "palette-color",
+        "message": "text-amber-950 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 29,
+        "column": 27,
+        "rule": "palette-color",
+        "message": "border-amber-700 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 29,
+        "column": 27,
+        "rule": "palette-color",
+        "message": "bg-amber-950 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 29,
+        "column": 27,
+        "rule": "palette-color",
+        "message": "text-amber-100 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 31,
+        "column": 48,
+        "rule": "palette-color",
+        "message": "border-amber-500 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 31,
+        "column": 48,
+        "rule": "palette-color",
+        "message": "text-amber-950 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 31,
+        "column": 48,
+        "rule": "palette-color",
+        "message": "text-amber-100 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 59,
+        "column": 48,
+        "rule": "palette-color",
+        "message": "border-blue-200 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 59,
+        "column": 48,
+        "rule": "palette-color",
+        "message": "bg-blue-50 → semantic color token"
+      },
+      {
+        "file": "app/legacy-test-review-preview/page.tsx",
+        "line": 59,
+        "column": 48,
+        "rule": "palette-color",
+        "message": "text-blue-900 → semantic color token"
+      },
+      {
+        "file": "components/ai-assist.tsx",
+        "line": 24,
+        "column": 51,
+        "rule": "palette-color",
+        "message": "text-amber-700 → semantic color token"
+      },
+      {
+        "file": "components/ai-assist.tsx",
+        "line": 25,
+        "column": 68,
+        "rule": "palette-color",
+        "message": "text-amber-700 → semantic color token"
+      },
+      {
+        "file": "components/api-improvements-page.tsx",
+        "line": 16,
+        "column": 25,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/api-improvements-page.tsx",
+        "line": 16,
+        "column": 192,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/api-improvements-page.tsx",
+        "line": 16,
+        "column": 258,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/api-improvements-page.tsx",
+        "line": 17,
+        "column": 34,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/api-improvements-page.tsx",
+        "line": 17,
+        "column": 176,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/api-improvements-page.tsx",
+        "line": 17,
+        "column": 237,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/common-control-list-page.tsx",
+        "line": 61,
+        "column": 392,
+        "rule": "palette-color",
+        "message": "text-teal-700 → semantic color token"
+      },
+      {
+        "file": "components/common-control-list-page.tsx",
+        "line": 61,
+        "column": 392,
+        "rule": "palette-color",
+        "message": "text-teal-800 → semantic color token"
+      },
+      {
+        "file": "components/common-control-list-page.tsx",
+        "line": 61,
+        "column": 392,
+        "rule": "palette-color",
+        "message": "text-teal-300 → semantic color token"
+      },
+      {
+        "file": "components/common-control-list-page.tsx",
+        "line": 61,
+        "column": 392,
+        "rule": "palette-color",
+        "message": "text-teal-200 → semantic color token"
+      },
+      {
+        "file": "components/control-item-detail-page.tsx",
+        "line": 242,
+        "column": 10,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 87,
+        "column": 30,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 87,
+        "column": 168,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 87,
+        "column": 213,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 322,
+        "column": 53,
+        "rule": "palette-color",
+        "message": "border-amber-300 → semantic color token"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 322,
+        "column": 53,
+        "rule": "palette-color",
+        "message": "bg-amber-50 → semantic color token"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 322,
+        "column": 53,
+        "rule": "palette-color",
+        "message": "text-amber-950 → semantic color token"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 322,
+        "column": 238,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 240,
+        "rule": "raw-ui",
+        "message": "<table> → Table"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 284,
+        "rule": "raw-ui",
+        "message": "<thead> → TableHeader"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 291,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 316,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 348,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 417,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 328,
+        "column": 457,
+        "rule": "raw-ui",
+        "message": "<tbody> → TableBody"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 52,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 92,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 112,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 435,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 532,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 701,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 740,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 760,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 1034,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 329,
+        "column": 1155,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 330,
+        "column": 80,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/control-workflow-panels.tsx",
+        "line": 330,
+        "column": 84,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/iam-comparison-rules.tsx",
+        "line": 46,
+        "column": 80,
+        "rule": "palette-color",
+        "message": "text-emerald-600 → semantic color token"
+      },
+      {
+        "file": "components/iam-comparison-rules.tsx",
+        "line": 144,
+        "column": 172,
+        "rule": "palette-color",
+        "message": "text-emerald-600 → semantic color token"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 39,
+        "column": 31,
+        "rule": "palette-color",
+        "message": "text-amber-800 → semantic color token"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 48,
+        "column": 30,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 48,
+        "column": 138,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 48,
+        "column": 183,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 133,
+        "column": 24,
+        "rule": "palette-color",
+        "message": "border-amber-300 → semantic color token"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 133,
+        "column": 24,
+        "rule": "palette-color",
+        "message": "bg-amber-50 → semantic color token"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 133,
+        "column": 24,
+        "rule": "palette-color",
+        "message": "text-amber-950 → semantic color token"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 136,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 142,
+        "column": 50,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 146,
+        "column": 43,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 155,
+        "column": 34,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 155,
+        "column": 147,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 155,
+        "column": 224,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 156,
+        "column": 31,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 156,
+        "column": 128,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 156,
+        "column": 162,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 156,
+        "column": 195,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 156,
+        "column": 233,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 156,
+        "column": 271,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 160,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<table> → Table"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 160,
+        "column": 53,
+        "rule": "raw-ui",
+        "message": "<thead> → TableHeader"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 160,
+        "column": 60,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 160,
+        "column": 85,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 160,
+        "column": 123,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 160,
+        "column": 156,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 161,
+        "column": 11,
+        "rule": "raw-ui",
+        "message": "<tbody> → TableBody"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 161,
+        "column": 41,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 161,
+        "column": 135,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 161,
+        "column": 155,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 161,
+        "column": 380,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 161,
+        "column": 440,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 162,
+        "column": 31,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/improvement-exception-page.tsx",
+        "line": 162,
+        "column": 35,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 30,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 30,
+        "column": 162,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 30,
+        "column": 216,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 31,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 31,
+        "column": 168,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 31,
+        "column": 250,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 34,
+        "column": 38,
+        "rule": "raw-ui",
+        "message": "<table> → Table"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 35,
+        "column": 7,
+        "rule": "raw-ui",
+        "message": "<thead> → TableHeader"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 35,
+        "column": 14,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 35,
+        "column": 39,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 35,
+        "column": 78,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 35,
+        "column": 106,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 35,
+        "column": 136,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 36,
+        "column": 7,
+        "rule": "raw-ui",
+        "message": "<tbody> → TableBody"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 36,
+        "column": 35,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 37,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 38,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 39,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 46,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 47,
+        "column": 35,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-control-register.tsx",
+        "line": 47,
+        "column": 39,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 57,
+        "column": 18,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 57,
+        "column": 215,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 63,
+        "column": 68,
+        "rule": "raw-ui",
+        "message": "<table> → Table"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 7,
+        "rule": "raw-ui",
+        "message": "<thead> → TableHeader"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 14,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 39,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 72,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 156,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 289,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 355,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 435,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 64,
+        "column": 464,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 65,
+        "column": 33,
+        "rule": "raw-ui",
+        "message": "<tbody> → TableBody"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 66,
+        "column": 9,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 72,
+        "column": 12,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 72,
+        "column": 32,
+        "rule": "raw-ui",
+        "message": "<button> → Button"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 72,
+        "column": 384,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 72,
+        "column": 444,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 72,
+        "column": 532,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 73,
+        "column": 38,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 73,
+        "column": 42,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 78,
+        "column": 28,
+        "rule": "raw-ui",
+        "message": "<tbody> → TableBody"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 78,
+        "column": 35,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/instance-list-page.tsx",
+        "line": 78,
+        "column": 39,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/live-test-review.tsx",
+        "line": 96,
+        "column": 128,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/live-test-review.tsx",
+        "line": 96,
+        "column": 355,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/live-test-review.tsx",
+        "line": 96,
+        "column": 439,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 26,
+        "column": 55,
+        "rule": "palette-color",
+        "message": "text-red-700 → semantic color token"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 26,
+        "column": 101,
+        "rule": "palette-color",
+        "message": "text-amber-800 → semantic color token"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 84,
+        "column": 52,
+        "rule": "palette-color",
+        "message": "border-amber-300 → semantic color token"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 84,
+        "column": 52,
+        "rule": "palette-color",
+        "message": "bg-amber-50 → semantic color token"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 113,
+        "column": 76,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 113,
+        "column": 219,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 113,
+        "column": 250,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 113,
+        "column": 288,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 114,
+        "column": 38,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 114,
+        "column": 163,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 114,
+        "column": 260,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 58,
+        "rule": "raw-ui",
+        "message": "<table> → Table"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 116,
+        "rule": "raw-ui",
+        "message": "<thead> → TableHeader"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 147,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 196,
+        "rule": "raw-ui",
+        "message": "<th> → TableHead"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 267,
+        "rule": "raw-ui",
+        "message": "<tbody> → TableBody"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 293,
+        "rule": "raw-ui",
+        "message": "<tr> → TableRow"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 332,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 541,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 578,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 116,
+        "column": 640,
+        "rule": "raw-ui",
+        "message": "<td> → TableCell"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 153,
+        "column": 82,
+        "rule": "raw-ui",
+        "message": "<select> → NativeSelect / Select"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 153,
+        "column": 234,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 153,
+        "column": 295,
+        "rule": "raw-ui",
+        "message": "<option> → NativeSelectOption"
+      },
+      {
+        "file": "components/operations-dashboard.tsx",
+        "line": 156,
+        "column": 45,
+        "rule": "palette-color",
+        "message": "text-amber-800 → semantic color token"
+      }
+    ]
+  },
+  "after": {
+    "files": 46,
+    "counts": {},
+    "findings": []
+  }
+}

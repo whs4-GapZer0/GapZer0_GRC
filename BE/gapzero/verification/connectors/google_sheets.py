@@ -399,6 +399,9 @@ class FileTarget:
     # 있으면 존재 확인·표 읽기·증적 보관 모두 이 폴더에서 local_file과 이름이
     # 정확히 같은 최신 파일을 찾는다. 교체 업로드로 Drive ID가 바뀌어도 따라간다.
     drive_folder_id: str = ""
+    # 있으면 Drive가 아니라 증적 버킷의 이 prefix에서 원천 시스템이 내보낸
+    # 가장 최근 파일을 읽는다 (s3_exports.S3ExportSource). Drive 칸과 함께 쓸 수 없다.
+    s3_prefix: str = ""
 
     @property
     def local_media_type(self) -> str:
@@ -900,12 +903,20 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     for key, value in raw_files.items():
         if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
             raise SheetsError("구글 시트 수집 설정(targets)의 files 형식이 올바르지 않습니다.")
-        files[key] = FileTarget(
+        target = FileTarget(
             key,
             str(value.get("drive_id") or "").strip(),
             str(value.get("local_file") or key),
             str(value.get("drive_folder_id") or "").strip(),
+            str(value.get("s3_prefix") or "").strip(),
         )
+        if target.s3_prefix and (
+            target.drive_id or target.drive_folder_id
+            or not re.fullmatch(r"(?:[A-Za-z0-9._-]+/)+", target.s3_prefix)
+            or any(part in {".", ".."} for part in target.s3_prefix.split("/"))
+        ):
+            raise SheetsError(f"'{key}'의 s3_prefix는 Drive 칸 없이 'exports/name/' 형식이어야 합니다.")
+        files[key] = target
     raw_instances = payload.get("instances", {})
     raw_aliases = payload.get("instance_aliases", {})
     if not isinstance(raw_instances, dict) or not isinstance(raw_aliases, dict):
@@ -1804,8 +1815,14 @@ def default_source(targets: Targets, settings: Mapping[str, str] | None = None) 
     values = runtime_settings.values(settings)
     local_dir = values.get("GOOGLE_SHEETS_LOCAL_DIR", "").strip()
     if local_dir:
+        # 로컬 시험은 S3 내보내기도 같은 폴더의 local_file로 읽는다.
         return LocalSource(local_dir, targets)
-    return GoogleDriveSource(targets, values)
+    drive = GoogleDriveSource(targets, values)
+    if not any(target.s3_prefix for target in targets.files.values()):
+        return drive
+    from gapzero.verification.connectors import s3_exports
+
+    return s3_exports.RoutedSource(drive, s3_exports.S3ExportSource(targets, values), targets)
 
 
 def load_rules(source: Source, targets: Targets) -> list[SheetRule]:

@@ -33,13 +33,21 @@ def output_schema(keys):
 
 
 class OpenAIResponsesProvider:
-    def generate(self, settings, sections):
-        body = {"model": settings.model, "store": False, "instructions": INSTRUCTIONS,
+    @staticmethod
+    def body(settings, sections):
+        body = {"model": settings.model, "store": False, "service_tier": "default", "instructions": INSTRUCTIONS,
                 "input": json.dumps(sections, ensure_ascii=False),
                 "max_output_tokens": settings.output_tokens,
                 "text": {"format": {"type": "json_schema", "name": "operational_summary", "strict": True,
                                     "schema": output_schema(sections)}}}
-        request = Request("https://api.openai.com/v1/responses", data=json.dumps(body).encode(), method="POST",
+        if settings.model == "gpt-6-luna":
+            # Short metadata summaries need no hidden reasoning budget.
+            body["reasoning"] = {"effort": "none"}
+        return body
+
+    def generate(self, settings, sections):
+        body = self.body(settings, sections)
+        request = Request("https://api.openai.com/v1/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
                           headers={"Authorization": "Bearer " + settings.api_key, "Content-Type": "application/json"})
         try:
             with urlopen(request, timeout=settings.timeout) as response:

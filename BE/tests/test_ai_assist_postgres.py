@@ -12,6 +12,7 @@ from auth import AuthenticatedActor
 from integration_auth import resolve_principal
 import test_framework_repository as pg
 from test_ai_assist import CONFIG, FakeProvider
+from ai_assist_check import schema_check
 
 
 @unittest.skipUnless(pg.ADMIN_DSN, "Set FRAMEWORK_TEST_ADMIN_DSN for disposable local PostgreSQL")
@@ -143,6 +144,38 @@ class AIPostgresTest(unittest.TestCase):
             except ApiProblem as error: return error.status
         with ThreadPoolExecutor(max_workers=2) as pool: statuses = list(pool.map(reserve, range(2)))
         self.assertEqual(sorted(statuses), [200, 429])
+
+    def test_cache_write_budget_is_atomic_between_workers_and_survives_new_store(self):
+        settings = Settings.load({**CONFIG, "AI_DAILY_BUDGET_USD": "0.005"})
+        stores = [PostgresUsageStore(self.fixture.factory), PostgresUsageStore(self.fixture.factory)]
+        keys = [str(uuid4()), str(uuid4())]
+        def reserve(index):
+            try:
+                stores[index].reserve((pg.ACTOR, pg.REVIEWER)[index], keys[index],
+                                      ("control", "instance")[index], (self.control, self.instance["id"])[index], settings)
+                return 200
+            except ApiProblem as error:
+                return error.status
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(reserve, range(2))), [200, 429])
+        with self.fixture.factory() as db:
+            actor, key, cost = db.execute("SELECT actor_id,request_key,reserved_micro_usd FROM ai_assist.requests").fetchone()
+        self.assertEqual(cost, 3600)
+        stores[0].finish(actor, str(key), "failed")
+        with self.assertRaises(ApiProblem) as error:
+            PostgresUsageStore(self.fixture.factory).reserve(pg.ACTOR, str(uuid4()), "control", self.control, settings)
+        self.assertEqual(error.exception.code, "AI_DAILY_LIMIT")
+        self.assertEqual(self.provider.calls, [])
+
+    def test_operator_schema_check_is_read_only_and_detects_missing_usage_table(self):
+        before = self.business_rows()
+        self.assertTrue(schema_check(self.fixture.factory)["schema_ready"])
+        self.assertEqual(before, self.business_rows())
+        with self.fixture.factory() as db:
+            db.execute("ALTER TABLE ai_assist.requests RENAME TO unavailable_requests")
+        result = schema_check(self.fixture.factory)
+        self.assertFalse(result["schema_ready"])
+        self.assertEqual(result["missing_tables"], ["ai_assist.requests"])
     def test_duplicate_and_failed_reservations_remain_charged(self):
         settings = Settings.load({**CONFIG, "AI_USER_DAILY_LIMIT": 1})
         key = str(uuid4()); self.usage.reserve(pg.ACTOR, key, "control", self.control, settings)

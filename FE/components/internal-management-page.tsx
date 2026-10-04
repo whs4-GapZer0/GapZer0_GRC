@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ArrowRight, FileCheck2, GitFork, Search, ShieldAlert } from "lucide-react";
+import { ArrowRight, FileCheck2, GitFork, LayoutList, Map as MapIcon, Search, ShieldAlert } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { SampleDataBadge } from "@/components/evidence/evidence-shared";
@@ -16,6 +16,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 import { classificationLabel, formatDate, formatDateTime, sourceLabel } from "@/lib/evidence-display";
 import type { EvidenceControlJudgment, EvidenceControlMapItem, EvidenceControlMapSnapshot } from "@/lib/evidence-control-map";
+import { InternalManagementMap } from "@/components/internal-management-map";
+import { EVIDENCE_API_MODE } from "@/lib/api-evidence-service";
+import { MOCK_NOW } from "@/lib/evidence-mock-data";
 
 type ResultFilter = "all" | EvidenceControlJudgment;
 
@@ -31,6 +34,7 @@ const judgmentLabel: Record<EvidenceControlJudgment, string> = {
 export function InternalManagementPage({ initialData, initialError }: { initialData: EvidenceControlMapSnapshot; initialError?: string }) {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<ResultFilter>("all");
+  const [view, setView] = useState<"map" | "list">("map");
   const [selectedEvidenceId, setSelectedEvidenceId] = useState(initialData.items[0]?.evidenceId ?? "");
 
   const visibleItems = useMemo(() => initialData.items.filter((item) => {
@@ -56,6 +60,10 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
       eyebrow="EVIDENCE CONTROL MAP"
       title="증적 기반 사내 관리"
       description="하나의 증적이 재사용되는 모든 통제 항목을 확인하고, 각 항목의 최신 시험 결과를 증적 기준으로 살펴봅니다."
+      actions={<div className="inline-flex rounded-lg border bg-card p-0.5" role="tablist" aria-label="보기 방식">
+        <Button aria-selected={view === "map"} className={cn("h-8 gap-1.5 px-3", view === "map" && "bg-accent text-accent-foreground")} onClick={() => setView("map")} role="tab" size="sm" type="button" variant="ghost"><MapIcon className="size-4" aria-hidden="true" />지도</Button>
+        <Button aria-selected={view === "list"} className={cn("h-8 gap-1.5 px-3", view === "list" && "bg-accent text-accent-foreground")} onClick={() => setView("list")} role="tab" size="sm" type="button" variant="ghost"><LayoutList className="size-4" aria-hidden="true" />목록</Button>
+      </div>}
     />
 
     <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><SampleDataBadge /><span>기준 {formatDateTime(initialData.asOf)} (KST) · 증적 검토 상태와 통제 시험 결과는 별도입니다.</span></div>
@@ -69,12 +77,14 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
       <MetricCard label="실패 항목" tone="danger" value={metrics.failed} description="우선 조치 필요" />
     </section>
 
+    {view === "map" ? <section aria-label="증적 마을 지도" className="mt-4"><InternalManagementMap items={visibleItems} now={EVIDENCE_API_MODE === "mock" ? Date.parse(MOCK_NOW) : Date.parse(initialData.asOf)} /></section> : null}
+
     <section aria-label="증적 관계 조회 조건" className="mt-4 grid gap-3 rounded-lg border bg-card p-3 lg:grid-cols-[minmax(0,1fr)_12rem]">
       <div className="relative"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden="true" /><Label className="sr-only" htmlFor="evidence-control-search">증적 또는 통제 검색</Label><Input id="evidence-control-search" className="pl-9" onChange={(event) => setQuery(event.target.value)} placeholder="증적·연동명, 증적 번호, 통제 항목 또는 조직 범위 검색" value={query} /></div>
       <Select value={result} onValueChange={(value) => setResult(value as ResultFilter)}><SelectTrigger aria-label="최신 시험 결과" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">시험 결과 전체</SelectItem><SelectItem value="failed">실패 항목 있음</SelectItem><SelectItem value="passed">통과 항목 있음</SelectItem><SelectItem value="untested">미시험 항목 있음</SelectItem><SelectItem value="blocked">시험 불가 항목 있음</SelectItem><SelectItem value="inconclusive">판정 보류 항목 있음</SelectItem></SelectContent></Select>
     </section>
 
-    <section aria-label="증적별 연결 통제 현황" className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(0,1.6fr)]">
+    {view === "list" ? <section aria-label="증적별 연결 통제 현황" className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(17rem,0.8fr)_minmax(0,1.6fr)]">
       <Card className="overflow-hidden">
         <CardHeader className="border-b pb-4"><CardTitle className="text-base">증적 {visibleItems.length}건</CardTitle><CardDescription>증적을 선택하면 연결 통제의 현재 시험 결과를 확인합니다.</CardDescription></CardHeader>
         <CardContent className="max-h-[39rem] space-y-1 overflow-y-auto p-2">
@@ -84,7 +94,7 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
       </Card>
 
       {selected ? <EvidenceImpactCard item={selected} /> : <EmptyImpactCard />}
-    </section>
+    </section> : null}
   </>;
 }
 

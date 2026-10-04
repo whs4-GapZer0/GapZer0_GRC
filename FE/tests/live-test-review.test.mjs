@@ -144,6 +144,18 @@ test("자동 통제는 관측 결과와 분리해 발행된 검증 원천을 표
   }
 });
 
+test("승인·재시험 대기는 완료 아이콘과 구분한다", () => {
+  for (const status of ["승인 대기", "재시험 대기"]) {
+    const badge = renderToStaticMarkup(React.createElement(StatusBadge, { status }));
+    assert.match(badge, /text-judgment-pending-foreground/);
+    assert.match(badge, /lucide-clock-3/);
+    assert.doesNotMatch(badge, /lucide-circle-check/);
+    assert.ok(badge.endsWith(`${status}</span>`));
+  }
+  const approved = renderToStaticMarkup(React.createElement(StatusBadge, { status: "승인된 예외" }));
+  assert.match(approved, /lucide-circle-check/);
+});
+
 test("SNS-C-01의 NetBox 기준선 요약은 저장된 VPC별 승인값과 설정 방식을 표시한다", () => {
   const baseline = observation(
     "NetBox network baseline",

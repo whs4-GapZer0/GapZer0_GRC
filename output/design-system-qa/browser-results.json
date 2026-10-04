@@ -1,0 +1,106 @@
+{
+  "fixture": "loopback read-only",
+  "checks": [
+    {
+      "name": "improvements-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "improvements-scoped-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "exceptions-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "exceptions-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "improvements-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "instances-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "instances-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "control-register-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "manual-verification-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "manual-verification-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "dashboard-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "dashboard-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "framework-catalog-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "framework-catalog-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "evidence-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "evidence-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "internal-management-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "internal-management-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "audit-package-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "audit-package-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    }
+  ],
+  "errors": []
+}

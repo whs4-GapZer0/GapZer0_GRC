@@ -83,6 +83,22 @@ class DeploymentSecretBoundaryTests(unittest.TestCase):
         self.assertIn("GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json", template)
         self.assertIn("-e GOOGLE_APPLICATION_CREDENTIALS", template)
 
+    def test_ai_secret_is_independent_and_only_api_receives_validated_env_file(self) -> None:
+        template = BOOTSTRAP_TEMPLATE.read_text(encoding="utf-8")
+        workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("Name: gapzero/ai-assist", template)
+        self.assertIn("Resource: !Ref AIAssistConfigurationSecret", template)
+        self.assertIn("Sid: ReadOnlyAIAssistConfiguration", template)
+        self.assertIn('python ai_assist_runtime_env.py > "$ai_runtime_env_file"', template)
+        lines = template.splitlines()
+        consumers = [line for line in lines if "--env-file" in line]
+        self.assertEqual(len(consumers), 1)
+        self.assertIn("--name gapzero-api", consumers[0])
+        self.assertLess(template.index("python ai_assist_runtime_env.py"), template.index("docker rm -f gapzero-api"))
+        self.assertIn('trap \'rm -f "$ai_runtime_env_file"\' EXIT', template)
+        self.assertNotIn("GAPZERO_AI_API_KEY", workflow)
+        self.assertNotIn("AIAssistConfigurationSecret", template[template.index("GitHubDeployRole:"):])
+
 
 if __name__ == "__main__":
     unittest.main()

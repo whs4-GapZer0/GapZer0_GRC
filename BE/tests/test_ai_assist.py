@@ -24,7 +24,7 @@ AS_OF = datetime(2026, 10, 1, 1, tzinfo=timezone.utc)
 CONFIG = {"AI_ENABLED": True, "AI_DATA_POLICY_APPROVED": True, "AI_PROVIDER": "openai", "AI_MODEL": "test-only",
           "AI_API_KEY": "test-not-a-key", "AI_USER_DAILY_LIMIT": 5, "AI_GLOBAL_DAILY_LIMIT": 20,
           "AI_DAILY_TOKEN_LIMIT": 1000000, "AI_DAILY_BUDGET_USD": "1", "AI_INPUT_USD_PER_MILLION": "0.1",
-          "AI_OUTPUT_USD_PER_MILLION": "0.5"}
+          "AI_OUTPUT_USD_PER_MILLION": "0.5", "AI_CACHE_WRITE_USD_PER_MILLION": "0.125"}
 
 
 def snapshot(kind="control", empty=False):
@@ -129,7 +129,28 @@ class AIServiceTest(unittest.TestCase):
             with self.assertRaises(ApiProblem) as error: Settings.load(config)
             self.assertEqual(error.exception.status, 503)
         tokens, cost = reservation(self.settings)
-        self.assertEqual(tokens, 25200); self.assertEqual(cost, 3000)
+        self.assertEqual(tokens, 25200); self.assertEqual(cost, 3600)
+
+    def test_luna_defaults_budget_is_adjustable_and_key_is_not_repr(self):
+        minimal = {"AI_ENABLED": True, "AI_DATA_POLICY_APPROVED": True, "AI_API_KEY": "private-test-sentinel"}
+        settings = Settings.load(minimal, environ={})
+        self.assertEqual(settings.model, "gpt-6-luna")
+        self.assertEqual(settings.daily_micro_usd, 5_000_000)
+        self.assertEqual(reservation(settings), (25200, 3600))
+        self.assertNotIn("private-test-sentinel", repr(settings))
+        self.assertEqual(Settings.load({**minimal, "AI_DAILY_BUDGET_USD": "2.50"}, environ={}).daily_micro_usd, 2_500_000)
+        for change in ({"AI_CACHE_WRITE_USD_PER_MILLION": "0.10"}, {"AI_OUTPUT_USD_PER_MILLION": "0.40"},
+                       {"AI_MODEL": "unknown-with-no-rates"}, {"AI_DAILY_BUDGET_USD": "Infinity"}):
+            with self.assertRaises(ApiProblem):
+                Settings.load({**minimal, **change}, environ={})
+
+    def test_luna_request_uses_standard_tier_and_no_hidden_reasoning(self):
+        settings = Settings.load({**CONFIG, "AI_MODEL": "gpt-6-luna"})
+        sections, _, _ = prepare(snapshot())
+        body = OpenAIResponsesProvider.body(settings, sections)
+        self.assertEqual(body["reasoning"], {"effort": "none"})
+        self.assertEqual(body["service_tier"], "default")
+        self.assertFalse(body["store"])
 
     def test_provider_request_has_strict_schema_no_store_and_no_retries(self):
         sections, _, _ = prepare(snapshot())
@@ -188,6 +209,16 @@ class AIAuthTest(unittest.TestCase):
 
 
 class AIUsageTest(unittest.TestCase):
+    def test_next_call_that_would_cross_budget_never_reserves(self):
+        settings = Settings.load({**CONFIG, "AI_DAILY_BUDGET_USD": "5"})
+        factory = MagicMock(); cursor = factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        # There is money left, but not enough to cover a complete reservation.
+        cursor.fetchone.side_effect = [None, None, (1, 1, 0, 4_997_000)]
+        with self.assertRaises(ApiProblem) as error:
+            PostgresUsageStore(factory).reserve("actor", str(uuid4()), "control", CONTROL, settings)
+        self.assertEqual(error.exception.code, "AI_DAILY_LIMIT")
+        self.assertFalse(any("INSERT" in call.args[0] for call in cursor.execute.call_args_list))
+
     def test_shared_store_rejects_duplicate_busy_and_budget(self):
         settings = Settings.load(CONFIG)
         for rows, status in (([(1,)], 409), ([None, (1,)], 429), ([None, None, (20, 0, 0, 0)], 429),

@@ -4,7 +4,7 @@ import json
 import re
 
 from gapzero.errors import ApiProblem
-from .provider import INSTRUCTIONS, output_schema
+from .provider import OpenAIResponsesProvider
 from .usage import KST
 
 CONTROL_KEYS = ("evidence", "verification", "improvement", "history")
@@ -111,7 +111,9 @@ def generate(snapshot, settings, provider, usage, actor_id, key):
         status = "insufficient_data"
     else:
         def payload_size():
-            return 1024 + len((json.dumps(sections, ensure_ascii=False) + INSTRUCTIONS + json.dumps(output_schema(sections))).encode("utf-8"))
+            # Bound the complete wire request, including escaped JSON, fixed
+            # instructions/schema and a conservative message-framing allowance.
+            return 1024 + len(json.dumps(OpenAIResponsesProvider.body(settings, sections), ensure_ascii=False).encode("utf-8"))
         # Keep aggregate facts intact while reducing the bounded record samples.
         # Oldest / lowest-priority rows disappear first; at least one citation
         # per nonempty section remains. Counts are never recomputed from samples.

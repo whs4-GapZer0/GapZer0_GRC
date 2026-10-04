@@ -1,6 +1,10 @@
 "use client";
 /* eslint-disable @next/next/no-html-link-for-pages -- Use native document navigation for Instance names so links work independently of the client router. */
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import Link from "next/link";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { FormField } from "@/components/form-field";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/page-header";
@@ -54,29 +58,29 @@ export function InstanceListPage() {
     {notice && <p role="status" className="mb-4">{notice}</p>}
     <details className="mb-4 rounded-lg border bg-card p-4"><summary className="cursor-pointer font-semibold">새 Instance 생성</summary>
       <form onSubmit={create} className="mt-4"><fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
-        <label>Instance 이름<Input required maxLength={200} value={name} onChange={event => { setName(event.target.value); setNonce(""); }} /></label>
-        <label>유형<select className="h-10 w-full rounded border bg-background px-3" value={type} onChange={event => { setType(event.target.value as InstanceType); setNonce(""); }}>{supportedInstanceTypes.map(key => <option key={key} value={key}>{instanceTypeLabels[key]}</option>)}</select></label>
+        <FormField label="Instance 이름"><Input required maxLength={200} value={name} onChange={event => { setName(event.target.value); setNonce(""); }} /></FormField>
+        <FormField label="유형"><NativeSelect value={type} onChange={event => { setType(event.target.value as InstanceType); setNonce(""); }}>{supportedInstanceTypes.map(key => <NativeSelectOption key={key} value={key}>{instanceTypeLabels[key]}</NativeSelectOption>)}</NativeSelect></FormField>
         <p className="text-sm text-muted-foreground">담당자는 로그인한 사용자로 지정됩니다. published 상태의 Common Control마다 Instance Control을 함께 생성합니다.</p>
         <Button type="submit">{busy ? "생성 중…" : "Instance 생성"}</Button>
       </fieldset></form>
     </details>
     <div className="mb-4"><Input aria-label="Instance 검색" placeholder="Instance 이름 검색" value={query} onChange={event => setQuery(event.target.value)} /></div>
-    <section className="overflow-x-auto rounded-lg border bg-card"><table className="w-full text-left text-sm">
-      <thead><tr className="border-b"><th className="p-4">Instance</th><th className="p-4"><label className="sr-only" htmlFor="instance-type">유형 필터</label><select id="instance-type" className="rounded border bg-background p-2" value={kind} onChange={event => setKind(event.target.value)}><option value="">유형 전체</option>{supportedInstanceTypes.map(key => <option value={key} key={key}>{instanceTypeLabels[key]}</option>)}</select></th><th className="p-4">통제 수</th><th className="p-4">준수율</th></tr></thead>
-      {filtered.map(instance => <tbody key={instance.id}>
-        <tr className="cursor-pointer border-b hover:bg-muted/30" onClick={event => {
+    <section className="min-w-0 overflow-hidden rounded-lg border bg-card"><Table className="table-auto min-w-[36rem] w-full text-left text-sm">
+      <TableHeader><TableRow className="border-b"><TableHead className="p-4">Instance</TableHead><TableHead className="p-4"><label className="sr-only" htmlFor="instance-type">유형 필터</label><NativeSelect id="instance-type" value={kind} onChange={event => setKind(event.target.value)}><NativeSelectOption value="">유형 전체</NativeSelectOption>{supportedInstanceTypes.map(key => <NativeSelectOption value={key} key={key}>{instanceTypeLabels[key]}</NativeSelectOption>)}</NativeSelect></TableHead><TableHead className="p-4">통제 수</TableHead><TableHead className="p-4">준수율</TableHead></TableRow></TableHeader>
+      {filtered.map(instance => <TableBody key={instance.id}>
+        <TableRow className="cursor-pointer border-b hover:bg-muted/30" onClick={event => {
           // Preserve native link behavior and keep the summary button independent.
           if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           if ((event.target as HTMLElement).closest("a, button, input, select, textarea")) return;
           if (window.getSelection()?.toString()) return;
           router.push("/instances/" + encodeURIComponent(instance.id));
-        }}><td className="p-4"><button type="button" aria-label={instance.name + " 요약"} aria-expanded={expanded === instance.id} onClick={() => expand(instance.id)} className="mr-3">{expanded === instance.id ? "▾" : "▸"}</button><a className="font-semibold no-underline transition-colors hover:text-accent-foreground" href={"/instances/" + encodeURIComponent(instance.id)}>{instance.name}</a></td><td className="p-4">{instanceTypeLabels[instance.type]}</td><td className="p-4">{instance.instance_summary?.provisioned_instance_controls ?? 0}</td><td className="p-4">{instance.instance_summary ? compliancePercent(instance.instance_summary.compliance) : 0}%</td></tr>
-        {expanded === instance.id && <tr><td colSpan={4} className="bg-muted/30 p-4">{summaries[instance.id] ? <div className="grid gap-6 xl:grid-cols-2">
+        }}><TableCell className="p-4"><Button variant="ghost" size="icon-sm" type="button" aria-label={instance.name + " 요약"} aria-expanded={expanded === instance.id} onClick={() => expand(instance.id)} className="mr-2">{expanded === instance.id ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</Button><a className="font-semibold no-underline transition-colors hover:text-accent-foreground" href={"/instances/" + encodeURIComponent(instance.id)}>{instance.name}</a></TableCell><TableCell className="p-4">{instanceTypeLabels[instance.type]}</TableCell><TableCell className="p-4">{instance.instance_summary?.provisioned_instance_controls ?? 0}</TableCell><TableCell className="p-4">{instance.instance_summary ? compliancePercent(instance.instance_summary.compliance) : 0}%</TableCell></TableRow>
+        {expanded === instance.id && <TableRow><TableCell colSpan={4} className="bg-muted/30 p-4">{summaries[instance.id] ? <div className="grid gap-6 xl:grid-cols-2">
           <div><h2 className="mb-3 font-semibold">도메인별 준수율</h2><div className="grid gap-3 sm:grid-cols-2">{summaries[instance.id].domains.map(domain => <div key={domain.domain} className="rounded border bg-card p-3"><p>{domain.domain}</p><strong>{compliancePercent(domain.compliance)}%</strong><p className="text-xs">{domain.compliance.numerator}/{domain.compliance.denominator}</p></div>)}</div></div>
           <div><div className="flex justify-between"><h2 className="font-semibold">최신 Fail 상위 5개</h2><Link className="no-underline transition-colors hover:text-accent-foreground" href={"/instances/" + instance.id}>전체 보기</Link></div><ul className="mt-3 space-y-2">{summaries[instance.id].top_failures.map(failure => <li key={failure.instance_control_id}><Link className="block rounded border bg-card p-3 no-underline transition-colors hover:text-accent-foreground" href={"/control-items/" + failure.instance_control_id}>{failure.common_control.control_key} · {failure.common_control.title}</Link></li>)}</ul>{!summaries[instance.id].top_failures.length && <p className="mt-3">Fail 항목이 없습니다.</p>}</div>
-        </div> : <p>요약을 불러오는 중입니다.</p>}</td></tr>}
-      </tbody>)}
-      {!filtered.length && <tbody><tr><td colSpan={4} className="p-8 text-center">{loading ? "불러오는 중입니다." : "조건에 맞는 Instance가 없습니다."}</td></tr></tbody>}
-    </table></section>
+        </div> : <p>요약을 불러오는 중입니다.</p>}</TableCell></TableRow>}
+      </TableBody>)}
+      {!filtered.length && <TableBody><TableRow><TableCell colSpan={4} className="p-8 text-center">{loading ? "불러오는 중입니다." : "조건에 맞는 Instance가 없습니다."}</TableCell></TableRow></TableBody>}
+    </Table></section>
   </>;
 }

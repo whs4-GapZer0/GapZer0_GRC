@@ -46,7 +46,7 @@ release ID는 `05`, Common Control ID는 `08`로 시작하는 12자리 숫자 �
 
 release 이력에는 `published`, `superseded`, `archived`만 포함한다. 이력은 `source_published_at`, `published_at`, `created_at`, ID 내림차순이며 없는 날짜는 뒤로 보낸다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며 없으면 `null`이다.
 
-카탈로그 자체는 공용이고 생성 통제의 목록·건수는 검증된 접근 인스턴스 범위로 제한한다. SAML 세션에 더해 활성 IAM 사용자·DB 권한으로 구성한 `CatalogAccess`가 필요하다. 기본 접근 컨텍스트는 `workspace`이며 원시 요청 헤더로 권한을 부여하지 않는다.
+카탈로그 자체는 공용이고 생성 통제의 목록·건수는 서버가 구성한 `CatalogAccess`의 인스턴스 범위를 사용한다. 현재 SAML 구성원은 회사 전체 업무를 조회하며 legacy DB 역할로 실행을 허용하지 않는다. [현행 담당자 정책](saml-assignee-authorization.md)을 따른다. 기본 접근 컨텍스트는 `workspace`이며 원시 요청 헤더로 권한을 부여하지 않는다.
 
 SQL은 매개변수화하고 읽기 전용 repeatable-read 트랜잭션 및 10초 statement timeout을 사용한다. 운영 상태·최신 시험 판정은 `grc.v_instance_control_register` 규칙을 따르며 진행 중·미실행 판정은 `untested`로 표현한다. `evidence_link_count`는 해제되지 않은 링크 수이고 유효 증적 확보율이 아니다.
 

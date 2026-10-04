@@ -27,6 +27,12 @@ export function StatusBadge({ status }: StatusBadgeProps) {
     </Badge>;
   }
 
+  if (status.includes("대기")) {
+    return <Badge variant="outline" className="border-judgment-pending-border bg-judgment-pending-background text-judgment-pending-foreground">
+      <Clock3 aria-hidden="true" />{status}
+    </Badge>;
+  }
+
   const tone: VariantProps<typeof badgeVariants>["variant"] = status.includes("통과") || status.includes("완료") || status.includes("승인")
     ? "secondary"
     : status.includes("만료") || status.includes("Fail") || status.includes("필요")

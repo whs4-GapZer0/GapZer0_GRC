@@ -20,6 +20,7 @@ import type {
   Id,
   InstanceControlId,
   InstanceId,
+  LiveVerificationObservation,
   Timestamp,
 } from "@/lib/api-types";
 import { controlItemPath, findCommonControl, findControlItem, findInstance } from "@/lib/grc-mock-data";
@@ -37,6 +38,7 @@ export const evidenceActors = {
   awsConnector: { id: "010001000901", display_name: "AWS IAM 수집기" },
   githubConnector: { id: "010001000902", display_name: "GitHub 수집기" },
   mockConnector: { id: "010001000903", display_name: "Mock 수집기" },
+  driveSync: { id: "010000000000", display_name: "Google Drive 동기화" },
 } satisfies Record<string, ActorReference>;
 
 /** The signed-in user for the mock. Reviewer role; cannot review own submissions. */
@@ -57,6 +59,8 @@ export type AssetRow = {
   default_reviewer: ActorReference | null;
   created_by: ActorReference;
   created_at: Timestamp;
+  /** Set for synced sources; others get `EVD-<last 3 digits>`. Drive files use `GDRIVE-<instance>-<sha1(path)[:16]>` like the worker. */
+  asset_key?: string;
 };
 
 // --- evidence.evidence_versions + latest evidence_version_reviews -------------
@@ -175,6 +179,8 @@ export const mockControls = {
   awsIam01: controlRef(AWS_PLATFORM, "IAM-C-01"),
   awsScf01: controlRef(AWS_PLATFORM, "SCF-C-01"),
   awsApp01: controlRef(AWS_PLATFORM, "APP-E-01"),
+  awsCon01: controlRef(AWS_PLATFORM, "CON-C-01"),
+  awsSns01: controlRef(AWS_PLATFORM, "SNS-C-01"),
 };
 
 function connectorUsage(control: InstanceControlRef, judgment: EvidenceConnectorSourceUsage["judgment"], collectedAt: string, versionId: string, connected = true): EvidenceConnectorSourceUsage {
@@ -210,7 +216,140 @@ export const mockConnectorSources: EvidenceConnectorSource[] = [
     latest_collected_at: "2026-09-22T00:00:00Z",
     usages: [connectorUsage(mockControls.awsApp01, "inconclusive", "2026-09-22T00:00:00Z", "120009000004", false)],
   },
+  {
+    source: "AWS VPC Flow Logs",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsScf01, "passed", "2026-09-25T01:00:00Z", "120009000005")],
+  },
+  {
+    source: "AWS CloudTrail + Wazuh",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsScf01, "passed", "2026-09-25T01:00:00Z", "120009000006")],
+  },
+  {
+    source: "AWS Backup",
+    latest_collected_at: "2026-09-25T00:30:00Z",
+    usages: [connectorUsage(mockControls.awsCon01, "passed", "2026-09-25T00:30:00Z", "120009000017")],
+  },
+  {
+    source: "AWS EC2 Security Groups",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsSns01, "failed", "2026-09-25T01:00:00Z", "120009000018")],
+  },
+  {
+    source: "AWS VPC Network ACLs",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsSns01, "failed", "2026-09-25T01:00:00Z", "120009000018")],
+  },
+  {
+    source: "AWS VPC Route Tables",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsSns01, "failed", "2026-09-25T01:00:00Z", "120009000018")],
+  },
+  {
+    source: "Wazuh Syscheck",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsScf01, "passed", "2026-09-25T01:00:00Z", "120009000007"), connectorUsage(mockControls.svcAst01, "passed", "2026-09-25T01:00:00Z", "120009000008")],
+  },
+  {
+    source: "Wazuh indexer alerts",
+    latest_collected_at: "2026-09-10T01:00:00Z",
+    usages: [connectorUsage(mockControls.svcGov02, "failed", "2026-09-10T01:00:00Z", "120009000009")],
+  },
+  {
+    source: "Prowler OSS",
+    latest_collected_at: "2026-09-24T03:00:00Z",
+    usages: [connectorUsage(mockControls.svcTvm01, "passed", "2026-09-24T03:00:00Z", "120009000010"), connectorUsage(mockControls.awsScf01, "passed", "2026-09-24T03:00:00Z", "120009000011")],
+  },
+  {
+    source: "Greenbone",
+    latest_collected_at: "2026-09-23T03:00:00Z",
+    usages: [connectorUsage(mockControls.svcTvm01, "inconclusive", "2026-09-23T03:00:00Z", "120009000012")],
+  },
+  {
+    source: "GitHub REST API",
+    latest_collected_at: "2026-09-25T02:00:00Z",
+    usages: [connectorUsage(mockControls.awsApp01, "passed", "2026-09-25T02:00:00Z", "120009000013"), connectorUsage(mockControls.awsIam01, "failed", "2026-09-25T02:00:00Z", "120009000014")],
+  },
+  {
+    source: "Microsoft Graph Users",
+    latest_collected_at: "2026-09-25T02:00:00Z",
+    usages: [connectorUsage(mockControls.awsIam01, "failed", "2026-09-25T02:00:00Z", "120009000015"), connectorUsage(mockControls.svcIam01, "passed", "2026-09-25T02:00:00Z", "120009000016")],
+  },
 ];
+
+function seen(source: string, target: string, judgment: LiveVerificationObservation["judgment"], summary: string, at = "2026-09-25T02:00:00Z", extra: Partial<LiveVerificationObservation> = {}): LiveVerificationObservation {
+  return { source, target, reference: `mock:${source}`, observed_at: at, judgment, summary, simulated: true, ...extra };
+}
+
+const IAM = "AWS IAM Credential Report";
+
+/** Latest Test & Review snapshot observations per control (`GET …/verification` → live_observations). */
+export const mockLiveObservations: Record<InstanceControlId, LiveVerificationObservation[]> = {
+  [mockControls.awsIam01.id]: [
+    seen(IAM, "alice.kim", "passed", "Entra 활성 사용자와 일치합니다. 콘솔 MFA 활성."),
+    seen(IAM, "bob.lee", "failed", "Entra에 없는 IAM 사용자인데 액세스 키 1개가 활성입니다(마지막 사용 41일 전)."),
+    seen(IAM, "ci-deployer", "passed", "승인된 서비스 계정입니다. 콘솔 비밀번호 없음, 액세스 키 1개."),
+    seen(IAM, "jaeyoon.park", "passed", "Entra 활성 사용자와 일치합니다. 콘솔 MFA 활성."),
+    seen(IAM, "<root_account>", "passed", "루트 계정 MFA 활성, 액세스 키 없음."),
+    seen("Microsoft Graph Users", "Entra tenant", "passed", "Entra 사용자 14명(활성 12명)을 대조 기준으로 읽었습니다."),
+    seen("GitHub REST API", "whs4-GapZer0", "failed", "조직 멤버 1명(legacy-bot)이 대응하는 Entra 사용자가 없습니다."),
+  ],
+  [mockControls.svcIam01.id]: [
+    seen(IAM, "alice.kim", "passed", "Entra 활성 사용자와 일치합니다. 콘솔 MFA 활성."),
+    seen(IAM, "jaeyoon.park", "passed", "Entra 활성 사용자와 일치합니다. 콘솔 MFA 활성."),
+    seen("Microsoft Graph Users", "Entra tenant", "passed", "Entra 사용자 14명(활성 12명)을 대조 기준으로 읽었습니다."),
+  ],
+  [mockControls.svcGov01.id]: [
+    seen("Google Drive", "01_정보보호및개인정보보호_정책서.pdf · 개정 이력", "passed", "2026-09-02 개정본이 최신이며 정보보호최고책임자 승인 서명이 있습니다.", "2026-09-25T01:00:00Z"),
+    seen("Google Drive", "01_정보보호및개인정보보호_정책서.pdf · 검토 주기", "passed", "연 1회 검토 주기 안에 있습니다(직전 검토 2026-09-02).", "2026-09-25T01:00:00Z"),
+  ],
+  [mockControls.svcGov01.id]: [
+    seen("Google Drive", "01_정보보호및개인정보보호_정책서.pdf · 개정 이력", "passed", "2026-09-02 개정본이 최신이며 정보보호최고책임자 승인 서명이 있습니다.", "2026-09-25T01:00:00Z"),
+    seen("Google Drive", "01_정보보호및개인정보보호_정책서.pdf · 검토 주기", "passed", "연 1회 검토 주기 안에 있습니다(직전 검토 2026-09-02).", "2026-09-25T01:00:00Z"),
+  ],
+  [mockControls.svcIam03.id]: [
+    seen("Google Drive", "05_인원·권한_관리대장.xlsx · personnel", "passed", "퇴사자 3명, 부서 이동 2명이 기록돼 있고 처리일이 모두 채워져 있습니다.", "2026-09-24T21:00:00Z"),
+    seen("Google Drive", "05_인원·권한_관리대장.xlsx · personnel", "passed", "퇴사자 3명, 부서 이동 2명이 기록돼 있고 처리일이 모두 채워져 있습니다.", "2026-09-24T21:00:00Z"),
+    seen("Google Drive personnel · AWS IAM", "IAM 사람 계정", "passed", "퇴사자 3명 모두 유예일 안에 IAM 인증수단이 회수됐습니다.", "2026-09-24T21:00:00Z"),
+    seen(IAM, "minsu.choi", "passed", "퇴사 처리된 계정입니다. 콘솔 비밀번호와 액세스 키가 모두 비활성.", "2026-09-24T21:00:00Z"),
+  ],
+  [mockControls.awsScf01.id]: [
+    seen("AWS S3 API", "gapzero-audit-evidence-prod", "passed", "공개 접근 차단 4개 설정과 기본 암호화가 적용되었습니다.", "2026-09-25T01:00:00Z"),
+    seen("AWS S3 API", "gapzero-exports", "passed", "공개 접근 차단 4개 설정과 기본 암호화가 적용되었습니다.", "2026-09-25T01:00:00Z"),
+    seen("AWS VPC Flow Logs", "vpc-0a1b2c (prod)", "passed", "Flow Logs가 CloudWatch Logs로 전송 중입니다(ALL, 보존 365일).", "2026-09-25T01:00:00Z"),
+    seen("AWS CloudTrail + Wazuh", "최근 24시간", "passed", "AWS 로그인 기록 38건(실패 2건)과 레벨 10 이상 Wazuh alert 0건을 읽었고 상관된 기록이 없습니다.", "2026-09-25T01:00:00Z"),
+    seen("Wazuh Syscheck", "web-01", "passed", "무결성 감시 대상 214개 파일에 승인되지 않은 변경이 없습니다.", "2026-09-25T01:00:00Z"),
+    seen("Prowler OSS", "s3_bucket_level_public_access_block", "passed", "버킷 6개 모두 통과.", "2026-09-24T03:00:00Z"),
+  ],
+  [mockControls.awsApp01.id]: [
+    seen("Trivy secret scan", "Trivy report", "inconclusive", "TRIVY_SECRET_REPORT_URL 설정이 없습니다.", "2026-09-22T00:00:00Z", { connection_state: "unconnected" }),
+    seen("GitHub REST API", "main", "passed", "필수 리뷰 1명, 상태 확인 2개, 강제 푸시 금지가 적용돼 있습니다."),
+  ],
+  [mockControls.awsCon01.id]: [
+    seen("AWS Backup", "gapzero-daily (백업 계획)", "passed", "일일 백업 작업이 24시간 안에 성공했습니다. 보존 35일, 저장소 잠금 적용.", "2026-09-25T00:30:00Z"),
+    seen("AWS Backup", "rds:gapzero-prod", "passed", "최근 복구 지점 2026-09-25 00:12, 암호화됨.", "2026-09-25T00:30:00Z"),
+    seen("AWS Backup", "ebs:vol-0d4e (web-01)", "passed", "최근 복구 지점 2026-09-25 00:20, 암호화됨.", "2026-09-25T00:30:00Z"),
+  ],
+  [mockControls.awsSns01.id]: [
+    seen("AWS EC2 Security Groups", "sg-0f31 (bastion)", "failed", "0.0.0.0/0에서 22번 포트 인바운드를 허용합니다. NetBox 승인 기준선에 없는 규칙입니다.", "2026-09-25T01:00:00Z"),
+    seen("AWS EC2 Security Groups", "sg-0a17 (web)", "passed", "443·80 인바운드만 공개되어 승인 기준선과 일치합니다.", "2026-09-25T01:00:00Z"),
+    seen("AWS VPC Network ACLs", "acl-0c22 (prod-private)", "passed", "승인 기준선과 규칙 12개가 일치합니다.", "2026-09-25T01:00:00Z"),
+    seen("AWS VPC Route Tables", "rtb-09b1 (prod-private)", "passed", "0.0.0.0/0 경로가 NAT 게이트웨이로만 나갑니다.", "2026-09-25T01:00:00Z"),
+  ],
+  [mockControls.svcAst01.id]: [
+    seen("Wazuh Syscheck", "hr-01", "passed", "무결성 감시 대상 96개 파일에 승인되지 않은 변경이 없습니다.", "2026-09-25T01:00:00Z"),
+  ],
+  [mockControls.svcGov02.id]: [
+    seen("Google Drive", "03_위험관리_절차서.pdf · 위험 평가 기준", "inconclusive", "위험 수용 기준표가 2025년판입니다. 2026년 개정 여부를 확인해야 합니다.", "2026-09-25T01:00:00Z"),
+    seen("Google Drive", "03_위험관리_절차서.pdf · 위험 평가 기준", "inconclusive", "위험 수용 기준표가 2025년판입니다. 2026년 개정 여부를 확인해야 합니다.", "2026-09-25T01:00:00Z"),
+    seen("Wazuh indexer alerts", "rule 5710 (sshd 인증 실패 반복)", "failed", "레벨 10 alert 2건이 7일 넘게 처리되지 않았습니다.", "2026-09-10T01:00:00Z"),
+  ],
+  [mockControls.svcTvm01.id]: [
+    seen("Prowler OSS", "iam_user_mfa_enabled_console_access", "passed", "콘솔 접근 사용자 4명 모두 MFA 활성.", "2026-09-24T03:00:00Z"),
+    seen("Greenbone", "full and fast · 10.0.0.0/24", "inconclusive", "완료된 스캔 보고서가 7일 넘게 없습니다.", "2026-09-23T03:00:00Z"),
+  ],
+};
 
 export function findMockControl(instanceControlId: InstanceControlId): InstanceControlRef | undefined {
   const known = Object.values(mockControls).find((control) => control.id === instanceControlId);
@@ -224,7 +363,7 @@ export function applicableControls(instanceId: InstanceId): InstanceControlRef[]
   return Object.values(mockControls).filter((control) => control.instance_id === instanceId);
 }
 
-const { kim, yuk, jaeyoon, park, awsConnector, githubConnector, mockConnector } = evidenceActors;
+const { kim, yuk, jaeyoon, park, awsConnector, githubConnector, mockConnector, driveSync } = evidenceActors;
 
 function version(row: Partial<VersionRow> & Pick<VersionRow, "id" | "evidence_asset_id" | "version_no" | "submitted_by" | "submitted_at" | "review_status">): VersionRow {
   return {
@@ -251,7 +390,7 @@ function version(row: Partial<VersionRow> & Pick<VersionRow, "id" | "evidence_as
 }
 
 export const seedAssets: AssetRow[] = [
-  { id: "110001000001", title: "IAM 자격증명 보고서", owner_instance_id: SERVICE_A, source_type: "connector", connector: "aws_iam", media_type: "text/csv", classification: "confidential", default_reviewer: yuk, created_by: awsConnector, created_at: "2026-05-17T01:00:00Z" },
+  { id: "110001000001", title: "AWS IAM Credential Report", owner_instance_id: SERVICE_A, source_type: "connector", connector: "aws_iam", media_type: "text/csv", classification: "confidential", default_reviewer: yuk, created_by: awsConnector, created_at: "2026-05-17T01:00:00Z" },
   { id: "110001000002", title: "퇴사자 계정 회수 내역", owner_instance_id: SERVICE_A, source_type: "manual_upload", connector: null, media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", classification: "confidential", default_reviewer: jaeyoon, created_by: park, created_at: "2026-09-10T02:00:00Z" },
   { id: "110001000003", title: "main 브랜치 보호 설정", owner_instance_id: AWS_PLATFORM, source_type: "connector", connector: "github", media_type: "application/json", classification: "internal", default_reviewer: yuk, created_by: githubConnector, created_at: "2026-08-15T00:00:00Z" },
   { id: "110001000004", title: "정보보호 전략·정책", owner_instance_id: SERVICE_A, source_type: "manual_upload", connector: null, media_type: "application/pdf", classification: "internal", default_reviewer: yuk, created_by: kim, created_at: "2025-03-31T00:00:00Z" },
@@ -261,10 +400,14 @@ export const seedAssets: AssetRow[] = [
   { id: "110001000008", title: "취약점 점검 결과", owner_instance_id: SERVICE_A, source_type: "link", connector: null, media_type: "text/html", classification: "confidential", default_reviewer: yuk, created_by: kim, created_at: "2026-08-20T00:00:00Z" },
   { id: "110001000009", title: "보안 설정 점검 결과 (Mock)", owner_instance_id: AWS_PLATFORM, source_type: "connector", connector: "mock", media_type: "application/json", classification: "internal", default_reviewer: yuk, created_by: mockConnector, created_at: "2026-09-01T00:00:00Z" },
   { id: "110001000010", title: "위험등록부 검토본", owner_instance_id: SERVICE_A, source_type: "manual_upload", connector: null, media_type: "application/pdf", classification: "internal", default_reviewer: jaeyoon, created_by: park, created_at: "2026-09-19T00:00:00Z" },
+  // Documents the worker syncs from the team's Google Drive folder (sheet_documents.py).
+  { id: "110001000011", asset_key: "GDRIVE-030001000001-4f1c2a9be07d3c51", title: "01_정보보호및개인정보보호_정책서", owner_instance_id: SERVICE_A, source_type: "connector", connector: null, media_type: "application/pdf", classification: "internal", default_reviewer: yuk, created_by: driveSync, created_at: "2026-06-01T00:00:00Z" },
+  { id: "110001000012", asset_key: "GDRIVE-030001000001-9a03e5d17c2b6f48", title: "05_인원·권한_관리대장", owner_instance_id: SERVICE_A, source_type: "connector", connector: null, media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", classification: "confidential", default_reviewer: jaeyoon, created_by: driveSync, created_at: "2026-06-01T00:00:00Z" },
+  { id: "110001000013", asset_key: "GDRIVE-030001000001-c82d77e0a14f9b35", title: "03_위험관리_절차서", owner_instance_id: SERVICE_A, source_type: "connector", connector: null, media_type: "application/pdf", classification: "internal", default_reviewer: yuk, created_by: driveSync, created_at: "2026-06-01T00:00:00Z" },
 ];
 
 export const seedVersions: VersionRow[] = [
-  // IAM 자격증명 보고서: v5 waits for review while v4 stays usable.
+  // AWS IAM Credential Report: v5 waits for review while v4 stays usable.
   version({ id: "120001000001", evidence_asset_id: "110001000001", version_no: 3, source_type: "connector", connector: "aws_iam", file_name: "credential-report-2026-06-16.csv", submitted_by: awsConnector, submitted_at: "2026-06-16T00:10:00Z", source_generated_at: "2026-06-15T22:41:00Z", collected_at: "2026-06-16T00:10:00Z", collection_job_id: "220001000001", expires_at: "2026-08-15T14:59:59Z", review_status: "accepted", reviewed_by: yuk, reviewed_at: "2026-06-17T01:00:00Z" }),
   version({ id: "120001000002", evidence_asset_id: "110001000001", version_no: 4, source_type: "connector", connector: "aws_iam", file_name: "credential-report-2026-08-17.csv", submitted_by: awsConnector, submitted_at: "2026-08-17T00:10:00Z", source_generated_at: "2026-08-16T21:05:00Z", collected_at: "2026-08-17T00:10:00Z", collection_job_id: "220001000002", expires_at: "2026-11-01T14:59:59Z", review_status: "accepted", reviewed_by: yuk, reviewed_at: "2026-08-18T02:00:00Z" }),
   version({ id: "120001000003", evidence_asset_id: "110001000001", version_no: 5, source_type: "connector", connector: "aws_iam", file_name: "credential-report-2026-09-22.csv", submitted_by: awsConnector, submitted_at: "2026-09-22T00:10:00Z", source_generated_at: "2026-09-21T23:30:00Z", collected_at: "2026-09-22T00:10:00Z", collection_job_id: "220001000003", expires_at: "2026-12-21T14:59:59Z", review_status: "pending_review" }),
@@ -289,6 +432,10 @@ export const seedVersions: VersionRow[] = [
   // Mock connector sample
   version({ id: "120001000015", evidence_asset_id: "110001000009", version_no: 1, source_type: "connector", connector: "mock", file_name: "mock-config-check.json", size_bytes: 2_100, submitted_by: mockConnector, submitted_at: "2026-09-01T00:00:00Z", collected_at: "2026-09-01T00:00:00Z", source_generated_at: "2026-09-01T00:00:00Z", collection_job_id: "220001000005", expires_at: "2026-12-01T14:59:59Z", review_status: "accepted", reviewed_by: yuk, reviewed_at: "2026-09-02T00:00:00Z" }),
   // 위험등록부 검토본: rejected, no usable version.
+  // Drive documents: a new version only when the file changes.
+  version({ id: "120001000017", evidence_asset_id: "110001000011", version_no: 2, source_type: "connector", file_name: "01_정보보호및개인정보보호_정책서.pdf", size_bytes: 412_000, submitted_by: driveSync, submitted_at: "2026-09-03T01:00:00Z", source_generated_at: "2026-09-02T08:12:00Z", collected_at: "2026-09-03T01:00:00Z", review_status: "accepted", reviewed_by: yuk, reviewed_at: "2026-09-04T00:00:00Z" }),
+  version({ id: "120001000018", evidence_asset_id: "110001000012", version_no: 4, source_type: "connector", file_name: "05_인원·권한_관리대장.xlsx", size_bytes: 96_000, submitted_by: driveSync, submitted_at: "2026-09-24T21:00:00Z", source_generated_at: "2026-09-24T09:40:00Z", collected_at: "2026-09-24T21:00:00Z", review_status: "accepted", reviewed_by: jaeyoon, reviewed_at: "2026-09-25T00:30:00Z" }),
+  version({ id: "120001000019", evidence_asset_id: "110001000013", version_no: 1, source_type: "connector", file_name: "03_위험관리_절차서.pdf", size_bytes: 268_000, submitted_by: driveSync, submitted_at: "2026-06-01T00:00:00Z", source_generated_at: "2026-05-28T05:00:00Z", collected_at: "2026-06-01T00:00:00Z", review_status: "accepted", reviewed_by: yuk, reviewed_at: "2026-06-02T00:00:00Z" }),
   version({ id: "120001000016", evidence_asset_id: "110001000010", version_no: 1, file_name: "risk-register-review.pdf", submitted_by: park, submitted_at: "2026-09-19T00:00:00Z", reviewer: jaeyoon, review_status: "rejected", reviewed_by: jaeyoon, reviewed_at: "2026-09-20T00:00:00Z", review_comment: "검토 책임자 서명이 누락되었습니다." }),
 ];
 
@@ -313,6 +460,12 @@ export const seedLinks: LinkRow[] = [
   link("140001000012", c.svcTvm01, "110001000008", "2026-08-20T00:00:00Z"),
   link("140001000013", c.awsScf01, "110001000009", "2026-09-01T00:00:00Z", { linked_by: jaeyoon }),
   link("140001000014", c.svcGov01, "110001000010", "2026-09-19T00:00:00Z", { linked_by: park }),
+  link("140001000031", c.svcGov01, "110001000011", "2026-06-01T00:00:00Z", { linked_by: evidenceActors.driveSync }),
+  link("140001000032", c.svcGov02, "110001000011", "2026-06-01T00:00:00Z", { linked_by: evidenceActors.driveSync }),
+  link("140001000033", c.awsScf01, "110001000011", "2026-06-01T00:00:00Z", { linked_by: evidenceActors.driveSync }),
+  link("140001000034", c.svcIam03, "110001000012", "2026-06-01T00:00:00Z", { linked_by: evidenceActors.driveSync }),
+  link("140001000035", c.svcIam01, "110001000012", "2026-06-01T00:00:00Z", { linked_by: evidenceActors.driveSync }),
+  link("140001000036", c.svcGov02, "110001000013", "2026-06-01T00:00:00Z", { linked_by: evidenceActors.driveSync }),
   // Unlinked in September: still part of an audit bundle dated in August.
   link("140001000015", c.svcTvm01, "110001000007", "2026-04-01T00:00:00Z", { unlinked_by: kim, unlinked_at: "2026-09-05T00:00:00Z" }),
 ];

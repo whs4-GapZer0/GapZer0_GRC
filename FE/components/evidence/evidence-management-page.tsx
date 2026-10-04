@@ -74,6 +74,9 @@ const statusFilterLabel: Record<StatusFilter, string> = {
   expired: "만료",
 };
 
+/** Asset key prefix the verification worker gives to the snapshot it keeps for each automatic test run. */
+const SNAPSHOT_PREFIX = "LIVE-VERIFICATION-";
+
 const sourceFilterLabel: Record<"all" | EvidenceSourceType, string> = {
   all: "수집 방식 전체",
   manual_upload: "파일 업로드",
@@ -105,6 +108,9 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const router = useRouter();
   const searchParams = useSearchParams();
   const [items, setItems] = useState(initialItems);
+  // Each automatic test run stores its own snapshot as evidence; hidden by default so documents are not buried under them.
+  const [showSnapshots, setShowSnapshots] = useState(false);
+  const snapshotCount = items.filter((item) => item.asset_key.startsWith(SNAPSHOT_PREFIX)).length;
   const [summary, setSummary] = useState(initialSummary);
   const [overdue, setOverdue] = useState(initialOverdue);
   const [view, setView] = useState<View>(searchParams?.get("view") === "overdue" ? "overdue" : "list");
@@ -229,12 +235,13 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
           <SelectTrigger aria-label="수집 방식" className="lg:w-44"><SelectValue /></SelectTrigger>
           <SelectContent>{(Object.keys(sourceFilterLabel) as Array<keyof typeof sourceFilterLabel>).map((key) => <SelectItem key={key} value={key}>{sourceFilterLabel[key]}</SelectItem>)}</SelectContent>
         </Select>
+        {snapshotCount > 0 ? <Button onClick={() => setShowSnapshots((shown) => !shown)} size="sm" type="button" variant="outline">{showSnapshots ? "판정 스냅샷 숨기기" : `판정 스냅샷 ${snapshotCount}건 보기`}</Button> : null}
         <div className="relative flex-1"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden="true" /><Input aria-label="증적명 검색" className="pl-9" onChange={(event) => setQuery(event.target.value)} placeholder="증적명 또는 EVD 번호 검색" value={query} /></div>
       </section>
 
       {/* 좌: 목록, 우: 상세. 상세는 화면에 고정(sticky)되어 목록이 길어져도 스크롤 없이 보인다. */}
-      <section className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
+      <section className="mt-4 grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
+        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card shadow-xs">
           <Table className="min-w-[32rem] table-fixed">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
@@ -248,19 +255,23 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
               </TableRow>
             </TableHeader>
             <TableBody>
-              {items.map((item) => {
-                const latestStatus = latestStatusLabel(item.latest_version, item.usable_version);
+              {(showSnapshots ? items : items.filter((item) => !item.asset_key.startsWith(SNAPSHOT_PREFIX))).map((item) => {
+                // Collected evidence is judged by its test run and nobody reviews it here, so "waiting for review" would be wrong.
+                const latestStatus = item.source_type === "connector" && item.latest_version?.review_status === "pending_review"
+                  ? { label: "자동 판정", tone: "neutral" as const }
+                  : latestStatusLabel(item.latest_version, item.usable_version);
                 const differs = item.latest_version && item.usable_version && item.latest_version.id !== item.usable_version.id;
                 return <TableRow data-state={detail?.id === item.id ? "selected" : undefined} key={item.id}>
                   <TableCell className="px-4 py-3">
                     <Button className="h-auto w-full min-w-0 justify-start overflow-hidden p-0 text-left text-foreground hover:no-underline" onClick={() => select(item.id)} type="button" variant="link">
                       <span className="min-w-0"><span className="block truncate font-semibold">{item.title}</span><span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.asset_key} · {item.owner_instance?.name}<span className="hidden xl:inline 2xl:hidden"> · {sourceLabel(item.source_type, item.connector)}</span></span></span>
                     </Button>
+                    {webLink(item.latest_version?.original_url) ? <a className={cn(buttonVariants({ size: "sm", variant: "outline" }), "mt-1.5 h-7 px-2 text-xs")} href={webLink(item.latest_version?.original_url)!} rel="noreferrer" target="_blank">{item.source_type === "connector" ? "Drive 원본 열기" : "원본 링크 열기"} <ArrowRight className="size-3" aria-hidden="true" /></a> : null}
                   </TableCell>
                   <TableCell className="text-sm">
                     <span className="font-semibold">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</span>
                     {differs ? <span className="block text-xs text-muted-foreground">사용 가능 v{item.usable_version!.version_no}</span> : null}
-                    {item.latest_version && !item.usable_version ? <span className={cn("block truncate text-xs", item.source_type === "connector" ? "text-muted-foreground" : "text-destructive")}>{item.source_type === "connector" ? "확인 전" : "사용 가능 없음"}</span> : null}
+                    {item.latest_version && !item.usable_version && item.source_type !== "connector" ? <span className="block truncate text-xs text-destructive">사용 가능 없음</span> : null}
                   </TableCell>
                   <TableCell className="truncate text-sm xl:hidden 2xl:table-cell" title={sourceLabel(item.source_type, item.connector)}>{sourceLabel(item.source_type, item.connector)}</TableCell>
                   <TableCell><EvidenceBadge {...latestStatus} /></TableCell>
@@ -432,21 +443,24 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
   const automatic = detail.source_type === "connector";
   const sourceUrl = webLink(latest?.original_url);
 
-  return <aside aria-label="선택한 증적 상세" className="scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
+  return <aside aria-label="선택한 증적 상세" className="min-w-0 scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
     <Card>
       <CardHeader className="gap-2 border-b">
         <CardDescription className="font-mono text-xs">{detail.asset_key} · {detail.owner_instance?.name} · {sourceLabel(detail.source_type, detail.connector)}</CardDescription>
         <CardTitle className="text-lg">{detail.title}</CardTitle>
         <div className="evidence-version-callout mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-sm">
           <span>최신 <strong>{latest ? `v${latest.version_no}` : "—"}</strong></span>
-          <span aria-hidden="true" className="text-muted-foreground">·</span>
-          <span>사용 가능 <strong>{usable ? `v${usable.version_no}` : "없음"}</strong></span>
+          {automatic ? null : <><span aria-hidden="true" className="text-muted-foreground">·</span>
+          <span>사용 가능 <strong>{usable ? `v${usable.version_no}` : "없음"}</strong></span></>}
           {usable ? <span className="text-xs text-muted-foreground">({validityLabel(usable.validity_status, usable.expires_at)})</span> : null}
         </div>
-        {detail.usages.length > 1 ? <p className="evidence-reuse-note rounded-lg border px-3 py-2 text-xs leading-5"><Link2 className="mr-1 inline size-3.5" aria-hidden="true" />연결된 <strong>{detail.usages.length}개 통제</strong>에서 이 증적을 재사용합니다. 새 버전은 모든 통제에서 조회되고, 확인이 끝나야 사용 가능한 버전에 반영됩니다.</p> : null}
+        {detail.usages.length > 1 ? <p className="evidence-reuse-note rounded-lg border px-3 py-2 text-xs leading-5"><Link2 className="mr-1 inline size-3.5" aria-hidden="true" />연결된 <strong>{detail.usages.length}개 통제</strong>에서 이 증적을 재사용합니다.{automatic ? "" : " 새 버전은 모든 통제에서 조회되고, 확인이 끝나야 사용 가능한 버전에 반영됩니다."}</p> : null}
       </CardHeader>
       <CardContent className="space-y-5 pt-5">
         <div className="flex flex-wrap gap-2">
+          {/* Collected evidence is judged in the control's test tab: the first thing offered is the way there. */}
+          {automatic ? detail.usages.slice(0, 3).map((usage) => <a className={buttonVariants({ size: "sm" })} href={`/control-items/${usage.instance_control_id}?tab=test`} key={usage.evidence_link_id}><ShieldCheck aria-hidden="true" /> 판정 보기 · {usage.common_control.control_key}</a>) : null}
+          {automatic && detail.usages.length > 3 ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href="#usage-title">외 {detail.usages.length - 3}개 통제</a> : null}
           {automatic ? null : <Button onClick={onNewVersion} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 새 버전 등록</Button>}
           <Button onClick={onLinkControls} size="sm" type="button" variant="outline"><Link2 aria-hidden="true" /> 다른 통제에 연결</Button>
           {downloadable ? <Button onClick={() => onDownload(downloadable)} size="sm" type="button" variant="outline"><Download aria-hidden="true" /> 다운로드 v{downloadable.version_no}</Button> : null}
@@ -455,7 +469,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {/* Only unused evidence can leave the library; a linked one must be unlinked first so no control loses it silently. */}
           {!automatic && detail.usages.length === 0 ? <Button onClick={() => { if (window.confirm(`'${detail.title}'을(를) 목록에서 내립니다. 버전과 이력은 남습니다.`)) onArchive(); }} size="sm" type="button" variant="outline"><Archive aria-hidden="true" /> 보관 처리</Button> : null}
         </div>
-        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적입니다. 원본을 고치면 다음 수집 때 새 버전이 생기므로 여기서 파일을 올리지 않습니다.{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
+        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
 
         {detail.source_type === "connector" && job ? <div className="rounded-lg border p-3 text-sm">
           <div className="flex items-center justify-between gap-2"><span className="font-medium">최근 수집 작업</span><EvidenceBadge label={collectionStatusLabel[job.status]} tone={job.status === "failed" ? "danger" : job.status === "succeeded" ? "ok" : "wait"} /></div>
@@ -463,7 +477,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {job.failure_code ? <p className="mt-2 text-xs leading-5 text-destructive"><strong>{collectionFailureLabel[job.failure_code]}</strong> · {job.failure_detail}</p> : null}
         </div> : null}
 
-        {pending ? <section aria-label="확인 대기 버전" className="rounded-lg border p-3">
+        {pending && !automatic ? <section aria-label="확인 대기 버전" className="rounded-lg border p-3">
           <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">v{pending.version_no} 증적 확인</h2><EvidenceBadge label="확인 대기" tone="wait" /></div>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">요청한 대상·기간의 자료인지, 필수 항목과 서명이 있는지 확인합니다. 통제 준수 여부(Pass/Fail) 판정은 검증·재시험 탭에서 합니다.</p>
           {(EVIDENCE_API_MODE === "live" ? pending.permissions?.can_execute !== true : pending.reviewer?.id !== CURRENT_USER.id)
@@ -473,7 +487,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
               <Button onClick={() => onReject(pending)} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button>
             </div>}
           {/* The submitter or the current reviewer can hand the check to someone else; the server decides who may. */}
-          {automatic ? null : <div className="mt-3 flex items-center gap-2 text-xs"><span className="shrink-0 text-muted-foreground">확인자 변경</span><Select value={pending.reviewer?.id ?? ""} onValueChange={(id) => { const next = reviewers.find((actor) => actor.id === id); if (next && next.id !== pending.reviewer?.id) onReviewer(pending, next); }}><SelectTrigger aria-label="확인자 변경" className="h-8 w-48"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
+          {automatic ? null : <div className="mt-3 grid gap-2 text-xs sm:flex sm:items-center"><span className="shrink-0 text-muted-foreground">확인자 변경</span><Select value={pending.reviewer?.id ?? ""} onValueChange={(id) => { const next = reviewers.find((actor) => actor.id === id); if (next && next.id !== pending.reviewer?.id) onReviewer(pending, next); }}><SelectTrigger aria-label="확인자 변경" className="h-8 w-full min-w-0 sm:w-48"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
         </section> : null}
 
         <section aria-labelledby="version-history-title">
@@ -482,12 +496,12 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
             {detail.versions.map((version) => <li id={"evidence-version-" + version.id} className={cn("rounded-lg border p-3 text-sm", version.id === detail.usable_version_id && "border-primary/50", version.id === requestedVersion && "bg-primary/5 ring-2 ring-primary")} key={version.id}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2"><strong>v{version.version_no}</strong>{version.id === detail.usable_version_id ? <Badge variant="secondary">사용 가능</Badge> : null}</span>
-                <EvidenceBadge label={version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
+                <EvidenceBadge label={automatic && version.review_status === "pending_review" ? "자동 판정" : version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={automatic && version.review_status === "pending_review" ? "neutral" : version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
               </div>
-              <dl className="mt-2 grid grid-cols-[5.5rem_1fr] gap-x-2 gap-y-1 text-xs">
+              <dl className="mt-2 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                 <dt className="text-muted-foreground">제출</dt><dd>{formatDateTime(version.submitted_at)} · {submitterName(version.submitted_by)}</dd>
                 {version.source_generated_at ? <><dt className="text-muted-foreground">원본 생성</dt><dd>{formatDateTime(version.source_generated_at)} <span className="text-muted-foreground">(수집 {formatDateTime(version.collected_at)})</span></dd></> : null}
-                <dt className="text-muted-foreground">확인</dt><dd>{version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>
+                <dt className="text-muted-foreground">확인</dt><dd>{automatic && !version.reviewed_by ? "자동 판정 (검증·재시험 탭)" : version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>
                 {version.coverage ? <><dt className="text-muted-foreground">대상 기간</dt><dd>{formatDate(version.coverage.start)} ~ {formatDate(version.coverage.end)}</dd></> : null}
                 <dt className="text-muted-foreground">유효기한</dt><dd>{version.expires_at ? `${formatDate(version.expires_at)} (${validityLabel(version.validity_status, version.expires_at)})` : "미지정"}</dd>
                 <dt className="text-muted-foreground">원본</dt><dd className="min-w-0">{version.storage_state === "stored" ? <span className="break-all">{version.file_name} · {formatBytes(version.size_bytes)} · <span className="font-mono">{shortDigest(version.digest)}</span> · {contentStatusLabel[version.content_status]}</span> : <span className="text-destructive">원본 미보관 · <span className="break-all">{version.original_url}</span></span>}</dd>
@@ -502,7 +516,10 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           <ul className="mt-2 divide-y rounded-lg border">
             {detail.usages.map((usage) => <li className="flex items-center justify-between gap-2 px-3 py-2 text-sm" key={usage.evidence_link_id}>
               <span className="min-w-0"><span className="block truncate font-medium">{usage.common_control.control_key} {usage.common_control.title}</span><span className="block text-xs text-muted-foreground">{usage.instance.name} · {usage.link_mode === "rolling" ? "최신 사용 가능 버전 사용" : "특정 버전 고정"} · {formatDate(usage.linked_at)} 연결</span></span>
-              <a aria-label={`${usage.common_control.control_key} 증적 탭 열기`} className={buttonVariants({ size: "icon", variant: "ghost" })} href={`/control-items/${usage.instance_control_id}?tab=evidence`}><ArrowRight aria-hidden="true" /></a>
+              {/* Collected evidence is judged by its test run, so the useful destination is the test tab, not the evidence tab. */}
+              {automatic
+                ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`/control-items/${usage.instance_control_id}?tab=test`}>판정 보기 <ArrowRight aria-hidden="true" /></a>
+                : <a aria-label={`${usage.common_control.control_key} 증적 탭 열기`} className={buttonVariants({ size: "icon", variant: "ghost" })} href={`/control-items/${usage.instance_control_id}?tab=evidence`}><ArrowRight aria-hidden="true" /></a>}
             </li>)}
             {detail.usages.length === 0 ? <li className="px-3 py-3 text-sm text-muted-foreground">연결된 통제가 없습니다.</li> : null}
           </ul>
@@ -545,11 +562,17 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={owner} onValueChange={setOwnerId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue placeholder="첫 통제 항목의 조직 범위" /></SelectTrigger><SelectContent>{ownerOptions.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent></Select></div>
           <div className="grid gap-1.5"><Label>확인자 {controlIds.length > 0 && EVIDENCE_API_MODE === "live" ? "(선택)" : "(필수)"}</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
-          <ClassificationSelect onChange={setClassification} value={classification} />
-          <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
-          <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
         </div>
-        <p className="text-xs text-muted-foreground">유효기한은 해당일 23:59:59 (KST)까지입니다. 대상 기간은 이 자료가 설명하는 기간(예: 3분기)입니다.</p>
+        {/* Rarely changed: kept one click away so the form shows only what is needed to register. */}
+        <details className="rounded-lg border px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium">추가 정보 (선택) · 보안 등급, 유효기한, 대상 기간</summary>
+          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+            <ClassificationSelect onChange={setClassification} value={classification} />
+            <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
+            <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">유효기한은 해당일 23:59:59 (KST)까지입니다. 대상 기간은 이 자료가 설명하는 기간(예: 3분기)입니다.</p>
+        </details>
       </div>
       <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button disabled={!ready} onClick={() => onSubmit({
         title,
