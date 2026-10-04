@@ -13,8 +13,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import time
 from typing import Any, Callable, Mapping, Sequence
 
+from botocore.exceptions import BotoCoreError, ClientError
 import psycopg
 
 from gapzero import ids, storage
@@ -36,6 +38,20 @@ LEGACY_SNAPSHOT_SCHEMA = "gapzero.live-verification-snapshot/v1"
 # Test & Review plan (for example the full Trivy secret scan).
 VALID_FREQUENCIES = {"daily", "weekly", "monthly", "quarterly", "semiannual", "annual"}
 OBSERVATION_FIELDS = ("source", "target", "reference", "observed_at", "judgment", "summary")
+# A connector reports ``unconnected`` when it could not use its server-side
+# settings at collection time (for CON-C-01: "CONTINUITY_EXPECTED_ASSETS 설정이
+# 없습니다").  Waiting a full cycle after an operator adds them leaves the
+# control on that stale result for a day or longer, so such controls are
+# re-collected by later worker runs.  A new snapshot is written only when the
+# outcome actually changed; it then starts the next regular cycle like a
+# scheduled run.  Retries run after every due snapshot, in a rotating order,
+# and stop at a count and a wall-clock budget so the worker's single
+# transaction stays short.
+SETUP_RETRY_CONNECTION_STATE = "unconnected"
+SETUP_RETRY_TRIGGER = "setup_retry"
+MAX_SETUP_RETRIES_PER_RUN = 20
+SETUP_RETRY_TIME_BUDGET_SECONDS = 120.0
+UNCONNECTED_COUNT_METADATA_KEY = "unconnected_observation_count"
 
 
 @dataclass(frozen=True)
@@ -101,6 +117,68 @@ def observations_from_snapshot(payload: object) -> list[dict[str, Any]]:
     return normalize_observations(raw) if isinstance(raw, list) else []
 
 
+def latest_stored_observations(connection: Connection, control_id: str) -> tuple[list[dict[str, Any]], str]:
+    """Read the newest immutable snapshot's observations from evidence storage.
+
+    Returns ``(observations, state)`` where state is ``available``,
+    ``pending`` (no snapshot yet) or ``unavailable`` (object missing, digest
+    mismatch or unreadable payload).  No provider is contacted.
+    """
+
+    row = connection.execute(
+        """
+        SELECT version.storage_reference,
+               version.metadata->>'storage_version_id' AS storage_version_id,
+               version.sha256
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+          AND version.storage_reference IS NOT NULL
+          AND version.content_status = 'available'
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
+        LIMIT 1
+        """,
+        (control_id,),
+    ).fetchone()
+    if row is None:
+        return [], "pending"
+
+    try:
+        raw = storage.get_bytes(row["storage_reference"], version_id=row["storage_version_id"])
+        digest = row["sha256"]
+        if not isinstance(digest, str) or not digest.startswith("sha256:"):
+            return [], "unavailable"
+        if sha256(raw).hexdigest() != digest.removeprefix("sha256:"):
+            return [], "unavailable"
+        payload = json.loads(raw.decode("utf-8"))
+        observations = observations_from_snapshot(payload)
+    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, BotoCoreError, ClientError):
+        return [], "unavailable"
+    return observations, "available"
+
+
+def _outcome_signature(observations: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, ...], ...]:
+    """What a re-collection must change before it is worth a new snapshot.
+
+    Connected observations compare by judgment only, so a provider summary
+    that embeds a count or a time does not create a snapshot on every worker
+    run.  Setup and availability messages are part of the outcome: replacing
+    one missing setting with another is a change the operator must see.
+    """
+
+    def text(value: Any) -> str:
+        return value if isinstance(value, str) else ""
+
+    return tuple(sorted(
+        (
+            text(item.get("source")), text(item.get("target")), text(item.get("reference")),
+            text(item.get("judgment")), text(item.get("connection_state")),
+            text(item.get("summary")) if item.get("connection_state") in {"unconnected", "unavailable"} else "",
+        )
+        for item in observations
+    ))
+
+
 def _latest_completed_at(connection: Connection, control_id: str) -> datetime | None:
     row = connection.execute(
         """
@@ -109,7 +187,7 @@ def _latest_completed_at(connection: Connection, control_id: str) -> datetime | 
         JOIN evidence.evidence_versions AS evidence
           ON evidence.id = snapshot.evidence_version_id
         WHERE snapshot.instance_control_id = %s
-          AND evidence.metadata ->> 'collection_trigger' IN ('initial', 'scheduled')
+          AND evidence.metadata ->> 'collection_trigger' IN ('initial', 'scheduled', 'setup_retry')
         ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
         LIMIT 1
         """,
@@ -407,6 +485,96 @@ def materialize_initial_snapshot_if_missing(
     )
 
 
+def pending_setup_observations(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    at: datetime | None = None,
+) -> list[dict[str, Any]] | None:
+    """Return the latest snapshot's observations when it is waiting on setup.
+
+    ``None`` means the latest snapshot is complete (or unreadable), so the
+    control simply waits for its next scheduled cycle.  The evidence object is
+    read only when the database cannot already rule a retry out: a passed run
+    holds no ``unconnected`` observation, and newer snapshots record how many
+    they hold.  A snapshot dated after ``at`` is left alone.
+    """
+
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-snapshot:{control.id}",))
+    latest = connection.execute(
+        """
+        SELECT run.status, snapshot.collected_at,
+               version.metadata->>'unconnected_observation_count' AS unconnected_observation_count
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN testing.test_runs AS run ON run.id = snapshot.test_run_id
+        JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
+        LIMIT 1
+        """,
+        (control.id,),
+    ).fetchone()
+    if latest is None or latest["status"] == "passed":
+        return None
+    collected_at = latest.get("collected_at")
+    if at is not None and isinstance(collected_at, datetime) and collected_at > at:
+        return None
+    if latest.get(UNCONNECTED_COUNT_METADATA_KEY) == "0":
+        return None
+    observations, state = latest_stored_observations(connection, control.id)
+    if state != "available":
+        return None
+    if not any(item.get("connection_state") == SETUP_RETRY_CONNECTION_STATE for item in observations):
+        return None
+    return observations
+
+
+def materialize_setup_retry(
+    connection: Connection,
+    control: ScheduledControl,
+    stored: list[dict[str, Any]],
+    *,
+    collected_at: datetime,
+    collect: Callable[[str], list[dict[str, Any]]] = live.collect,
+    instance_collect: InstanceCollect | None = None,
+    instance_mode: InstanceMode | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
+) -> dict[str, Any] | None:
+    """Re-collect a control whose last snapshot lacked connector settings.
+
+    The new snapshot is written only when the outcome differs from ``stored``
+    (for example the setting now exists and the backup check passed).  It is
+    recorded as ``setup_retry`` and, like a scheduled run, starts the next
+    regular cycle, so the screen's next test date matches the worker.
+    """
+
+    at = collected_at.astimezone(timezone.utc)
+    collected = _collect_observations(
+        connection,
+        control,
+        collected_at=at,
+        collect=collect,
+        instance_collect=instance_collect,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
+    )
+    if _outcome_signature(collected[0]) == _outcome_signature(stored):
+        return None
+    return _materialize(
+        connection,
+        control,
+        collected_at=at,
+        scheduled_for=at,
+        trigger=SETUP_RETRY_TRIGGER,
+        requested_by=SYSTEM_ACTOR_ID,
+        collect=collect,
+        instance_collect=instance_collect,
+        instance_mode=instance_mode,
+        collected=collected,
+    )
+
+
 def _materialize(
     connection: Connection,
     control: ScheduledControl,
@@ -420,8 +588,54 @@ def _materialize(
     instance_mode: InstanceMode | None = None,
     source_evidence_versions: SourceEvidenceVersions | None = None,
     source_evidence_errors: SourceEvidenceErrors | None = None,
+    collected: tuple[list[dict[str, Any]], tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
-    """Write one immutable provider snapshot after the caller chose its cycle."""
+    """Write one immutable provider snapshot after the caller chose its cycle.
+
+    ``collected`` carries observations the caller already gathered with
+    :func:`_collect_observations` (a setup retry compares them before
+    deciding to write); otherwise the providers are contacted here.
+    """
+
+    observations, source_version_ids = collected if collected is not None else _collect_observations(
+        connection,
+        control,
+        collected_at=collected_at,
+        collect=collect,
+        instance_collect=instance_collect,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
+    )
+    # The rules also declare how this one instance control is verified
+    # (자동/하이브리드).  It is recorded on the snapshot instead of changing the
+    # control-wide published definition, so other instances keep their mode.
+    collection_mode = (instance_mode or live.instance_collection_mode)(control.control_key, control.instance_id)
+    if collection_mode:
+        _ensure_published_definition(connection, control)
+    return _write_snapshot(
+        connection,
+        control,
+        collected_at=collected_at,
+        scheduled_for=scheduled_for,
+        trigger=trigger,
+        requested_by=requested_by,
+        observations=observations,
+        source_version_ids=source_version_ids,
+        collection_mode=collection_mode,
+    )
+
+
+def _collect_observations(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime,
+    collect: Callable[[str], list[dict[str, Any]]],
+    instance_collect: InstanceCollect | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
+) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """Contact the control's providers and return normalized observations."""
 
     # Control-keyed collectors apply to every instance; instance-scoped Drive
     # collectors apply only to their configured instance.
@@ -445,12 +659,21 @@ def _materialize(
                 "summary": "판정 원본을 GRC Evidence Version으로 보관하지 못했습니다.",
             },
         ])
-    # The rules also declare how this one instance control is verified
-    # (자동/하이브리드).  It is recorded on the snapshot instead of changing the
-    # control-wide published definition, so other instances keep their mode.
-    collection_mode = (instance_mode or live.instance_collection_mode)(control.control_key, control.instance_id)
-    if collection_mode:
-        _ensure_published_definition(connection, control)
+    return observations, source_version_ids
+
+
+def _write_snapshot(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime,
+    scheduled_for: datetime,
+    trigger: str,
+    requested_by: str,
+    observations: list[dict[str, Any]],
+    source_version_ids: tuple[str, ...],
+    collection_mode: str | None,
+) -> dict[str, Any]:
     judgment = judgment_for(observations)
     automated_judgment = judgment
     # TVM is a genuine hybrid contract. A passing export comparison alone
@@ -501,6 +724,9 @@ def _materialize(
             "control_key": control.control_key,
             "judgment": judgment,
             "observation_count": len(observations),
+            UNCONNECTED_COUNT_METADATA_KEY: sum(
+                item.get("connection_state") == SETUP_RETRY_CONNECTION_STATE for item in observations
+            ),
         }
         if tvm_hybrid:
             metadata["automated_judgment"] = automated_judgment
@@ -662,8 +888,13 @@ def run_due_snapshots(
     instance_id: str | None = None,
     source_evidence_versions: SourceEvidenceVersions | None = None,
     source_evidence_errors: SourceEvidenceErrors | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[dict[str, Any]]:
     """Create a missing initial snapshot, then run currently due cycles once.
+
+    Afterwards, controls that were not due but whose latest snapshot reported
+    missing connector settings are re-collected (see
+    :func:`materialize_setup_retry`), within a count and time budget.
 
     Each control runs in its own savepoint: one failing control is reported
     (``error``) without rolling back the snapshots of every other control.
@@ -673,6 +904,7 @@ def run_due_snapshots(
     and also skips control-keyed providers.
     """
 
+    started = clock()
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     created: list[dict[str, Any]] = []
     canary = only_instance_rules or bool(instance_id)
@@ -701,6 +933,7 @@ def run_due_snapshots(
         options["source_evidence_errors"] = source_evidence_errors
     if canary:
         options["collect"] = lambda key: []
+    not_due: list[ScheduledControl] = []
     for control in controls:
         savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
         try:
@@ -710,6 +943,45 @@ def run_due_snapshots(
                     created.append(initial)
                 elif (scheduled := materialize_control_if_due(connection, control, collected_at=at, **options)) is not None:
                     created.append(scheduled)
+                else:
+                    not_due.append(control)
         except Exception as error:  # noqa: BLE001 - reported per control, never hides other controls
-            created.append({"instance_control_id": control.id, "control_key": control.control_key, "error": type(error).__name__, "detail": str(error)[:300]})
+            created.append(_control_error(control, error))
+
+    # A canary run never contacts control-keyed providers, so it cannot tell
+    # whether missing settings have since been added.
+    if canary:
+        return created
+    setup_retries = 0
+    for control in setup_retry_order(not_due, at):
+        if setup_retries >= MAX_SETUP_RETRIES_PER_RUN or clock() - started >= SETUP_RETRY_TIME_BUDGET_SECONDS:
+            break
+        savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+        try:
+            with savepoint:
+                stored = pending_setup_observations(connection, control, at=at)
+                if stored is None:
+                    continue
+                setup_retries += 1
+                if (retried := materialize_setup_retry(connection, control, stored, collected_at=at, **options)) is not None:
+                    created.append(retried)
+        except Exception as error:  # noqa: BLE001 - reported per control, never hides other controls
+            created.append(_control_error(control, error))
     return created
+
+
+def _control_error(control: ScheduledControl, error: Exception) -> dict[str, Any]:
+    return {"instance_control_id": control.id, "control_key": control.control_key, "error": type(error).__name__, "detail": str(error)[:300]}
+
+
+def setup_retry_order(controls: Sequence[ScheduledControl], at: datetime) -> list[ScheduledControl]:
+    """Rotate the retry candidates every 15 minutes.
+
+    The per-run budget could otherwise be spent on the same permanently
+    unconfigured controls forever, starving a control later in id order.
+    """
+
+    if not controls:
+        return []
+    offset = int(at.timestamp() // 900) % len(controls)
+    return [*controls[offset:], *controls[:offset]]
