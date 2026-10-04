@@ -5,7 +5,6 @@ import type {
   InstanceControlRegister,
   InstanceControlRegisterRow,
   InstanceControlSummary,
-  InstanceOverview,
   InstanceType as ApiInstanceType,
   LatestJudgment,
 } from "@/lib/api-types";
@@ -321,19 +320,15 @@ const apiInstanceTypes: Record<InstanceType, ApiInstanceType> = {
 
 type InstanceSeed = {
   compliance: Pick<InstanceComplianceMetric, "passed" | "failed" | "approved_exceptions">;
-  evidence: InstanceOverview["evidence"];
-  retestDue: number;
-  highCritical: number;
-  evidenceLinked: number;
 };
 
 // Every Instance is provisioned from the same release, so the denominator is the catalog
 // size (frameworkStats.total) and untested is whatever is neither passed nor failed.
 const instanceSeeds: Record<string, InstanceSeed> = {
-  "030001000001": { compliance: { passed: 76, failed: 18, approved_exceptions: 1 }, evidence: { due: 9, overdue: 3, approved: 88 }, retestDue: 4, highCritical: 2, evidenceLinked: 94 },
-  "030001000002": { compliance: { passed: 40, failed: 34, approved_exceptions: 0 }, evidence: { due: 15, overdue: 7, approved: 52 }, retestDue: 9, highCritical: 5, evidenceLinked: 74 },
-  "030001000003": { compliance: { passed: 112, failed: 2, approved_exceptions: 0 }, evidence: { due: 3, overdue: 0, approved: 115 }, retestDue: 1, highCritical: 0, evidenceLinked: 118 },
-  "030001000004": { compliance: { passed: 102, failed: 1, approved_exceptions: 0 }, evidence: { due: 4, overdue: 1, approved: 103 }, retestDue: 1, highCritical: 0, evidenceLinked: 106 },
+  "030001000001": { compliance: { passed: 76, failed: 18, approved_exceptions: 1 } },
+  "030001000002": { compliance: { passed: 40, failed: 34, approved_exceptions: 0 } },
+  "030001000003": { compliance: { passed: 112, failed: 2, approved_exceptions: 0 } },
+  "030001000004": { compliance: { passed: 102, failed: 1, approved_exceptions: 0 } },
 };
 
 function complianceMetric(seed: InstanceSeed): InstanceComplianceMetric {
@@ -424,38 +419,6 @@ function registerRow(route: ControlItemRoute, controlIndex: number): InstanceCon
 /** Mock for `GET /instances/{instanceId}`. Returns undefined where the API would return 404. */
 export function getInstanceResponse(instanceId: string): ApiInstance | undefined {
   return apiInstances.find((instance) => instance.id === instanceId);
-}
-
-/** Mock for `GET /instances/{instanceId}/overview`. Returns undefined where the API would return 404. */
-export function getInstanceOverviewResponse(instanceId: string): InstanceOverview | undefined {
-  const instance = getInstanceResponse(instanceId);
-  if (!instance?.instance_summary) return undefined;
-  const seed = instanceSeeds[instanceId];
-  const { compliance, open_issues } = instance.instance_summary;
-  const rows = getInstanceControlRegisterResponse(instanceId)?.data ?? [];
-  return {
-    instance,
-    as_of: MOCK_AS_OF,
-    linked_instance_controls: {
-      total: compliance.denominator,
-      healthy: compliance.passed,
-      needs_attention: compliance.failed,
-      testing: compliance.untested,
-    },
-    coverage: {
-      as_of: MOCK_AS_OF,
-      calculation_version: MOCK_CALCULATION_VERSION,
-      metrics: [{ name: "evidence_linked", numerator: seed.evidenceLinked, denominator: compliance.denominator, excluded_count: 0, exclusions: [] }],
-    },
-    compliance,
-    evidence: seed.evidence,
-    tests: { passed: compliance.passed, failed: compliance.failed, pending: compliance.untested, retest_due: seed.retestDue },
-    issues: { open: open_issues, high_critical: seed.highCritical, active_exceptions: compliance.approved_exceptions },
-    next_review_window: {
-      due_before: "2026-10-02T00:00:00Z",
-      instance_control_ids: rows.filter((row) => row.latest_judgment === "failed").map((row) => row.instance_control_id),
-    },
-  };
 }
 
 /** Mock for `GET /instances/{instanceId}/instance-controls`. Returns undefined where the API would return 404. */

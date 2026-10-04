@@ -281,17 +281,20 @@ export type CoverageMetricSet = {
   metrics: CoverageMetric[];
 };
 
-/** Response of `GET /instances/{instanceId}/overview`. */
+/** Response of `GET /instances/{instanceId}/overview` (PostgreSQL only; the SQLite demo answers 501). */
 export type InstanceOverview = {
   instance: Instance;
   as_of: Timestamp;
+  /** Operational state groups: healthy = operating, testing = under_review, needs_attention = the other five states. */
   linked_instance_controls: {
     total: number;
     healthy: number;
     needs_attention: number;
     testing: number;
   };
+  /** One metric, `usable_evidence_control_coverage`; automated-collection controls are excluded from its denominator. */
   coverage: CoverageMetricSet;
+  /** Same metric as `instance_summary.compliance`. */
   compliance: InstanceComplianceMetric;
   evidence: {
     due: number;
@@ -301,15 +304,20 @@ export type InstanceOverview = {
   tests: {
     passed: number;
     failed: number;
+    /** All linked controls minus passed minus failed. */
     pending: number;
+    /** Controls in the retest_due state; may overlap with failed. */
     retest_due: number;
   };
   issues: {
+    /** Issues that are not closed. */
     open: number;
     high_critical: number;
+    /** Active, unexpired exceptions. No approval operation exists yet. */
     active_exceptions: number;
   };
-  next_review_window: {
+  /** Planned; not returned until per-control review cadence data is migrated. */
+  next_review_window?: {
     due_before: Timestamp;
     instance_control_ids: InstanceControlId[];
   };
