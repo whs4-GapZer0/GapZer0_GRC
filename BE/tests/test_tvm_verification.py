@@ -240,7 +240,7 @@ class TVMVerificationTests(unittest.TestCase):
         config = settings(key)
         with patch.dict("os.environ", config), patch.object(sheets.runtime_settings, "_secret_values", return_value={}):
             self.assertIn((key, INSTANCE), live.instance_collector_targets())
-            self.assertEqual(live.instance_collection_mode(key, INSTANCE), "hybrid_collection")
+            self.assertEqual(live.instance_collection_mode(key, INSTANCE), "automated_collection")
             self.assertIsNone(live.instance_collection_mode(key, OTHER))
         links = sheets.document_links(settings=config, source=Source(fixtures(key)), instance_id=INSTANCE)
         scoped = [link for link in links if key in link.control_keys]
@@ -314,28 +314,19 @@ class HybridConnection:
         return Query()
 
 
-class TVMHybridGateTests(unittest.TestCase):
+class TVMAutomatedSnapshotTests(unittest.TestCase):
     selected = {"id": "090001000001", "instance_id": INSTANCE, "control_key": "TVM-C-06",
-                "collection_mode": "hybrid_collection", "test_definition_revision_id": 1, "frequency": "ad_hoc"}
+                "collection_mode": "automated_collection", "test_definition_revision_id": 1, "frequency": "ad_hoc"}
     checklist = [{"question_id": "Q1", "perspective": "Design", "question": "Review source"}]
 
-    def test_manual_review_requires_latest_passing_snapshot_with_sources(self):
-        cases = [
-            (None, "inconclusive"),
-            ({"evidence_version_id": "older", "automated_judgment": "passed", "has_sources": True}, "inconclusive"),
-            ({"evidence_version_id": "120001000001", "automated_judgment": "passed", "has_sources": False}, "inconclusive"),
-            ({"evidence_version_id": "120001000001", "automated_judgment": "failed", "has_sources": True}, "failed"),
-            ({"evidence_version_id": "120001000001", "automated_judgment": "inconclusive", "has_sources": True}, "inconclusive"),
-            ({"evidence_version_id": "120001000001", "automated_judgment": "passed", "has_sources": True}, "passed"),
-        ]
-        for latest, expected in cases:
-            with self.subTest(latest=latest), patch.object(manual.ids, "next_id", return_value="160001000001"):
-                receipt = manual.record_result(HybridConnection(latest), self.selected, Caller(id="010000000000", display_name="Test"),
-                                              evidence_version_id="120001000001", checked_question_ids=["Q1"],
-                                              checklist=self.checklist, completed_at=NOW)
-                self.assertEqual(receipt["judgment"], expected)
+    def test_manual_checklist_is_not_accepted_for_automated_tvm(self):
+        with self.assertRaises(manual.ApiProblem) as raised:
+            manual.record_result(HybridConnection(), self.selected, Caller(id="010000000000", display_name="Test"),
+                                 evidence_version_id="120001000001", checked_question_ids=["Q1"],
+                                 checklist=self.checklist, completed_at=NOW)
+        self.assertEqual(raised.exception.code, "MANUAL_VERIFICATION_NOT_CONFIGURED")
 
-    def test_automated_snapshot_waits_for_manual_review_and_pins_sources(self):
+    def test_passing_automated_snapshot_passes_the_control_and_pins_sources(self):
         connection = HybridConnection()
         control = snapshots.ScheduledControl(id=self.selected["id"], instance_id=INSTANCE, common_control_id="080000000117",
                                              control_key="TVM-C-06", title="TVM", frequency="daily", created_at=NOW)
@@ -344,15 +335,17 @@ class TVMHybridGateTests(unittest.TestCase):
             receipt = snapshots._materialize(connection, control, collected_at=NOW, scheduled_for=NOW, trigger="initial",
                                              requested_by="010000000000", collect=lambda key: [],
                                              instance_collect=lambda key, instance: collect(key, fixtures(key)),
-                                             instance_mode=lambda key, instance: "hybrid_collection",
+                                             instance_mode=lambda key, instance: "automated_collection",
                                              source_evidence_versions={(control.control_key, INSTANCE): ("120001000002",)})
         payload = json.loads(put.call_args.args[1])
-        self.assertEqual(receipt["judgment"], "inconclusive")
-        self.assertEqual(payload["automated_judgment"], "passed")
+        self.assertEqual(receipt["judgment"], "passed")
+        self.assertNotIn("automated_judgment", payload)
         self.assertEqual(payload["source_evidence_version_ids"], ["120001000002"])
         self.assertEqual(payload["live_observations"][0]["judgment"], "passed")
         source_links = [params for statement, params in connection.executed if "'source_document'" in statement]
         self.assertEqual(source_links, [(receipt["test_run_id"], "120001000002")])
+        summaries = [params[5] for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement]
+        self.assertTrue(summaries and all("수동 검토" not in summary for summary in summaries))
 
     def test_saved_original_bytes_are_used_and_tampering_is_inconclusive(self):
         from openpyxl import Workbook

@@ -1,4 +1,4 @@
-"""Real PostgreSQL checks for TVM revisions and hybrid Evidence Version gating."""
+"""Real PostgreSQL checks for automated TVM revisions and pinned source Evidence Versions."""
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -11,8 +11,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 
-from gapzero.auth import Caller
-from gapzero.verification import manual, service, snapshots
+from gapzero.verification import service, snapshots
 from gapzero.verification.connectors import google_sheets as sheets
 
 
@@ -63,43 +62,31 @@ class TVMRepositoryTest(unittest.TestCase):
             return snapshots._materialize(db, control, collected_at=at, scheduled_for=at, trigger="initial",
                                           requested_by=ACTOR, collect=lambda key: [],
                                           instance_collect=lambda key, instance: [sheets.observation("TVM", "source", judgment, "fixture")],
-                                          instance_mode=lambda key, instance: "hybrid_collection",
+                                          instance_mode=lambda key, instance: "automated_collection",
                                           source_evidence_versions={("TVM-C-06", INSTANCE): (SOURCE,)})
 
-    def review(self, db, version):
-        selected = service.control(db, CONTROL, {INSTANCE})
-        checklist = selected["manual_checklist"]
-        return manual.record_result(db, selected, Caller(id=ACTOR, display_name="TVM reviewer"),
-                                    evidence_version_id=version, checked_question_ids=[q["question_id"] for q in checklist],
-                                    checklist=checklist, completed_at=NOW + timedelta(minutes=1))
-
-    def test_automatic_half_waits_then_exact_snapshot_manual_review_passes(self):
+    def test_passing_snapshot_passes_without_manual_review_and_pins_sources(self):
         with self.connection() as db:
             receipt = self.snapshot(db)
-            self.assertEqual(receipt["judgment"], "inconclusive")
+            self.assertEqual(receipt["judgment"], "passed")
             selected = service.control(db, CONTROL, {INSTANCE})
-            self.assertEqual(selected["collection_mode"], "hybrid_collection")
-            self.assertTrue(selected["manual_checklist"])
+            self.assertEqual(selected["collection_mode"], "automated_collection")
+            self.assertEqual(selected["manual_checklist"], [])
             source = db.execute("SELECT evidence_version_id FROM testing.test_run_evidence WHERE test_run_id=%s AND purpose='source_document'",
                                 (receipt["test_run_id"],)).fetchone()
             self.assertEqual(source["evidence_version_id"], SOURCE)
-            reviewed = self.review(db, receipt["evidence_version_id"])
-            self.assertEqual(reviewed["judgment"], "passed")
-            db.commit()
-        with self.connection() as db:
-            with self.assertRaises(psycopg.errors.RaiseException):
-                db.execute("UPDATE testing.test_runs SET status='failed' WHERE id=%s", (reviewed["test_run_id"],))
+            run = db.execute("SELECT status, finding_summary FROM testing.test_runs WHERE id=%s", (receipt["test_run_id"],)).fetchone()
+            self.assertEqual(run["status"], "passed")
+            self.assertNotIn("수동 검토", run["finding_summary"])
 
-    def test_older_snapshot_review_cannot_override_a_new_failure(self):
+    def test_later_failed_snapshot_is_the_latest_judgment(self):
         with self.connection() as db:
-            older = self.snapshot(db)
+            self.snapshot(db)
             latest = self.snapshot(db, "failed", NOW + timedelta(seconds=1))
             self.assertEqual(latest["judgment"], "failed")
-            reviewed = self.review(db, older["evidence_version_id"])
-            self.assertEqual(reviewed["judgment"], "inconclusive")
 
-    def test_migration_is_idempotent_and_preserves_an_executed_revision(self):
-        migration = (ROOT / "database/migrations/0030_publish_tvm_hybrid_verification.sql").read_text(encoding="utf-8")
+    def test_migration_is_idempotent_and_preserves_an_executed_hybrid_revision(self):
+        migration = (ROOT / "database/migrations/0038_publish_tvm_automated_without_checklist.sql").read_text(encoding="utf-8")
         with self.connection() as db:
             before = db.execute("SELECT count(*) AS total FROM testing.test_definition_revisions").fetchone()["total"]
             db.execute(migration)
@@ -107,14 +94,17 @@ class TVMRepositoryTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) AS total FROM testing.test_definition_revisions").fetchone()["total"], before)
             selected = service.control(db, CONTROL, {INSTANCE})
             revision = selected["test_definition_revision_id"]
-            # Model a previously published manual contract with a historical run.
-            db.execute("UPDATE testing.test_definition_revisions SET description='historical contract', collection_mode='manual_upload' WHERE id=%s", (revision,))
+            # Model the previously published hybrid contract with a historical run.
+            db.execute("""UPDATE testing.test_definition_revisions
+                          SET description='historical hybrid contract', collection_mode='hybrid_collection',
+                              manual_checklist='[{"question_id":"Q1","perspective":"Design","question":"Review"}]'::jsonb
+                          WHERE id=%s""", (revision,))
             db.execute("""INSERT INTO testing.test_runs(id,instance_control_id,test_definition_revision_id,executed_by,status,completed_at)
-                          VALUES ('160002900001',%s,%s,%s,'passed',%s)""", (CONTROL, revision, ACTOR, NOW))
+                          VALUES ('160002900001',%s,%s,%s,'inconclusive',%s)""", (CONTROL, revision, ACTOR, NOW))
             db.execute(migration)
             old = db.execute("SELECT description,collection_mode FROM testing.test_definition_revisions WHERE id=%s", (revision,)).fetchone()
-            self.assertEqual(old, {"description": "historical contract", "collection_mode": "manual_upload"})
+            self.assertEqual(old, {"description": "historical hybrid contract", "collection_mode": "hybrid_collection"})
             latest = service.control(db, CONTROL, {INSTANCE})
             self.assertNotEqual(latest["test_definition_revision_id"], revision)
-            self.assertEqual(latest["collection_mode"], "hybrid_collection")
-            self.assertEqual(latest["manual_checklist"], selected["manual_checklist"])
+            self.assertEqual(latest["collection_mode"], "automated_collection")
+            self.assertEqual(latest["manual_checklist"], [])
