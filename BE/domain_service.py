@@ -368,9 +368,11 @@ def instance_overview(s, row, p):
             COALESCE(SUM(CASE WHEN i.severity IN ('critical','high') THEN 1 ELSE 0 END), 0) AS high_critical
         FROM grc_issues i JOIN grc_instance_controls ic ON ic.id=i.instance_control_id
         WHERE ic.instance_id=? AND i.status!='closed'""", (row["id"],))
+    # Same rule as the exception_active state (0041): approved and not expired at as_of.
     exceptions = s.one("""SELECT COUNT(*) AS n FROM grc_exceptions e
         JOIN grc_instance_controls ic ON ic.id=e.instance_control_id
-        WHERE ic.instance_id=? AND e.status='active'""", (row["id"],))
+        WHERE ic.instance_id=? AND e.status='active'
+          AND e.expiry_at IS NOT NULL AND e.expiry_at > ?::timestamptz""", (row["id"], at))
     evidence = evidence_service.summary(s.connection, instance_id=row["id"])
     total = len(states)
     return dict(

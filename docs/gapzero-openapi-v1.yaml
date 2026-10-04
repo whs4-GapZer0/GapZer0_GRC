@@ -2271,7 +2271,7 @@ components:
             active_exceptions:
               type: integer
               minimum: 0
-              description: Exceptions whose status is active. No approval operation exists yet, so this is 0 until one is added.
+              description: Exceptions whose status is active and whose expires_at is set and later than as_of, the same rule as the exception_active state. No approval operation exists yet, so this is 0 until one is added.
         next_review_window:
           type: object
           description: >-

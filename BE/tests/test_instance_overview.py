@@ -195,6 +195,13 @@ class PostgresOverviewTest(unittest.TestCase):
                    VALUES ('507700000001',%s,'fixture','active',now()+interval '30 days')""",
                 (self.controls["GOV-C-06"]["id"],),
             )
+            # Still marked active but no longer in force: neither counts.
+            db.execute(
+                """INSERT INTO workflow.exceptions(id,instance_control_id,rationale,status,expires_at)
+                   VALUES ('507700000002',%s,'fixture','active',now()-interval '1 day'),
+                          ('507700000003',%s,'fixture','active',NULL)""",
+                (self.controls["GOV-C-07"]["id"], self.controls["GOV-C-08"]["id"]),
+            )
         overview = self.overview()
         total = overview["linked_instance_controls"]["total"]
         self.assertEqual(overview["compliance"]["denominator"], total)
