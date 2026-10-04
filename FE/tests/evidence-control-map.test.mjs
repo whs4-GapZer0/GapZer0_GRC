@@ -78,6 +78,65 @@ test("duplicate evidence collapses to the newest asset and keeps every Instance 
   assert.equal(items[1].relations.length, 1);
 });
 
+const connectorSource = (source, usages, latest = "2026-10-04T00:00:00Z") => ({
+  source,
+  latest_collected_at: latest,
+  usages: usages.map(([instanceControlId, instance, controlKey, connected = true]) => ({
+    instance_control_id: instanceControlId,
+    instance: { id: instance.toLowerCase(), name: instance },
+    common_control: { control_key: controlKey, title: `${controlKey} 통제` },
+    collected_at: latest,
+    judgment: "passed",
+    observation_count: 1,
+    connection_state: connected ? "connected" : "unconnected",
+    snapshot_evidence_version_id: `snap-${instanceControlId}`,
+  })),
+});
+
+test("connector sources known only from snapshots are listed with every control that used them", () => {
+  const statuses = new Map([["a-iam", { judgment: "failed", testedAt: "2026-10-04T00:00:00Z" }]]);
+  const items = buildEvidenceControlItems([
+    detail({ id: "doc", title: "01_정보보호및개인정보보호_정책서", submittedAt: "2026-09-01T00:00:00Z", usages: [usage("a-gov", "치뽀컴퍼니", "GOV-C-01")] }),
+  ], statuses, [
+    connectorSource("AWS IAM Credential Report", [["a-iam", "치뽀컴퍼니", "IAM-C-01"], ["b-iam", "플랫폼", "IAM-C-01"]]),
+    connectorSource("AWS Backup", [["b-con", "플랫폼", "CON-C-01", false]], "2026-10-03T00:00:00Z"),
+  ]);
+
+  assert.deepEqual(items.map((item) => [item.kind, item.title]), [
+    ["connector", "AWS IAM Credential Report"],
+    ["connector", "AWS Backup"],
+    ["evidence", "01_정보보호및개인정보보호_정책서"],
+  ]);
+  const iam = items[0];
+  assert.equal(iam.classification, null);
+  assert.deepEqual(iam.relations.map((relation) => [relation.instanceName, relation.judgment, relation.collection.connected]), [
+    ["치뽀컴퍼니", "failed", true],
+    ["플랫폼", "unknown", true],
+  ]);
+  assert.equal(items[1].relations[0].collection.connected, false);
+});
+
+test("a connector source stored as evidence with the same name folds into that evidence row", () => {
+  const items = buildEvidenceControlItems([
+    detail({ id: "iam-report", title: "AWS IAM Credential Report.csv", submittedAt: "2026-10-04T01:00:00Z", usages: [usage("a-iam", "치뽀컴퍼니", "IAM-C-01")] }),
+  ], new Map(), [
+    connectorSource("AWS IAM Credential Report", [["a-iam", "치뽀컴퍼니", "IAM-C-01"], ["a-iam3", "치뽀컴퍼니", "IAM-C-03"]]),
+  ]);
+
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "evidence");
+  assert.deepEqual(items[0].relations.map((relation) => [relation.controlKey, Boolean(relation.collection)]), [["IAM-C-01", false], ["IAM-C-03", true]]);
+});
+
+test("mock connector sources reach the internal management map", async () => {
+  const snapshot = await loadEvidenceControlMap();
+  const s3 = snapshot.items.find((item) => item.title === "AWS S3 API");
+
+  assert.equal(s3?.kind, "connector");
+  assert.deepEqual(s3.relations.map((relation) => relation.controlKey), ["SCF-C-01"]);
+  assert.deepEqual(snapshot.notices, []);
+});
+
 test("evidence identity ignores file extension, spacing, case and Unicode normalization", () => {
   assert.equal(evidenceIdentity("01_정보보호및개인정보보호_정책서.docx"), evidenceIdentity("01_정보보호및개인정보보호_정책서".normalize("NFD")));
   assert.equal(evidenceIdentity("IAM  Credential 연동 현황 "), evidenceIdentity("iam credential 연동 현황"));

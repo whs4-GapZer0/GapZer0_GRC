@@ -15,6 +15,7 @@ import type {
   AuditPackageRow,
   CollectionJob,
   EvidenceAssetId,
+  EvidenceConnectorSourceList,
   EvidenceDetail,
   EvidenceLibraryItem,
   EvidenceLibraryItemPage,
@@ -45,6 +46,7 @@ import {
   evidenceActors,
   findMockControl,
   instanceControlIdFor,
+  mockConnectorSources,
   seedAssets,
   seedCollectionJobs,
   seedLinks,
@@ -317,6 +319,12 @@ export async function listEvidence(params: ListEvidenceParams = {}): Promise<Evi
     )
     .sort((a, b) => Date.parse(b.latest_version?.submitted_at ?? b.created_at) - Date.parse(a.latest_version?.submitted_at ?? a.created_at));
   return { data: clone(data), page: { next_cursor: null, limit: params.limit ?? 50, total_estimate: data.length } };
+}
+
+/** `GET /evidence/connector-sources` — connectors behind each control's latest Test & Review snapshot. */
+export async function listEvidenceConnectorSources(): Promise<EvidenceConnectorSourceList> {
+  if (LIVE) return live.listEvidenceConnectorSources();
+  return { as_of: now(), data: clone(mockConnectorSources) };
 }
 
 /** PROPOSED `GET /evidence/summary` — counts for the three top cards. */

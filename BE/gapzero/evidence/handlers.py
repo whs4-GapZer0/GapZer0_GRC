@@ -161,6 +161,11 @@ def list_evidence_requests() -> Response:
     return jsonify(page)
 
 
+def list_evidence_connector_sources() -> Response:
+    with db.transaction() as connection:
+        return jsonify(service.list_connector_sources(connection))
+
+
 def get_evidence_summary() -> Response:
     with db.transaction() as connection:
         return jsonify(service.summary(connection, instance_id=request.args.get("instance_id")))
@@ -362,6 +367,7 @@ HANDLERS = {
     "createEvidenceRequest": create_evidence_request,
     "listEvidenceRequests": list_evidence_requests,
     "getEvidenceSummary": get_evidence_summary,
+    "listEvidenceConnectorSources": list_evidence_connector_sources,
     "linkEvidence": link_evidence,
     "unlinkEvidence": unlink_evidence,
 }

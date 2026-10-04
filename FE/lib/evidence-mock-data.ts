@@ -8,6 +8,8 @@ import type {
   Classification,
   EvidenceAssetId,
   EvidenceConnector,
+  EvidenceConnectorSource,
+  EvidenceConnectorSourceUsage,
   EvidenceContentStatus,
   EvidenceLinkId,
   EvidenceLinkMode,
@@ -174,6 +176,41 @@ export const mockControls = {
   awsScf01: controlRef(AWS_PLATFORM, "SCF-C-01"),
   awsApp01: controlRef(AWS_PLATFORM, "APP-E-01"),
 };
+
+function connectorUsage(control: InstanceControlRef, judgment: EvidenceConnectorSourceUsage["judgment"], collectedAt: string, versionId: string, connected = true): EvidenceConnectorSourceUsage {
+  return {
+    instance_control_id: control.id,
+    instance: { id: control.instance_id, name: control.instance_name },
+    common_control: { control_key: control.control_key, title: control.title },
+    collected_at: collectedAt,
+    judgment,
+    observation_count: 1,
+    connection_state: connected ? "connected" : "unconnected",
+    snapshot_evidence_version_id: versionId,
+  };
+}
+
+/** Connector sources whose results live only in Test & Review snapshots (`GET /evidence/connector-sources`). */
+export const mockConnectorSources: EvidenceConnectorSource[] = [
+  {
+    source: "AWS S3 API",
+    latest_collected_at: "2026-09-25T01:00:00Z",
+    usages: [connectorUsage(mockControls.awsScf01, "passed", "2026-09-25T01:00:00Z", "120009000001")],
+  },
+  {
+    source: "AWS IAM Credential Report",
+    latest_collected_at: "2026-09-24T21:00:00Z",
+    usages: [
+      connectorUsage(mockControls.awsIam01, "failed", "2026-09-24T21:00:00Z", "120009000002"),
+      connectorUsage(mockControls.svcIam03, "passed", "2026-09-24T21:00:00Z", "120009000003"),
+    ],
+  },
+  {
+    source: "Trivy secret scan",
+    latest_collected_at: "2026-09-22T00:00:00Z",
+    usages: [connectorUsage(mockControls.awsApp01, "inconclusive", "2026-09-22T00:00:00Z", "120009000004", false)],
+  },
+];
 
 export function findMockControl(instanceControlId: InstanceControlId): InstanceControlRef | undefined {
   const known = Object.values(mockControls).find((control) => control.id === instanceControlId);

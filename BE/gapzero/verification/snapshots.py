@@ -52,6 +52,16 @@ SETUP_RETRY_TRIGGER = "setup_retry"
 MAX_SETUP_RETRIES_PER_RUN = 20
 SETUP_RETRY_TIME_BUDGET_SECONDS = 120.0
 UNCONNECTED_COUNT_METADATA_KEY = "unconnected_observation_count"
+# Older snapshots are indexed by connector source in bounded batches by the
+# worker (see :func:`index_missing_snapshot_sources`).
+SOURCE_INDEX_BATCH = 100
+SOURCE_INDEX_TIME_BUDGET_SECONDS = 30.0
+SOURCE_NAME_LIMIT = 200
+_MISSING_OBJECT_CODES = {"NoSuchKey", "NoSuchVersion", "404", "NotFound"}
+
+
+class StoredSnapshotUnavailable(ValueError):
+    """The stored object is missing, fails its digest check or is not a snapshot."""
 
 
 @dataclass(frozen=True)
@@ -144,17 +154,140 @@ def latest_stored_observations(connection: Connection, control_id: str) -> tuple
         return [], "pending"
 
     try:
-        raw = storage.get_bytes(row["storage_reference"], version_id=row["storage_version_id"])
-        digest = row["sha256"]
-        if not isinstance(digest, str) or not digest.startswith("sha256:"):
-            return [], "unavailable"
-        if sha256(raw).hexdigest() != digest.removeprefix("sha256:"):
-            return [], "unavailable"
-        payload = json.loads(raw.decode("utf-8"))
-        observations = observations_from_snapshot(payload)
-    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, BotoCoreError, ClientError):
+        observations = stored_snapshot_observations(row)
+    except (OSError, ValueError, KeyError, TypeError, BotoCoreError, ClientError):
         return [], "unavailable"
     return observations, "available"
+
+
+def stored_snapshot_observations(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Read one stored snapshot object and verify it against its recorded SHA-256.
+
+    ``row`` carries ``storage_reference``, ``storage_version_id`` and
+    ``sha256``.  A missing object, digest mismatch or non-snapshot payload
+    raises :class:`StoredSnapshotUnavailable`; storage transport errors are
+    raised unchanged so a caller can retry them later.
+    """
+
+    digest = row.get("sha256")
+    if not row.get("storage_reference") or not isinstance(digest, str) or not digest.startswith("sha256:"):
+        raise StoredSnapshotUnavailable("snapshot has no stored object or recorded digest")
+    try:
+        raw = storage.get_bytes(row["storage_reference"], version_id=row.get("storage_version_id"))
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code", "")) in _MISSING_OBJECT_CODES:
+            raise StoredSnapshotUnavailable("stored snapshot object is missing") from error
+        raise
+    except ValueError as error:  # larger than a snapshot can be
+        raise StoredSnapshotUnavailable(str(error)) from error
+    if sha256(raw).hexdigest() != digest.removeprefix("sha256:"):
+        raise StoredSnapshotUnavailable("stored snapshot does not match its recorded SHA-256")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise StoredSnapshotUnavailable("stored snapshot is not JSON") from error
+    if not isinstance(payload, dict) or payload.get("schema_version") not in {LEGACY_SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA}:
+        raise StoredSnapshotUnavailable("stored object is not a Test & Review snapshot")
+    return observations_from_snapshot(payload)
+
+
+def source_summaries(observations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Group a snapshot's observations by connector source, one row per source."""
+
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for item in observations:
+        source = item.get("source")
+        if isinstance(source, str) and source.strip():
+            groups.setdefault(source.strip()[:SOURCE_NAME_LIMIT], []).append(item)
+    return [
+        {
+            "source": source,
+            "judgment": judgment_for(items),  # type: ignore[arg-type]
+            "observation_count": len(items),
+            "unconnected_count": sum(item.get("connection_state") == SETUP_RETRY_CONNECTION_STATE for item in items),
+        }
+        for source, items in sorted(groups.items())
+    ]
+
+
+def record_snapshot_sources(
+    connection: Connection,
+    test_run_id: str,
+    observations: Sequence[Mapping[str, Any]] | None,
+    *,
+    status: str = "indexed",
+) -> int:
+    """Append the source index of one snapshot (``observations`` None: unavailable)."""
+
+    connection.execute(
+        "INSERT INTO testing.live_verification_snapshot_source_scans (test_run_id, status) VALUES (%s, %s)",
+        (test_run_id, status),
+    )
+    summaries = source_summaries(observations or [])
+    for summary in summaries:
+        connection.execute(
+            """
+            INSERT INTO testing.live_verification_snapshot_sources
+                (test_run_id, source, judgment, observation_count, unconnected_count)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (test_run_id, summary["source"], summary["judgment"], summary["observation_count"], summary["unconnected_count"]),
+        )
+    return len(summaries)
+
+
+def index_missing_snapshot_sources(
+    connection: Connection,
+    *,
+    limit: int = SOURCE_INDEX_BATCH,
+    clock: Callable[[], float] = time.monotonic,
+    budget_seconds: float = SOURCE_INDEX_TIME_BUDGET_SECONDS,
+) -> dict[str, int]:
+    """Index each control's latest snapshot that predates the source index.
+
+    Only the latest snapshot per control is read: it is what 사내 관리 shows.
+    New snapshots are indexed when they are written, so this converges after a
+    few worker runs.  A storage transport error leaves the snapshot for a later
+    run; a missing or tampered object is recorded as ``unavailable``.
+    """
+
+    started = clock()
+    rows = connection.execute(
+        """
+        SELECT latest.test_run_id, latest.storage_reference, latest.storage_version_id, latest.sha256
+        FROM (
+            SELECT DISTINCT ON (snapshot.instance_control_id)
+                   snapshot.test_run_id, snapshot.collected_at, version.storage_reference,
+                   version.metadata->>'storage_version_id' AS storage_version_id, version.sha256
+            FROM testing.live_verification_snapshots AS snapshot
+            JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
+            ORDER BY snapshot.instance_control_id, snapshot.collected_at DESC, snapshot.test_run_id DESC
+        ) AS latest
+        WHERE NOT EXISTS (
+            SELECT 1 FROM testing.live_verification_snapshot_source_scans AS scan
+            WHERE scan.test_run_id = latest.test_run_id
+        )
+        ORDER BY latest.collected_at DESC, latest.test_run_id DESC
+        LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()
+    counts = {"indexed": 0, "unavailable": 0, "deferred": 0}
+    for row in rows:
+        if clock() - started >= budget_seconds:
+            counts["deferred"] += 1
+            continue
+        try:
+            observations: list[dict[str, Any]] | None = stored_snapshot_observations(row)
+            status = "indexed"
+        except StoredSnapshotUnavailable:
+            observations, status = None, "unavailable"
+        except (OSError, BotoCoreError, ClientError):
+            counts["deferred"] += 1
+            continue
+        record_snapshot_sources(connection, row["test_run_id"], observations, status=status)
+        counts[status] += 1
+    return counts
 
 
 def _outcome_signature(observations: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, ...], ...]:
@@ -763,6 +896,7 @@ def _write_snapshot(
             """,
             (test_run_id, control.id, version_id, scheduled_for, collected_at, f"sha256:{digest}"),
         )
+        _record_sources_quietly(connection, test_run_id, observations)
         connection.execute("INSERT INTO audit.audit_streams (instance_id) VALUES (%s) ON CONFLICT (instance_id) DO NOTHING", (control.instance_id,))
         connection.execute(
             """
@@ -805,6 +939,21 @@ def _write_snapshot(
         "collected_at": iso(collected_at),
         "next_test_at": iso(next_test_at) if next_test_at is not None else None,
     }
+
+
+def _record_sources_quietly(connection: Connection, test_run_id: str, observations: Sequence[Mapping[str, Any]]) -> None:
+    """The source index is derived data: a failure must not lose the snapshot.
+
+    The insert runs in its own savepoint; an unindexed snapshot is picked up
+    by :func:`index_missing_snapshot_sources` on a later worker run.
+    """
+
+    savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+    try:
+        with savepoint:
+            record_snapshot_sources(connection, test_run_id, observations)
+    except psycopg.Error:
+        pass
 
 
 def due_controls(

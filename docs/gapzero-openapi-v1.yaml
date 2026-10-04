@@ -850,6 +850,21 @@ paths:
           description: Evidence summary counts
           content:
             application/json: { schema: { $ref: '#/components/schemas/EvidenceSummary' } }
+  /evidence/connector-sources:
+    get:
+      tags: [Evidence]
+      operationId: listEvidenceConnectorSources
+      summary: Connector sources behind each control's latest Test & Review snapshot
+      description: |
+        AWS IAM Credential Report, Trivy, Prowler 등 대부분의 연동 결과는 통제별 Test & Review
+        스냅샷 안에만 저장되어 별도 Evidence Asset이 없다. 이 조회는 통제마다 가장 최근 스냅샷이
+        사용한 연동 소스를 소스 단위로 묶어 반환한다. 원본 문서가 Evidence Asset으로 저장되는
+        Google Drive 계열 소스는 제외한다. 제공자를 호출하거나 스냅샷을 만들지 않는다.
+      responses:
+        '200':
+          description: Connector sources and the controls whose latest snapshot used them
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/EvidenceConnectorSourceList' } }
   /evidence/{evidenceId}/versions:
     parameters:
       - $ref: '#/components/parameters/EvidenceId'
@@ -2893,6 +2908,46 @@ components:
           type: integer
           minimum: 0
           description: Evidence assets with a usable version now (latest accepted version that has not expired).
+    EvidenceConnectorSourceList:
+      type: object
+      required: [as_of, data]
+      properties:
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/EvidenceConnectorSource' }
+    EvidenceConnectorSource:
+      type: object
+      required: [source, latest_collected_at, usages]
+      properties:
+        source: { type: string, description: Observation source name recorded by the connector, e.g. AWS IAM Credential Report }
+        latest_collected_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        usages:
+          type: array
+          items: { $ref: '#/components/schemas/EvidenceConnectorSourceUsage' }
+    EvidenceConnectorSourceUsage:
+      type: object
+      required: [instance_control_id, instance, common_control, collected_at, judgment, observation_count, connection_state, snapshot_evidence_version_id]
+      properties:
+        instance_control_id: { $ref: '#/components/schemas/InstanceControlId' }
+        instance: { $ref: '#/components/schemas/InstanceReference' }
+        common_control:
+          type: object
+          required: [control_key, title]
+          properties:
+            control_key: { type: string }
+            title: { type: string }
+        collected_at: { $ref: '#/components/schemas/NullableTimestamp' }
+        judgment:
+          type: string
+          enum: [passed, failed, inconclusive]
+          description: Aggregate judgment of this source's observations in the snapshot, not the control's overall result.
+        observation_count: { type: integer, minimum: 1 }
+        connection_state:
+          type: string
+          enum: [connected, unconnected]
+          description: unconnected when every observation of this source reported missing connector settings.
+        snapshot_evidence_version_id: { $ref: '#/components/schemas/Id' }
     EvidenceRequestSubmission:
       type: object
       required: [id, submission_no, evidence_version_id, evidence_asset_id, version_no, submitted_by, submitted_at, review_status]
