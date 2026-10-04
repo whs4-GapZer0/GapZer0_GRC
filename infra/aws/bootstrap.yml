@@ -34,6 +34,11 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional exact cross-account Chibbo posture-read role ARN. Leave empty to use this account's GapZeroReadOnlyRole.
+  ChibboTvmExporterRoleName:
+    Type: String
+    Default: chibbo-dev-tvm-exporter
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,64}$'
+    Description: The only IAM role allowed to write Chibbo TVM workbooks under exports/tvm/chibbo/.
   WebInstanceAmiId:
     Type: AWS::EC2::Image::Id
     Default: ami-0870825cefcaafcc8
@@ -142,7 +147,7 @@ Resources:
     Type: AWS::S3::BucketPolicy
     Metadata:
       com.aws.cloudformation.Context:
-        Description: Denies any request that does not use HTTPS.
+        Description: Denies any request that does not use HTTPS, and TVM export writes by anyone but the Chibbo exporter role.
     Properties:
       Bucket: !Ref EvidenceBucket
       PolicyDocument:
@@ -158,6 +163,16 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: false
+          - Sid: OnlyChibboExporterWritesTvmExports
+            # GRC judges the newest workbook under this prefix, so no other
+            # principal (GRC's own runtime role included) may write one.
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${EvidenceBucket.Arn}/exports/tvm/chibbo/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ChibboTvmExporterRoleName}'
 
   ApplicationDatabaseSecret:
     Type: AWS::SecretsManager::Secret
@@ -426,14 +441,17 @@ Resources:
                   - rds:DescribeDBInstanceAutomatedBackups
                 Resource: '*'
               - Sid: ListOnlyProwlerSourceArtifacts
-                # TVM-C-01 picks the newest fresh Prowler OCSF artifact, which
-                # needs ListObjectsV2 on this one prefix of the evidence bucket.
+                # TVM-C-01 picks the newest fresh Prowler OCSF artifact, and the
+                # Chibbo TVM-C-06/E-03/E-04 source reads the newest exporter
+                # workbook; both need ListObjectsV2 on exactly these prefixes.
                 Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt EvidenceBucket.Arn
                 Condition:
                   StringLike:
-                    's3:prefix': exports/prowler/chibbo/*
+                    's3:prefix':
+                      - exports/prowler/chibbo/*
+                      - exports/tvm/chibbo/*
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'

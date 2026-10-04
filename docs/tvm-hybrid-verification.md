@@ -36,6 +36,15 @@
 - 시스템 인스턴스마다 자기 범위의 행(`instance_id`)으로 판정한다. 사내 HR 시스템은 Microsoft 365·Entra ID(A-09) 변경·FIDO2 키 도입·Entra 로그인 이벤트, 자산관리 시스템은 NetBox(A-13)·노트북(A-12) 변경·이미지 도입·NetBox 이벤트다. 다른 인스턴스의 원본으로 판정하지 않는다.
 - 생성기는 grc 프로젝트 문서 `claude/chippo-ledgers.py`(openpyxl)이다. `python chippo-ledgers.py OUT_DIR 033957805657 038485873836 033659450142 032037214549`로 11~14를 만들고 같은 이름으로 폴더에 올린다.
 
+### 원천 시스템의 S3 내보내기
+
+`files` 항목에 `s3_prefix`를 주면 Drive 대신 증적 버킷(`EVIDENCE_BUCKET`)의 그 prefix 바로 아래에서 `local_file`과 확장자가 같은 **가장 최근 파일**을 읽는다. 예: `"chibbo_tvm_export": {"s3_prefix": "exports/tvm/chibbo/", "local_file": "chibbo-tvm-export.xlsx"}`.
+
+- 원천 시스템이 자기 신원으로 그 prefix에 쓰고, GRC 런타임 역할은 목록·읽기만 한다(`infra/aws/bootstrap.yml`의 `ListOnlyProwlerSourceArtifacts`에 prefix 등록 필요). GRC는 가장 최근 파일을 믿으므로, 버킷 정책 `OnlyChibboExporterWritesTvmExports`가 `exports/tvm/chibbo/`에는 치뽀 내보내기 역할(`ChibboTvmExporterRoleName`) 외의 쓰기를 모두 거부한다. GRC 런타임 역할도 쓸 수 없다.
+- 최신 파일이 48시간(`S3_EXPORT_MAX_AGE_HOURS`, 1~168)보다 오래됐거나, 같은 수정 시각의 파일이 둘 이상이거나, 하위 폴더에만 있으면 판정하지 않는다. 표의 최신성은 coverage가 따로 검사한다.
+- 읽은 바이트는 Drive 파일과 같은 경로로 Evidence Version에 복사·고정한다. 원본 링크는 `s3://버킷/키?versionId=…`이다. `exports/`는 하루 뒤 수명주기로 지워지지만 판정 근거는 GRC 보관본으로 남는다.
+- `s3_prefix`는 `drive_id`·`drive_folder_id`와 함께 쓸 수 없고 `exports/name/` 형식이어야 한다. 로컬 시험(`GOOGLE_SHEETS_LOCAL_DIR`)에서는 같은 폴더의 `local_file`을 읽는다.
+
 검사 기간은 **당일 00:00 KST 이전의 완료된 N일**이다. 당일 진행 중인 이벤트는 다음 일일 수집에서 검사한다. 예외의 만료·재검토는 현재 실행 시각으로 판단한다. 기존 공식 주기 C-06/E-04 `ad_hoc`, E-03 `event_driven`은 유지하며, 설정된 대상의 스냅샷은 기존 워커가 매일 수집한다.
 
 ## 원본 표 계약
