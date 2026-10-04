@@ -150,7 +150,7 @@ export function IdentityJoinBoard(props: BoardProps) {
 
     {errors.length ? <Alert variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>일부 원천을 읽지 못했습니다</AlertTitle><AlertDescription><ul className="space-y-1">{errors.map(([source, error]) => <li key={source}><span className="font-medium">{source === "entra" ? "Entra ID" : PROVIDER_LABEL[source as "aws" | "github"]}</span> {error}</li>)}</ul></AlertDescription></Alert> : null}
     {workspace.policy_problem ? <Alert variant="destructive"><AlertCircle aria-hidden="true" /><AlertTitle>저장된 규칙을 쓸 수 없습니다</AlertTitle><AlertDescription>{workspace.policy_problem}</AlertDescription></Alert> : null}
-    {!workspace.storage_ready ? <Alert><AlertCircle aria-hidden="true" /><AlertTitle>아직 저장할 수 없습니다</AlertTitle><AlertDescription>규칙 저장소(DB migration 0034)가 적용되지 않았습니다. 배포가 끝나면 저장할 수 있습니다.</AlertDescription></Alert> : null}
+    {!workspace.storage_ready ? <Alert><AlertCircle aria-hidden="true" /><AlertTitle>아직 저장할 수 없습니다</AlertTitle><AlertDescription>규칙 저장소(DB migration 0037)가 적용되지 않았습니다. 배포가 끝나면 저장할 수 있습니다.</AlertDescription></Alert> : null}
     {readOnly ? <p className="rounded-md border bg-muted/20 p-3 text-sm">통제 담당자만 결정을 저장할 수 있습니다. 지금은 결과만 볼 수 있습니다.</p> : null}
 
     <section aria-labelledby="identity-attention-title" className="space-y-3">

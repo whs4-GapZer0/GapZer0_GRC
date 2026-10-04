@@ -81,8 +81,9 @@ Entra ID Free 테넌트에서 Graph는 P1/P2 전용 보고서(`userRegistrationD
 - 전역 MFA: Conditional Access 정책이 없거나 라이선스상 사용할 수 없으면
   `/policies/identitySecurityDefaultsEnforcementPolicy`의 보안 기본값 활성화 여부로
   판정한다(보안 기본값과 Conditional Access는 상호 배타적이다).
-- IEM-C-05·IEM-C-07의 Graph 활동 수집: sign-in 로그 대신 같은 시간창의
+- IEM-C-07의 Graph 활동 수집: sign-in 로그 대신 같은 시간창의
   `/auditLogs/directoryAudits`를 읽는다.
+- IEM-C-05와 IEM-C-01은 sign-in 로그에 의존하지 않는다(아래 "Entra ID Free 대체 판정").
 
 자격증명이 없거나 위 코드 외의 401/403이면 의도적으로 `평가 불가`를 유지한다.
 조회가 성공했지만 관리자에게 MFA 수단이 없거나, 전역 MFA Conditional Access 정책과
@@ -136,6 +137,25 @@ secret에는 아래 키를 추가한다.
 `Metadata.OS.EOSL`을 기준으로 각 container image OS의 지원 종료 여부를 판정하며,
 보고서가 48시간을 넘기면 의도적으로 `평가 불가`가 된다.
 
+### Prowler S3 정기 스캔 (INF-C-01 · INF-E-01 · TVM-C-01)
+
+Prowler 결과는 화면에서 파일을 골라 가져오지 않는다. 통제 상세의 "Prowler 결과
+가져오기" 창은 모든 통제에서 제거했다. Chibbo Prowler scanner가 OCSF JSON을 private
+evidence bucket의 `exports/prowler/chibbo/`에 직접 쓰고, 정기 snapshot 수집기가 그
+prefix에서 최신성 기준(기본 48시간, `PROWLER_REPORT_MAX_AGE_HOURS`) 안의 가장 최근
+보고서 중 해당 통제의 허용 check가 들어 있는 것을 읽는다. 여러 scanner run이 같은
+prefix를 쓰므로 가장 최근 파일에 그 통제의 check가 없으면 이전의 최신 파일로 내려간다.
+
+| 통제 | 허용 Prowler check | 현재 scanner run |
+| --- | --- | --- |
+| `INF-C-01` | `s3_bucket_level_public_access_block`, `s3_bucket_default_encryption`, `s3_bucket_secure_transport_policy` | `chibbo-prowler-s3` (매일 03:15 KST, resume·audit bucket) |
+| `INF-E-01` | `elbv2_ssl_listeners`, `elbv2_insecure_ssl_ciphers`, `cloudfront_distributions_https_enabled` | 없음 — ELBv2·CloudFront run이 추가되기 전까지 `평가 불가` |
+| `TVM-C-01` | `ec2_instance_older_than_specific_days`, `ec2_instance_with_outdated_ami`, `rds_instance_no_public_access` | TVM run |
+
+INF-C-01은 Trivy secret report와 Prowler S3 check를 함께 판정한다. 보고서가 없거나
+오래됐거나 허용 check가 없으면 통과로 바꾸지 않고 `평가 불가`로 기록한다.
+`POST /instance-controls/{id}/prowler-imports` API는 예외적인 수동 보정용으로만 남는다.
+
 TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZUH_CA_BUNDLE` 및
 `WAZUH_INDEXER_CA_BUNDLE`으로 명시적으로 신뢰한다. 로컬에서는 PEM 파일 경로,
 전용 Secret에서는 PEM 본문을 사용한다. 인증서 검증을 끄는 설정은 제공하지 않는다.
@@ -149,13 +169,76 @@ TLS 인증서는 기본적으로 검증한다. 사설 CA를 쓰는 Wazuh는 `WAZ
 연결·인증·TLS 오류만 `평가 불가`다. 이 수집은 탐지와 대조이며 endpoint의 실제 실행
 차단을 증명하지는 않는다.
 
-`IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창의 endpoint
-alert를 조회한다. alert가 있으면 `개선 필요`, 빈 결과면 `통과`, 읽기 오류면 `평가 불가`다.
-시간창 alert가 500건을 넘으면 정확한 총건수와 최근 500건만 기록하고 `개선 필요`로 유지한다.
-상관 분석(IEM-C-01)은 완전한 시간창이 필요하므로 500건 초과 시 `평가 불가`다.
+`IEM-C-06`은 Wazuh **Indexer**의 `wazuh-alerts-*`에서 제한된 시간창(24시간)의
+**고위험** endpoint alert만 판정한다. 기본 기준은 Wazuh 심각도 구간의 high·critical인
+rule level 12 이상이며, connector 설정 `IEM_C06_MIN_RULE_LEVEL`(1~16)로 조정한다.
+기준 이상 alert가 있으면 agent × rule 단위로 묶어 건수·최고 레벨·규칙 설명을 기록하고
+`개선 필요`, 없으면 `통과`, 읽기 오류면 `평가 불가`다. 기준 미만 alert(SCA 결과, 포트·패키지
+변경, 세션 알림 등)는 판정에서 제외하고 건수만 요약에 남긴다. 기준 이상 alert가 500건을
+넘으면 총건수와 최근 500건을 규칙별로 기록한다. 상관 분석(IEM-C-01)은 레벨 7 이상이면서
+출발지 IP나 사용자가 있는 alert의 완전한 시간창이 필요하므로, 그 alert가 500건을 넘으면 `평가 불가`다.
 `IEM-C-07`은 같은 Indexer와 Microsoft Graph를 함께 조회해 두 수집원의 최신성을
 판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
 사용하지 않는다.
+
+### Entra ID Free 대체 판정 (IEM-C-01 / IEM-C-05)
+
+Entra ID Free에서는 Graph `/auditLogs/signIns`가 403이므로 두 통제를 Free에서도 읽을 수
+있는 수집원으로 판정한다.
+
+**IEM-C-05.** 최근 24시간 `/auditLogs/directoryAudits` 전체와 활성 관리자 역할 구성원
+(`/directoryRoles` 중 이름에 Administrator가 들어간 역할, 기기 로컬 관리자 역할 제외)을
+읽는다. 다음 작업을 고위험으로 본다: 관리자 역할 부여(`Add member to role` 등), 앱
+비밀키·인증서 추가, 테넌트 전체 권한 동의(`ConsentContext.IsAdminConsent`/`OnBehalfOfAll`이
+True이거나 위임 권한 `ConsentType`이 AllPrincipals인 경우, 사용자 본인 동의는 제외), 앱
+역할(애플리케이션 권한) 부여, 보안 정책 변경(`Policy` 범주의 정책 추가·변경·삭제, 권한
+부여 정책, Conditional Access, 도메인 페더레이션), 사용자 삭제. 관리자 역할도 없고
+`IEM_C05_APPROVED_ACTORS`(선택, 객체 ID·UPN·서비스 주체 ID·앱 ID의 JSON 배열)에도 없는
+사용자나 서비스 주체가 이 작업을 수행했거나 시도했으면 `개선 필요`, 아니면 `통과`다.
+Graph 애플리케이션 권한으로 동작하는 자동화 서비스 주체는 이 목록에 넣는다. 수행 주체가
+없는 고위험 기록, 읽기 실패, 페이지 상한(500건 × 20페이지) 초과는 `평가 불가`다. 역할
+보유 여부는 작업 시점이 아니라 수집 시점 기준이다. 증적에는 주체 이름, 작업 이름, 감사
+ID만 남고 IP는 남지 않는다.
+
+**IEM-C-01.** AWS CloudTrail 이벤트 기록(`cloudtrail:LookupEvents`, 이벤트 이름별 조회)에서
+최근 24시간 로그인을 성공·실패 모두 읽는다.
+
+- 콘솔 로그인 `ConsoleLogin`: 전역 로그인 기록이 남는 `us-east-1`, `us-east-2`,
+  `us-west-2`, `eu-north-1`, `ap-southeast-2`와 `AWS_REGION`. `IEM_C01_CONSOLE_LOGIN_REGIONS`
+  (JSON 배열)로 바꿀 수 있다.
+- IAM Identity Center 로그인 `CredentialChallenge`·`UserAuthentication`: `AWS_REGION`.
+  `IEM_C01_IDENTITY_CENTER_REGIONS`로 바꿀 수 있다. 사용자 이름은
+  `additionalEventData.UserName`에서 읽는다. Identity Center가 대상 역할과 다른 계정에
+  있으면 그 계정의 로그인은 보이지 않는다.
+
+Wazuh indexer에서는 같은 시간창의 `rule.level` ≥ `IEM_C01_MIN_ALERT_LEVEL`(기본 7)이고
+`data.srcip`·`data.srcuser`·`data.dstuser` 중 하나가 있는 alert를 모두 읽는다. alert의 `data.srcip`가 로그인 IP와 같거나 `data.srcuser`/`data.dstuser`가
+로그인 사용자와 같으면 `개선 필요`다. `root`, `ubuntu`, `ec2-user` 같은 공용 계정 이름으로는
+상관하지 않는다. 두 수집원 중 하나라도 시간창 전체를 읽지 못하거나 CloudTrail 조회가 60초를
+넘기면 `평가 불가`다. AWS 호출은 `GapZeroReadOnlyRole`의 `cloudtrail:LookupEvents`를 쓰며
+초당 2회 한도에 맞춰 0.5초 간격으로 호출한다.
+
+### IEM-C-04 AWS VPC Flow Log 판정
+
+`IEM-C-04`는 AWS VPC Flow Log만으로 판정한다. 치뽀 환경에는 Azure 네트워크 Flow Log
+수집원이 없으므로 Azure 수집기는 제거했다. `gapzero/security-connectors`에 아래 키를 둔다.
+
+```json
+{
+  "IEM_C04_AWS_FLOW_LOG_GROUPS": "[\"/chibbo/dev/flow\"]",
+  "IEM_C04_MAX_LOG_AGE_MINUTES": "60",
+  "IEM_C04_REJECT_FLOW_THRESHOLD": "<승인된 group별 거부 흐름 상한>"
+}
+```
+
+수집기는 Logs Insights 쿼리 두 개(`stats max(@timestamp) by @log`,
+`filter @message like /REJECT/ | stats count(*) by @log`)를 함께 시작하고 최대 40초까지
+완료를 기다린다. 끝나지 않은 쿼리는 `StopQuery`로 멈추고 `평가 불가`로 남긴다.
+group마다 최신성 시간창 안에 기록이 없거나 거부 흐름이 임계값을 넘으면 `개선 필요`,
+모든 group이 기준 안이면 `통과`다. 증적에는 group 이름·건수·시각만 남고 IP나 원본
+flow record는 남지 않는다. AWS 호출은 다른 AWS 통제와 같이 `AWS_TARGET_ROLE_ARN`의
+`GapZeroReadOnlyRole`(치뽀 Foundation 스택, `logs:StartQuery`·`GetQueryResults`·`StopQuery`
+포함)을 쓴다.
 
 ## 3. APP-E-01 Actions 증적 계약
 

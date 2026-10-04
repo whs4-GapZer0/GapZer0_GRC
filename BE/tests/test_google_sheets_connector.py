@@ -22,6 +22,10 @@ POLICY_FILE_ID = "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44"
 POLICY_FOLDER_ID = "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm"
 DEVICE_LEDGER_FILE_ID = "1n3teCXwya7jxQgbpzvJmLtL2_rc6sbO5"
 RECOVERY_REPORT_FILE = "09_점검·훈련·복구시험_결과보고서.docx"
+PLATFORM = "038485873836"
+TVM_C_06_FILE = "11_TVM-C-06_변경·예외_검증원본"
+TVM_E_03_FILE = "12_TVM-E-03_도입·무결성_검증원본"
+TVM_E_04_FILE = "13_TVM-E-04_보안이벤트_분석원본"
 INCIDENT_PROCEDURE_FILE = "08_침해사고대응_및_복구절차서.docx"
 PRODUCT_PRESENCE_CONTROLS = {"GOV-C-02", "IEM-C-03", "IEM-C-18", "IEM-E-04"}
 
@@ -510,6 +514,10 @@ class InstanceScopeTest(unittest.TestCase):
             ("08_침해사고대응_및_복구절차서.docx", None, ("IEM-C-03", "IEM-C-18", "IEM-E-04"), "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", SERVICE, ("IEM-C-02",), "supporting"),
             (RECOVERY_REPORT_FILE, None, ("CON-C-02", "CON-C-08", "CON-E-02"), "supporting"),
+            (TVM_C_06_FILE, COMPANY, ("TVM-C-06",), "judgment_basis"),
+            (TVM_C_06_FILE, PLATFORM, ("TVM-C-06",), "judgment_basis"),
+            (TVM_E_03_FILE, PLATFORM, ("TVM-E-03",), "judgment_basis"),
+            (TVM_E_04_FILE, PLATFORM, ("TVM-E-04",), "judgment_basis"),
         ])
         self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
 
@@ -520,6 +528,7 @@ class InstanceScopeTest(unittest.TestCase):
             ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", COMPANY, "judgment_basis"),
             (RECOVERY_REPORT_FILE, None, "supporting"),
+            (TVM_C_06_FILE, COMPANY, "judgment_basis"),
         ])
 
     def test_unconfigured_control_links_do_not_block_automatic_document_check(self):
@@ -539,6 +548,7 @@ class InstanceScopeTest(unittest.TestCase):
             ("05_인원·권한_관리대장", COMPANY, "judgment_basis"),
             ("08_침해사고대응_및_복구절차서.docx", COMPANY, "judgment_basis"),
             (RECOVERY_REPORT_FILE, None, "supporting"),
+            (TVM_C_06_FILE, COMPANY, "judgment_basis"),
         ])
         self.assertEqual(source.calls, [])
 
@@ -746,12 +756,14 @@ class DocumentPresenceCollectorTest(unittest.TestCase):
             self.assertEqual(live.collect_for_instance("AST-C-07", COMPANY), expected)
         ledger.assert_called_once_with("AST-C-07", COMPANY)
         with patch.object(live.google_sheets, "configured_targets", side_effect=sheets.SheetsError("rules unavailable")), \
-             patch.object(live.google_sheets, "document_presence_targets", return_value={("GOV-C-02", COMPANY)}):
+             patch.object(live.google_sheets, "document_presence_targets", return_value={("GOV-C-02", COMPANY)}), \
+             patch.object(live.tvm, "configured_targets", return_value=set()):
             self.assertEqual(live.instance_collector_targets(), set())
 
     def test_live_target_discovery_unions_presence_and_ledger_checks(self):
         with patch.object(live.google_sheets, "document_presence_targets", return_value={("GOV-C-02", COMPANY)}), \
-             patch.object(live.google_sheets, "configured_targets", return_value={("AST-C-07", COMPANY)}):
+             patch.object(live.google_sheets, "configured_targets", return_value={("AST-C-07", COMPANY)}), \
+             patch.object(live.tvm, "configured_targets", return_value=set()):
             self.assertEqual(live.instance_collector_targets(), {
                 ("GOV-C-02", COMPANY),
                 ("AST-C-07", COMPANY),
@@ -1469,6 +1481,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             ledger_due_date_checks=(),
             personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
+            tvm_checks=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets), \
              patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version") as put:
@@ -1485,10 +1498,12 @@ class DriveDocumentSyncTest(unittest.TestCase):
         connection = ScriptedConnection(lambda text, params: [])
         targets = replace(
             sheets.load_targets(settings(instances={})),
+            instances={},
             document_presence_checks=(),
             ledger_due_date_checks=(),
             personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
+            tvm_checks=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets):
             self.assertEqual(sheet_documents.sync_documents(connection, settings=settings(instances={})), [])
@@ -1501,6 +1516,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             document_presence_checks=(sheets.DocumentPresenceCheck("GOV-C-02", None, "01_정보보호및개인정보보호_정책서.docx"),),
             personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
+            tvm_checks=(),
         )
 
         def answer(text, params):
@@ -1572,6 +1588,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             document_presence_checks=(),
             ledger_due_date_checks=(),
             personnel_iam_lifecycle_checks=(),
+            tvm_checks=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets), \
              patch.object(sheet_documents.ids, "next_id", side_effect=[
@@ -1661,6 +1678,7 @@ class DriveDocumentSyncTest(unittest.TestCase):
             ledger_due_date_checks=(),
             personnel_iam_lifecycle_checks=(),
             global_supporting_documents=(),
+            tvm_checks=(),
         )
         with patch.object(sheets, "load_targets", return_value=targets), \
              patch.object(sheet_documents.storage, "put_bytes", return_value="s3-version"):

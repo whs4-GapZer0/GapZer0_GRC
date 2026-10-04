@@ -79,6 +79,12 @@ class ProviderHTTPError(CollectorError):
         super().__init__(f"공급자 HTTP {status}")
 
 
+# IEM-C-06 judges only high-risk alerts. Wazuh's own severity bands treat
+# rule levels 12-14 as high and 15+ as critical; operators may tighten or
+# relax the threshold with IEM_C06_MIN_RULE_LEVEL (1-16).
+IEM_C06_DEFAULT_MIN_RULE_LEVEL = 12
+IEM_C06_MAX_RULE_GROUPS = 50
+
 # Microsoft Graph returns this code for APIs that require Entra ID P1/P2.
 GRAPH_NON_PREMIUM_TENANT_ERROR = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
 
@@ -452,13 +458,28 @@ def _wazuh_context(settings: Mapping[str, str], name: str) -> ssl.SSLContext:
         raise CollectorError("Wazuh CA bundle을 읽지 못했습니다.") from error
 
 
-def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime, *, allow_truncated: bool = False) -> tuple[str, list[dict[str, Any]], int]:
+def _wazuh_window_query(since: datetime, correlatable_only: bool) -> dict[str, Any]:
+    window = {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}}
+    if not correlatable_only:
+        return window
+    # Only alerts that name a source IP or a user can be correlated with a
+    # sign-in, so the completeness requirement applies to those alerts only.
+    return {"bool": {
+        "filter": [window],
+        "should": [{"exists": {"field": field}} for field in ("data.srcip", "data.srcuser", "data.dstuser")],
+        "minimum_should_match": 1,
+    }}
+
+
+def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since: datetime, *, allow_truncated: bool = False, min_level: int | None = None, correlatable_only: bool = False) -> tuple[str, list[dict[str, Any]], int, int | None]:
     """Read a bounded alert window from the Wazuh *indexer*.
 
-    Returns ``(url, newest alerts, exact total)``. Correlation needs the
-    complete window and therefore rejects a truncated page. A finding-only
-    consumer may pass ``allow_truncated=True``: once one alert exists the
-    window is already a failure, and the exact total is still reported.
+    Returns ``(url, newest alerts, exact total, alerts below min_level)``.
+    Correlation needs the complete window and therefore rejects a truncated
+    page. A finding-only consumer may pass ``allow_truncated=True``: once one
+    alert exists the window is already a failure, and the exact total is still
+    reported. ``min_level`` keeps only alerts at or above that rule level; the
+    number of lower-level alerts in the same window is returned for context.
 
     The Wazuh server API manages agents, Syscollector, and FIM. Triggered
     alerts are stored in the ``wazuh-alerts-*`` index and must be queried from
@@ -470,13 +491,19 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
     _https(base)
     basic = base64.b64encode(f"{username}:{password}".encode()).decode()
     url = base.rstrip("/") + "/wazuh-alerts-*/_search"
-    body = json.dumps({
+    query: dict[str, Any] = {
         "size": MAX_ITEMS,
         "track_total_hits": True,
         "sort": [{"timestamp": {"order": "desc"}}],
-        "query": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}},
-        "_source": ["id", "timestamp", "agent.id", "agent.name", "rule.id", "rule.level", "data.srcuser", "data.dstuser"],
-    }, separators=(",", ":")).encode()
+        "query": _wazuh_window_query(since, correlatable_only),
+        "_source": ["id", "timestamp", "agent.id", "agent.name", "rule.id", "rule.level", "rule.description", "data.srcip", "data.srcuser", "data.dstuser"],
+    }
+    if min_level is not None:
+        # post_filter narrows the returned hits and their total; the
+        # aggregation still runs on the whole time window.
+        query["post_filter"] = {"range": {"rule.level": {"gte": min_level}}}
+        query["aggs"] = {"below_min_level": {"filter": {"range": {"rule.level": {"lt": min_level}}}}}
+    body = json.dumps(query, separators=(",", ":")).encode()
     payload = _response(
         HttpRequest("POST", url, {"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, body, _wazuh_context(settings, "WAZUH_INDEXER_CA_BUNDLE")),
         transport,
@@ -499,7 +526,13 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
     truncated = total_value > MAX_ITEMS and len(raw_items) == MAX_ITEMS
     if not complete and not (allow_truncated and truncated):
         raise CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다.")
-    return url, [item["_source"] for item in raw_items], total_value
+    below: int | None = None
+    if min_level is not None:
+        aggregations = payload.get("aggregations") if isinstance(payload, dict) else None
+        bucket = aggregations.get("below_min_level") if isinstance(aggregations, dict) else None
+        count = bucket.get("doc_count") if isinstance(bucket, dict) else None
+        below = count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+    return url, [item["_source"] for item in raw_items], total_value, below
 
 
 def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
@@ -526,49 +559,7 @@ def collect_graph_directory_activity(config: Mapping[str, str] | None = None, *,
         return _inconclusive("Microsoft Graph sign-ins", "GRAPH_API_URL", error)
 
 
-def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
-    """IEM-C-06: bounded Wazuh-indexer endpoint alerts; alerts are findings."""
-    try:
-        if window <= timedelta() or window > timedelta(days=7):
-            raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
-        url, alerts, total = _wazuh_alerts(config, transport, _now(now) - window, allow_truncated=True)
-        results = []
-        if total > len(alerts):
-            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"시간창 내 Wazuh endpoint alert 총 {total}건 중 최근 {len(alerts)}건만 개별 기록했습니다.", kind="endpoint_alert"))
-        for alert in alerts:
-            alert_id = str(alert.get("id") or alert.get("timestamp") or "unknown")
-            target = str(alert.get("agent", {}).get("name") if isinstance(alert.get("agent"), dict) else "endpoint")
-            results.append(_obs("Wazuh indexer alerts", target, f"{url}#{quote(alert_id, safe='')}", "failed", "시간창 내 Wazuh endpoint alert가 발견되었습니다.", finding_id=alert_id, kind="endpoint_alert"))
-        return normalize_observations(results or [_obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", "제한된 시간창에 Wazuh endpoint alert가 없습니다.", kind="endpoint_alert")])
-    except CollectorError as error:
-        return _inconclusive("Wazuh indexer alerts", "WAZUH_INDEXER_URL", error)
-
-
-def collect_graph_wazuh_correlation(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
-    """IEM-C-01: correlate Graph sign-ins with Wazuh alerts by explicit user/id.
-
-    A missing match is only a pass when both complete bounded sources were read;
-    otherwise the function returns inconclusive.
-    """
-    try:
-        if window <= timedelta() or window > timedelta(days=7):
-            raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
-        token, graph = _graph_token(config, transport)
-        since = _now(now) - window
-        signins = _graph_items(f"{graph}/auditLogs/signIns?$top={MAX_ITEMS}", token, transport)
-        wazuh_url, alerts, _total = _wazuh_alerts(config, transport, since)
-        alert_text = json.dumps(alerts, ensure_ascii=False).lower()
-        correlated = []
-        for signin in signins:
-            actor = signin.get("userPrincipalName") or signin.get("userId")
-            if isinstance(actor, str) and actor.lower() in alert_text:
-                correlated.append(_obs("Microsoft Graph + Wazuh", actor, f"{graph}/auditLogs/signIns|{wazuh_url}", "failed", "동일 식별자가 Graph sign-in과 Wazuh alert에서 상관되었습니다.", kind="correlation"))
-        return normalize_observations(correlated or [_obs("Microsoft Graph + Wazuh", "event time window", f"{graph}/auditLogs/signIns|{wazuh_url}", "passed", "완전하게 읽은 제한된 시간창에서 상관된 Graph/Wazuh event가 없습니다.", kind="correlation")])
-    except CollectorError as error:
-        return _inconclusive("Microsoft Graph + Wazuh", "GRAPH_API_URL|WAZUH_API_URL", error)
-
-
-def _iem_c_04_integer(settings: Mapping[str, str], name: str, *, minimum: int, maximum: int) -> int:
+def _bounded_integer(settings: Mapping[str, str], name: str, *, minimum: int, maximum: int) -> int:
     try:
         value = int(settings.get(name, ""))
     except ValueError as error:
@@ -578,88 +569,87 @@ def _iem_c_04_integer(settings: Mapping[str, str], name: str, *, minimum: int, m
     return value
 
 
-def _azure_iem_c_04_result(payload: object) -> tuple[datetime | None, int]:
-    """Read only the fixed aggregate shape from an Azure Log Analytics query."""
+def _iem_c_06_min_level(settings: Mapping[str, str]) -> int:
+    if not (settings.get("IEM_C06_MIN_RULE_LEVEL", "") or "").strip():
+        return IEM_C06_DEFAULT_MIN_RULE_LEVEL
+    return _bounded_integer(settings, "IEM_C06_MIN_RULE_LEVEL", minimum=1, maximum=16)
 
-    tables = payload.get("tables") if isinstance(payload, dict) else None
-    if not isinstance(tables, list) or len(tables) != 1 or not isinstance(tables[0], dict):
-        raise CollectorError("Azure Flow Log query 응답 형식이 올바르지 않습니다.")
-    table = tables[0]
-    columns, rows = table.get("columns"), table.get("rows")
-    if (
-        not isinstance(columns, list)
-        or not isinstance(rows, list)
-        or len(rows) != 1
-        or any(not isinstance(column, dict) or not isinstance(column.get("name"), str) for column in columns)
-        or not isinstance(rows[0], list)
-        or len(rows[0]) != len(columns)
-    ):
-        raise CollectorError("Azure Flow Log query는 latest와 rejected를 포함한 한 개의 집계 행을 반환해야 합니다.")
-    values = {column["name"].lower(): value for column, value in zip(columns, rows[0], strict=True)}
-    if "latest" not in values or "rejected" not in values:
-        raise CollectorError("Azure Flow Log query는 latest와 rejected 열을 반환해야 합니다.")
-    latest_value = values["latest"]
-    latest = None
-    if isinstance(latest_value, str) and latest_value:
-        try:
-            parsed = datetime.fromisoformat(latest_value.replace("Z", "+00:00"))
-        except ValueError as error:
-            raise CollectorError("Azure Flow Log query의 latest 시각 형식이 올바르지 않습니다.") from error
-        latest = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+def _alert_rule(alert: Mapping[str, Any]) -> tuple[str, int | None, str]:
+    rule = alert.get("rule")
+    if not isinstance(rule, Mapping):
+        return "unknown", None, ""
+    level = rule.get("level")
+    level = level if isinstance(level, int) and not isinstance(level, bool) else None
+    description = rule.get("description")
+    return str(rule.get("id") or "unknown"), level, description.strip()[:100] if isinstance(description, str) else ""
+
+
+def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
+    """IEM-C-06: high-risk Wazuh-indexer endpoint alerts, grouped by agent and rule.
+
+    The published criterion is "no high-risk endpoint alert, or each one is
+    linked to a recorded response/exception". Lower-level alerts (SCA results,
+    package/port changes, session notices) stay in Wazuh and are only counted.
+    One observation per agent × rule keeps a busy window readable instead of
+    storing hundreds of identical rows.
+    """
     try:
-        rejected = int(values["rejected"])
-    except (TypeError, ValueError) as error:
-        raise CollectorError("Azure Flow Log query의 rejected 집계값이 올바르지 않습니다.") from error
-    if rejected < 0:
-        raise CollectorError("Azure Flow Log query의 rejected 집계값이 올바르지 않습니다.")
-    return latest, rejected
+        if window <= timedelta() or window > timedelta(days=7):
+            raise CollectorError("수집 시간창은 0~7일이어야 합니다.")
+        # Resolve connector settings once; the resolved mapping is then passed
+        # as explicit config so secrets are not read twice per collection.
+        settings = _settings(config)
+        min_level = _iem_c_06_min_level(settings)
+        url, alerts, total, below = _wazuh_alerts(settings, transport, _now(now) - window, allow_truncated=True, min_level=min_level)
+        groups: dict[tuple[str, str], dict[str, Any]] = {}
+        for alert in alerts:
+            agent = alert.get("agent")
+            target = str((agent.get("name") or agent.get("id")) if isinstance(agent, Mapping) and (agent.get("name") or agent.get("id")) else "endpoint")
+            rule_id, level, description = _alert_rule(alert)
+            group = groups.setdefault((target, rule_id), {"count": 0, "level": None, "description": ""})
+            group["count"] += 1
+            if level is not None and (group["level"] is None or level > group["level"]):
+                group["level"] = level
+            group["description"] = group["description"] or description
+        results = []
+        if total > len(alerts):
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"시간창 내 고위험(L{min_level} 이상) endpoint alert 총 {total}건 중 최근 {len(alerts)}건을 규칙별로 기록했습니다.", kind="endpoint_alert"))
+        ordered = sorted(groups.items(), key=lambda item: (-item[1]["count"], item[0]))
+        if len(ordered) > IEM_C06_MAX_RULE_GROUPS:
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"고위험 alert 규칙 그룹 {len(ordered)}개 중 건수 상위 {IEM_C06_MAX_RULE_GROUPS}개만 기록했습니다.", kind="endpoint_alert"))
+        for (target, rule_id), group in ordered[:IEM_C06_MAX_RULE_GROUPS]:
+            level = f"L{group['level']}" if group["level"] is not None else "레벨 미상"
+            detail = f": {group['description']}" if group["description"] else ""
+            results.append(_obs(
+                "Wazuh indexer alerts", target, f"{url}#rule.id={quote(rule_id, safe='')}", "failed",
+                f"시간창 내 고위험 endpoint alert {group['count']}건 (rule {rule_id}, {level}){detail}",
+                finding_id=f"{target}:{rule_id}", kind="endpoint_alert",
+            ))
+        if not results:
+            excluded = f" 기준 미만 alert {below}건은 판정에서 제외했습니다." if below else ""
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", f"제한된 시간창에 고위험(L{min_level} 이상) endpoint alert가 없습니다.{excluded}", kind="endpoint_alert"))
+        return normalize_observations(results)
+    except CollectorError as error:
+        return _inconclusive("Wazuh indexer alerts", "WAZUH_INDEXER_URL", error)
 
 
-def collect_azure_iem_c_04_flow_logs(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None) -> list[dict[str, Any]]:
-    """IEM-C-04: collect one bounded Azure Flow Log aggregate without raw flows.
+def wazuh_alert_window(
+    config: Mapping[str, str] | None = None,
+    *,
+    transport: Transport = _default_transport,
+    since: datetime,
+    min_level: int,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Return the complete window of correlatable Wazuh alerts at or above ``min_level``.
 
-    ``IEM_C04_AZURE_FLOW_LOG_QUERY`` is an administrator-authored, read-only
-    KQL aggregate. It must return exactly one row with ``latest`` (ISO time or
-    null) and ``rejected`` (a non-negative count). The collector deliberately
-    stores only those aggregate values in its summary, never individual flow
-    records or the query itself.
+    Only alerts with a source IP or user are returned.  IEM-C-01 correlates these alerts with AWS sign-in events.  Correlation
+    needs every alert in the window, so a window above the page limit raises
+    ``CollectorError`` instead of returning a partial list.
     """
 
-    reference = "/v1/workspaces/{workspaceId}/query"
-    try:
-        settings = _settings(config)
-        max_age_minutes = _iem_c_04_integer(settings, "IEM_C04_MAX_LOG_AGE_MINUTES", minimum=1, maximum=24 * 60)
-        rejected_threshold = _iem_c_04_integer(settings, "IEM_C04_REJECT_FLOW_THRESHOLD", minimum=0, maximum=500_000)
-        base = settings.get("IEM_C04_AZURE_LOG_ANALYTICS_URL", "https://api.loganalytics.io/v1").rstrip("/")
-        _https(base)
-        workspace_id, token, query = _config(settings, "IEM_C04_AZURE_WORKSPACE_ID", "IEM_C04_AZURE_ACCESS_TOKEN", "IEM_C04_AZURE_FLOW_LOG_QUERY")
-        if len(workspace_id) > 128 or not all(character.isalnum() or character == "-" for character in workspace_id):
-            raise CollectorError("IEM_C04_AZURE_WORKSPACE_ID 형식이 올바르지 않습니다.")
-        if len(query) > 8_000:
-            raise CollectorError("IEM_C04_AZURE_FLOW_LOG_QUERY가 허용 길이를 초과했습니다.")
-        body = json.dumps({"query": query, "timespan": f"PT{max_age_minutes}M"}, separators=(",", ":")).encode()
-        payload = _response(
-            HttpRequest(
-                "POST",
-                f"{base}/workspaces/{quote(workspace_id, safe='')}/query",
-                {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                body,
-            ),
-            transport,
-        )
-        latest, rejected = _azure_iem_c_04_result(payload)
-        observed_at = _now(now)
-        if latest is None:
-            judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 Azure Flow Log를 찾지 못했습니다."
-        elif observed_at - latest > timedelta(minutes=max_age_minutes):
-            judgment, summary = "failed", f"최신 Azure Flow Log가 {max_age_minutes}분 최신성 기준을 초과했습니다."
-        elif rejected > rejected_threshold:
-            judgment, summary = "failed", f"거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
-        else:
-            judgment, summary = "passed", f"Azure Flow Log 최신성과 거부 흐름 {rejected}건이 승인 기준 안에 있습니다."
-        return normalize_observations([_obs("Azure Flow Logs", "Azure network flow logs", reference, judgment, summary, kind="flow_log")])
-    except CollectorError as error:
-        return _inconclusive("Azure Flow Logs", reference, error)
+    url, alerts, _total, _below = _wazuh_alerts(config, transport, since, min_level=min_level, correlatable_only=True)
+    return url, alerts
 
 
 def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:

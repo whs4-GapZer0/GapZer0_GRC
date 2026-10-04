@@ -18,6 +18,8 @@ IEM_C_04_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iem_c_04_f
 IAM_C_03_MIGRATION = ROOT / "database" / "migrations" / "0029_publish_iam_c_03_personnel_iam_lifecycle.sql"
 INF_E_02_MIGRATION = ROOT / "database" / "migrations" / "0025_publish_inf_e_02_google_drive_document_verification.sql"
 IAM_LIVE_IDENTITY_MIGRATION = ROOT / "database" / "migrations" / "0031_reconcile_iam_live_identity_definitions.sql"
+IEM_C_04_AWS_MIGRATION = ROOT / "database" / "migrations" / "0034_publish_iem_c_04_aws_flow_log_only.sql"
+IEM_ENTRA_FREE_MIGRATION = ROOT / "database" / "migrations" / "0035_publish_iem_entra_free_definitions.sql"
 
 
 class ProductionTestReviewMigrationContractTest(unittest.TestCase):
@@ -139,6 +141,41 @@ class ProductionTestReviewMigrationContractTest(unittest.TestCase):
         self.assertIn("('IEM-C-04', '150002700014', 'automated_collection'", sql)
         self.assertIn("CloudWatch Logs Insights와 Azure Flow Log", sql)
         self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_iam_l_01_wazuh_collection_health_is_scheduled_daily(self) -> None:
+        sql = (ROOT / "database" / "migrations" / "0032_schedule_iam_l_01_daily_collection.sql").read_text(encoding="utf-8")
+
+        self.assertIn("control.control_key = 'IAM-L-01'", sql)
+        self.assertIn("SET frequency = 'daily'", sql)
+        self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
+
+    def test_iem_c_04_active_definition_requires_only_aws_flow_logs(self) -> None:
+        sql = IEM_C_04_AWS_MIGRATION.read_text(encoding="utf-8")
+
+        self.assertIn("'IEM-C-04',\n        '150002700014'", sql)
+        self.assertIn("AWS VPC Flow Log", sql)
+        self.assertNotIn("Azure", sql.split("VALUES", 1)[1])
+        # Revisions already referenced by Test Runs are versioned, not rewritten.
+        self.assertIn("FROM testing.test_runs AS run", sql)
+        self.assertIn("changed.revision_no + 1", sql)
+
+    def test_iem_c_01_and_c_05_definitions_no_longer_require_graph_sign_ins(self) -> None:
+        sql = IEM_ENTRA_FREE_MIGRATION.read_text(encoding="utf-8")
+        plan = sql.split("VALUES", 1)[1].split(";", 1)[0]
+
+        self.assertIn("'IEM-C-01',\n        '150002700004'", plan)
+        self.assertIn("'IEM-C-05',\n        '150002700005'", plan)
+        self.assertIn("AWS CloudTrail", plan)
+        self.assertIn("디렉터리 감사", plan)
+        self.assertNotIn("sign-in", plan)
+        self.assertIn("FROM testing.test_runs AS run", sql)
+
+    def test_supplier_live_collectors_are_scheduled_daily(self) -> None:
+        sql = (ROOT / "database" / "migrations" / "0033_schedule_supplier_live_collectors_daily.sql").read_text(encoding="utf-8")
+
+        self.assertIn("control.control_key IN ('SUP-C-02', 'SUP-E-04')", sql)
         self.assertIn("SET frequency = 'daily'", sql)
         self.assertIn("instance_control.frequency IS DISTINCT FROM 'daily'", sql)
 

@@ -11,6 +11,7 @@ import base64
 import csv
 from hashlib import sha256
 import io
+import ipaddress
 import json
 import os
 import ssl
@@ -63,6 +64,8 @@ GITHUB_PULL_REQUEST_PAGE_SIZE = 100
 GITHUB_PULL_REQUEST_PAGE_LIMIT = 10
 TRIVY_REPORT_MAX_AGE = timedelta(hours=48)
 IEM_C04_MAX_RESULT_ROWS = 500
+IEM_C04_QUERY_TIMEOUT_SECONDS = 40.0
+IEM_C04_QUERY_POLL_SECONDS = 1.0
 WAZUH_PAGE_SIZE = 500
 WAZUH_MAX_PACKAGE_ITEMS = 5_000
 WAZUH_SCF_C02_POLICY_KEY = "WAZUH_SCF_C_02_POLICY_JSON"
@@ -288,19 +291,19 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("AWS Backup", "backup:ListProtectedResources"),),
     ),
     "INF-C-01": ControlProfile(
-        method="Trivy secret report 읽기 + 허용된 Prowler 불변 증적 import",
-        sample="배포 대상 코드·이미지의 최신 Trivy secret report와 연결된 Prowler 증적",
-        pass_criteria="Trivy secret finding이 없고, 허용된 Prowler check의 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
+        method="Trivy secret report 읽기 + private S3 Prowler OCSF report(S3 공개 차단·기본 암호화·HTTPS 강제)",
+        sample="배포 대상 코드·이미지의 최신 Trivy secret report와 Prowler 정기 스캔 대상 S3 버킷 전체",
+        pass_criteria="Trivy secret finding이 없고, 허용된 Prowler S3 check에 실패 finding이 없어야 합니다.",
         required_sources=(
             RequiredSource("Trivy secret scan", "TRIVY_SECRET_REPORT_URL 또는 TRIVY_SECRET_REPORT_S3_URI"),
-            RequiredSource("Prowler OSS", "evidence:prowler-import"),
+            RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),
         ),
     ),
     "INF-E-01": ControlProfile(
-        method="허용된 Prowler check의 불변 증적 import",
-        sample="이 통제에 연결된 최신 Prowler JSON 또는 OCSF Evidence Version",
-        pass_criteria="허용된 Prowler check 결과가 불변 Evidence Version에서 materialize되고 실패 finding이 없거나 승인된 후속조치가 연결되어야 합니다.",
-        required_sources=(RequiredSource("Prowler OSS", "evidence:prowler-import"),),
+        method="private S3 Prowler OCSF report(ELBv2 HTTPS listener·cipher, CloudFront HTTPS) 읽기",
+        sample="Prowler 정기 스캔 대상 ELBv2 load balancer와 CloudFront distribution 전체",
+        pass_criteria="허용된 Prowler 전송 구간 check가 최신 보고서에 있고 실패 finding이 없어야 합니다.",
+        required_sources=(RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),),
     ),
     "INF-E-02": ControlProfile(
         method="Google Drive 개인정보 처리현황표·정책서 존재 여부 대조",
@@ -309,42 +312,42 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("Google Drive Files", "/drive/v3/files"),),
     ),
     "IEM-C-01": ControlProfile(
-        method="Microsoft Graph sign-in과 Wazuh alert의 제한된 시간창 상관 분석",
-        sample="최근 24시간의 Entra sign-in 및 Wazuh event",
-        pass_criteria="두 수집원이 모두 읽히고 동일 식별자의 미승인 상관 event가 없어야 합니다.",
+        method="AWS CloudTrail 로그인 기록과 Wazuh alert의 IP·사용자 상관 분석",
+        sample="최근 24시간의 AWS 콘솔·Identity Center 로그인 기록과 승인 레벨 이상의 Wazuh alert",
+        pass_criteria="두 수집원을 시간창 전체에서 읽었고, AWS 로그인과 같은 IP 또는 같은 사용자의 Wazuh alert가 없어야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
-            RequiredSource("Wazuh", "/security/events"),
+            RequiredSource("AWS CloudTrail", "cloudtrail:LookupEvents"),
+            RequiredSource("Wazuh", "wazuh-alerts-*/_search"),
         ),
     ),
     "IEM-C-04": ControlProfile(
-        method="CloudWatch Logs Insights와 Azure Flow Log의 최신성·차단 흐름 수 대조",
-        sample="구성된 AWS Flow Log group과 Azure Log Analytics workspace의 최근 수집 시간창",
-        pass_criteria="두 Flow Log source가 구성된 최신성 기준 안에 있고, 차단 또는 거부 흐름 수가 승인된 임계값을 넘지 않아야 합니다.",
-        required_sources=(
-            RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),
-            RequiredSource("Azure Flow Logs", "/v1/workspaces/{workspaceId}/query"),
-        ),
+        method="CloudWatch Logs Insights로 AWS VPC Flow Log의 최신성·거부 흐름 수 대조",
+        sample="구성된 AWS VPC Flow Log group별 최근 수집 시간창",
+        pass_criteria="구성된 모든 Flow Log group에 최신성 기준 안의 기록이 있고, group별 거부 흐름 수가 승인된 임계값을 넘지 않아야 합니다.",
+        required_sources=(RequiredSource("CloudWatch Logs Insights", "logs:StartQuery"),),
     ),
     "IEM-C-05": ControlProfile(
-        method="Microsoft Graph sign-in·directory activity 읽기",
-        sample="최근 24시간의 Entra sign-in 기록",
-        pass_criteria="범위가 완전히 읽히고 정의된 검토 기준에 따라 기록이 분석되어야 합니다.",
-        required_sources=(RequiredSource("Microsoft Graph", "/auditLogs/signIns"),),
+        method="Entra 디렉터리 감사 로그의 고위험 작업과 관리자 역할 보유 여부 대조",
+        sample="최근 24시간의 Entra 디렉터리 감사 기록과 현재 관리자 역할 구성원",
+        pass_criteria="시간창의 감사 기록을 모두 읽었고, 관리자 역할 부여·앱 비밀키 추가·앱 권한 동의·보안 정책 변경·사용자 삭제가 모두 관리자 역할 보유자에 의해 수행되어야 합니다.",
+        required_sources=(
+            RequiredSource("Microsoft Graph", "/auditLogs/directoryAudits"),
+            RequiredSource("Microsoft Graph", "/directoryRoles"),
+        ),
     ),
     "IEM-C-06": ControlProfile(
-        method="Wazuh endpoint alert 읽기",
-        sample="최근 24시간의 Wazuh endpoint alert",
+        method="Wazuh Indexer 고위험 endpoint alert 읽기(agent × rule 단위 집계)",
+        sample="최근 24시간의 Wazuh endpoint alert 중 rule level 12 이상(IEM_C06_MIN_RULE_LEVEL로 조정)",
         pass_criteria="고위험 endpoint alert가 없거나 모두 기록된 대응·예외와 연결되어야 합니다.",
-        required_sources=(RequiredSource("Wazuh", "/security/events"),),
+        required_sources=(RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),),
     ),
     "IEM-C-07": ControlProfile(
         method="Microsoft Graph·Wazuh event source 최신성 확인",
         sample="같은 제한된 시간창의 두 event source",
         pass_criteria="두 source 모두 읽히고 조직이 정한 최신성 기준을 충족해야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph", "/auditLogs/signIns"),
-            RequiredSource("Wazuh", "/security/events"),
+            RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)"),
+            RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),
         ),
     ),
     "PHY-C-01": ControlProfile(
@@ -560,14 +563,14 @@ def _github_open_pull_request_heads(base: str, headers: dict[str, str], reposito
     raise ConnectorError("GitHub 열린 Pull Request가 너무 많아 전체 CI/CD 범위를 확인하지 못했습니다.")
 
 
-def _direct_aws_client(service: str):
-    region = os.environ.get("AWS_REGION", "").strip()
+def _direct_aws_client(service: str, region: str | None = None):
+    region = region or os.environ.get("AWS_REGION", "").strip()
     if not region:
         raise ConnectorError("AWS_REGION이 구성되지 않았습니다.")
     return boto3.client(service, region_name=region, config=AWS_CONFIG)
 
 
-def _aws_client(service: str):
+def _aws_client(service: str, region: str | None = None):
     """Create a read-only client for the configured target AWS account.
 
     Without ``AWS_TARGET_ROLE_ARN`` the existing instance/task role is used.
@@ -590,7 +593,7 @@ def _aws_client(service: str):
         if isinstance(configured_external_id, str):
             external_id = configured_external_id.strip()
     if not role_arn:
-        return _direct_aws_client(service)
+        return _direct_aws_client(service, region)
     if not role_arn.startswith("arn:") or ":role/" not in role_arn:
         raise ConnectorError("AWS 대상 읽기 Role ARN 형식이 올바르지 않습니다.")
     assume_args: dict[str, str] = {"RoleArn": role_arn, "RoleSessionName": "gapzero-live-read"}
@@ -600,7 +603,7 @@ def _aws_client(service: str):
         credentials = _direct_aws_client("sts").assume_role(**assume_args)["Credentials"]
         return boto3.client(
             service,
-            region_name=os.environ["AWS_REGION"].strip(),
+            region_name=region or os.environ["AWS_REGION"].strip(),
             config=AWS_CONFIG,
             aws_access_key_id=credentials["AccessKeyId"],
             aws_secret_access_key=credentials["SecretAccessKey"],
@@ -1082,10 +1085,12 @@ def _iem_c_04_integer(name: str, *, minimum: int, maximum: int) -> int:
 
 def _iem_c_04_log_groups() -> list[str]:
     raw = _connector_value("IEM_C04_AWS_FLOW_LOG_GROUPS")
+    if not raw:
+        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS가 설정되지 않았습니다. 검증할 VPC Flow Log group을 JSON 배열로 설정하세요.")
     try:
         groups = json.loads(raw)
     except json.JSONDecodeError as error:
-        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS는 JSON 배열이어야 합니다.") from error
+        raise ConnectorError("IEM_C04_AWS_FLOW_LOG_GROUPS는 JSON 배열로 설정해야 합니다.") from error
     allowed = set("._-/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
     if (
         not isinstance(groups, list)
@@ -1096,45 +1101,82 @@ def _iem_c_04_log_groups() -> list[str]:
     return list(dict.fromkeys(groups))
 
 
-def _cloudwatch_insights_result(client: Any, *, groups: list[str], query: str, start: datetime, end: datetime) -> list[list[dict[str, str]]]:
-    started = client.start_query(
-        logGroupNames=groups,
-        startTime=int(start.timestamp()),
-        endTime=int(end.timestamp()),
-        queryString=query,
-    )
-    query_id = started.get("queryId") if isinstance(started, dict) else None
-    if not isinstance(query_id, str) or not query_id:
-        raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
-    result: Any = None
-    for attempt in range(5):
-        result = client.get_query_results(queryId=query_id)
-        if not isinstance(result, dict):
-            raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
-        status = result.get("status")
-        if status == "Complete":
-            rows = result.get("results")
-            if (
-                not isinstance(rows, list)
-                or len(rows) > IEM_C04_MAX_RESULT_ROWS
-                or any(
-                    not isinstance(row, list)
-                    or any(
-                        not isinstance(cell, dict)
-                        or not isinstance(cell.get("field"), str)
-                        or not isinstance(cell.get("value"), str)
-                        for cell in row
-                    )
-                    for row in rows
-                )
-            ):
-                raise ConnectorError("CloudWatch Logs Insights 결과 형식 또는 항목 제한이 올바르지 않습니다.")
-            return rows
-        if status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
-            raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
-        if attempt < 4:
-            time.sleep(0.25)
-    raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
+def _cloudwatch_insights_rows(rows: Any) -> list[list[dict[str, str]]]:
+    if (
+        not isinstance(rows, list)
+        or len(rows) > IEM_C04_MAX_RESULT_ROWS
+        or any(
+            not isinstance(row, list)
+            or any(
+                not isinstance(cell, dict)
+                or not isinstance(cell.get("field"), str)
+                or not isinstance(cell.get("value"), str)
+                for cell in row
+            )
+            for row in rows
+        )
+    ):
+        raise ConnectorError("CloudWatch Logs Insights 결과 형식 또는 항목 제한이 올바르지 않습니다.")
+    return rows
+
+
+def _cloudwatch_insights_results(
+    client: Any,
+    *,
+    groups: list[str],
+    queries: dict[str, str],
+    start: datetime,
+    end: datetime,
+) -> dict[str, list[list[dict[str, str]]]]:
+    """Run bounded Logs Insights queries together and wait for all of them.
+
+    Logs Insights is asynchronous and routinely needs several seconds; the
+    queries are started together so the request stays inside the API timeout.
+    Unfinished queries are stopped before reporting a timeout.
+    """
+
+    query_ids: dict[str, str] = {}
+    results: dict[str, list[list[dict[str, str]]]] = {}
+    try:
+        for name, query in queries.items():
+            started = client.start_query(
+                logGroupNames=groups,
+                startTime=int(start.timestamp()),
+                endTime=int(end.timestamp()),
+                queryString=query,
+            )
+            query_id = started.get("queryId") if isinstance(started, dict) else None
+            if not isinstance(query_id, str) or not query_id:
+                raise ConnectorError("CloudWatch Logs Insights query ID를 받지 못했습니다.")
+            query_ids[name] = query_id
+
+        deadline = time.monotonic() + IEM_C04_QUERY_TIMEOUT_SECONDS
+        while True:
+            for name, query_id in query_ids.items():
+                if name in results:
+                    continue
+                result = client.get_query_results(queryId=query_id)
+                if not isinstance(result, dict):
+                    raise ConnectorError("CloudWatch Logs Insights 결과 형식이 올바르지 않습니다.")
+                status = result.get("status")
+                if status == "Complete":
+                    results[name] = _cloudwatch_insights_rows(result.get("results"))
+                elif status in {"Failed", "Cancelled", "Timeout", "Unknown"}:
+                    raise ConnectorError("CloudWatch Logs Insights query가 완료되지 않았습니다.")
+            if len(results) == len(query_ids):
+                return results
+            if time.monotonic() >= deadline:
+                raise ConnectorError("CloudWatch Logs Insights query가 제한 시간 안에 완료되지 않았습니다.")
+            time.sleep(IEM_C04_QUERY_POLL_SECONDS)
+    except Exception:
+        # Do not leave a started query running after any failure.
+        for name, query_id in query_ids.items():
+            if name not in results:
+                try:
+                    client.stop_query(queryId=query_id)
+                except Exception:
+                    pass
+        raise
 
 
 def _cloudwatch_field(row: list[dict[str, str]], field: str) -> str | None:
@@ -1142,6 +1184,11 @@ def _cloudwatch_field(row: list[dict[str, str]], field: str) -> str | None:
 
 
 def _cloudwatch_timestamp(value: str) -> datetime | None:
+    if value.isdigit():
+        try:
+            return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
@@ -1149,11 +1196,29 @@ def _cloudwatch_timestamp(value: str) -> datetime | None:
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
-def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
-    """IEM-C-04: keep bounded CloudWatch Flow Log checks on the alertable path.
+def _cloudwatch_rows_by_group(rows: list[list[dict[str, str]]], field: str) -> dict[str, str]:
+    """Key ``stats ... by @log`` rows by log group name.
 
-    The collector records counts and timestamps only.  It never snapshots raw
-    flow records, source/destination addresses, or query IDs into GRC evidence.
+    Logs Insights reports ``@log`` as ``<account-id>:<log-group-name>``.
+    """
+
+    values: dict[str, str] = {}
+    for row in rows:
+        log = _cloudwatch_field(row, "@log")
+        value = _cloudwatch_field(row, field)
+        if log is None or value is None:
+            continue
+        values[log.split(":", 1)[1] if ":" in log else log] = value
+    return values
+
+
+def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
+    """IEM-C-04: judge each configured AWS VPC Flow Log group.
+
+    Each group must have a record inside the freshness window and no more
+    rejected flows than the approved threshold in that window.  The collector
+    records counts and timestamps only.  It never snapshots raw flow records,
+    source/destination addresses, or query IDs into GRC evidence.
     """
 
     reference = "logs:StartQuery"
@@ -1163,43 +1228,269 @@ def aws_iem_c_04_flow_log_insights() -> list[dict[str, str]]:
         rejected_threshold = _iem_c_04_integer("IEM_C04_REJECT_FLOW_THRESHOLD", minimum=0, maximum=500_000)
         observed_at = datetime.now(timezone.utc)
         client = _aws_client("logs")
-        latest_rows = _cloudwatch_insights_result(
+        results = _cloudwatch_insights_results(
             client,
             groups=groups,
-            query="fields @timestamp | sort @timestamp desc | limit 1",
+            queries={
+                "latest": "stats max(@timestamp) as latest by @log",
+                "rejected": "filter @message like /REJECT/ | stats count(*) as rejected by @log",
+            },
             start=observed_at - timedelta(minutes=max_age_minutes),
             end=observed_at,
         )
-        rejected_rows = _cloudwatch_insights_result(
-            client,
-            groups=groups,
-            query="filter @message like /REJECT/ | stats count() as rejected",
-            start=observed_at - timedelta(minutes=max_age_minutes),
-            end=observed_at,
-        )
-        latest_value = _cloudwatch_field(latest_rows[0], "@timestamp") if latest_rows else None
-        latest = _cloudwatch_timestamp(latest_value) if latest_value else None
-        rejected_value = _cloudwatch_field(rejected_rows[0], "rejected") if rejected_rows else None
-        try:
-            rejected = int(rejected_value or "0")
-        except ValueError as error:
-            raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.") from error
-        if rejected < 0:
-            raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.")
-        if latest is None:
-            judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 CloudWatch Flow Log를 찾지 못했습니다."
-        elif observed_at - latest > timedelta(minutes=max_age_minutes):
-            judgment, summary = "failed", f"최신 CloudWatch Flow Log가 {max_age_minutes}분 최신성 기준을 초과했습니다."
-        elif rejected > rejected_threshold:
-            judgment, summary = "failed", f"거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
-        else:
-            judgment, summary = "passed", f"CloudWatch Flow Log 최신성과 거부 흐름 {rejected}건이 승인 기준 안에 있습니다."
-        return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, judgment, summary, kind="flow_log")]
+        latest_by_group = _cloudwatch_rows_by_group(results["latest"], "latest")
+        rejected_by_group = _cloudwatch_rows_by_group(results["rejected"], "rejected")
+        observations = []
+        for group in groups:
+            latest_value = latest_by_group.get(group)
+            latest = _cloudwatch_timestamp(latest_value) if latest_value else None
+            if latest_value and latest is None:
+                raise ConnectorError("CloudWatch Logs Insights 최신 기록 시각 형식이 올바르지 않습니다.")
+            try:
+                rejected = int(rejected_by_group.get(group, "0"))
+            except ValueError as error:
+                raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.") from error
+            if rejected < 0:
+                raise ConnectorError("CloudWatch Logs Insights 거부 흐름 집계값이 올바르지 않습니다.")
+            if latest is None:
+                judgment, summary = "failed", f"최근 {max_age_minutes}분 안에 Flow Log 기록이 없습니다."
+            elif observed_at - latest > timedelta(minutes=max_age_minutes):
+                judgment, summary = "failed", f"최신 Flow Log 기록이 {max_age_minutes}분 최신성 기준을 초과했습니다."
+            elif rejected > rejected_threshold:
+                judgment, summary = "failed", f"최근 {max_age_minutes}분 거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건을 초과했습니다."
+            else:
+                judgment, summary = "passed", f"최근 {max_age_minutes}분 안에 Flow Log가 수집되었고 거부 흐름 {rejected}건이 승인 임계값 {rejected_threshold}건 이내입니다."
+            observations.append(observation("CloudWatch Logs Insights", group, reference, judgment, summary, kind="flow_log"))
+        return observations
     except ConnectorError as error:
         return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(error), connection_state="unconnected")]
     except Exception as error:
-        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        safe = _aws_error(error)
         return [observation("CloudWatch Logs Insights", "AWS Flow Logs", reference, "inconclusive", str(safe), connection_state="unavailable")]
+
+
+IEM_C01_WINDOW = timedelta(hours=24)
+IEM_C01_DEFAULT_MIN_ALERT_LEVEL = 7
+IEM_C01_MAX_LOOKUP_PAGES = 20
+IEM_C01_MAX_FINDINGS = 100
+# CloudTrail LookupEvents allows two requests per second per account and region.
+IEM_C01_LOOKUP_INTERVAL_SECONDS = 0.5
+# Stay well inside the synchronous API timeout (gunicorn --timeout 120).
+IEM_C01_TIME_BUDGET_SECONDS = 60.0
+# Console sign-ins through the global endpoint are recorded in us-east-1
+# (no account-alias cookie) or the lowest-latency of us-east-2, eu-north-1
+# and ap-southeast-2 (alias cookie); root sign-ins in us-east-1, us-east-2 or
+# us-west-2.  Regional sign-in endpoints record in their own Region.
+IEM_C01_GLOBAL_CONSOLE_REGIONS = ("us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2")
+# IAM Identity Center records sign-ins in its own Region; the user name is in
+# additionalEventData.UserName of one of these events per successful sign-in.
+IEM_C01_IDENTITY_CENTER_EVENTS = ("CredentialChallenge", "UserAuthentication")
+# Shared local account names are not personal identities and would correlate
+# every privileged shell alert with any AWS sign-in.
+IEM_C01_GENERIC_USERS = frozenset({"root", "admin", "administrator", "ubuntu", "ec2-user", "unknown", "system", "hidden_due_to_security_reasons"})
+
+
+def _iem_c_01_region_list(name: str, default: list[str]) -> list[str]:
+    raw = _connector_value(name)
+    if not raw:
+        return list(dict.fromkeys(region for region in default if region))
+    try:
+        regions = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConnectorError(f"{name}는 JSON 배열로 설정해야 합니다.") from error
+    if (
+        not isinstance(regions, list)
+        or not 1 <= len(regions) <= 20
+        or any(not isinstance(region, str) or not region.replace("-", "").isalnum() or not 1 <= len(region) <= 32 for region in regions)
+    ):
+        raise ConnectorError(f"{name}에 1~20개의 AWS 리전을 설정해야 합니다.")
+    return list(dict.fromkeys(regions))
+
+
+def _iem_c_01_min_level() -> int:
+    raw = _connector_value("IEM_C01_MIN_ALERT_LEVEL")
+    if not raw:
+        return IEM_C01_DEFAULT_MIN_ALERT_LEVEL
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ConnectorError("IEM_C01_MIN_ALERT_LEVEL에 0~16 범위의 정수를 설정해야 합니다.") from error
+    if not 0 <= value <= 16:
+        raise ConnectorError("IEM_C01_MIN_ALERT_LEVEL에 0~16 범위의 정수를 설정해야 합니다.")
+    return value
+
+
+def _iem_c_01_ip(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def _iem_c_01_user(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip().lower()
+    return name if name and name not in IEM_C01_GENERIC_USERS else None
+
+
+def _iem_c_01_sign_in(event: dict[str, Any]) -> dict[str, Any]:
+    try:
+        detail = json.loads(event.get("CloudTrailEvent") or "{}")
+    except (TypeError, json.JSONDecodeError) as error:
+        raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.") from error
+    if not isinstance(detail, dict):
+        raise ConnectorError("AWS CloudTrail 이벤트 형식이 올바르지 않습니다.")
+    identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+    additional = detail.get("additionalEventData") if isinstance(detail.get("additionalEventData"), dict) else {}
+    response = detail.get("responseElements") if isinstance(detail.get("responseElements"), dict) else {}
+    service = detail.get("serviceEventDetails") if isinstance(detail.get("serviceEventDetails"), dict) else {}
+    users = {
+        name for name in (
+            _iem_c_01_user(identity.get("userName")) if identity.get("type") == "IAMUser" else None,
+            _iem_c_01_user(additional.get("UserName")),
+        ) if name
+    }
+    failed = (
+        response.get("ConsoleLogin") == "Failure"
+        or any(value == "Failure" for value in service.values())
+        or bool(detail.get("errorMessage") or detail.get("errorCode"))
+    )
+    return {
+        "event_id": str(event.get("EventId") or detail.get("eventID") or "unknown"),
+        "event_name": str(event.get("EventName")),
+        "ip": _iem_c_01_ip(detail.get("sourceIPAddress")),
+        "users": frozenset(users),
+        "label": next(iter(sorted(users)), None) or str(identity.get("type") or "AWS identity"),
+        "failed": failed,
+    }
+
+
+def _cloudtrail_sign_ins(lookups: list[tuple[str, str]], since: datetime, until: datetime) -> list[dict[str, Any]]:
+    """Read sign-in events by event name for each (region, event name) pair.
+
+    Looking up by event name keeps the read small: an event-source lookup
+    would also page through every portal and administration API call.
+    """
+
+    deadline = time.monotonic() + IEM_C01_TIME_BUDGET_SECONDS
+    clients: dict[str, Any] = {}
+    sign_ins: list[dict[str, Any]] = []
+    calls = 0
+    for region, event_name in lookups:
+        client = clients.get(region) or clients.setdefault(region, _aws_client("cloudtrail", region=region))
+        next_token: str | None = None
+        for _page in range(IEM_C01_MAX_LOOKUP_PAGES):
+            if time.monotonic() >= deadline:
+                raise ConnectorError("AWS CloudTrail 로그인 기록을 제한 시간 안에 모두 읽지 못했습니다.")
+            arguments: dict[str, Any] = {
+                "LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": event_name}],
+                "StartTime": since,
+                "EndTime": until,
+                "MaxResults": 50,
+            }
+            if next_token:
+                arguments["NextToken"] = next_token
+            if calls:
+                time.sleep(IEM_C01_LOOKUP_INTERVAL_SECONDS)
+            calls += 1
+            page = client.lookup_events(**arguments)
+            events = page.get("Events") if isinstance(page, dict) else None
+            if not isinstance(events, list):
+                raise ConnectorError("AWS CloudTrail 조회 결과 형식이 올바르지 않습니다.")
+            sign_ins.extend(_iem_c_01_sign_in(event) for event in events if isinstance(event, dict) and event.get("EventName") == event_name)
+            token = page.get("NextToken")
+            if not token:
+                break
+            next_token = str(token)
+        else:
+            raise ConnectorError("AWS CloudTrail 로그인 기록이 페이지 제한을 초과해 시간창 전체를 읽지 못했습니다.")
+    return sign_ins
+
+
+def aws_cloudtrail_wazuh_correlation(*, now: datetime | None = None) -> list[dict[str, str]]:
+    """IEM-C-01: correlate AWS sign-ins with Wazuh alerts by IP or user.
+
+    Microsoft Graph sign-in logs require Entra ID P1/P2.  AWS console and
+    IAM Identity Center sign-ins (successes and failures) are always in the
+    CloudTrail event history, so they are the identity-side source.  A
+    Wazuh alert at or above the approved level whose source IP or user
+    equals an AWS sign-in in the same 24-hour window is a finding.  Both
+    windows must be read completely; otherwise the result is inconclusive.
+    """
+
+    reference = "cloudtrail:LookupEvents|wazuh-alerts-*/_search"
+    try:
+        until = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        since = until - IEM_C01_WINDOW
+        min_level = _iem_c_01_min_level()
+        home = os.environ.get("AWS_REGION", "").strip()
+        console_regions = _iem_c_01_region_list("IEM_C01_CONSOLE_LOGIN_REGIONS", [home, *IEM_C01_GLOBAL_CONSOLE_REGIONS])
+        identity_center_regions = _iem_c_01_region_list("IEM_C01_IDENTITY_CENTER_REGIONS", [home])
+        lookups = [(region, "ConsoleLogin") for region in console_regions] + [
+            (region, event_name) for region in identity_center_regions for event_name in IEM_C01_IDENTITY_CENTER_EVENTS
+        ]
+        sign_ins = _cloudtrail_sign_ins(lookups, since, until)
+        try:
+            _url, alerts = information_event.wazuh_alert_window(since=since, min_level=min_level)
+        except information_event.CollectorError as error:
+            raise ConnectorError(str(error)) from error
+        seen: set[tuple[str, str, str]] = set()
+        findings: list[dict[str, str]] = []
+        total = 0
+        for alert in alerts:
+            data = alert.get("data") if isinstance(alert.get("data"), dict) else {}
+            alert_ip = _iem_c_01_ip(data.get("srcip"))
+            alert_users = {name for name in (_iem_c_01_user(data.get("srcuser")), _iem_c_01_user(data.get("dstuser"))) if name}
+            rule = alert.get("rule") if isinstance(alert.get("rule"), dict) else {}
+            agent = alert.get("agent") if isinstance(alert.get("agent"), dict) else {}
+            alert_id = str(alert.get("id") or alert.get("timestamp") or "unknown")
+            for sign_in in sign_ins:
+                same_ip = alert_ip is not None and alert_ip == sign_in["ip"]
+                same_user = bool(alert_users & sign_in["users"])
+                if not (same_ip or same_user):
+                    continue
+                matched = "IP와 사용자" if same_ip and same_user else ("IP" if same_ip else "사용자")
+                key = (alert_id, sign_in["label"], matched)
+                if key in seen:
+                    continue
+                seen.add(key)
+                total += 1
+                if len(findings) >= IEM_C01_MAX_FINDINGS:
+                    continue
+                outcome = "실패한 " if sign_in["failed"] else ""
+                findings.append(observation(
+                    "AWS CloudTrail + Wazuh",
+                    sign_in["label"],
+                    f"cloudtrail:{sign_in['event_id']}|wazuh:{alert_id}",
+                    "failed",
+                    f"AWS {outcome}로그인({sign_in['event_name']})과 같은 {matched}의 Wazuh alert(레벨 {rule.get('level', '?')}, rule {rule.get('id', '?')}, {agent.get('name', 'endpoint')})가 같은 시간창에 있습니다.",
+                    finding_id=alert_id,
+                    kind="correlation",
+                ))
+        if findings:
+            if total > len(findings):
+                findings.insert(0, observation(
+                    "AWS CloudTrail + Wazuh", "event time window", reference, "failed",
+                    f"상관된 AWS 로그인·Wazuh alert {total}건 중 {len(findings)}건만 개별 기록했습니다.",
+                    kind="correlation",
+                ))
+            return findings
+        failed_sign_ins = sum(1 for item in sign_ins if item["failed"])
+        return [observation(
+            "AWS CloudTrail + Wazuh",
+            "event time window",
+            reference,
+            "passed",
+            f"최근 24시간 AWS 로그인 기록 {len(sign_ins)}건(실패 {failed_sign_ins}건)과 레벨 {min_level} 이상 Wazuh alert {len(alerts)}건을 모두 읽었고, 같은 IP·사용자로 상관된 기록이 없습니다.",
+            kind="correlation",
+        )]
+    except ConnectorError as error:
+        return [observation("AWS CloudTrail + Wazuh", "event time window", reference, "inconclusive", str(error))]
+    except Exception as error:
+        return [observation("AWS CloudTrail + Wazuh", "event time window", reference, "inconclusive", str(_aws_error(error)))]
 
 
 def aws_iam_mfa() -> list[dict[str, str]]:
@@ -1902,6 +2193,218 @@ def _graph_privileged_users(token: str, endpoint: str) -> dict[str, str]:
             if len(users) > GRAPH_MAX_PRIVILEGED_USERS:
                 raise ConnectorError("Microsoft Graph 관리자 역할 구성원 수가 허용 범위를 초과했습니다.")
     return users
+
+
+IEM_C05_WINDOW = timedelta(hours=24)
+IEM_C05_MAX_FINDINGS = 100
+IEM_C05_HIGH_RISK_ACTIVITIES = {
+    "add member to role": "관리자 역할 부여",
+    "add eligible member to role": "관리자 역할 부여",
+    "add scoped member to role": "관리자 역할 부여",
+    "add member to role outside of pim (permanent)": "관리자 역할 부여",
+    "update application - certificates and secrets management": "앱 비밀키·인증서 추가",
+    "add service principal credentials": "앱 비밀키·인증서 추가",
+    "consent to application": "앱 권한 동의",
+    "add delegated permission grant": "앱 권한 동의",
+    "add app role assignment to service principal": "앱 권한 동의",
+    "update authorization policy": "보안 정책 변경",
+    "add conditional access policy": "보안 정책 변경",
+    "update conditional access policy": "보안 정책 변경",
+    "delete conditional access policy": "보안 정책 변경",
+    "set domain authentication": "보안 정책 변경",
+    "set federation settings on domain": "보안 정책 변경",
+    "delete user": "사용자 삭제",
+    "hard delete user": "사용자 삭제",
+}
+IEM_C05_POLICY_ACTIVITIES = frozenset({"add policy", "update policy", "delete policy"})
+
+
+def _iem_c_05_activity(value: Any) -> str:
+    text = value if isinstance(value, str) else ""
+    return " ".join(text.replace("\u2013", "-").replace("\u2014", "-").lower().split())
+
+
+def _iem_c_05_modified_true(audit: dict[str, Any], names: frozenset[str]) -> bool:
+    for target in audit.get("targetResources") or []:
+        if not isinstance(target, dict):
+            continue
+        for prop in target.get("modifiedProperties") or []:
+            if not isinstance(prop, dict) or prop.get("displayName") not in names:
+                continue
+            value = prop.get("newValue")
+            if isinstance(value, str) and value.strip().strip('"').lower() in {"true", "allprincipals"}:
+                return True
+    return False
+
+
+# A user consenting for themselves is allowed by Entra's default user-consent
+# setting; only tenant-wide (admin) consent is a high-risk change.
+IEM_C05_TENANT_WIDE_CONSENT = frozenset({
+    "ConsentContext.IsAdminConsent",
+    "ConsentContext.OnBehalfOfAll",
+    "DelegatedPermissionGrant.ConsentType",
+})
+
+
+def _iem_c_05_high_risk_rule(audit: dict[str, Any]) -> str | None:
+    activity = _iem_c_05_activity(audit.get("activityDisplayName"))
+    if activity in {"consent to application", "add delegated permission grant"}:
+        return "앱 권한 동의" if _iem_c_05_modified_true(audit, IEM_C05_TENANT_WIDE_CONSENT) else None
+    if activity in IEM_C05_HIGH_RISK_ACTIVITIES:
+        return IEM_C05_HIGH_RISK_ACTIVITIES[activity]
+    if audit.get("category") == "Policy" and activity in IEM_C05_POLICY_ACTIVITIES:
+        return "보안 정책 변경"
+    return None
+
+
+def _graph_admin_role_members(token: str, endpoint: str) -> dict[str, str]:
+    """Return users and service principals holding an activated admin role.
+
+    Only "... Administrator" roles authorize directory changes.  Reader roles,
+    Guest Inviter, Directory Synchronization Accounts and the device-local
+    administrator role are not treated as administrators.  Membership is the
+    current one, not the one at the time of each audited action.
+    """
+
+    members_by_id: dict[str, str] = {}
+    for role in _graph_items(endpoint + "/directoryRoles?$select=id,displayName", token):
+        role_id = role.get("id")
+        name = role.get("displayName")
+        if not isinstance(role_id, str) or not role_id or not isinstance(name, str):
+            raise ConnectorError("Microsoft Graph directory role 응답 형식이 올바르지 않습니다.")
+        if "Administrator" not in name or "Device Local Administrator" in name:
+            continue
+        members = _graph_items(
+            endpoint + f"/directoryRoles/{quote(role_id, safe='')}/members?$select=id,userPrincipalName,displayName",
+            token,
+        )
+        for member in members:
+            if member.get("@odata.type") not in {"#microsoft.graph.user", "#microsoft.graph.servicePrincipal"}:
+                continue
+            member_id = member.get("id")
+            if not isinstance(member_id, str) or not member_id:
+                raise ConnectorError("Microsoft Graph directory role member 응답 형식이 올바르지 않습니다.")
+            members_by_id[member_id] = str(member.get("userPrincipalName") or member.get("displayName") or member_id)
+            if len(members_by_id) > GRAPH_MAX_PRIVILEGED_USERS:
+                raise ConnectorError("Microsoft Graph 관리자 역할 구성원 수가 허용 범위를 초과했습니다.")
+    return members_by_id
+
+
+def _iem_c_05_actor(audit: dict[str, Any]) -> tuple[str | None, str, set[str]]:
+    """Return (directory object id, display name, identifiers for the allowlist)."""
+
+    initiated = audit.get("initiatedBy") if isinstance(audit.get("initiatedBy"), dict) else {}
+    user = initiated.get("user") if isinstance(initiated.get("user"), dict) else None
+    if user and isinstance(user.get("id"), str) and user["id"]:
+        upn = user.get("userPrincipalName") if isinstance(user.get("userPrincipalName"), str) else ""
+        return user["id"], upn or user["id"], {user["id"].lower(), upn.lower()} - {""}
+    app = initiated.get("app") if isinstance(initiated.get("app"), dict) else None
+    if app and isinstance(app.get("servicePrincipalId"), str) and app["servicePrincipalId"]:
+        app_id = app.get("appId") if isinstance(app.get("appId"), str) else ""
+        return (
+            app["servicePrincipalId"],
+            str(app.get("displayName") or app_id or app["servicePrincipalId"]),
+            {app["servicePrincipalId"].lower(), app_id.lower()} - {""},
+        )
+    return None, "주체 미상", set()
+
+
+def _iem_c_05_approved_actors() -> set[str]:
+    """Optional approved automation or break-glass identities.
+
+    Service principals are usually authorized with Graph application
+    permissions rather than directory roles, so approved automation is listed
+    explicitly by object id, UPN, service principal id or app id.
+    """
+
+    raw = _connector_value("IEM_C05_APPROVED_ACTORS")
+    if not raw:
+        return set()
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConnectorError("IEM_C05_APPROVED_ACTORS는 JSON 배열로 설정해야 합니다.") from error
+    if not isinstance(values, list) or len(values) > 200 or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 256 for value in values):
+        raise ConnectorError("IEM_C05_APPROVED_ACTORS에 최대 200개의 식별자 문자열을 설정해야 합니다.")
+    return {value.strip().lower() for value in values}
+
+
+def graph_iem_c_05_directory_audit_review(*, now: datetime | None = None) -> list[dict[str, str]]:
+    """IEM-C-05: high-risk Entra directory changes must come from administrators.
+
+    Directory audit logs are available on Entra ID Free, unlike sign-in logs.
+    The full 24-hour window is read; a role assignment, application credential,
+    consent/permission grant, security policy change or user deletion made
+    (or attempted) by an identity without an activated admin role is a
+    finding.  Only the actor name, activity and audit id are recorded.
+    """
+
+    reference = "/auditLogs/directoryAudits"
+    try:
+        token, endpoint = _graph_token()
+        since = (now or datetime.now(timezone.utc)) - IEM_C05_WINDOW
+        since_value = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        audits = _graph_items(
+            endpoint + f"{reference}?$filter={quote(f'activityDateTime ge {since_value}')}&$top=500",
+            token,
+        )
+        administrators = _graph_admin_role_members(token, endpoint)
+        approved = _iem_c_05_approved_actors()
+        high_risk = 0
+        unknown_actor = 0
+        findings: list[dict[str, str]] = []
+        for audit in audits:
+            rule = _iem_c_05_high_risk_rule(audit)
+            if rule is None:
+                continue
+            high_risk += 1
+            actor_id, actor, identifiers = _iem_c_05_actor(audit)
+            if actor_id is None:
+                unknown_actor += 1
+                continue
+            if actor_id in administrators or identifiers & approved:
+                continue
+            audit_id = str(audit.get("id") or "unknown")
+            attempted = " 시도" if audit.get("result") == "failure" else ""
+            findings.append(observation(
+                "Microsoft Graph directory audits",
+                actor,
+                f"{reference}#{quote(audit_id, safe='')}",
+                "failed",
+                f"관리자 역할이 없는 주체의 고위험 디렉터리 작업{attempted}: {rule} ({audit.get('activityDisplayName')}).",
+                finding_id=audit_id,
+                kind="directory_audit",
+            ))
+        if findings:
+            shown = findings[:IEM_C05_MAX_FINDINGS]
+            if len(findings) > len(shown):
+                shown.insert(0, observation(
+                    "Microsoft Graph directory audits", "Entra tenant", reference, "failed",
+                    f"관리자 역할이 없는 주체의 고위험 작업 {len(findings)}건 중 최근 {len(shown)}건만 개별 기록했습니다.",
+                    kind="directory_audit",
+                ))
+            return shown
+        if unknown_actor:
+            return [observation(
+                "Microsoft Graph directory audits",
+                "Entra tenant",
+                reference,
+                "inconclusive",
+                f"고위험 디렉터리 작업 {unknown_actor}건의 수행 주체를 감사 기록에서 확인할 수 없어 판정하지 않았습니다.",
+                kind="directory_audit",
+            )]
+        return [observation(
+            "Microsoft Graph directory audits",
+            "Entra tenant",
+            reference,
+            "passed",
+            f"최근 24시간 디렉터리 감사 기록 {len(audits)}건을 모두 읽었고, 고위험 작업 {high_risk}건은 모두 관리자 역할 보유자 또는 승인된 주체가 수행했습니다.",
+            kind="directory_audit",
+        )]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph directory audits", "Entra tenant", reference, "inconclusive", str(error))]
+    except Exception:
+        return [observation("Microsoft Graph directory audits", "Entra tenant", reference, "inconclusive", "Microsoft Graph 디렉터리 감사 기록을 끝까지 읽지 못했습니다.")]
 
 
 def _graph_admin_mfa_methods(token: str, endpoint: str) -> list[dict[str, str]]:
@@ -2889,11 +3392,12 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "AST-E-01": (aws_network_config_check,),
     "CON-C-01": (continuity_physical.collect_con_c_01,),
     "CON-C-07": (continuity_physical.collect_con_c_07,),
-    "INF-C-01": (information_event.collect_trivy_secret_report,),
+    "INF-C-01": (information_event.collect_trivy_secret_report, prowler.collect_inf_c_01),
+    "INF-E-01": (prowler.collect_inf_e_01,),
     "INF-E-02": (information_event.collect_inf_e_02,),
-    "IEM-C-01": (information_event.collect_graph_wazuh_correlation,),
-    "IEM-C-04": (aws_iem_c_04_flow_log_insights, information_event.collect_azure_iem_c_04_flow_logs),
-    "IEM-C-05": (information_event.collect_graph_directory_activity,),
+    "IEM-C-01": (aws_cloudtrail_wazuh_correlation,),
+    "IEM-C-04": (aws_iem_c_04_flow_log_insights,),
+    "IEM-C-05": (graph_iem_c_05_directory_audit_review,),
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
     "IEM-C-07": (information_event.collect_event_source_freshness,),
     "PHY-C-01": (continuity_physical.collect_phy_c_01,),

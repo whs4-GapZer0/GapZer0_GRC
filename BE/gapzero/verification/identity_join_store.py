@@ -47,7 +47,7 @@ class SavedPolicy:
 
 
 def storage_ready(connection: psycopg.Connection[dict[str, Any]]) -> bool:
-    """False until migration 0034 is applied; reads then fall back to the secret."""
+    """False until migration 0037 is applied; reads then fall back to the secret."""
 
     row = connection.execute("SELECT to_regclass(%s) IS NOT NULL AS ready", (TABLE,)).fetchone()
     return bool(row and row["ready"])
@@ -88,7 +88,7 @@ def save(connection: psycopg.Connection[dict[str, Any]], *, actor_id: str, base_
     except iam_c_01.PolicyError as error:
         raise ApiProblem(422, "INVALID_IDENTITY_JOIN_POLICY", str(error)) from error
     if not storage_ready(connection):
-        raise ApiProblem(503, "IDENTITY_JOIN_POLICY_STORAGE_UNAVAILABLE", "대조 규칙 저장소가 아직 준비되지 않았습니다. DB migration 0034 적용 후 다시 저장하세요.")
+        raise ApiProblem(503, "IDENTITY_JOIN_POLICY_STORAGE_UNAVAILABLE", "대조 규칙 저장소가 아직 준비되지 않았습니다. DB migration 0037 적용 후 다시 저장하세요.")
     connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"identity-join-policy:{CONTROL_KEY}",))
     current = latest(connection)
     current_version = current.version if current else 0

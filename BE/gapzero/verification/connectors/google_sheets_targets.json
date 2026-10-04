@@ -1,5 +1,5 @@
 {
-  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. drive_folder_id가 있으면 존재 확인은 그 폴더 안의 정확한 local_file 이름을 검색해 가장 최근 수정 파일을 쓴다. raw XLSX를 Google Sheet로 변환하지 않는다. sheet_rules 탭과 rules 설정은 원본 자료로만 보존하며 현재 GRC 판정에는 사용하지 않는다. 자동 document_presence_checks·ledger_due_date_checks·personnel_iam_lifecycle_checks는 scope=all_active_instances로 실제 활성 Instance Control에만 적용한다. IAM 사람 계정은 EmployeeId·AccountType 태그로만 personnel 원장과 연결하며 이름·이메일·username 추정 매칭은 금지한다. instances는 수동 보조 증적 control_links의 인스턴스 이름을 GRC instance_id로 연결할 때만 쓴다. 인증은 AWS Workload Identity Federation이며 서비스 계정 개인 키는 저장하지 않는다.",
+  "_설명": "구글 시트·드라이브 수집 설정. drive_id는 native Google Sheet면 URL의 /d/와 /edit 사이 값이고, raw .xlsx 또는 .docx면 Drive 파일 ID다. drive_folder_id가 있으면 존재 확인은 그 폴더 안의 정확한 local_file 이름을 검색해 가장 최근 수정 파일을 쓴다. raw XLSX를 Google Sheet로 변환하지 않는다. sheet_rules 탭과 rules 설정은 원본 자료로만 보존하며 현재 GRC 판정에는 사용하지 않는다. 자동 document_presence_checks·ledger_due_date_checks·personnel_iam_lifecycle_checks는 scope=all_active_instances로 실제 활성 Instance Control에만 적용한다. IAM 사람 계정은 EmployeeId·AccountType 태그로만 personnel 원장과 연결하며 이름·이메일·username 추정 매칭은 금지한다. instances는 수동 보조 증적 control_links의 인스턴스 이름과 tvm_checks의 instance_id를 GRC instance_id로 연결할 때 쓴다. tvm_checks는 TVM-C-06·E-03·E-04 하이브리드 원본 대조이며 원본 파일은 drive_folder_id 폴더에서 같은 이름의 최신 파일을 Evidence Version으로 보관해 판정한다. 인증은 AWS Workload Identity Federation이며 서비스 계정 개인 키는 저장하지 않는다.",
   "rules": {"file": "00_인스턴스_및_증적목록", "tab": "sheet_rules", "links_tab": "control_links"},
   "files": {
     "00_인스턴스_및_증적목록": {"drive_id": "", "local_file": "00_인스턴스_및_증적목록.xlsx"},
@@ -11,12 +11,15 @@
     "01_정보보호및개인정보보호_정책서.docx": {"drive_id": "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "01_정보보호및개인정보보호_정책서.docx"},
     "03_개인정보처리방침.docx": {"drive_id": "", "local_file": "03_개인정보처리방침.docx"},
     "08_침해사고대응_및_복구절차서.docx": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "08_침해사고대응_및_복구절차서.docx"},
-    "09_점검·훈련·복구시험_결과보고서.docx": {"drive_id": "182u6QAcjZlNZFgU1XLx-4TwYEes-PvWZ", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "09_점검·훈련·복구시험_결과보고서.docx"}
+    "09_점검·훈련·복구시험_결과보고서.docx": {"drive_id": "182u6QAcjZlNZFgU1XLx-4TwYEes-PvWZ", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "09_점검·훈련·복구시험_결과보고서.docx"},
+    "11_TVM-C-06_변경·예외_검증원본": {"drive_id": "1O-gLPOeyv-dbc4rBv-pRVSqL5m5qpPpW", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "11_TVM-C-06_변경·예외_검증원본.xlsx"},
+    "12_TVM-E-03_도입·무결성_검증원본": {"drive_id": "1H-fi0LpYhdulvWlcGeieck7PZXjBaUBK", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "12_TVM-E-03_도입·무결성_검증원본.xlsx"},
+    "13_TVM-E-04_보안이벤트_분석원본": {"drive_id": "1iuQvKI_uIUkzvBN7O0yomYsyc7zqS99m", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "13_TVM-E-04_보안이벤트_분석원본.xlsx"}
   },
   "instances": {
     "치뽀컴퍼니 주식회사": "033957805657",
     "치뽀 채용지원 서비스": "",
-    "치뽀 채용관리 플랫폼 시스템": "",
+    "치뽀 채용관리 플랫폼 시스템": "038485873836",
     "치뽀 사내 HR 시스템": "",
     "치뽀 자산관리 시스템": ""
   },
@@ -67,6 +70,52 @@
     {
       "file": "09_점검·훈련·복구시험_결과보고서.docx",
       "control_keys": ["CON-C-02", "CON-C-08", "CON-E-02"]
+    }
+  ],
+  "tvm_checks": [
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-C-06", "instance_id": "038485873836",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "coverage"},
+        "changes": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "changes"},
+        "executions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "executions"},
+        "exceptions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "exceptions"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-C-06", "instance_id": "033957805657",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "coverage"},
+        "changes": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "changes"},
+        "executions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "executions"},
+        "exceptions": {"file": "11_TVM-C-06_변경·예외_검증원본", "tab": "exceptions"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-03", "instance_id": "038485873836",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "coverage"},
+        "intakes": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "intakes"},
+        "suppliers": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "suppliers"},
+        "verifications": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "verifications"},
+        "hardware": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "hardware"},
+        "deployments": {"file": "12_TVM-E-03_도입·무결성_검증원본", "tab": "deployments"}
+      }
+    },
+    {
+      "schema": "gapzero.tvm/v1", "control_key": "TVM-E-04", "instance_id": "038485873836",
+      "window_days": 90, "max_age_hours": 24,
+      "sources": {
+        "coverage": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "coverage"},
+        "events": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "events"},
+        "cti": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "cti"},
+        "assets": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "assets"},
+        "rules": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "rules"},
+        "tuning": {"file": "13_TVM-E-04_보안이벤트_분석원본", "tab": "tuning"}
+      }
     }
   ]
 }

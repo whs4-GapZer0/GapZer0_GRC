@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from hashlib import sha256
-import json
 from typing import Any
 
 import psycopg
 
-from gapzero import storage
 from gapzero.errors import ApiProblem
 from gapzero.verification import live, snapshots
 from gapzero.verification.snapshots import next_scheduled_at
@@ -194,36 +191,7 @@ def latest_live_observations(connection: Connection, control_id: str) -> tuple[l
     UI never fabricates an observation.
     """
 
-    row = connection.execute(
-        """
-        SELECT version.storage_reference,
-               version.metadata->>'storage_version_id' AS storage_version_id,
-               version.sha256
-        FROM testing.live_verification_snapshots AS snapshot
-        JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
-        WHERE snapshot.instance_control_id = %s
-          AND version.storage_reference IS NOT NULL
-          AND version.content_status = 'available'
-        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
-        LIMIT 1
-        """,
-        (control_id,),
-    ).fetchone()
-    if row is None:
-        return [], "pending"
-
-    try:
-        raw = storage.get_bytes(row["storage_reference"], version_id=row["storage_version_id"])
-        digest = row["sha256"]
-        if not isinstance(digest, str) or not digest.startswith("sha256:"):
-            return [], "unavailable"
-        if sha256(raw).hexdigest() != digest.removeprefix("sha256:"):
-            return [], "unavailable"
-        payload = json.loads(raw.decode("utf-8"))
-        observations = snapshots.observations_from_snapshot(payload)
-    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
-        return [], "unavailable"
-    return observations, "available"
+    return snapshots.latest_stored_observations(connection, control_id)
 
 
 def active_live_observations(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -51,7 +51,7 @@ class EunsuHybridContractTest(unittest.TestCase):
             def execute(self, *_args, **_kwargs):
                 return _Query({"storage_reference": "evidence/live.json", "storage_version_id": "v1", "sha256": "sha256:" + sha256(body).hexdigest()})
 
-        with patch.object(service.storage, "get_bytes", return_value=body) as get_bytes:
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
             actual, state = service.latest_live_observations(SnapshotConnection(), CONTROL_ID)
         self.assertEqual((actual, state), ([observation], "available"))
         get_bytes.assert_called_once_with("evidence/live.json", version_id="v1")
@@ -60,7 +60,7 @@ class EunsuHybridContractTest(unittest.TestCase):
             def execute(self, *_args, **_kwargs):
                 return _Query({"storage_reference": "evidence/live.json", "storage_version_id": None, "sha256": "sha256:" + "0" * 64})
 
-        with patch.object(service.storage, "get_bytes", return_value=body):
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
             self.assertEqual(service.latest_live_observations(TamperedConnection(), CONTROL_ID), ([], "unavailable"))
 
     def test_normalized_contract_keeps_valid_optional_context(self):

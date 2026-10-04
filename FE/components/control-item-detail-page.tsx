@@ -8,7 +8,6 @@ import { LiveTestReview } from "@/components/live-test-review";
 import { AssignmentEditor } from "@/components/assignment-editor";
 import { useAssignment } from "@/lib/business-permissions";
 import { IamComparisonRules } from "@/components/iam-comparison-rules";
-import { ProwlerEvidenceImport } from "@/components/prowler-evidence-import";
 import { AiAssistToolbar, AiReferences, aiStamp } from "@/components/ai-assist";
 import { useAiAssist } from "@/hooks/use-ai-assist";
 import type { AiSection } from "@/lib/api-ai-service";
@@ -45,11 +44,6 @@ const taskCards: TaskCard[] = [
   { key: "issue", tone: "issue", title: "개선", count: null, detail: "개선·예외 탭에서 진행 상태를 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
   { key: "history", tone: "history", title: "이력", count: null, detail: "이력 탭에서 변경 기록을 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
 ];
-
-const PROWLER_IMPORT_CHECK_IDS: Record<string, readonly string[]> = {
-  "INF-C-01": ["s3_bucket_level_public_access_block", "s3_bucket_default_encryption", "s3_bucket_secure_transport_policy"],
-  "INF-E-01": ["aws_elbv2_listeners_uses_https", "aws_elbv2_listeners_uses_secure_ssl_cipher", "aws_cloudfront_distributions_uses_https"],
-};
 
 const donutColors: Record<TaskKey, { highlight: string; side: string; top: string }> = {
   evidence: { highlight: "var(--task-evidence-highlight)", side: "var(--task-evidence-side)", top: "var(--task-evidence)" },
@@ -345,7 +339,6 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const catalogControl = findCommonControl(identity.common_control.control_key);
   const control = { ...catalogControl, id: identity.common_control.control_key, title: identity.common_control.title, domain: identity.common_control.domain, frequency: identity.frequency };
   const usesLiveTestReview = getTestReviewDomainMode(control.domain) === "live";
-  const prowlerAllowedCheckIds = PROWLER_IMPORT_CHECK_IDS[control.id];
   // Connector-backed boards in the existing domains also read GET /verification.
   // Manual-only controls (collection_mode is decided server-side) must read it too,
   // otherwise their checklist card never gets real data or a save action — see
@@ -428,14 +421,13 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     }
   };
 
-  const prowlerImport = canExecute && prowlerAllowedCheckIds
-    ? <ProwlerEvidenceImport allowedCheckIds={prowlerAllowedCheckIds} instanceControlId={instanceControlId} key={instanceControlId} onImported={refreshVerification} />
-    : undefined;
+  // Prowler results are read by the scheduled collector straight from the
+  // scanner's private S3 exports, so no control shows a manual import form.
   const testTabConfiguration = control.id === "IAM-C-01"
     ? <IamComparisonRules instanceControlId={instanceControlId} onApplied={refreshVerification} />
     : control.id === "SNS-C-01"
       ? <NetBoxNetworkBaselineSummary observations={verification?.live_observations ?? []} />
-    : prowlerImport;
+    : undefined;
 
   useEffect(() => {
     const navigateTo = (itemId: string) => {
@@ -486,7 +478,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
         ? <LiveTestReview afterOverview={testTabConfiguration} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
-        : <ExistingDomainTestReview afterOverview={prowlerImport} control={control} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
+        : <ExistingDomainTestReview control={control} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 
       <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>

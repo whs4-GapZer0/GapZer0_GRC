@@ -7,7 +7,7 @@ import json
 import unittest
 from datetime import UTC, datetime, timedelta
 
-from gapzero.verification.connectors.prowler import collect_tvm_c_01
+from gapzero.verification.connectors.prowler import collect_inf_c_01, collect_inf_e_01, collect_tvm_c_01
 
 
 NOW = datetime(2026, 10, 3, 3, 30, tzinfo=UTC)
@@ -133,3 +133,85 @@ class ProwlerConnectorTest(unittest.TestCase):
         )
         self.assertEqual(result[0]["judgment"], "inconclusive")
         self.assertIn("OCSF", result[0]["summary"])
+
+
+def prowler_544_finding(check_id: str, status: str, resource: str, uid: str) -> dict[str, object]:
+    """The OCSF shape Prowler 5.44 writes: the check ID is metadata.event_code."""
+
+    return {
+        "message": "fixture",
+        "metadata": {"event_code": check_id, "product": {"name": "Prowler", "version": "5.44.0"}},
+        "severity": "Medium",
+        "status": "New",
+        "status_code": status,
+        "status_detail": "fixture",
+        "finding_info": {"uid": uid, "title": check_id, "created_time": int(NOW.timestamp())},
+        "resources": [{"uid": resource, "region": "ap-northeast-2"}],
+        "cloud": {"provider": "aws", "account": {"uid": "account-a"}, "region": "ap-northeast-2"},
+        "class_uid": 2004,
+        "time": int(NOW.timestamp()),
+        "time_dt": NOW.isoformat(),
+    }
+
+
+class ProwlerInformationProtectionTest(unittest.TestCase):
+    def test_inf_c_01_reads_the_scheduled_s3_scan_even_when_a_tvm_export_is_newer(self) -> None:
+        s3_scan = PREFIX + "chibbo-s3-inf-c-01-20261003T181500Z.ocsf.json"
+        tvm_scan = PREFIX + "chibbo-tvm-c-01-20261003T184500Z.ocsf.json"
+        bucket = "arn:aws:s3:::chibbofoundationdev-auditbucket"
+        client = _S3(
+            [
+                {"Key": s3_scan, "LastModified": NOW - timedelta(hours=1)},
+                {"Key": tvm_scan, "LastModified": NOW - timedelta(minutes=5)},
+            ],
+            {
+                s3_scan: json.dumps([
+                    prowler_544_finding("s3_bucket_level_public_access_block", "PASS", bucket, "s3-1"),
+                    prowler_544_finding("s3_bucket_default_encryption", "PASS", bucket, "s3-2"),
+                    prowler_544_finding("s3_bucket_secure_transport_policy", "FAIL", bucket, "s3-3"),
+                ]).encode(),
+                tvm_scan: json.dumps([finding(status="PASS")]).encode(),
+            },
+        )
+
+        result = collect_inf_c_01(CONFIG, s3_client=client, now=NOW)
+
+        self.assertEqual((client.get_request or {})["Key"], s3_scan)
+        self.assertEqual([item["judgment"] for item in result], ["passed", "passed", "failed"])
+        self.assertTrue(all(item["source"] == "Prowler OSS" and item["target"] == bucket for item in result))
+        self.assertEqual(result[2]["summary"], "s3_bucket_secure_transport_policy: Prowler 허용 INF-C-01 check에서 실패 finding이 발견되었습니다.")
+        self.assertEqual(result[0]["kind"], "storage_protection")
+
+    def test_inf_e_01_maps_only_transport_checks(self) -> None:
+        key = PREFIX + "chibbo-inf-e-01.ocsf.json"
+        alb = "arn:aws:elasticloadbalancing:ap-northeast-2:account-a:loadbalancer/app/chibbo/1"
+        client = _S3(
+            [{"Key": key, "LastModified": NOW}],
+            {key: json.dumps([
+                prowler_544_finding("elbv2_ssl_listeners", "PASS", alb, "elb-1"),
+                prowler_544_finding("elbv2_insecure_ssl_ciphers", "FAIL", alb, "elb-2"),
+                prowler_544_finding("s3_bucket_default_encryption", "PASS", "arn:aws:s3:::other", "s3-1"),
+            ]).encode()},
+        )
+
+        result = collect_inf_e_01(CONFIG, s3_client=client, now=NOW)
+
+        self.assertEqual([(item["finding_id"], item["judgment"]) for item in result], [("elb-1", "passed"), ("elb-2", "failed")])
+        self.assertEqual(result[0]["kind"], "transport_encryption")
+
+    def test_controls_without_their_checks_stay_inconclusive(self) -> None:
+        key = PREFIX + "chibbo-s3-inf-c-01.ocsf.json"
+        payload = json.dumps([prowler_544_finding("s3_bucket_default_encryption", "PASS", "arn:aws:s3:::b", "s3-1")]).encode()
+        for collect, control in ((collect_inf_e_01, "INF-E-01"), (collect_tvm_c_01, "TVM-C-01")):
+            with self.subTest(control=control):
+                result = collect(CONFIG, s3_client=_S3([{"Key": key, "LastModified": NOW}], {key: payload}), now=NOW)
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["judgment"], "inconclusive")
+                self.assertIn(f"{control} 허용 check", result[0]["summary"])
+
+    def test_stale_s3_scan_is_inconclusive_not_passed(self) -> None:
+        key = PREFIX + "chibbo-s3-inf-c-01.ocsf.json"
+        payload = json.dumps([prowler_544_finding("s3_bucket_default_encryption", "PASS", "arn:aws:s3:::b", "s3-1")]).encode()
+        result = collect_inf_c_01(CONFIG, s3_client=_S3([{"Key": key, "LastModified": NOW - timedelta(hours=49)}], {key: payload}), now=NOW)
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("최신성", result[0]["summary"])

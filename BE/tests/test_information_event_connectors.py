@@ -2,20 +2,14 @@ from __future__ import annotations
 
 import unittest
 from datetime import UTC, datetime
+import json
 import os
 from unittest.mock import call, patch
 
-from gapzero.verification.connectors.information_event import HttpResponse, collect_azure_iem_c_04_flow_logs, collect_event_source_freshness, collect_graph_wazuh_correlation, collect_inf_e_02, collect_trivy_secret_report, collect_wazuh_endpoint_alerts
+from gapzero.verification.connectors.information_event import HttpResponse, CollectorError, collect_event_source_freshness, collect_inf_e_02, collect_trivy_secret_report, collect_wazuh_endpoint_alerts, wazuh_alert_window
 
 
 CONFIG = {"TRIVY_SECRET_REPORT_URL": "https://reports.example/trivy.json", "ENTRA_TENANT_ID": "tenant", "ENTRA_CLIENT_ID": "id", "ENTRA_CLIENT_SECRET": "secret", "GRAPH_API_URL": "https://graph.example/v1.0", "WAZUH_API_URL": "https://wazuh.example", "WAZUH_API_USERNAME": "user", "WAZUH_API_PASSWORD": "pass", "WAZUH_INDEXER_URL": "https://wazuh-indexer.example", "WAZUH_INDEXER_USERNAME": "reader", "WAZUH_INDEXER_PASSWORD": "indexer-pass"}
-IEM_C04_CONFIG = {
-    "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
-    "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
-    "IEM_C04_AZURE_WORKSPACE_ID": "workspace-123",
-    "IEM_C04_AZURE_ACCESS_TOKEN": "test-token",
-    "IEM_C04_AZURE_FLOW_LOG_QUERY": "FlowLogs | summarize latest=max(TimeGenerated), rejected=countif(Action == 'REJECT')",
-}
 
 
 class Transport:
@@ -173,10 +167,7 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertEqual(transport.requests[0].url, "https://wazuh-indexer.example/wazuh-alerts-*/_search")
         self.assertNotIn("indexer-pass", str(transport.requests[0].headers))
 
-    def test_correlation_and_freshness_require_both_sources(self):
-        transport = Transport([response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"), response({"value": [{"userPrincipalName": "alice@example.test"}]}, "https://graph.example/v1.0/auditLogs/signIns"), response({"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": {"id": "a", "message": "alice@example.test"}}]}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
-        result = collect_graph_wazuh_correlation(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(result[0]["judgment"], "failed")
+    def test_freshness_requires_both_sources(self):
         # A missing Wazuh config means source freshness is not a pass.
         fresh = collect_event_source_freshness({k:v for k,v in CONFIG.items() if not k.startswith("WAZUH_")}, transport=Transport([]))
         self.assertEqual(fresh[0]["judgment"], "inconclusive")
@@ -195,12 +186,12 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertNotIn("tenant detail", str(result))
 
     def test_alert_window_over_the_page_cap_is_still_a_failure_and_freshness_reads(self):
-        hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}}} for index in range(500)]
-        capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}
+        hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}, "rule": {"id": "5712", "level": 12, "description": "sshd: brute force"}}} for index in range(500)]
+        capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}, "aggregations": {"below_min_level": {"doc_count": 40}}}
         result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(len(result), 501)
-        self.assertTrue(all(item["judgment"] == "failed" for item in result))
+        self.assertEqual([item["judgment"] for item in result], ["failed", "failed"])
         self.assertIn("총 731건", result[0]["summary"])
+        self.assertIn("500건 (rule 5712, L12): sshd: brute force", result[1]["summary"])
 
         transport = Transport([
             response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
@@ -210,15 +201,38 @@ class InformationEventConnectorTest(unittest.TestCase):
         fresh = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual(fresh[0]["judgment"], "passed")
 
-    def test_correlation_still_requires_the_complete_alert_window(self):
-        hits = [{"_source": {"id": f"a{index}"}} for index in range(500)]
-        transport = Transport([
-            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
-            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
-            response({"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
-        ])
-        result = collect_graph_wazuh_correlation(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(result[0]["judgment"], "inconclusive")
+    def test_iem_c06_judges_only_high_risk_alerts_grouped_by_agent_and_rule(self):
+        import json
+        hits = [
+            {"_source": {"id": "a1", "agent": {"name": "web"}, "rule": {"id": "100200", "level": 13, "description": "Custom high"}}},
+            {"_source": {"id": "a2", "agent": {"name": "web"}, "rule": {"id": "100200", "level": 13, "description": "Custom high"}}},
+            {"_source": {"id": "a3", "agent": {"name": "db"}, "rule": {"id": "100201", "level": 15}}},
+        ]
+        transport = Transport([response({"hits": {"total": {"value": 3, "relation": "eq"}, "hits": hits}, "aggregations": {"below_min_level": {"doc_count": 557}}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        body = json.loads(transport.requests[0].body)
+        self.assertEqual(body["post_filter"], {"range": {"rule.level": {"gte": 12}}})
+        self.assertEqual(body["aggs"]["below_min_level"]["filter"], {"range": {"rule.level": {"lt": 12}}})
+        self.assertEqual([(item["target"], item["finding_id"]) for item in result], [("web", "web:100200"), ("db", "db:100201")])
+        self.assertIn("2건 (rule 100200, L13): Custom high", result[0]["summary"])
+        self.assertTrue(result[0]["reference"].endswith("#rule.id=100200"))
+
+    def test_iem_c06_without_high_risk_alerts_passes_and_reports_excluded_count(self):
+        empty = {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "aggregations": {"below_min_level": {"doc_count": 560}}}
+        result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(empty, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertIn("고위험(L12 이상)", result[0]["summary"])
+        self.assertIn("기준 미만 alert 560건", result[0]["summary"])
+
+    def test_iem_c06_threshold_is_configurable_and_validated(self):
+        import json
+        empty = {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}
+        transport = Transport([response(empty, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
+        result = collect_wazuh_endpoint_alerts({**CONFIG, "IEM_C06_MIN_RULE_LEVEL": "7"}, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertEqual(json.loads(transport.requests[0].body)["post_filter"], {"range": {"rule.level": {"gte": 7}}})
+        invalid = collect_wazuh_endpoint_alerts({**CONFIG, "IEM_C06_MIN_RULE_LEVEL": "99"}, transport=Transport([]), now=datetime(2026, 1, 1, tzinfo=UTC))
+        self.assertEqual(invalid[0]["judgment"], "inconclusive")
 
     def test_inconsistent_alert_page_is_inconclusive(self):
         broken = {"hits": {"total": {"value": 3, "relation": "eq"}, "hits": [{"_source": {"id": "a"}}]}}
@@ -247,26 +261,26 @@ class InformationEventConnectorTest(unittest.TestCase):
         result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual(result[0]["judgment"], "inconclusive")
 
-    def test_azure_flow_log_aggregate_is_failed_when_rejected_count_exceeds_threshold(self):
-        transport = Transport([response({
-            "tables": [{
-                "columns": [{"name": "latest"}, {"name": "rejected"}],
-                "rows": [["2026-01-01T00:00:00Z", 2]],
-            }],
-        }, "https://api.loganalytics.io/v1/workspaces/workspace-123/query")])
+    def test_alert_window_for_correlation_filters_by_level_and_reads_source_ips(self):
+        transport = Transport([response({"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": {"id": "a1", "data": {"srcip": "198.51.100.7"}}}]}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
+        url, alerts = wazuh_alert_window(CONFIG, transport=transport, since=datetime(2026, 1, 1, tzinfo=UTC), min_level=7)
+        body = json.loads(transport.requests[0].body)
+        self.assertEqual(url, "https://wazuh-indexer.example/wazuh-alerts-*/_search")
+        self.assertEqual(alerts, [{"id": "a1", "data": {"srcip": "198.51.100.7"}}])
+        self.assertEqual(body["post_filter"], {"range": {"rule.level": {"gte": 7}}})
+        # Only alerts naming a source IP or user can correlate with a sign-in.
+        self.assertEqual(body["query"]["bool"]["minimum_should_match"], 1)
+        self.assertEqual(
+            [clause["exists"]["field"] for clause in body["query"]["bool"]["should"]],
+            ["data.srcip", "data.srcuser", "data.dstuser"],
+        )
+        self.assertIn("data.srcip", body["_source"])
 
-        result = collect_azure_iem_c_04_flow_logs(IEM_C04_CONFIG, transport=transport, now=datetime(2026, 1, 1, 0, 5, tzinfo=UTC))
-
-        self.assertEqual(result[0]["judgment"], "failed")
-        self.assertIn("임계값 1건을 초과", result[0]["summary"])
-        self.assertEqual(transport.requests[0].method, "POST")
-        self.assertNotIn("test-token", str(result))
-        self.assertNotIn(IEM_C04_CONFIG["IEM_C04_AZURE_FLOW_LOG_QUERY"], str(result))
-
-    def test_azure_flow_log_missing_configuration_is_inconclusive(self):
-        result = collect_azure_iem_c_04_flow_logs({}, transport=Transport([]))
-        self.assertEqual(result[0]["judgment"], "inconclusive")
-        self.assertEqual(result[0]["connection_state"], "unconnected")
+    def test_alert_window_for_correlation_requires_the_complete_window(self):
+        hits = [{"_source": {"id": f"a{index}"}} for index in range(500)]
+        transport = Transport([response({"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
+        with self.assertRaises(CollectorError):
+            wazuh_alert_window(CONFIG, transport=transport, since=datetime(2026, 1, 1, tzinfo=UTC), min_level=7)
 
 
 class DefaultTransportTest(unittest.TestCase):

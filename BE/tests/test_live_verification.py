@@ -8,7 +8,7 @@ manufacture observations. A provider failure must remain visible as
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import io
 import json
@@ -676,6 +676,131 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         )
         self.assertTrue(all(item["source"] == "Microsoft Graph authentication methods" for item in observations))
 
+    def _iem_c_05_routes(self, audits: list[dict[str, object]]) -> dict[str, object]:
+        graph = "https://graph.microsoft.com/v1.0"
+        audit_filter = "activityDateTime%20ge%202026-10-02T00%3A00%3A00Z"
+        return {
+            graph + f"/auditLogs/directoryAudits?$filter={audit_filter}&$top=500": {"value": audits},
+            graph + "/directoryRoles?$select=id,displayName": {"value": [
+                {"id": "role-admin", "displayName": "Global Administrator"},
+                {"id": "role-reader", "displayName": "Global Reader"},
+                {"id": "role-device", "displayName": "Microsoft Entra Joined Device Local Administrator"},
+                {"id": "role-guest", "displayName": "Guest Inviter"},
+            ]},
+            graph + "/directoryRoles/role-admin/members?$select=id,userPrincipalName,displayName": {"value": [
+                {"@odata.type": "#microsoft.graph.user", "id": "admin-1", "userPrincipalName": "admin@example.test"},
+                {"@odata.type": "#microsoft.graph.servicePrincipal", "id": "sp-admin", "displayName": "approved-automation"},
+            ]},
+        }
+
+    def _iem_c_05(self, audits: list[dict[str, object]], settings: dict[str, str] | None = None) -> list[dict[str, str]]:
+        graph = "https://graph.microsoft.com/v1.0"
+        values = settings or {}
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=_route_response(self._iem_c_05_routes(audits)),
+        ), patch.object(live, "_connector_value", side_effect=lambda name: values.get(name, "")):
+            return live.graph_iem_c_05_directory_audit_review(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+    @staticmethod
+    def _consent(audit_id: str, user_id: str, upn: str, *, admin_consent: bool) -> dict[str, object]:
+        return {
+            "id": audit_id, "category": "ApplicationManagement", "activityDisplayName": "Consent to application", "result": "success",
+            "initiatedBy": {"user": {"id": user_id, "userPrincipalName": upn}},
+            "targetResources": [{"modifiedProperties": [
+                {"displayName": "ConsentContext.IsAdminConsent", "newValue": '"True"' if admin_consent else '"False"'},
+                {"displayName": "ConsentContext.OnBehalfOfAll", "newValue": '"False"'},
+            ]}],
+        }
+
+    def test_iem_c_05_ignores_self_consent_and_honours_approved_actors(self):
+        audits = [
+            self._consent("c1", "user-9", "dev@example.test", admin_consent=False),
+            self._consent("c2", "user-9", "dev@example.test", admin_consent=True),
+            {"id": "c3", "category": "ApplicationManagement", "activityDisplayName": "Add delegated permission grant", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test"}},
+             "targetResources": [{"modifiedProperties": [{"displayName": "DelegatedPermissionGrant.ConsentType", "newValue": '"Principal"'}]}]},
+            {"id": "c4", "category": "ApplicationManagement", "activityDisplayName": "Add service principal credentials", "result": "success",
+             "initiatedBy": {"app": {"servicePrincipalId": "sp-ci", "appId": "app-ci", "displayName": "deploy-automation"}}},
+            {"id": "c5", "category": "UserManagement", "activityDisplayName": "Delete user", "result": "success",
+             "initiatedBy": {"user": {"id": "device-admin", "userPrincipalName": "device@example.test"}}},
+        ]
+        routes_extra = {"https://graph.microsoft.com/v1.0/directoryRoles/role-device/members?$select=id,userPrincipalName,displayName": {"value": [
+            {"@odata.type": "#microsoft.graph.user", "id": "device-admin", "userPrincipalName": "device@example.test"},
+        ]}}
+        graph = "https://graph.microsoft.com/v1.0"
+        routes = {**self._iem_c_05_routes(audits), **routes_extra}
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=_route_response(routes),
+        ), patch.object(live, "_connector_value", side_effect=lambda name: {"IEM_C05_APPROVED_ACTORS": '["APP-CI"]'}.get(name, "")):
+            observations = live.graph_iem_c_05_directory_audit_review(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+
+        self.assertEqual(
+            [(item["target"], item["finding_id"]) for item in observations],
+            [("dev@example.test", "c2"), ("device@example.test", "c5")],
+        )
+
+    def test_iem_c_05_actorless_high_risk_records_are_inconclusive(self):
+        audits = [{"id": "x1", "category": "RoleManagement", "activityDisplayName": "Add member to role", "result": "success", "initiatedBy": {}}]
+        observations = self._iem_c_05(audits)
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+        self.assertIn("수행 주체", observations[0]["summary"])
+
+    def test_iem_c_05_unexpected_read_errors_are_inconclusive(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=ConnectionResetError("reset"),
+        ), patch.object(live, "_connector_value", return_value=""):
+            observations = live.graph_iem_c_05_directory_audit_review()
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+
+    def test_iem_c_05_flags_high_risk_directory_changes_by_non_administrators(self):
+        audits = [
+            {"id": "a1", "category": "RoleManagement", "activityDisplayName": "Add member to role", "result": "success",
+             "initiatedBy": {"user": {"id": "admin-1", "userPrincipalName": "admin@example.test", "ipAddress": "198.51.100.7"}}},
+            {"id": "a2", "category": "ApplicationManagement", "activityDisplayName": "Update application \u2013 Certificates and secrets management ", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test", "ipAddress": "198.51.100.8"}}},
+            {"id": "a3", "category": "Policy", "activityDisplayName": "Update policy", "result": "failure",
+             "initiatedBy": {"app": {"servicePrincipalId": "sp-unknown", "displayName": "unknown-app"}}},
+            {"id": "a4", "category": "UserManagement", "activityDisplayName": "Delete user", "result": "success",
+             "initiatedBy": {"user": {"id": "reader-1", "userPrincipalName": "reader@example.test"}}},
+            {"id": "a5", "category": "UserManagement", "activityDisplayName": "Update user", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test"}}},
+            {"id": "a6", "category": "ApplicationManagement", "activityDisplayName": "Consent to application", "result": "success",
+             "initiatedBy": {"app": {"servicePrincipalId": "sp-admin", "displayName": "approved-automation"}}},
+        ]
+
+        observations = self._iem_c_05(audits)
+
+        self.assertEqual(
+            [(item["target"], item["judgment"], item["finding_id"]) for item in observations],
+            [("dev@example.test", "failed", "a2"), ("unknown-app", "failed", "a3"), ("reader@example.test", "failed", "a4")],
+        )
+        self.assertIn("앱 비밀키·인증서 추가", observations[0]["summary"])
+        self.assertIn("작업 시도", observations[1]["summary"])
+        self.assertNotIn("198.51.100", str(observations))
+
+    def test_iem_c_05_passes_when_high_risk_changes_came_from_administrators(self):
+        audits = [
+            {"id": "a1", "category": "RoleManagement", "activityDisplayName": "Add member to role", "result": "success",
+             "initiatedBy": {"user": {"id": "admin-1", "userPrincipalName": "admin@example.test"}}},
+            {"id": "a2", "category": "UserManagement", "activityDisplayName": "Update user", "result": "success",
+             "initiatedBy": {"user": {"id": "user-9", "userPrincipalName": "dev@example.test"}}},
+        ]
+
+        observations = self._iem_c_05(audits)
+
+        self.assertEqual([item["judgment"] for item in observations], ["passed"])
+        self.assertIn("감사 기록 2건", observations[0]["summary"])
+        self.assertIn("고위험 작업 1건", observations[0]["summary"])
+
+    def test_iem_c_05_read_failures_stay_inconclusive(self):
+        graph = "https://graph.microsoft.com/v1.0"
+        with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
+            live, "_json_request", side_effect=live.ConnectorHTTPError(403, "Authorization_RequestDenied"),
+        ):
+            observations = live.graph_iem_c_05_directory_audit_review()
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+
     def test_graph_mfa_other_permission_errors_stay_inconclusive(self):
         graph = "https://graph.microsoft.com/v1.0"
         with patch.object(live, "_graph_token", return_value=("fixture-token", graph)), patch.object(
@@ -985,7 +1110,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
             "IAM-E-02": (live.graph_applications,),
             "IAM-L-01": (live.wazuh_agents, live.wazuh_endpoint_collection),
             "APP-E-01": (live.github_release_gate,),
-            "IEM-C-04": (live.aws_iem_c_04_flow_log_insights, live.information_event.collect_azure_iem_c_04_flow_logs),
+            "IEM-C-04": (live.aws_iem_c_04_flow_log_insights,),
         }
         self.assertEqual({key: live.COLLECTORS[key] for key in expected}, expected)
         self.assertEqual(live.COLLECTORS["CON-C-07"], (live.continuity_physical.collect_con_c_07,))
@@ -998,8 +1123,19 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIn("INF-E-02", live.CONTROL_PROFILES)
         self.assertIn("IEM-C-04", live.CONTROL_PROFILES)
         self.assertIn("IAM-C-03", live.CONTROL_PROFILES)
-        self.assertNotIn("INF-E-01", live.COLLECTORS)
         self.assertNotIn("IAM-C-03", live.COLLECTORS)
+
+    def test_prowler_controls_read_scanner_exports_instead_of_a_manual_import(self) -> None:
+        self.assertEqual(
+            live.COLLECTORS["INF-C-01"],
+            (live.information_event.collect_trivy_secret_report, live.prowler.collect_inf_c_01),
+        )
+        self.assertEqual(live.COLLECTORS["INF-E-01"], (live.prowler.collect_inf_e_01,))
+        self.assertIn(live.prowler.collect_tvm_c_01, live.COLLECTORS["TVM-C-01"])
+        for key in ("INF-C-01", "INF-E-01", "TVM-C-01"):
+            with self.subTest(control=key):
+                references = {source.reference for source in live.CONTROL_PROFILES[key].required_sources if source.source == "Prowler OSS"}
+                self.assertEqual(references, {"PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"})
 
         identity_profile = live.control_profile("IAM-C-01")
         self.assertIsNotNone(identity_profile)
@@ -1027,34 +1163,262 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
         self.assertIsNotNone(network_event_profile)
         self.assertEqual(
             [(source.source, source.reference) for source in network_event_profile.required_sources],
-            [
-                ("CloudWatch Logs Insights", "logs:StartQuery"),
-                ("Azure Flow Logs", "/v1/workspaces/{workspaceId}/query"),
-            ],
+            [("CloudWatch Logs Insights", "logs:StartQuery")],
         )
 
-    def test_iem_c_04_cloudwatch_collector_turns_threshold_breach_into_a_failed_observation(self) -> None:
+    IEM_C04_SETTINGS = {
+        "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/chibbo/dev/flow", "/aws/vpc/other"]',
+        "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
+        "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
+    }
+
+    def _iem_c_04(self, client: Mock, settings: dict[str, str] | None = None) -> list[dict[str, str]]:
+        values = self.IEM_C04_SETTINGS if settings is None else settings
+        with patch.object(live, "_connector_value", side_effect=lambda name: values.get(name, "")), \
+             patch.object(live, "_aws_client", return_value=client), \
+             patch.object(live.time, "sleep") as sleep:
+            result = live.aws_iem_c_04_flow_log_insights()
+        self.sleep_calls = sleep.call_count
+        return result
+
+    def test_iem_c_04_judges_each_flow_log_group_for_freshness_and_rejected_flows(self) -> None:
+        current = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.000")
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Complete", "results": [
+                [{"field": "@log", "value": "992764023398:/chibbo/dev/flow"}, {"field": "latest", "value": current}],
+            ]},
+            {"status": "Complete", "results": [
+                [{"field": "@log", "value": "992764023398:/chibbo/dev/flow"}, {"field": "rejected", "value": "2"}],
+            ]},
+        ]
+
+        result = self._iem_c_04(client)
+
+        self.assertEqual([item["target"] for item in result], ["/chibbo/dev/flow", "/aws/vpc/other"])
+        self.assertEqual([item["judgment"] for item in result], ["failed", "failed"])
+        self.assertIn("임계값 1건을 초과", result[0]["summary"])
+        self.assertIn("Flow Log 기록이 없습니다", result[1]["summary"])
+        self.assertEqual(client.start_query.call_count, 2)
+        queries = [call.kwargs["queryString"] for call in client.start_query.call_args_list]
+        self.assertTrue(all("by @log" in query for query in queries))
+        self.assertEqual(client.start_query.call_args_list[0].kwargs["logGroupNames"], ["/chibbo/dev/flow", "/aws/vpc/other"])
+
+    def test_iem_c_04_passes_a_fresh_group_within_the_threshold_and_accepts_epoch_timestamps(self) -> None:
+        current_ms = str(int(datetime.now(timezone.utc).timestamp() * 1000))
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Complete", "results": [[{"field": "@log", "value": "992764023398:/chibbo/dev/flow"}, {"field": "latest", "value": current_ms}]]},
+            {"status": "Complete", "results": []},
+        ]
+
+        result = self._iem_c_04(client, {**self.IEM_C04_SETTINGS, "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/chibbo/dev/flow"]'})
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertIn("거부 흐름 0건", result[0]["summary"])
+
+    def test_iem_c_04_waits_for_running_logs_insights_queries(self) -> None:
         current = datetime.now(timezone.utc).isoformat()
         client = Mock()
         client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
         client.get_query_results.side_effect = [
-            {"status": "Complete", "results": [[{"field": "@timestamp", "value": current}]]},
-            {"status": "Complete", "results": [[{"field": "rejected", "value": "2"}]]},
+            {"status": "Running", "results": []},
+            {"status": "Scheduled", "results": []},
+            {"status": "Complete", "results": [[{"field": "@log", "value": "1:/chibbo/dev/flow"}, {"field": "latest", "value": current}]]},
+            {"status": "Complete", "results": [[{"field": "@log", "value": "1:/chibbo/dev/flow"}, {"field": "rejected", "value": "0"}]]},
         ]
-        settings = {
-            "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/aws/vpc/flow"]',
-            "IEM_C04_MAX_LOG_AGE_MINUTES": "15",
-            "IEM_C04_REJECT_FLOW_THRESHOLD": "1",
+
+        result = self._iem_c_04(client, {**self.IEM_C04_SETTINGS, "IEM_C04_AWS_FLOW_LOG_GROUPS": '["/chibbo/dev/flow"]'})
+
+        self.assertEqual(result[0]["judgment"], "passed")
+        self.assertEqual(self.sleep_calls, 1)
+
+    def test_iem_c_04_stops_queries_that_do_not_finish_in_time(self) -> None:
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.return_value = {"status": "Running", "results": []}
+        clock = iter([0.0] + [float(second) for second in range(1, 100)])
+
+        with patch.object(live.time, "monotonic", side_effect=lambda: next(clock)):
+            result = self._iem_c_04(client)
+
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("제한 시간", result[0]["summary"])
+        self.assertEqual(client.stop_query.call_count, 2)
+
+    def test_iem_c_04_failed_query_stops_the_other_query_and_stays_inconclusive(self) -> None:
+        client = Mock()
+        client.start_query.side_effect = [{"queryId": "latest"}, {"queryId": "rejected"}]
+        client.get_query_results.side_effect = [
+            {"status": "Failed", "results": []},
+        ]
+
+        result = self._iem_c_04(client)
+
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertEqual(sorted(call.kwargs["queryId"] for call in client.stop_query.call_args_list), ["latest", "rejected"])
+
+    def test_iem_c_04_unset_flow_log_groups_are_reported_as_unconnected(self) -> None:
+        result = self._iem_c_04(Mock(), {})
+
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertEqual(result[0]["connection_state"], "unconnected")
+        self.assertIn("IEM_C04_AWS_FLOW_LOG_GROUPS가 설정되지 않았습니다", result[0]["summary"])
+
+    @staticmethod
+    def _console_login(event_id: str, *, ip: str, user: str | None, failed: bool = False, identity_type: str = "IAMUser") -> dict[str, object]:
+        detail: dict[str, object] = {
+            "eventID": event_id,
+            "sourceIPAddress": ip,
+            "userIdentity": {"type": identity_type, **({"userName": user} if user else {})},
+            "responseElements": {"ConsoleLogin": "Failure" if failed else "Success"},
+            **({"errorMessage": "Failed authentication"} if failed else {}),
         }
+        return {"EventId": event_id, "EventName": "ConsoleLogin", "CloudTrailEvent": json.dumps(detail)}
 
-        with patch.object(live, "_connector_value", side_effect=lambda name: settings.get(name, "")), \
-             patch.object(live, "_aws_client", return_value=client):
-            result = live.aws_iem_c_04_flow_log_insights()
+    @staticmethod
+    def _identity_center_sign_in(event_id: str, name: str, *, ip: str, user: str | None, failed: bool = False) -> dict[str, object]:
+        # Current (2025+) IAM Identity Center shape: no userIdentity.userName;
+        # the user name is only in additionalEventData.UserName.
+        detail: dict[str, object] = {
+            "eventID": event_id,
+            "eventSource": "signin.amazonaws.com",
+            "sourceIPAddress": ip,
+            "userIdentity": {"type": "IdentityCenterUser", "accountId": "992764023398", "onBehalfOf": {"userId": "user-id"}},
+            "serviceEventDetails": {name: "Failure" if failed else "Success"},
+            **({"additionalEventData": {"UserName": user, "CredentialType": "PASSWORD"}} if user else {}),
+        }
+        return {"EventId": event_id, "EventName": name, "CloudTrailEvent": json.dumps(detail)}
 
-        self.assertEqual(result[0]["judgment"], "failed")
-        self.assertIn("임계값 1건을 초과", result[0]["summary"])
-        self.assertEqual(client.start_query.call_count, 2)
-        self.assertEqual(client.get_query_results.call_count, 2)
+    def _iem_c_01(self, events: dict[tuple[str, str], list[dict[str, object]]], alerts: list[dict[str, object]] | Exception, settings: dict[str, str] | None = None):
+        lookups: list[tuple[str, str]] = []
+
+        def client_for(service: str, region: str | None = None) -> Mock:
+            self.assertEqual(service, "cloudtrail")
+            client = Mock()
+
+            def lookup_events(**arguments):
+                name = arguments["LookupAttributes"][0]["AttributeValue"]
+                self.assertEqual(arguments["LookupAttributes"][0]["AttributeKey"], "EventName")
+                lookups.append((str(region), name))
+                return {"Events": events.get((str(region), name), [])}
+
+            client.lookup_events.side_effect = lookup_events
+            return client
+
+        window = Mock(side_effect=alerts) if isinstance(alerts, Exception) else Mock(return_value=("https://wazuh-indexer.example/wazuh-alerts-*/_search", alerts))
+        values = settings or {}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", side_effect=lambda name: values.get(name, "")), \
+             patch.object(live, "_aws_client", side_effect=client_for), \
+             patch.object(live.information_event, "wazuh_alert_window", window), \
+             patch.object(live.time, "sleep"):
+            result = live.aws_cloudtrail_wazuh_correlation(now=datetime(2026, 10, 3, tzinfo=timezone.utc))
+        return result, lookups, window
+
+    def test_iem_c_01_reads_every_console_sign_in_region_and_identity_center(self) -> None:
+        _result, lookups, window = self._iem_c_01({}, [])
+
+        self.assertEqual(lookups, [
+            ("ap-northeast-2", "ConsoleLogin"),
+            ("us-east-1", "ConsoleLogin"),
+            ("us-east-2", "ConsoleLogin"),
+            ("us-west-2", "ConsoleLogin"),
+            ("eu-north-1", "ConsoleLogin"),
+            ("ap-southeast-2", "ConsoleLogin"),
+            ("ap-northeast-2", "CredentialChallenge"),
+            ("ap-northeast-2", "UserAuthentication"),
+        ])
+        self.assertEqual(window.call_args.kwargs["min_level"], 7)
+
+    def test_iem_c_01_flags_wazuh_alerts_sharing_an_ip_or_user_with_an_aws_sign_in(self) -> None:
+        events = {
+            ("ap-southeast-2", "ConsoleLogin"): [
+                self._console_login("e1", ip="198.51.100.7", user="alice", failed=True),
+                self._console_login("e2", ip="203.0.113.9", user="bob"),
+                self._console_login("e5", ip="192.0.2.99", user=None, identity_type="Root"),
+            ],
+            ("ap-northeast-2", "CredentialChallenge"): [self._identity_center_sign_in("e4", "CredentialChallenge", ip="2001:db8::1", user="dave")],
+            ("ap-northeast-2", "UserAuthentication"): [self._identity_center_sign_in("e6", "UserAuthentication", ip="2001:db8::1", user=None)],
+        }
+        alerts = [
+            {"id": "w1", "rule": {"id": "5712", "level": 10}, "agent": {"name": "app-01"}, "data": {"srcip": "198.51.100.7", "srcuser": "root"}},
+            {"id": "w2", "rule": {"id": "5503", "level": 8}, "agent": {"name": "app-02"}, "data": {"srcuser": "dave", "srcip": "2001:0db8:0000:0000:0000:0000:0000:0001"}},
+            {"id": "w3", "rule": {"id": "5710", "level": 7}, "agent": {"name": "app-03"}, "data": {"srcip": "192.0.2.1", "srcuser": "root"}},
+        ]
+
+        result, _lookups, _window = self._iem_c_01(events, alerts)
+
+        self.assertEqual(
+            [(item["target"], item["judgment"], item["finding_id"]) for item in result],
+            [("alice", "failed", "w1"), ("dave", "failed", "w2"), ("IdentityCenterUser", "failed", "w2")],
+        )
+        self.assertIn("실패한 로그인(ConsoleLogin)과 같은 IP", result[0]["summary"])
+        self.assertIn("같은 IP와 사용자", result[1]["summary"])
+
+    def test_iem_c_01_passes_when_complete_windows_do_not_correlate(self) -> None:
+        events = {("ap-northeast-2", "ConsoleLogin"): [self._console_login("e1", ip="198.51.100.7", user="alice")]}
+        alerts = [{"id": "w1", "rule": {"id": "5712", "level": 10}, "data": {"srcip": "203.0.113.200", "srcuser": "root"}}]
+
+        result, lookups, _window = self._iem_c_01(events, alerts, {
+            "IEM_C01_MIN_ALERT_LEVEL": "10",
+            "IEM_C01_CONSOLE_LOGIN_REGIONS": '["ap-northeast-2"]',
+            "IEM_C01_IDENTITY_CENTER_REGIONS": '["ap-northeast-2"]',
+        })
+
+        self.assertEqual([item["judgment"] for item in result], ["passed"])
+        self.assertIn("AWS 로그인 기록 1건", result[0]["summary"])
+        self.assertIn("레벨 10 이상 Wazuh alert 1건", result[0]["summary"])
+        self.assertEqual(len(lookups), 3)
+
+    def test_iem_c_01_caps_individual_findings(self) -> None:
+        events = {("ap-northeast-2", "ConsoleLogin"): [self._console_login("e1", ip="198.51.100.7", user="alice")]}
+        alerts = [{"id": f"w{index}", "rule": {"id": "5712", "level": 10}, "data": {"srcip": "198.51.100.7"}} for index in range(120)]
+
+        result, _lookups, _window = self._iem_c_01(events, alerts)
+
+        self.assertEqual(len(result), live.IEM_C01_MAX_FINDINGS + 1)
+        self.assertIn("120건 중 100건", result[0]["summary"])
+
+    def test_iem_c_01_incomplete_sources_stay_inconclusive(self) -> None:
+        result, _lookups, _window = self._iem_c_01({}, live.information_event.CollectorError("Wazuh indexer alert 목록 형식 또는 항목 제한이 올바르지 않습니다."))
+        self.assertEqual([item["judgment"] for item in result], ["inconclusive"])
+
+        endless = Mock()
+        endless.lookup_events.return_value = {"Events": [], "NextToken": "more"}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", return_value=""), \
+             patch.object(live, "_aws_client", return_value=endless), \
+             patch.object(live.time, "sleep"):
+            result = live.aws_cloudtrail_wazuh_correlation()
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("페이지 제한", result[0]["summary"])
+
+        denied = Mock()
+        denied.lookup_events.side_effect = _access_denied("LookupEvents")
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", return_value=""), \
+             patch.object(live, "_aws_client", return_value=denied), \
+             patch.object(live.time, "sleep"):
+            result = live.aws_cloudtrail_wazuh_correlation()
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("권한", result[0]["summary"])
+
+    def test_iem_c_01_time_budget_keeps_the_request_inside_the_api_timeout(self) -> None:
+        clock = iter([0.0] + [float(second) * 10 for second in range(1, 100)])
+        slow = Mock()
+        slow.lookup_events.return_value = {"Events": []}
+        with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}), \
+             patch.object(live, "_connector_value", return_value=""), \
+             patch.object(live, "_aws_client", return_value=slow), \
+             patch.object(live.time, "sleep"), \
+             patch.object(live.time, "monotonic", side_effect=lambda: next(clock)):
+            result = live.aws_cloudtrail_wazuh_correlation()
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("제한 시간", result[0]["summary"])
 
     def test_wazuh_endpoint_collection_reads_complete_inventory_and_a_recent_fim_scan(self) -> None:
         completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -1282,7 +1646,8 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         statement = connection.executed[-1][0]
         self.assertIn("FROM testing.live_verification_snapshots", statement)
         self.assertNotIn("FROM testing.test_runs", statement)
-        self.assertIn("collection_trigger' IN ('initial', 'scheduled')", statement)
+        self.assertIn("collection_trigger' IN ('initial', 'scheduled', 'setup_retry')", statement)
+        self.assertIn(f"'{snapshots.SETUP_RETRY_TRIGGER}'", statement)
 
     def test_later_manual_snapshot_does_not_move_monthly_schedule_baseline(self) -> None:
         automatic = datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc)
@@ -1939,6 +2304,258 @@ class RunDueSnapshotsIsolationTest(unittest.TestCase):
         self.assertEqual(actual[0]["error"], "RuntimeError")
         self.assertEqual(actual[0]["control_key"], "CON-C-01")
         self.assertEqual([item["instance_control_id"] for item in actual[1:]], ["090001000002", "090001000003"])
+
+
+
+def _continuity_observation(source: str, judgment: str, summary: str, connection_state: str) -> dict[str, str]:
+    return {
+        "source": source,
+        "target": "AWS account" if source == "AWS Backup" else "Azure vault",
+        "reference": "backup:ListProtectedResources" if source == "AWS Backup" else "Microsoft.RecoveryServices/vaults/backupProtectedItems",
+        "observed_at": "2026-10-03T05:15:26Z",
+        "judgment": judgment,
+        "summary": summary,
+        "connection_state": connection_state,
+    }
+
+
+class SetupRetrySnapshotTest(unittest.TestCase):
+    """CON-C-01 kept its "설정이 없습니다" snapshot for a full day after the
+    connector settings were added; a setup-only result is now re-collected."""
+
+    control = snapshots.ScheduledControl(
+        id="090001000001", instance_id="030001000001", common_control_id="080001000001",
+        control_key="CON-C-01", title="continuity", frequency="daily",
+        created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    )
+    at = datetime(2026, 10, 3, 21, 0, tzinfo=timezone.utc)
+
+    def stored(self) -> list[dict[str, str]]:
+        return normalize_observations([
+            _continuity_observation("AWS Backup", "inconclusive", "CONTINUITY_EXPECTED_ASSETS 설정이 없습니다.", "unconnected"),
+            _continuity_observation("Azure Backup", "inconclusive", "CONTINUITY_EXPECTED_AZURE_ASSETS 설정이 없습니다.", "unconnected"),
+        ])
+
+    def passed(self) -> list[dict[str, str]]:
+        return [
+            _continuity_observation("AWS Backup", "passed", "최신 recovery point가 구성된 RPO 26시간 이내입니다.", "connected"),
+            _continuity_observation("Azure Backup", "passed", "최신 backup/recovery point가 구성된 RPO 26시간 이내입니다.", "connected"),
+        ]
+
+    def test_worker_retries_a_not_due_control_whose_settings_were_missing(self) -> None:
+        stored = self.stored()
+        receipt = {"instance_control_id": self.control.id, "judgment": "passed"}
+        with patch.object(snapshots, "due_controls", return_value=[self.control]), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations", return_value=stored) as pending, \
+             patch.object(snapshots, "materialize_setup_retry", return_value=receipt) as retry:
+            actual = snapshots.run_due_snapshots(object(), collected_at=self.at)
+
+        self.assertEqual(actual, [receipt])
+        pending.assert_called_once_with(unittest.mock.ANY, self.control, at=self.at)
+        retry.assert_called_once_with(unittest.mock.ANY, self.control, stored, collected_at=self.at)
+
+    def test_due_and_complete_controls_are_not_retried(self) -> None:
+        scheduled = {"instance_control_id": self.control.id, "judgment": "inconclusive"}
+        with patch.object(snapshots, "due_controls", return_value=[self.control, self.control]), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", side_effect=[scheduled, None]), \
+             patch.object(snapshots, "pending_setup_observations", return_value=None) as pending, \
+             patch.object(snapshots, "materialize_setup_retry") as retry:
+            actual = snapshots.run_due_snapshots(object(), collected_at=self.at)
+
+        self.assertEqual(actual, [scheduled])
+        pending.assert_called_once()
+        retry.assert_not_called()
+
+    def test_canary_never_retries_control_keyed_providers(self) -> None:
+        with patch.object(snapshots, "due_controls", return_value=[self.control]), \
+             patch.object(snapshots.live, "instance_collector_targets", return_value={("CON-C-01", self.control.instance_id)}), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations") as pending:
+            self.assertEqual(snapshots.run_due_snapshots(object(), collected_at=self.at, only_instance_rules=True), [])
+
+        pending.assert_not_called()
+
+    def test_retries_per_run_are_bounded(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(**{**self.control.__dict__, "id": f"09000100000{number}"})
+            for number in (1, 2, 3)
+        ]
+        with patch.object(snapshots, "MAX_SETUP_RETRIES_PER_RUN", 2), \
+             patch.object(snapshots, "due_controls", return_value=controls), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations", return_value=self.stored()) as pending, \
+             patch.object(snapshots, "materialize_setup_retry", return_value=None) as retry:
+            snapshots.run_due_snapshots(object(), collected_at=self.at)
+
+        expected = [control.id for control in snapshots.setup_retry_order(controls, self.at)][:2]
+        self.assertEqual([item.args[1].id for item in retry.call_args_list], expected)
+        self.assertEqual(pending.call_count, 2)
+
+    def test_retry_order_rotates_so_no_pending_control_is_starved(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(**{**self.control.__dict__, "id": f"09000100000{number}"})
+            for number in (1, 2, 3)
+        ]
+        first = [
+            snapshots.setup_retry_order(controls, self.at + timedelta(minutes=15 * step))[0].id
+            for step in range(3)
+        ]
+        self.assertEqual(sorted(first), ["090001000001", "090001000002", "090001000003"])
+        self.assertEqual(snapshots.setup_retry_order([], self.at), [])
+
+    def test_retries_stop_at_the_time_budget_after_due_work(self) -> None:
+        controls = [
+            snapshots.ScheduledControl(**{**self.control.__dict__, "id": f"09000100000{number}"})
+            for number in (1, 2)
+        ]
+        due = {"instance_control_id": controls[0].id, "judgment": "passed"}
+        ticks = iter([0.0, snapshots.SETUP_RETRY_TIME_BUDGET_SECONDS])
+        with patch.object(snapshots, "due_controls", return_value=controls), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", side_effect=[None, due]), \
+             patch.object(snapshots, "pending_setup_observations") as pending:
+            actual = snapshots.run_due_snapshots(object(), collected_at=self.at, clock=lambda: next(ticks))
+
+        self.assertEqual(actual, [due])
+        pending.assert_not_called()
+
+    def test_unchanged_setup_result_writes_nothing(self) -> None:
+        still_missing = [{**item, "observed_at": "2026-10-03T21:00:00Z"} for item in self.stored()]
+        with patch.object(snapshots, "_materialize") as write:
+            actual = snapshots.materialize_setup_retry(
+                object(), self.control, self.stored(), collected_at=self.at,
+                collect=lambda _key: still_missing, instance_collect=lambda _key, _instance: [],
+            )
+
+        self.assertIsNone(actual)
+        write.assert_not_called()
+
+    def test_a_different_missing_setting_is_a_new_outcome(self) -> None:
+        other = [
+            _continuity_observation("AWS Backup", "inconclusive", "양수 CONTINUITY_RPO_HOURS를 구성해야 합니다.", "unconnected"),
+            self.stored()[1],
+        ]
+        with patch.object(snapshots, "_materialize", return_value=sentinel.receipt) as write:
+            actual = snapshots.materialize_setup_retry(
+                object(), self.control, self.stored(), collected_at=self.at,
+                collect=lambda _key: other, instance_collect=lambda _key, _instance: [],
+            )
+
+        self.assertIs(actual, sentinel.receipt)
+        write.assert_called_once()
+
+    def test_connected_summaries_alone_do_not_create_snapshots(self) -> None:
+        first = self.passed()
+        later = [{**item, "summary": item["summary"] + " (재확인)"} for item in first]
+        self.assertEqual(snapshots._outcome_signature(first), snapshots._outcome_signature(later))
+        self.assertNotEqual(snapshots._outcome_signature(self.stored()), snapshots._outcome_signature(first))
+
+    def test_settings_added_after_the_cycle_write_a_setup_retry_snapshot(self) -> None:
+        connection = _SnapshotConnection(datetime(2026, 10, 3, 5, 14, tzinfo=timezone.utc))
+        observations = self.passed()
+        allocated = {
+            snapshots.ids.TEST_DEFINITION: "150001000901",
+            snapshots.ids.EVIDENCE_ASSET: "110001000901",
+            snapshots.ids.EVIDENCE_VERSION: "120001000901",
+            snapshots.ids.EVIDENCE_LINK: "140001000901",
+            snapshots.ids.TEST_RUN: "160001000901",
+        }
+        with patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
+             patch.object(snapshots.storage, "put_bytes", return_value="fixture-s3-version") as put_bytes:
+            created = snapshots.materialize_setup_retry(
+                connection, self.control, self.stored(), collected_at=self.at,
+                collect=lambda _key: observations, instance_collect=lambda _key, _instance: [],
+                instance_mode=lambda _key, _instance: None,
+            )
+
+        self.assertEqual(created["judgment"], "passed")
+        self.assertEqual(created["scheduled_for"], "2026-10-03T21:00:00Z")
+        self.assertEqual(created["next_test_at"], "2026-10-04T21:00:00Z")
+        payload = json.loads(put_bytes.call_args.args[1])
+        self.assertEqual(payload["collection_trigger"], snapshots.SETUP_RETRY_TRIGGER)
+        self.assertEqual(payload["live_observations"], normalize_observations(observations))
+        version = next(params for statement, params in connection.executed if "INSERT INTO evidence.evidence_versions" in statement)
+        self.assertEqual(json.loads(version[-1])["collection_trigger"], "setup_retry")
+        self.assertEqual(json.loads(version[-1])["unconnected_observation_count"], 0)
+        run = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
+        self.assertIn("자동 수집 Test & Review 스냅샷: 2건 (passed)", run)
+
+    def pending_connection(self, status: str | None, observations: list[dict[str, str]], *, collected_at=None, unconnected=None):
+        body = json.dumps({"schema_version": snapshots.SNAPSHOT_SCHEMA, "live_observations": observations}).encode()
+        latest = {
+            "status": status,
+            "collected_at": collected_at or datetime(2026, 10, 3, 5, 15, tzinfo=timezone.utc),
+            "unconnected_observation_count": unconnected,
+        }
+
+        class Connection:
+            def __init__(self):
+                self.executed: list[str] = []
+
+            def execute(self, statement, params=None):
+                text = str(statement)
+                self.executed.append(text)
+                if "JOIN testing.test_runs" in text:
+                    return _SnapshotQuery(latest if status else None)
+                if "version.storage_reference" in text:
+                    return _SnapshotQuery({"storage_reference": "evidence/live.json", "storage_version_id": "v1", "sha256": "sha256:" + sha256(body).hexdigest()})
+                return _SnapshotQuery()
+
+        return Connection(), body
+
+    def test_pending_setup_reads_only_an_incomplete_latest_snapshot(self) -> None:
+        connection, body = self.pending_connection("inconclusive", self.stored())
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
+            self.assertEqual(snapshots.pending_setup_observations(connection, self.control), self.stored())
+        self.assertIn("pg_advisory_xact_lock", connection.executed[0])
+
+        connection, body = self.pending_connection("passed", self.passed())
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+        get_bytes.assert_not_called()
+
+        connection, body = self.pending_connection(None, [])
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+        get_bytes.assert_not_called()
+
+        # Newer snapshots record the count, so a complete one is not re-read.
+        connection, body = self.pending_connection("failed", self.passed(), unconnected="0")
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control, at=self.at))
+        get_bytes.assert_not_called()
+
+        connection, body = self.pending_connection("inconclusive", self.stored(), unconnected="2")
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
+            self.assertEqual(snapshots.pending_setup_observations(connection, self.control, at=self.at), self.stored())
+
+    def test_a_snapshot_dated_after_the_run_is_not_retried(self) -> None:
+        connection, body = self.pending_connection("inconclusive", self.stored(), collected_at=self.at + timedelta(days=1))
+        with patch.object(snapshots.storage, "get_bytes", return_value=body) as get_bytes:
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control, at=self.at))
+        get_bytes.assert_not_called()
+
+    def test_unreadable_evidence_storage_is_unavailable_not_an_error(self) -> None:
+        connection, _body = self.pending_connection("inconclusive", self.stored())
+        denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "GetObject")
+        with patch.object(snapshots.storage, "get_bytes", side_effect=denied):
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control, at=self.at))
+            self.assertEqual(snapshots.latest_stored_observations(connection, self.control.id), ([], "unavailable"))
+
+    def test_provider_failures_wait_for_the_regular_cycle(self) -> None:
+        unavailable = [_continuity_observation("Azure Backup", "inconclusive", "외부 API에 연결하거나 응답을 읽지 못했습니다.", "unavailable")]
+        connection, body = self.pending_connection("inconclusive", unavailable)
+        with patch.object(snapshots.storage, "get_bytes", return_value=body):
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+
+        connection, body = self.pending_connection("inconclusive", self.stored())
+        with patch.object(snapshots.storage, "get_bytes", return_value=body + b"tampered"):
+            self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
 
 
 if __name__ == "__main__":  # pragma: no cover
