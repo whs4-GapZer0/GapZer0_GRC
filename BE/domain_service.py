@@ -378,13 +378,22 @@ def instance_control_register_page(s, instance_id, args, approved_ids, at, actor
     has_next = len(rows) > limit
     rows = rows[:limit]
     compliance = control_compliance(s, instance_id, approved_ids, at)
+    # Evidence lives only in PostgreSQL (evidence schema); the in-memory store used by unit tests has none.
+    evidence_counts = {}
+    if s.postgres and rows:
+        marks = ",".join("?" * len(rows))
+        evidence_counts = {row["instance_control_id"]: int(row["count"]) for row in s.all(
+            "SELECT instance_control_id, COUNT(*) AS count FROM evidence.control_evidence_links "
+            f"WHERE unlinked_at IS NULL AND instance_control_id IN ({marks}) GROUP BY instance_control_id",
+            tuple(row["instance_control_id"] for row in rows))}
     data = [dict(instance_control_id=row["instance_control_id"],
                  common_control={"id": row["common_control_id"], "control_key": row["control_key"],
                                  "title": row["title"], "domain": row["domain"]},
                  owner={"id": row["owner_id"], "display_name": row["owner_display_name"]},
                  permissions=capabilities(actor_id, row["owner_id"]),
                  latest_judgment=row["latest_judgment"] or "untested",
-                 latest_tested_at=row["latest_tested_at"], evidence_count=0) for row in rows]
+                 latest_tested_at=row["latest_tested_at"],
+                 evidence_count=evidence_counts.get(row["instance_control_id"], 0)) for row in rows]
     total_estimate = int(rows[0]["total_estimate"]) if rows else 0
     return dict(instance_id=instance_id, as_of=at, compliance=compliance, data=data,
                 page={"limit": limit, "next_cursor": next_instance_control_register_cursor(rows[-1]) if rows and has_next else None,
