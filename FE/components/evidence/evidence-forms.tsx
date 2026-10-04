@@ -165,8 +165,11 @@ export function CreateRequestDialog({ chooseControl = false, defaultAssignee, op
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5"><Label>담당자</Label><Select value={assignee?.id ?? ""} onValueChange={setAssigneeId}><SelectTrigger aria-label="담당자" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{assignableActors.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}{actor.display_name === ownerName ? " · 통제 담당" : ""}</SelectItem>)}</SelectContent></Select></div>
           <div className="grid gap-1.5"><Label htmlFor="request-due">제출 기한 (필수)</Label><Input id="request-due" onChange={(event) => setDue(event.target.value)} type="date" value={due} /></div>
-          <PeriodFields end={periodEnd} idPrefix="request" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
         </div>
+        <details className="rounded-lg border px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium">추가 정보 (선택) · 대상 기간</summary>
+          <div className="mt-3 grid gap-4 sm:grid-cols-2"><PeriodFields end={periodEnd} idPrefix="request" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} /></div>
+        </details>
       </div>
       <DialogFooter>
         <Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button>

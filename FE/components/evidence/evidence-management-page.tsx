@@ -256,6 +256,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
                     <Button className="h-auto w-full min-w-0 justify-start overflow-hidden p-0 text-left text-foreground hover:no-underline" onClick={() => select(item.id)} type="button" variant="link">
                       <span className="min-w-0"><span className="block truncate font-semibold">{item.title}</span><span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.asset_key} · {item.owner_instance?.name}<span className="hidden xl:inline 2xl:hidden"> · {sourceLabel(item.source_type, item.connector)}</span></span></span>
                     </Button>
+                    {webLink(item.latest_version?.original_url) ? <a className={cn(buttonVariants({ size: "sm", variant: "outline" }), "mt-1.5 h-7 px-2 text-xs")} href={webLink(item.latest_version?.original_url)!} rel="noreferrer" target="_blank">{item.source_type === "connector" ? "Drive 원본 열기" : "원본 링크 열기"} <ArrowRight className="size-3" aria-hidden="true" /></a> : null}
                   </TableCell>
                   <TableCell className="text-sm">
                     <span className="font-semibold">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</span>
@@ -447,6 +448,9 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
       </CardHeader>
       <CardContent className="space-y-5 pt-5">
         <div className="flex flex-wrap gap-2">
+          {/* Collected evidence is judged in the control's test tab: the first thing offered is the way there. */}
+          {automatic ? detail.usages.slice(0, 3).map((usage) => <a className={buttonVariants({ size: "sm" })} href={`/control-items/${usage.instance_control_id}?tab=test`} key={usage.evidence_link_id}><ShieldCheck aria-hidden="true" /> 판정 보기 · {usage.common_control.control_key}</a>) : null}
+          {automatic && detail.usages.length > 3 ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href="#usage-title">외 {detail.usages.length - 3}개 통제</a> : null}
           {automatic ? null : <Button onClick={onNewVersion} size="sm" type="button"><FilePlus2 aria-hidden="true" /> 새 버전 등록</Button>}
           <Button onClick={onLinkControls} size="sm" type="button" variant="outline"><Link2 aria-hidden="true" /> 다른 통제에 연결</Button>
           {downloadable ? <Button onClick={() => onDownload(downloadable)} size="sm" type="button" variant="outline"><Download aria-hidden="true" /> 다운로드 v{downloadable.version_no}</Button> : null}
@@ -455,7 +459,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {/* Only unused evidence can leave the library; a linked one must be unlinked first so no control loses it silently. */}
           {!automatic && detail.usages.length === 0 ? <Button onClick={() => { if (window.confirm(`'${detail.title}'을(를) 목록에서 내립니다. 버전과 이력은 남습니다.`)) onArchive(); }} size="sm" type="button" variant="outline"><Archive aria-hidden="true" /> 보관 처리</Button> : null}
         </div>
-        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적입니다. 원본을 고치면 다음 수집 때 새 버전이 생기므로 여기서 파일을 올리지 않습니다.{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
+        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
 
         {detail.source_type === "connector" && job ? <div className="rounded-lg border p-3 text-sm">
           <div className="flex items-center justify-between gap-2"><span className="font-medium">최근 수집 작업</span><EvidenceBadge label={collectionStatusLabel[job.status]} tone={job.status === "failed" ? "danger" : job.status === "succeeded" ? "ok" : "wait"} /></div>
@@ -502,7 +506,10 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           <ul className="mt-2 divide-y rounded-lg border">
             {detail.usages.map((usage) => <li className="flex items-center justify-between gap-2 px-3 py-2 text-sm" key={usage.evidence_link_id}>
               <span className="min-w-0"><span className="block truncate font-medium">{usage.common_control.control_key} {usage.common_control.title}</span><span className="block text-xs text-muted-foreground">{usage.instance.name} · {usage.link_mode === "rolling" ? "최신 사용 가능 버전 사용" : "특정 버전 고정"} · {formatDate(usage.linked_at)} 연결</span></span>
-              <a aria-label={`${usage.common_control.control_key} 증적 탭 열기`} className={buttonVariants({ size: "icon", variant: "ghost" })} href={`/control-items/${usage.instance_control_id}?tab=evidence`}><ArrowRight aria-hidden="true" /></a>
+              {/* Collected evidence is judged by its test run, so the useful destination is the test tab, not the evidence tab. */}
+              {automatic
+                ? <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`/control-items/${usage.instance_control_id}?tab=test`}>판정 보기 <ArrowRight aria-hidden="true" /></a>
+                : <a aria-label={`${usage.common_control.control_key} 증적 탭 열기`} className={buttonVariants({ size: "icon", variant: "ghost" })} href={`/control-items/${usage.instance_control_id}?tab=evidence`}><ArrowRight aria-hidden="true" /></a>}
             </li>)}
             {detail.usages.length === 0 ? <li className="px-3 py-3 text-sm text-muted-foreground">연결된 통제가 없습니다.</li> : null}
           </ul>
@@ -545,11 +552,17 @@ function RegisterEvidenceDialog({ instances, open, onOpenChange, onSubmit }: { i
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5"><Label>관리 조직 범위</Label><Select value={owner} onValueChange={setOwnerId}><SelectTrigger aria-label="관리 조직 범위" className="w-full"><SelectValue placeholder="첫 통제 항목의 조직 범위" /></SelectTrigger><SelectContent>{ownerOptions.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent></Select></div>
           <div className="grid gap-1.5"><Label>확인자 {controlIds.length > 0 && EVIDENCE_API_MODE === "live" ? "(선택)" : "(필수)"}</Label><Select value={reviewerId} onValueChange={setReviewerId}><SelectTrigger aria-label="확인자" className="w-full"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>
-          <ClassificationSelect onChange={setClassification} value={classification} />
-          <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
-          <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
         </div>
-        <p className="text-xs text-muted-foreground">유효기한은 해당일 23:59:59 (KST)까지입니다. 대상 기간은 이 자료가 설명하는 기간(예: 3분기)입니다.</p>
+        {/* Rarely changed: kept one click away so the form shows only what is needed to register. */}
+        <details className="rounded-lg border px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium">추가 정보 (선택) · 보안 등급, 유효기한, 대상 기간</summary>
+          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+            <ClassificationSelect onChange={setClassification} value={classification} />
+            <div className="grid gap-1.5"><Label htmlFor="evidence-expires">유효기한 (선택)</Label><Input id="evidence-expires" onChange={(event) => setExpires(event.target.value)} type="date" value={expires} /></div>
+            <PeriodFields end={periodEnd} idPrefix="evidence" onEnd={setPeriodEnd} onStart={setPeriodStart} start={periodStart} />
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">유효기한은 해당일 23:59:59 (KST)까지입니다. 대상 기간은 이 자료가 설명하는 기간(예: 3분기)입니다.</p>
+        </details>
       </div>
       <DialogFooter><Button onClick={() => onOpenChange(false)} type="button" variant="outline">취소</Button><Button disabled={!ready} onClick={() => onSubmit({
         title,
