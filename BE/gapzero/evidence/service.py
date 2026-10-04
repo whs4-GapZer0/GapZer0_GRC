@@ -421,14 +421,8 @@ def _require_instance_control(connection: Connection, instance_control_id: str) 
 
 def _audit(connection: Connection, instance_id: str, caller: Caller, event_type: str, subject_type: str,
            subject_id: str, after: dict[str, Any]) -> None:
-    connection.execute("INSERT INTO audit.audit_streams (instance_id) VALUES (%s) ON CONFLICT (instance_id) DO NOTHING", (instance_id,))
-    connection.execute(
-        """
-        INSERT INTO audit.audit_events (audit_stream_id, actor_id, event_type, subject_type, subject_id, after_state)
-        SELECT id, %s, %s, %s, %s, %s FROM audit.audit_streams WHERE instance_id = %s
-        """,
-        (caller.id, event_type, subject_type, subject_id, json.dumps(after, ensure_ascii=False), instance_id),
-    )
+    from gapzero.business_audit import record_event
+    record_event(connection, instance_id, caller.id, event_type, subject_type, subject_id, after)
 
 
 def prepare_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], *, lock: bool = False,

@@ -30,6 +30,20 @@ tags:
 security:
   - iamIdentityCenterSession: []
 paths:
+  /business-audit:
+    get:
+      operationId: listBusinessAudit
+      summary: Who changed assignments, uploaded, requested or reviewed evidence
+      parameters:
+        - {name: instance_id, in: query, schema: {type: string, pattern: '^[0-9]{12}$'}}
+        - {name: actor_id, in: query, schema: {type: string, pattern: '^[0-9]{12}$'}}
+        - {name: action, in: query, schema: {type: string, enum: [assignment.changed, evidence.uploaded, evidence.version.created, evidence_request.created, evidence_request.submitted_existing, evidence.reviewed, evidence.reviewer_changed]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Read-only business history with actor, time, target and decision or assignee change}
+        '400': {description: Invalid filter or cursor}
+        '401': {description: Sign-in required}
   /notifications:
     get:
       operationId: listNotifications
