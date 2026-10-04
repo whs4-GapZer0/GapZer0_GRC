@@ -341,9 +341,11 @@ def document_table(data: bytes, media_type: str, title: str, tab: str, link: Cal
 @dataclass(frozen=True)
 class FileTarget:
     key: str  # 규칙의 '파일' 칸과 같은 이름 (예: 02_통제운영대장, 08_...절차서.docx)
-    drive_id: str  # 구글 시트/Drive 파일 ID (drive_folder_id 존재 확인에는 선택)
+    drive_id: str  # 구글 시트/Drive 파일 ID (drive_folder_id가 있으면 쓰지 않음)
     local_file: str  # 로컬 시험용 파일 이름
-    drive_folder_id: str = ""  # 존재 확인 때만 사용할 Drive 부모 폴더 ID
+    # 있으면 존재 확인·표 읽기·증적 보관 모두 이 폴더에서 local_file과 이름이
+    # 정확히 같은 최신 파일을 찾는다. 교체 업로드로 Drive ID가 바뀌어도 따라간다.
+    drive_folder_id: str = ""
 
     @property
     def local_media_type(self) -> str:
@@ -1381,9 +1383,9 @@ class GoogleDriveSource(Source):
         """Find the newest active exact-name file within its configured folder.
 
         Uploading a replacement through the Drive UI creates a new ID.  A
-        presence control is intentionally bound to the evidence folder and
-        exact filename instead of a stale previous upload ID.  The direct-ID
-        lookup remains the safe legacy path for targets without a folder.
+        folder target is intentionally bound to the evidence folder and exact
+        filename instead of a stale previous upload ID.  The direct-ID lookup
+        remains the safe legacy path for targets without a folder.
         """
 
         target = self.targets.file(file)
@@ -1437,14 +1439,14 @@ class GoogleDriveSource(Source):
             newest = max(modified for modified, _ in validated)
             matches = [item for modified, item in validated if modified == newest]
             if len(matches) != 1:
-                raise SheetsError("동일한 최신 수정 시간의 정책서가 여러 개여서 선택할 수 없습니다.")
+                raise SheetsError(f"증적 폴더에 '{target.local_file}' 이름과 최신 수정 시간이 같은 파일이 여러 개여서 선택할 수 없습니다.")
             return matches[0]
 
         return _cached(("drive-presence", folder, target.local_file), load)
 
     # -- 시트 --------------------------------------------------------------
-    def _sheet_meta(self, file: str) -> tuple[str, dict[str, int]]:
-        target, quoted = self._drive_id(file)
+    def _sheet_meta(self, target: FileTarget) -> tuple[str, dict[str, int]]:
+        quoted = quote(target.drive_id, safe="")
 
         def load() -> tuple[str, dict[str, int]]:
             meta = self._json(f"{SHEETS_API}/{quoted}", [("fields", "properties.title,sheets.properties(sheetId,title)")])
@@ -1453,8 +1455,8 @@ class GoogleDriveSource(Source):
 
         return _cached(("meta", target.drive_id), load)
 
-    def _sheet_values(self, file: str, tabs: Sequence[str]) -> list[tuple[list[list[Any]], list[list[Any]]]]:
-        target, quoted = self._drive_id(file)
+    def _sheet_values(self, target: FileTarget, tabs: Sequence[str]) -> list[tuple[list[list[Any]], list[list[Any]]]]:
+        quoted = quote(target.drive_id, safe="")
         ranges = [("ranges", _a1_range(tab)) for tab in tabs]
         formatted = self._json(f"{SHEETS_API}/{quoted}/values:batchGet", ranges + [("valueRenderOption", "FORMATTED_VALUE")])
         raw = self._json(f"{SHEETS_API}/{quoted}/values:batchGet", ranges + [("valueRenderOption", "UNFORMATTED_VALUE"), ("dateTimeRenderOption", "SERIAL_NUMBER")])
@@ -1462,8 +1464,9 @@ class GoogleDriveSource(Source):
         return [((texts[i] if i < len(texts) else {}).get("values", []), (raws[i] if i < len(raws) else {}).get("values", [])) for i in range(len(tabs))]
 
     def table(self, file: str, tab: str) -> Table:
-        target, quoted = self._drive_id(file)
-        mime_type = self._drive_meta(file)["mimeType"]
+        target, meta = self._resolve(file)
+        quoted = quote(target.drive_id, safe="")
+        mime_type = meta["mimeType"]
         if mime_type == PDF_MIME:
             # Decided from metadata alone: a PDF is never downloaded for a rule.
             raise pdf_table_error(target.key)
@@ -1475,10 +1478,10 @@ class GoogleDriveSource(Source):
             raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 지원하지 않습니다.")
 
         def load() -> Table:
-            title, gids = self._sheet_meta(file)
+            title, gids = self._sheet_meta(target)
             if tab not in gids:
                 raise SheetsError(f"'{title}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
-            texts, raws = self._sheet_values(file, [tab])[0]
+            texts, raws = self._sheet_values(target, [tab])[0]
             base = f"https://docs.google.com/spreadsheets/d/{target.drive_id}/edit#gid={gids[tab]}"
             return build_table(target.key, tab, texts, raws, lambda row: base if row is None else f"{base}&range=A{row}")
 
@@ -1488,13 +1491,14 @@ class GoogleDriveSource(Source):
     def _document_bytes(self, target: FileTarget, quoted: str) -> bytes:
         return _cached(("doc", target.drive_id), lambda: self._get(f"{DRIVE_API}/{quoted}", [("alt", "media"), ("supportsAllDrives", "true")]))
 
-    def _document_target(self, file: str) -> tuple[FileTarget, Mapping[str, Any]]:
-        """Resolve the exact Drive object that will be copied as evidence.
+    def _resolve(self, file: str) -> tuple[FileTarget, Mapping[str, Any]]:
+        """Resolve the exact Drive object that every read of ``file`` uses.
 
-        A document-presence control may follow a replacement upload by exact
-        filename within its configured folder.  The copy must use that same
-        resolved object, not the original bootstrap ``drive_id``; otherwise a
-        passing observation could be linked to stale evidence.
+        A folder target follows a replacement upload by exact filename within
+        its configured folder.  Presence judgments, ledger tables and evidence
+        copies must all use that same resolved object, not the bootstrap
+        ``drive_id``; otherwise a judgment could read one upload while the
+        evidence version pins another.
         """
 
         target = self.targets.file(file)
@@ -1504,7 +1508,7 @@ class GoogleDriveSource(Source):
         return FileTarget(target.key, str(meta["id"]), target.local_file), meta
 
     def document(self, file: str) -> DocumentRef:
-        target, meta = self._document_target(file)
+        target, meta = self._resolve(file)
         quoted = quote(target.drive_id, safe="")
         mime_type = meta["mimeType"]
         if mime_type in DOCUMENT_MIME_EXTENSIONS:
@@ -1515,9 +1519,9 @@ class GoogleDriveSource(Source):
                                f"https://drive.google.com/file/d/{target.drive_id}/view", lambda: data)
         if mime_type != GOOGLE_SHEETS_MIME:
             raise SheetsError(f"'{target.key}'의 Drive MIME type '{mime_type}'은(는) 증적으로 지원하지 않습니다.")
-        title, gids = self._sheet_meta(file)
+        title, gids = self._sheet_meta(target)
         tabs = list(gids)
-        values = self._sheet_values(file, tabs)
+        values = self._sheet_values(target, tabs)
         fingerprint = hashlib.sha256(json.dumps([[tab, text] for tab, (text, _) in zip(tabs, values)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         export = lambda: self._get(f"{DRIVE_API}/{quoted}/export", [("mimeType", XLSX_MIME)])
         return DocumentRef(target.key, f"{target.key}.xlsx", XLSX_MIME, fingerprint,
