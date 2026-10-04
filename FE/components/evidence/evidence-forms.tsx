@@ -26,7 +26,13 @@ export function useLinkableControls(enabled: boolean) {
     if (!enabled) return;
     let cancelled = false;
     listLinkableControls()
-      .then((rows) => { if (!cancelled) setControls(rows.filter(row => row.can_execute !== false)); })
+      .then((rows) => {
+        if (cancelled) return;
+        const executable = rows.filter(row => row.can_execute !== false);
+        setControls(executable);
+        // Loaded, but the signed-in user is the assignee of none: say so instead of "loading" forever.
+        if (executable.length === 0) setError("담당자로 지정된 통제 항목이 없습니다. 통제 항목 상세에서 담당자로 지정받으면 여기에 나타납니다.");
+      })
       .catch(() => { if (!cancelled) setError("통제 항목 목록을 불러오지 못했습니다."); });
     return () => { cancelled = true; };
   }, [enabled]);
