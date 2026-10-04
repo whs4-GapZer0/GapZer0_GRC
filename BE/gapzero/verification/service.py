@@ -105,7 +105,17 @@ def evidence_results(connection: Connection, control_id: str) -> list[dict[str, 
                   manual.checklist_total,
                   CASE WHEN manual.test_run_id IS NULL THEN NULL
                        ELSE jsonb_array_length(manual.checked_question_ids) END AS manual_checklist_checked_count,
-                  alert.retest_due_at
+                  alert.retest_due_at,
+                  -- A due date counts only while the Issue raised from this alert is
+                  -- still pending_retest (stored as `resolved`) without a passing retest.
+                  (alert.retest_due_at IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM workflow.issues AS issue
+                      WHERE issue.alert_id=alert.id AND issue.status='resolved'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM workflow.retests AS retest
+                            WHERE retest.issue_id=issue.id AND retest.outcome='passed'
+                        )
+                  )) AS retest_pending
            FROM testing.test_runs AS run
            JOIN testing.test_run_evidence AS run_evidence ON run_evidence.test_run_id=run.id
            JOIN evidence.evidence_versions AS version ON version.id=run_evidence.evidence_version_id
@@ -131,6 +141,7 @@ def evidence_results(connection: Connection, control_id: str) -> list[dict[str, 
             "retest_due_at": _iso(row["retest_due_at"]),
             "manual_checklist_checked_count": row["manual_checklist_checked_count"],
             "manual_checklist_total": row["checklist_total"],
+            "_retest_pending": bool(row["retest_pending"]),
         }
         for row in rows
     ]
@@ -227,7 +238,9 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
     passed = sum(item["judgment"] == "passed" for item in results)
     failed = sum(item["judgment"] == "failed" for item in results)
     inconclusive = sum(item["judgment"] == "inconclusive" for item in results)
-    due = any(item["retest_due_at"] for item in results if item["judgment"] == "failed")
+    # Internal flag only; never part of the evidence_results response.
+    pending = [item.pop("_retest_pending", False) for item in results]
+    due = any(item["judgment"] == "failed" and flag for item, flag in zip(results, pending))
     status = "retest_due" if due else "improvement_required" if failed else "operating"
     definition = {
         "description": selected["assessment_question"] or selected["title"],
