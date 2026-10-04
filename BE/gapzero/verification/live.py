@@ -1632,6 +1632,20 @@ def _active_iam_credentials(client: Any, username: str, report_row: dict[str, st
 def _iam_credential_report(client: Any) -> tuple[list[dict[str, str]], str, str]:
     """Fetch a single account credential report without recording its contents."""
 
+    content, generated_at = iam_credential_report_content(client)
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ConnectorError("AWS IAM 자격증명 보고서 인코딩이 올바르지 않습니다.") from error
+    rows = list(csv.DictReader(io.StringIO(text)))
+    if any(not isinstance(row, dict) or not isinstance(row.get("user"), str) for row in rows):
+        raise ConnectorError("AWS IAM 자격증명 보고서 행 형식이 올바르지 않습니다.")
+    return rows, f"sha256:{sha256(content).hexdigest()}", generated_at
+
+
+def iam_credential_report_content(client: Any) -> tuple[bytes, str]:
+    """Return the credential report bytes exactly as AWS served them, with AWS's GeneratedTime."""
+
     try:
         generated_response = client.generate_credential_report()
         if not isinstance(generated_response, dict):
@@ -1651,14 +1665,7 @@ def _iam_credential_report(client: Any) -> tuple[list[dict[str, str]], str, str]
         generated_at = generated
     else:
         raise ConnectorError("AWS IAM 자격증명 보고서 생성 시각이 없습니다.")
-    try:
-        content = response["Content"].decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise ConnectorError("AWS IAM 자격증명 보고서 인코딩이 올바르지 않습니다.") from error
-    rows = list(csv.DictReader(io.StringIO(content)))
-    if any(not isinstance(row, dict) or not isinstance(row.get("user"), str) for row in rows):
-        raise ConnectorError("AWS IAM 자격증명 보고서 행 형식이 올바르지 않습니다.")
-    return rows, f"sha256:{sha256(response['Content']).hexdigest()}", generated_at
+    return response["Content"], generated_at
 
 
 def _personnel_iam_lifecycle_observations(

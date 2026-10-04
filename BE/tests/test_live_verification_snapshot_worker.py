@@ -16,18 +16,21 @@ class SnapshotWorkerTests(unittest.TestCase):
     instance_id = "030001000001"
     other_instance_id = "030001000002"
 
-    def run_worker(self, argv, *, snapshots=None, documents=None, index=None):
+    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None):
         stream = io.StringIO()
         index = index or {"return_value": {"indexed": 0, "unavailable": 0, "deferred": 0}}
+        connector = connector or {"return_value": {"source": "AWS IAM Credential Report", "status": "no_targets", "versions": {}, "controls": [], "new_links": 0}}
         with patch.object(worker.db, "is_configured", return_value=True), \
              patch.object(worker.db, "transaction", side_effect=lambda: nullcontext(object())), \
              patch.object(worker, "run_due_snapshots", return_value=snapshots or []) as run_due, \
              patch.object(worker, "sync_documents", return_value=documents or []) as sync, \
              patch.object(worker, "run_pending_automated_retests", return_value=[]) as retests, \
              patch.object(worker, "index_missing_snapshot_sources", **index) as indexed, \
+             patch.object(worker.connector_evidence, "sync_credential_report", **connector) as connector_sync, \
              redirect_stdout(stream):
             status = worker.main(argv)
         self.indexed = indexed
+        self.connector_sync = connector_sync
         return status, json.loads(stream.getvalue()), run_due, sync, retests
 
     def test_regular_run_indexes_older_snapshot_sources_after_collection(self):
@@ -51,11 +54,44 @@ class SnapshotWorkerTests(unittest.TestCase):
             {"source": "snapshot_source_index", "error": "RuntimeError", "detail": "relation does not exist"},
         ])
 
+    def test_regular_run_stores_the_credential_report_and_pins_it_to_the_next_snapshots(self):
+        stored = {
+            "source": "AWS IAM Credential Report", "status": "stored", "new_links": 2,
+            "versions": {self.instance_id: "120001009001"},
+            "controls": [{"instance_control_id": "090001000011", "instance_id": self.instance_id, "control_key": "IAM-C-02"}],
+        }
+        status, result, run_due, _sync, _retests = self.run_worker(
+            [],
+            documents=[{"instance_id": self.instance_id, "linked_controls": ["IAM-C-02"], "link_role": "judgment_basis",
+                        "evidence_version_id": "120001000001", "status": "stored"}],
+            connector={"return_value": stored},
+        )
+
+        self.assertEqual(status, 0)
+        self.connector_sync.assert_called_once()
+        self.assertEqual(run_due.call_args.kwargs["source_evidence_versions"],
+                         {("IAM-C-02", self.instance_id): ("120001000001", "120001009001")})
+        self.assertEqual(result["connector_sources"], [
+            {"source": "AWS IAM Credential Report", "status": "stored", "versions": 1, "controls": 1, "new_links": 2},
+        ])
+
+    def test_unavailable_credential_report_is_reported_and_snapshots_still_run(self):
+        status, result, run_due, _sync, _retests = self.run_worker([], connector={"return_value": {
+            "source": "AWS IAM Credential Report", "status": "unavailable", "versions": {}, "controls": [], "new_links": 0,
+            "error": "AWS IAM 권한이 없습니다.",
+        }})
+
+        self.assertEqual(status, 0)
+        run_due.assert_called_once()
+        self.assertIn({"source": "connector_sources", "status": "unavailable", "error": "AWS IAM 권한이 없습니다."}, result["errors"])
+
     def test_canary_does_not_touch_the_source_index(self):
         _status, result, _run_due, _sync, _retests = self.run_worker(["--only-instance-rules", "--instance-id", self.instance_id])
 
         self.indexed.assert_not_called()
+        self.connector_sync.assert_not_called()
         self.assertIsNone(result["source_index"])
+        self.assertEqual(result["connector_sources"], [])
 
     def test_canary_passes_exact_instance_to_snapshots_and_document_sync(self):
         status, result, run_due, sync, retests = self.run_worker(
