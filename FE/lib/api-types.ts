@@ -430,6 +430,8 @@ export type EvidenceVersionSummary = {
   expires_at: Timestamp | null;
   submitted_at: Timestamp;
   submitted_by: ActorReference;
+  /** Source location, e.g. the Drive sheet a collected version was read from. */
+  original_url?: string | null;
 };
 
 /** PROPOSED. Version row returned inside `GET /evidence/{evidenceId}`. */

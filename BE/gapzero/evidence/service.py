@@ -145,6 +145,8 @@ def _version_summary(version: dict[str, Any] | None) -> dict[str, Any] | None:
         "expires_at": end_of_day_utc(version["valid_until"]),
         "submitted_at": iso(version["submitted_at"]),
         "submitted_by": actor(version["submitted_by"], version["submitted_by_name"]),
+        # Where the original lives (a Drive sheet or document for collected evidence), so the list can link straight to it.
+        "original_url": version.get("original_url"),
     }
 
 
