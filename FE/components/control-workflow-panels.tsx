@@ -14,6 +14,7 @@ import { useApiList } from "@/hooks/use-api-list";
 import { useAssignment } from "@/lib/business-permissions";
 import { AssignmentEditor } from "@/components/assignment-editor";
 import type { InstanceControlRegisterRow } from "@/lib/api-types";
+import { endOfLocalDay } from "@/lib/evidence-display";
 import { allPages, type ControlIdentity, api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
 
 const statusLabels: Record<string, string> = { open: "등록", in_progress: "진행 중", pending_retest: "재시험 대기", closed: "종결", active: "승인된 예외", expired: "만료" };
@@ -277,6 +278,63 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
   </Card>;
 }
 
+type IssueTransition = "in_progress" | "pending_retest";
+
+/** The forward transition the assignee may take next; closing is a separate contract. */
+export function issueTransitionFor(issue: Pick<IssueRecord, "status" | "workstream" | "permissions">): IssueTransition | null {
+  if (!issue.permissions?.can_execute || issue.workstream !== "remediation") return null;
+  if (issue.status === "open") return "in_progress";
+  if (issue.status === "in_progress") return "pending_retest";
+  return null;
+}
+
+function seoulToday() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
+}
+
+export function IssueTransitionActions({ issue, onTransitioned }: { issue: IssueRecord; onTransitioned: (notice: string) => Promise<void> }) {
+  const transition = issueTransitionFor(issue);
+  const [due, setDue] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const retry = useRef({ body: "", key: "" });
+  if (!transition) return null;
+  const target = transition;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    // An empty due date lets the server apply its default (7 days after the request).
+    const body = target === "pending_retest" && due
+      ? { to_status: target, retest_due_at: endOfLocalDay(due) }
+      : { to_status: target };
+    const fingerprint = JSON.stringify({ issue: issue.id, ...body });
+    if (retry.current.body !== fingerprint) retry.current = { body: fingerprint, key: crypto.randomUUID() };
+    setBusy(true);
+    try {
+      await post<IssueRecord>("/issues/" + encodeURIComponent(issue.id) + "/status-transitions", body, retry.current.key);
+      // A completed transition must not be replayed by a later request with the same body.
+      retry.current = { body: "", key: "" };
+      setDue("");
+      await onTransitioned(target === "in_progress" ? "개선 조치를 시작했습니다." : "재시험을 요청했습니다. 재시험 대기 상태에서 결과를 기록하세요.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "개선과제 상태를 전환하지 못했습니다.");
+    } finally { setBusy(false); }
+  }
+
+  return <form aria-label="개선과제 상태 전환" onSubmit={submit} className="grid min-w-0 gap-2 rounded-md border p-3">
+    <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-end gap-3">
+      {target === "pending_retest" ? <div className="grid gap-1.5">
+        <Label htmlFor={"issue-retest-due-" + issue.id}>재시험 기한 (선택)</Label>
+        <Input id={"issue-retest-due-" + issue.id} type="date" min={seoulToday()} value={due} onChange={event => setDue(event.target.value)} />
+      </div> : null}
+      <Button type="submit">{busy ? "처리 중…" : target === "in_progress" ? "조치 시작" : "재시험 요청"}</Button>
+    </fieldset>
+    {target === "pending_retest" ? <p className="text-xs text-muted-foreground">기한을 비워 두면 요청일로부터 7일 뒤로 설정됩니다. 기한은 선택한 날의 한국 시간 23:59:59입니다.</p> : null}
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </form>;
+}
+
 export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
   const assignment = useAssignment(controlId ? "/instance-controls/" + encodeURIComponent(controlId) : null);
   const [revision, setRevision] = useState(0);
@@ -310,6 +368,12 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
       } });
     } catch (cause) { setError((cause as Error).message); }
   }
+  async function refreshSelected(id: string, message: string) {
+    setNotice(message);
+    window.dispatchEvent(new Event("grc-workflow-changed"));
+    setRevision(value => value + 1);
+    await selectIssue(id);
+  }
   // Closed counterparts remain in immutable history, but must not be offered
   // as current exceptions after a workstream conversion.
   const visibleExceptions = exceptions.data.filter(item => item.status !== "closed");
@@ -331,8 +395,9 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
     </tbody></table></div>
     {selected && <section aria-label="개선과제 상세" className="space-y-3 rounded-lg border bg-card p-4"><h3 className="font-semibold">{selected.title}</h3><p>{selected.description}</p><div className="rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">개선 대상 통제: {selected.instance_control.common_control.control_key} · {selected.instance_control.common_control.title}</p><p className="mt-1 text-muted-foreground">조직 범위: {selected.instance_control.instance_name}</p></div><p className="text-sm">{selected.owner.display_name} · {(selected.due_at?.slice(0, 10) ?? "미지정")}</p><p className="text-sm">종결 가능 여부: {selected.closure_eligibility.can_close ? "가능" : "검증 필요"}</p><Link className="block underline" href={"/control-items/" + selected.instance_control_id}>통제 인스턴스 상세</Link>
       {selected.status === "open" && selected.alert_id && selected.permissions?.can_execute && <Button variant="outline" onClick={() => convert(selected, selected.workstream === "remediation" ? "exception" : "issue")}>{selected.workstream === "remediation" ? "예외로 전환" : "개선과제로 전환"}</Button>}
+      <IssueTransitionActions key={selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} />
       <AssignmentEditor path={"/issues/" + selected.id} onChanged={() => { void selectIssue(selected.id); setRevision(value => value + 1); }} />
-      <RetestHistory issue={selected} revision={revision} onSaved={async notice => { setNotice(notice); window.dispatchEvent(new Event("grc-workflow-changed")); setRevision(value => value + 1); await selectIssue(selected.id); }} />
+      <RetestHistory issue={selected} revision={revision} onSaved={message => refreshSelected(selected.id, message)} />
       <p className="text-xs text-muted-foreground">최종 종결과 예외 승인 전환은 별도 API 계약 후 제공합니다.</p>
     </section>}
   </div>;
