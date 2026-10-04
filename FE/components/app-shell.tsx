@@ -10,6 +10,7 @@ import {
 
 import { BrandMark } from "@/components/brand-mark";
 import { CurrentUserProfileLoader } from "@/components/current-user-profile";
+import { NotificationMenu } from "@/components/notification-menu";
 import { GlobalSearch } from "@/components/global-search";
 import {
   Breadcrumb,
@@ -108,6 +109,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
           </div>
           <div className="topbar-actions">
             <GlobalSearch />
+            <NotificationMenu />
           </div>
         </header>
         <main className="dashboard-shell">{children}</main>

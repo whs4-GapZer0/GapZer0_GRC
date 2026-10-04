@@ -30,6 +30,41 @@ tags:
 security:
   - iamIdentityCenterSession: []
 paths:
+  /notifications:
+    get:
+      operationId: listNotifications
+      summary: List the signed-in user's notifications
+      parameters:
+        - {name: filter, in: query, schema: {type: string, enum: [all, unread]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: before, in: query, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {description: Recipient-scoped page with unread_count, through_id and next_cursor}
+  /notifications/{notificationId}/read:
+    post:
+      operationId: readNotification
+      summary: Mark only this notification read; does not complete any business task
+      parameters:
+        - {name: notificationId, in: path, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+      responses:
+        '200': {description: Read state saved}
+        '404': {description: Notification not found for this recipient}
+  /notifications/read-all:
+    post:
+      operationId: readAllNotifications
+      summary: Mark the recipient's notifications through the displayed boundary read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [through_id]
+              properties:
+                through_id: {type: string, pattern: '^[0-9]+$'}
+      responses:
+        '200': {description: Read states saved; business tasks unchanged}
   /users:
     get:
       tags:
