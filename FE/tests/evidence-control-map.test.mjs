@@ -7,12 +7,30 @@ import { createServer } from "vite";
 
 const frontendRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const vite = await createServer({ appType: "custom", logLevel: "error", resolve: { alias: { "@": frontendRoot } }, root: frontendRoot });
-const { loadEvidenceControlMap } = await vite.ssrLoadModule("/lib/evidence-control-map.ts");
-const { getCollectedControlContent } = await vite.ssrLoadModule("/lib/evidence-control-collection.ts");
-const { collectionStateMessage } = await vite.ssrLoadModule("/components/internal-management-page.tsx");
-const { mockControls } = await vite.ssrLoadModule("/lib/evidence-mock-data.ts");
+const { buildEvidenceControlItems, evidenceIdentity, isTestReviewSnapshot, loadEvidenceControlMap } = await vite.ssrLoadModule("/lib/evidence-control-map.ts");
 
 after(async () => vite.close());
+
+const usage = (instanceControlId, instance, controlKey, linkedAt = "2026-09-01T00:00:00Z") => ({
+  evidence_link_id: `link-${instanceControlId}`,
+  instance_control_id: instanceControlId,
+  instance: { id: instance.toLowerCase(), name: instance },
+  common_control: { control_key: controlKey, title: `${controlKey} 통제` },
+  link_mode: "rolling",
+  linked_at: linkedAt,
+});
+
+const detail = ({ id, assetKey = `EVD-${id}`, title, submittedAt, usages = [] }) => ({
+  id,
+  asset_key: assetKey,
+  title,
+  source_type: "connector",
+  connector: null,
+  classification: "internal",
+  created_at: "2026-01-01T00:00:00Z",
+  latest_version: submittedAt ? { submitted_at: submittedAt } : null,
+  usages,
+});
 
 test("evidence-first map exposes links and their control judgments without lifecycle metadata", async () => {
   const snapshot = await loadEvidenceControlMap();
@@ -25,31 +43,50 @@ test("evidence-first map exposes links and their control judgments without lifec
   );
   assert.ok(!("latestVersion" in policy));
   assert.ok(!("usableVersion" in policy));
+  assert.ok(!("ownerInstanceName" in policy));
 });
 
-test("S3 collection content is a simulated stored observation with a precise scope", async () => {
-  const content = await getCollectedControlContent(mockControls.awsScf01.id);
+test("per-control Test & Review snapshots are not listed as shared evidence", () => {
+  assert.equal(isTestReviewSnapshot({ asset_key: "LIVE-VERIFICATION-096642292662", title: "IEM-E-01 자동 Test & Review 스냅샷" }), true);
+  assert.equal(isTestReviewSnapshot({ asset_key: "EVD-777", title: "TVM-E-03 자동 Test & Review 스냅샷" }), true);
+  assert.equal(isTestReviewSnapshot({ asset_key: "GDRIVE-1-abc", title: "01_정보보호및개인정보보호_정책서" }), false);
 
-  assert.equal(content.observationState, "available");
-  assert.deepEqual(content.observations[0], {
-    source: "AWS S3 API",
-    target: "gapzero-audit-evidence-prod",
-    reference: "s3://gapzero-audit-evidence-prod",
-    observed_at: "2026-09-25T01:00:00Z",
-    judgment: "passed",
-    summary: "공개 접근 차단과 기본 암호화가 적용되었습니다.",
-    simulated: true,
-  });
+  const items = buildEvidenceControlItems([
+    detail({ id: "1", assetKey: "LIVE-VERIFICATION-1", title: "TVM-E-03 자동 Test & Review 스냅샷", submittedAt: "2026-10-04T00:00:00Z", usages: [usage("c1", "치뽀컴퍼니", "TVM-E-03")] }),
+    detail({ id: "2", title: "Trivy 보고서 연동", submittedAt: "2026-10-01T00:00:00Z", usages: [usage("c2", "치뽀컴퍼니", "INF-C-01")] }),
+  ], new Map());
+
+  assert.deepEqual(items.map((item) => item.title), ["Trivy 보고서 연동"]);
 });
 
-test("collection state messages do not turn missing observations into a pass", () => {
-  assert.equal(collectionStateMessage("pending"), "수집 대기 중입니다. 아직 저장된 수집 관찰값이 없습니다.");
-  assert.equal(collectionStateMessage("unavailable"), "스냅샷 조회 불가 상태입니다. 수집 결과가 없음을 통과로 해석하지 않습니다.");
-  assert.equal(collectionStateMessage("not_applicable"), "이 통제는 자동 수집 대상이 아닙니다.");
-  assert.equal(collectionStateMessage("available"), "저장된 수집 관찰값이 아직 없습니다.");
+test("duplicate evidence collapses to the newest asset and keeps every Instance scope in its control table", () => {
+  const statuses = new Map([["a-gov", { judgment: "passed", testedAt: "2026-10-02T00:00:00Z" }]]);
+  const items = buildEvidenceControlItems([
+    detail({ id: "old-a", assetKey: "GDRIVE-A-1", title: "01_정보보호및개인정보보호_정책서", submittedAt: "2026-09-01T00:00:00Z", usages: [usage("a-gov", "치뽀컴퍼니", "GOV-C-01", "2026-09-01T00:00:00Z")] }),
+    detail({ id: "new-a", assetKey: "GDRIVE-A-2", title: " 01_정보보호및개인정보보호_정책서.docx", submittedAt: "2026-10-03T00:00:00Z", usages: [usage("a-gov", "치뽀컴퍼니", "GOV-C-01", "2026-10-03T00:00:00Z")] }),
+    detail({ id: "b", assetKey: "GDRIVE-B-1", title: "01_정보보호및개인정보보호_정책서", submittedAt: "2026-09-20T00:00:00Z", usages: [usage("b-gov", "서비스A", "GOV-C-01")] }),
+    detail({ id: "iam-old", title: "IAM credential 연동 현황", submittedAt: "2026-08-01T00:00:00Z", usages: [usage("a-iam", "치뽀컴퍼니", "IAM-C-01")] }),
+    detail({ id: "iam-new", title: "IAM  credential 연동 현황", submittedAt: "2026-09-30T00:00:00Z", usages: [usage("a-iam", "치뽀컴퍼니", "IAM-C-01")] }),
+  ], statuses);
+
+  assert.deepEqual(items.map((item) => [item.evidenceId, item.assetKey]), [["new-a", "GDRIVE-A-2"], ["iam-new", "EVD-iam-new"]]);
+  const policy = items[0];
+  assert.deepEqual(policy.relations.map((relation) => [relation.instanceControlId, relation.instanceName, relation.linkedAt, relation.judgment]), [
+    ["b-gov", "서비스A", "2026-09-01T00:00:00Z", "unknown"],
+    ["a-gov", "치뽀컴퍼니", "2026-10-03T00:00:00Z", "passed"],
+  ]);
+  assert.equal(items[1].relations.length, 1);
 });
 
-test("internal management does not show evidence lifecycle labels", async () => {
+test("evidence identity ignores file extension, spacing, case and Unicode normalization", () => {
+  assert.equal(evidenceIdentity("01_정보보호및개인정보보호_정책서.docx"), evidenceIdentity("01_정보보호및개인정보보호_정책서".normalize("NFD")));
+  assert.equal(evidenceIdentity("IAM  Credential 연동 현황 "), evidenceIdentity("iam credential 연동 현황"));
+  assert.notEqual(evidenceIdentity("개인정보_처리현황표"), evidenceIdentity("01_정보보호및개인정보보호_정책서"));
+});
+
+test("internal management shows neither lifecycle labels, owner Instances nor stored snapshots", async () => {
   const source = await readFile(path.join(frontendRoot, "components/internal-management-page.tsx"), "utf8");
   assert.doesNotMatch(source, /최신 제출|현재 사용 버전|사용 가능 상태|최신 사용 가능 버전/);
+  assert.doesNotMatch(source, /ownerInstanceName|조직 범위 전체|수집 관찰값|getCollectedControlContent/);
+  assert.match(source, /<TableHead>조직 범위<\/TableHead>/);
 });
