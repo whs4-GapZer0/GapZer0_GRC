@@ -459,7 +459,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {/* Only unused evidence can leave the library; a linked one must be unlinked first so no control loses it silently. */}
           {!automatic && detail.usages.length === 0 ? <Button onClick={() => { if (window.confirm(`'${detail.title}'을(를) 목록에서 내립니다. 버전과 이력은 남습니다.`)) onArchive(); }} size="sm" type="button" variant="outline"><Archive aria-hidden="true" /> 보관 처리</Button> : null}
         </div>
-        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적 · Pass/Fail은 <strong>판정 보기</strong>에서 확인 · 수정은 Drive 원본에서{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
+        {automatic && EVIDENCE_API_MODE === "live" ? <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">자동 수집 증적{latest?.collected_at ? ` 마지막 수집 ${formatDateTime(latest.collected_at)}.` : ""}</p> : null}
 
         {detail.source_type === "connector" && job ? <div className="rounded-lg border p-3 text-sm">
           <div className="flex items-center justify-between gap-2"><span className="font-medium">최근 수집 작업</span><EvidenceBadge label={collectionStatusLabel[job.status]} tone={job.status === "failed" ? "danger" : job.status === "succeeded" ? "ok" : "wait"} /></div>
