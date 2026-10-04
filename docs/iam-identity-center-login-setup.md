@@ -12,7 +12,7 @@
 
 IAM Identity Center 애플리케이션에 할당된 사용자 또는 그룹만 SAML assertion을 받을 수 있다. 앱도 별도의 이메일/도메인 allowlist를 검사한다. 따라서 애플리케이션 URL을 아는 외부 사용자는 로그인하거나 내부 화면과 API 문서를 볼 수 없다.
 
-현재 이 구현은 내부 실험 전용의 allowlist를 사용한다. PostgreSQL 연동 시에는 `iam.users`의 외부 subject와 조직 멤버십·Instance grant로 이 검사를 확장해야 한다.
+현재 내부 서비스는 allowlist와 검증된 SAML 세션을 사용하며, 이메일을 `iam.users`의 업무 담당자 디렉터리에 연결한다. 전체 조회·담당자 실행·세션 만료 경계는 [SAML·담당자 권한](saml-assignee-authorization.md)을 따른다. 다중 테넌트 멤버십·Instance grant 확장은 현재 구현과 별개다.
 
 ## 1. IAM Identity Center 활성화
 
@@ -48,7 +48,7 @@ IAM Identity Center → **Applications** → **Customer managed** → **Add appl
 | `email` | `${user:email}` | `unspecified` |
 | `display_name` | `${user:name}` | `unspecified` |
 
-`Subject`는 변경 가능한 표시 이름이 아니라 로그인 식별자다. 이메일을 사용하므로 앱의 allowlist와 일치하고, 향후 DB의 `iam.users.external_subject`에 그대로 연결할 수 있다.
+`Subject`는 표시 이름이 아니라 로그인 식별자다. 현재는 이메일로 allowlist와 업무 디렉터리를 연결하며, 별도 외부 subject 기반 매핑을 구현했다고 가정하지 않는다.
 
 ## 3. 팀원에게 로그인 권한 주기
 
@@ -107,4 +107,4 @@ SSM Run Command에 전달되지 않는다. workflow가 SAML 설정 또는 allowl
 - SAML ACS는 IdP의 cross-site POST를 받아야 하므로, assertion 요청 ID와 난수 RelayState를 검증한다. 로그인 뒤 POST·PUT·PATCH·DELETE 요청은 GapZer0 HTTPS origin에서만 받도록 CSRF를 방어한다.
 - session-signing secret은 EC2의 `/opt/gapzero/auth/session-secret`에만 보관한다. EC2가 교체되거나 해당 파일을 안전하게 교체한 뒤 재배포하면 이전 로그인 session은 즉시 무효화된다.
 - IAM Identity Center는 사용자별 할당보다 그룹 할당이 운영에 적합하다. 중첩 그룹은 애플리케이션 할당에서 지원되지 않는다.
-- 실제 DB 연동 때는 이메일 allowlist를 조직 멤버십, 역할, Instance 범위와 separation-of-duties 정책으로 대체하거나 보조 통제로만 유지한다.
+- 현재 담당자 기반 정책에는 독립 승인 분리가 강제되지 않는다. 조직 멤버십·역할·Instance 범위·독립 승인은 상용화 목표이며, 현재 SAML 설정만으로 그 요건을 충족했다고 판단하지 않는다.

@@ -1,6 +1,10 @@
-# PF 검증 방법
+# PF(Proof/Finding) 검증 기준
 
 이 문서는 Test & Review 행별 PF(Proof/Finding) 검증 기준을 추가하는 형식이다. 증적의 실제 내용이나 인증 정보는 이 문서에 저장하지 않는다.
+
+자동 존재 확인은 본문의 적절성·서명 진위를 판정하지 않는다.
+PDF는 보조 증적 전용이므로 파일이 존재해도 자동 `passed`가 아니라 `inconclusive`다.
+원본 보관·MIME·사용 범위는 [Drive 수집기 계약](google-sheets-ledger-collector.md)을 함께 확인한다.
 
 ## Google Drive 인증 경계
 
@@ -25,7 +29,7 @@ Drive/XLSX 수집기는 AWS external-account WIF 구성으로만 인증한다. �
 | --- | --- |
 | 통제 코드·대상 인스턴스 | `GOV-C-02`가 실제로 등록된 모든 활성 Instance Control에 적용한다. targets에는 인스턴스 ID를 적지 않으며, inactive·archived 또는 `GOV-C-02`가 없는 인스턴스에는 새 증적·스냅샷·Test Run을 만들지 않는다. |
 | 증적 위치 | Google Drive 정책서 (`12isZXD46L8xgPXJnCThUfiRyHj_-Eb44`) 및 치뽀 증적 폴더에서 `01_정보보호및개인정보보호_정책서.docx`를 정확한 이름으로 찾는다. WIF로 인증한 collector 서비스 계정은 해당 폴더의 읽기 전용 Viewer여야 한다. 수집한 DOCX Evidence Version은 같은 Test Run에 `source_document`로 직접 연결한다. |
-| Pass | Drive 메타데이터상 폴더 안에 휴지통이 아닌 정확한 이름의 파일이 하나 있다. 동명이본은 수정 시간이 가장 최근인 하나만 선택한다. MIME 형식과 본문 파싱은 판정 대상이 아니다. |
+| Pass | Drive 메타데이터상 폴더 안에 휴지통이 아닌 정확한 이름의 비 PDF 파일이 있다. 동명이본은 수정 시간이 가장 최근인 하나만 선택한다. 메타데이터 형식을 확인하되 문서 본문의 적절성·서명 진위는 판정하지 않는다. |
 | Failed | 조회는 성공했지만 해당 폴더에 활성 상태의 정확한 파일명이 없다. |
 | Inconclusive | AWS WIF 구성·임시 자격증명·권한 거부(403/404), TLS·네트워크·시간초과, 검색 응답 형식 오류 또는 최신 수정 시간이 동률인 동명이본이다. |
 | 주기·스냅샷 | 최초 1회 저장 후 **직전 자동 스냅샷**을 기준으로 달력상 1개월마다 실행한다. 수동 재시험은 다음 정기 실행일을 바꾸지 않는다. 관측값·Drive 참조·판정은 불변 스냅샷에 남긴다. |
@@ -38,7 +42,7 @@ Drive/XLSX 수집기는 AWS external-account WIF 구성으로만 인증한다. �
 | --- | --- |
 | 통제 코드·대상 인스턴스 | `IEM-C-03`·`IEM-C-18`·`IEM-E-04` 중 실제로 등록된 모든 활성 Instance Control에만 적용한다. 통제가 없거나 inactive·archived인 인스턴스에는 증적·스냅샷·Test Run을 만들지 않는다. |
 | 증적 위치 | 치뽀 Drive 증적 폴더에서 `08_침해사고대응_및_복구절차서.docx`를 정확한 이름으로 찾는다. 파일 교체 업로드 시에도 최신 수정 파일을 사용하며, 수집한 DOCX Evidence Version은 해당 Test Run에 `source_document`로 직접 연결한다. |
-| Pass | 조회한 폴더 안에 휴지통이 아닌 정확한 이름의 파일이 하나 이상 있고, 가장 최근 수정 파일을 하나로 결정할 수 있다. |
+| Pass | 조회한 폴더 안에 휴지통이 아닌 정확한 이름의 비 PDF 파일이 있고, 가장 최근 수정 파일을 하나로 결정할 수 있다. |
 | Failed | Drive 조회는 성공했지만 활성 상태의 정확한 파일명이 없다. |
 | Inconclusive | AWS WIF·권한(403/404)·TLS·네트워크·시간초과, 검색 응답 형식 오류 또는 최신 수정 시간이 동률인 동명이본으로 파일 존재를 판정할 수 없다. |
 | 주기·스냅샷 | Drive 자동 존재 확인은 `daily`로 스케줄한다. 첫 실행과 이후 매일의 자동 snapshot은 관측값·Drive 참조·원본 Evidence Version을 불변으로 남긴다. |

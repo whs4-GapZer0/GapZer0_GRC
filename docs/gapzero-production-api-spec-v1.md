@@ -1,8 +1,13 @@
 # GapZer0 운영 GRC API 명세서 v1
 
-> 기준일: 2026-09-22 · 계약 버전: v1 · 상태: 구현 착수용 초안  
-> 화면 기준 소스: Sentinel GRC 라이브 UI  
+> 초기 설계: 2026-09-22 · 문서 검수: 2026-10-05 · 계약 버전: v1
+> 용도: 사람용 도메인·API 참고. 향후 출시 목표를 포함하며 배포 완료 명세가 아니다.
 > 기계 계약: [OpenAPI v1](./gapzero-openapi-v1.yaml)
+
+현행 내부 서비스는 단일 회사·SAML 구성원 전체 조회·업무 담당자 실행 방식이다.
+[담당자 권한 정책](saml-assignee-authorization.md)이 초기 역할·독립 승인 설계보다 우선한다.
+다중 테넌트·ABAC·SoD·파일 검사·성능 수치 등 출시 목표는 구현·운영 검증 없이 충족됐다고 해석하지 않는다.
+기능별 경계는 [문서 안내](README.md), 요청·응답 차이는 OpenAPI를 먼저 확인한다.
 
 ## 0. 문서 원칙
 
@@ -43,7 +48,9 @@ Instance Control 상세는 기존의 단순 탭을 아래 목적 중심 체인�
 
 #### 2.2.1 조직 범위 관리 화면의 준수율 계약
 
-화면에서 `Coverage`라고 표기하는 값은 이 명세에서 **통제 준수율**이다. 범위별 통제 항목의 최신 시험 판정으로 계산하며, 프론트엔드가 목록을 조합하거나 반올림 규칙을 자체 적용하지 않는다.
+초기 화면의 `Coverage`라는 통과 비율은 현재 API에서 `compliance`로 구분한다.
+Overview의 `coverage`는 별도 증적 준비도이며 [집계 계약](instance-overview-contract-addendum.md)을 따른다.
+운영 서버 집계와 현재 FE 대시보드의 목록 조합 방식은 구분한다.
 
 - 분모는 해당 Instance에 자동 생성된 모든 Instance Control 수다.
 - 분자는 분모 중 최신 유효 시험 판정이 `passed`인 건수다. 시험이 없는 건은 `untested`, 최신 판정이 실패인 건은 `failed`로 별도 반환한다. 예외는 Pass로 바꾸지 않으며 예외 건수로 별도 표시한다.
@@ -59,7 +66,7 @@ Evidence Asset은 여러 Instance Control에서 재사용하는 논리 증적이
 - `rolling` 연결은 Asset에 연결한다. 새 버전이 검토 완료·유효 상태가 되면 모든 연결 통제에서 새 **사용 가능 버전**을 조회한다.
 - `snapshot` 연결은 특정 Evidence Version에 연결한다. 이미 완료된 시험이나 검토에 사용된 v4는 v5가 제출·승인되어도 바뀌지 않는다.
 
-Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 들어 v5가 `pending_review`이고 v4가 `accepted`·유효이면 `latest_version=v5`, `usable_version=v4`다. 스캔이 clean이고 독립 검토에서 accepted이며 기준 시각에 유효한 버전만 usable이 될 수 있다.
+Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 들어 v5가 `pending_review`이고 v4가 `accepted`·유효이면 `latest_version=v5`, `usable_version=v4`다. 내용 사용 가능·accepted 검토·기준 시각 유효기간을 만족해야 한다. 현행 자기 검토 허용과 독립 승인 목표를 혼동하지 않는다.
 
 ### 2.3 불변성·동시성
 
@@ -90,20 +97,20 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
 
 ### 4.1 기본 규칙
 
-- Base URL: https://api.gapzero.example.com/api/v1
+- Base path: `/api/v1`. 브라우저는 같은 출처의 API 프록시를 사용하며 예시 도메인은 실제 배포 주소가 아니다.
 - 콘텐츠 유형: application/json; charset=utf-8
 - 시간: RFC 3339 UTC 문자열
 - 식별자: API ID는 12자리 숫자 문자열이다. 화면에 보이는 통제 코드와 조직명은 ID가 아니다.
-- 페이지네이션: cursor 기반. 목록 응답은 data, next_cursor, has_more를 포함한다.
+- 페이지네이션: 엔드포인트별 계약을 따른다. 일반 목록은 `data`와 `page.next_cursor`·`page.limit`를 사용한다. 알림의 `before` 등 별도 규칙과 구분한다.
 - 필터: 허용 필드만 서버가 화이트리스트로 처리한다.
-- 정렬: sort=field:asc 또는 sort=field:desc. 명시되지 않으면 updated_at:desc.
+- 정렬: 각 목록이 명시한 순서·커서 필드만 사용한다. 모든 API에 임의 `sort`나 `updated_at:desc` 기본값이 있다고 가정하지 않는다.
 
 ### 4.2 필수 요청 헤더
 
 | 헤더 | 적용 대상 | 목적 |
 | --- | --- | --- |
 | Cookie `session` | 내부 사용자 API | IAM Identity Center SAML 로그인 뒤 서버가 발급한 짧은 수명의 HttpOnly 세션 |
-| X-Organization-Id | 테넌트 범위 API | 호출 조직을 명시 |
+| X-Organization-Id | 향후 다중 테넌트 계약 | 현행 단일 회사의 권한 원천이나 공통 필수 헤더가 아님 |
 | Idempotency-Key | POST 동작 | 중복 실행 방지 |
 | If-Match | 종결 등 상태 변경 | 낙관적 동시성 제어 |
 | X-Correlation-Id | 선택 | 요청·작업·감사 추적 연결 |
@@ -119,7 +126,7 @@ Asset은 `latest_version`과 `usable_version`을 분리해 반환한다. 예를 
       "code": "ETAG_MISMATCH",
       "detail": "최신 버전을 조회한 뒤 다시 시도하세요.",
       "correlation_id": "cor_...",
-      "resource": {"id": "ins_...", "etag": "W/\"17\""}
+      "resource": {"id": "030001000001", "etag": "W/\"17\""}
     }
 
 대표 상태 코드는 400(형식 오류), 401(인증 실패), 403(권한 부족), 404(테넌트 내 미존재), 409(업무 규칙 충돌), 412(ETag 충돌), 422(검증 실패), 429(제한 초과), 503(일시 장애)다.
@@ -156,9 +163,11 @@ ID는 부모 값을 물려받지 않는다. 인스턴스, 공통 통제, 인스�
 - `GET /framework-releases/{releaseId}/{controlId}/instance-controls`는 각 행의 `instance_control_id`, 인스턴스 요약, 담당자, 운영 상태, 최신 판정과 증적 수를 반환한다. Common Control 상세의 “생성된 통제 항목”는 이 응답만 사용한다.
 - 상세 화면은 `instance_control_id` 하나로 `GET /instance-controls/{instanceControlId}`를 호출한다. 이 응답은 `common_control_id`, `instance_id`와 읽기 전용 요약을 함께 반환하므로 화면이 이름·코드에서 URL을 조합하지 않는다.
 - 새 파일 증적은 `POST /evidence-upload`로 처리한다. 증적 탭은 현재 `instance_control_id`를 본문에 자동으로 넣고, 서버는 업로드한 파일로 Evidence Asset·불변 Version을 만든 뒤 해당 통제 항목에 연결한다. 추가 연결 대상은 `additional_instance_control_ids`, `verification_result_ids`로 함께 보내 중복 파일 제출 없이 재사용한다. 증적 요청 버튼도 `POST /evidence-requests` 본문에 같은 `instance_control_id`를 자동으로 넣는다.
-- 서버는 관계 대상의 ID 종류, 같은 테넌트인지, 접근 범위와 상태를 모두 검증한다. ID의 테넌트 자리나 숫자 패턴은 인가 수단이 아니며, `X-Organization-Id`와 토큰 권한 검증을 대체하지 않는다.
+- 서버는 관계 대상의 ID 종류, 소속·접근 범위와 상태를 검증한다. ID 자리나 패턴은 인가 수단이 아니며 검증된 세션·서버 문맥·현재 담당자 검사를 대체하지 않는다. 원시 요청 헤더로 권한을 부여하지 않는다.
 
-### 4.6 증적 링크의 DB 무결성
+### 4.6 증적 링크의 DB 무결성 목표
+
+아래 `tenant_id` 복합 키는 초기 다중 테넌트 설계다. 현재 canonical DB의 물리 이름·제약은 [핵심 데이터 모델](gapzero-grc-rds-table-view-design.md)과 마이그레이션을 따른다. API 명칭과 물리 테이블명이 같다고 가정하지 않는다.
 
 통제 항목에 증적을 연결하는 저장소는 범용 `target_type + target_id` 조합이 아니라 `instance_control_evidence_links` 연결 테이블을 사용한다. 그래서 DB 자체가 잘못된 대상·다른 테넌트·다른 증적 자산의 버전 연결을 막는다.
 
@@ -181,9 +190,13 @@ ID는 부모 값을 물려받지 않는다. 인스턴스, 공통 통제, 인스�
 - 고객용 IdP와 서비스 토큰은 별도 외부 연동 단계에서 API 계약을 확장해 도입한다.
 - 파일 업로드 URL: 단일 자산·짧은 만료·콘텐츠 길이/체크섬/콘텐츠 유형 제한이 있는 서명 URL
 
-### 5.2 권한
+### 5.2 현행 권한과 확장 목표
 
-RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이터 분류, 기능 권한을 함께 평가하는 ABAC를 사용한다.
+현행 인증·실행은 [SAML·담당자 정책](saml-assignee-authorization.md)을 따른다.
+회사 구성원은 전체 업무를 조회하고 실행은 저장된 담당자로 검사한다.
+legacy 역할·DB GRANT·RLS는 현재 사용자 실행 권한의 원천이 아니며 자기 검토를 허용한다.
+
+아래 역할 표와 ABAC·독립 승인 분리는 **향후 상용화 목표**다. 현재 보안 보장으로 인용하지 않는다.
 
 | 역할 | 핵심 권한 | 금지/제약 |
 | --- | --- | --- |
@@ -196,7 +209,9 @@ RBAC만으로는 부족하다. 서버는 조직, 범위 계층, 담당, 데이�
 
 서버는 객체 존재를 숨겨야 할 경우 404를 반환한다. 역할 확인을 클라이언트 UI에만 두지 않는다.
 
-### 5.3 증적 파일과 개인정보
+### 5.3 증적 파일·개인정보의 출시 목표
+
+아래 격리·스캔·DLP·조직별 정책은 출시 요구사항이다. 현재 원본 저장·상태·다운로드 계약과 목표의 달성 여부는 별도 검증한다.
 
 - 업로드는 격리 저장소로 시작하고 바이러스·콘텐츠·DLP 검사 완료 전에는 다운로드할 수 없다.
 - checksum, MIME, 크기, 원본 파일명, 분류, 보존 정책, 스캔 결과, 접근 이력을 기록한다.
@@ -261,7 +276,7 @@ Common Control은 요청한 release 소속인지 확인한 뒤 해당 통제의 
 진행 중·계획·미실행 판정은 `untested`로 표현한다. 증적 수는 해제되지 않은 링크 수이다.
 존재하는 통제에 조회 가능한 인스턴스가 없으면 빈 목록을 반환하고,
 release와 통제의 소속 관계가 맞지 않으면 404를 반환한다.
-기본 권한 연동은 활성 IAM 사용자와 현재 DB 권한을 조회해 `workspace` 및 허용된 인스턴스 범위를 구성한다. 운영 연결에는 DB 접속 설정과 `0005` 적용이 필요하다.
+기본 연동은 검증된 SAML 구성원의 `workspace` 및 인스턴스 범위를 구성한다. 현행 담당자 정책과 후속 마이그레이션이 필요하며 초기 `0005`만 적용한 것을 전체 운영 준비로 간주하지 않는다.
 각 프레임워크의 `releases`에는 발행된 release와 과거 발행본(`published`, `superseded`, `archived`)의 ID·버전·상태·발행일·적용일을 포함한다.
 정렬은 `source_published_at`, `published_at`, `created_at`, ID 순으로 내림차순이며 없는 날짜는 뒤로 보낸다. `latest_release_id`는 이 중 `published` 상태의 최신 ID이며, 없으면 `null`이다.
 FE는 이 ID로 release 카탈로그를 조회한다. `limit`은 기본 50, 최대 100이고 다음 페이지에는 응답의 `page.next_cursor`를 그대로 전달한다.
@@ -314,12 +329,12 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 
 증적 관리 목록은 권한 있는 인스턴스만 조회하며 `instance_id`, `review_status`, `validity_status`, `q`를 필터로 지원한다. 각 행에는 증적명, 최신 버전, 최신 검토 상태, 유효기한, 사용처 수, 제출자와 마지막 상태·실패 사유를 반환한다. "확인 대기", "7일 이내 만료", "요청 기한 초과"는 각각 바로 적용 가능한 목록 필터 또는 `GET /evidence-requests?due_state=overdue` 링크를 반환한다. 기한 초과 항목은 요청별 요약으로 반환하고, 선택 시 `instance_control_id`를 통해 해당 통제의 Evidence 탭으로 이동한다. 통제 상세의 Evidence 탭은 하위 `evidence-links`만 조회하고, 업로드·요청 버튼은 각각 전역 `POST /evidence-upload`, `POST /evidence-requests`를 현재 `instance_control_id`와 함께 호출한다.
 
-수동 PDF/JSON/DOCX/XLSX/ZIP 업로드는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 독립 검토가 accepted가 되기 전까지 바뀌지 않는다. ZIP은 정책상 허용될 때만 제한된 깊이의 압축 해제 검사와 악성코드 검사를 수행한다. 스캔 실패 또는 보류된 파일은 검토·다운로드에 사용할 수 없다.
+수동 PDF/JSON/DOCX/XLSX/ZIP 업로드는 같은 EvidenceAsset 모델로 수렴한다. 새 버전은 기존 파일을 덮어쓰지 않고 다음 `version_no`로 생성한다. rolling 연결이 세 개인 Asset에 새 버전을 등록하면 세 통제에서 해당 최신 버전을 볼 수 있지만, usable 버전은 accepted·내용 사용 가능·유효기간 조건을 만족해야 바뀐다. 허용 파일 형식과 실제 검사 상태는 현재 업로드 구현을 따른다. ZIP·악성코드 검사 등 출시 목표의 구현 여부를 별도 확인하고 미완료를 완료 상태로 표시하지 않는다.
 
 #### 7.4.1 증적 확인·재사용·감사 묶음 규칙
 
 - **파일 저장:** EC2의 API 서버가 파일을 받아 크기·확장자·실제 형식을 검사하고 SHA-256을 계산한 뒤 비공개 S3 버킷에 저장한다. RDS에는 객체 키(`storage_reference`), 해시, 크기, 상태 같은 메타데이터만 기록한다. S3 저장이 실패하면 DB에 아무것도 쓰지 않고, DB 트랜잭션이 실패하면 방금 저장한 객체를 삭제한다.
-- **증적 확인과 준수 판정 분리:** `POST /evidence-versions/{versionId}/reviews`는 요청한 대상·기간·필수 항목·서명 충족 여부만 판단한다(accepted/rejected). 통제 준수 여부(passed/failed)는 검증·재시험 API가 판단한다. 제출자 본인은 확인할 수 없고(403), 반려 사유는 필수이며(422), 최초 결론만 기록된다(409).
+- **증적 확인과 준수 판정 분리:** `POST /evidence-versions/{versionId}/reviews`는 요청한 대상·기간·필수 항목·서명 충족 여부만 판단한다(accepted/rejected). 통제 준수 여부(passed/failed)는 검증·재시험 API가 판단한다. 현재 지정 검토자가 실행하며 자기 제출 검토도 허용한다. 반려 사유·중복 검토 제약은 해당 API의 현행 계약을 따른다.
 - **요청 상태:** `display_state`(not_submitted/submitted/completed/rejected)는 현재 제출 버전의 확인 상태로 서버가 계산한다. 기한 초과는 not_submitted 또는 rejected이면서 `due_at`이 지난 경우다. 완료된 요청은 제출 버전이 나중에 만료돼도 완료를 유지한다.
 - **링크 증적:** URL만 등록한 버전은 `storage_state=not_stored`(원본 미보관)이며 다운로드·감사 ZIP 파일에서 제외하고 `missing.csv`에 링크와 사유를 남긴다.
 - **감사 묶음 선정:** 기준 시점에 적용된 통제 → 그 시점에 활성이던 연결 → 그 시점까지 확인 완료·유효·원본 보관된 버전 중 최고 버전. 기준 시점 이후 확인된 버전은 제외한다. 선정 결과는 `audit_package_*`에 고정하고 내보내기는 이 결과만 사용한다.
@@ -331,8 +346,14 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | --- | --- | --- |
 | GET/POST | /issues | 개선과제 목록/등록 |
 | GET | /issues/{issueId} | 개선과제 상세 |
-| POST | /issues/{issueId}/retests | 재시험 요청 |
+| POST | /issues/{issueId}/retests | 수동 재시험 결과 기록 |
+| GET | /issues/{issueId}/retest-context | 단일 템플릿·사용 가능 증적·권한 |
+| GET | /issues/{issueId}/retests | 완료된 재시험 결과 이력 |
+| GET/POST | /issues/{issueId}/automated-retests | 자동 요청 조회/생성 |
+| POST | /issues/{issueId}/status-transitions | open → in_progress → pending_retest |
 | GET/POST | /exceptions | 예외 관리 전역 목록/등록 |
+
+단일 템플릿·수동/자동/hybrid·증적 고정·완료/대기의 구분은 [재시험 계약](retest-contract.md)을 따른다. 통과 결과는 과제를 자동 종결하지 않는다.
 
 전역 개선과제 화면은 `GET /issues`, 전역 예외 관리 화면은 `GET /exceptions`를 사용한다. Instance Control 상세의 개선·예외 탭은 아직 생성되지 않은 개선과제·예외가 아니라 `GET /instance-controls/{instanceControlId}/verification-alerts`의 미처리 검증 경고를 표시한다. 경고를 처리해 만들어진 개선과제나 예외는 각 전역 화면에서 담당자·기한·상태·연결 Instance Control 요약과 함께 관리한다.
 
@@ -362,7 +383,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 3. 사용자가 예외 처리를 선택하면 `POST /exceptions`가 같은 alert에서 연결 Issue와 Exception을 함께 만든다.
 4. 개선과제 화면의 재시험 요청은 `POST /issues/{issueId}/retests`를 호출한다.
 
-## 9. 비기능·보안 수용 기준
+## 9. 비기능·보안 출시 목표
 
 ### 9.1 성능과 신뢰성
 
@@ -380,7 +401,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 - ETag 없는 변경, 오래된 ETag 변경, 같은 Idempotency-Key 재시도, 다른 payload의 키 재사용을 테스트한다.
 - 이력 이벤트를 변경·삭제할 수 없고 다운로드·권한 거부도 기록되는지 검증한다.
 
-## 10. 구현 준비 확인표
+## 10. 상용화 준비 확인표
 
 | 항목 | 완료 조건 |
 | --- | --- |
@@ -392,7 +413,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | 파일 처리 | 업로드·스캔 상태와 실패 사유를 가시화 |
 | 계약 검증 | OpenAPI lint, 요청/응답 contract test, 권한·동시성·상태 전이 E2E 통과 |
 
-## 11. 구현 전에 결정할 운영 정책
+## 11. 상용화 전에 결정할 운영 정책
 
 | 결정 항목 | 기본 제안 | 책임 주체 |
 | --- | --- | --- |

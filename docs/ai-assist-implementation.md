@@ -1,6 +1,6 @@
 # AI 운영 보조 기능
 
-통제 인스턴스 상세와 메인 대시보드에서 사용자가 요청한 시점의 운영 DB 기록을 요약한다. 통제 판정, 증적 검토, 개선과제와 예외의 상태를 변경하지 않는다. [기획안](./ai-assist-feature-plan.md)의 두 화면을 구현하며 알림·전역 검색·자동 조치는 포함하지 않는다.
+통제 인스턴스 상세와 메인 대시보드에서 사용자가 요청한 시점의 운영 DB 기록을 요약한다. 통제 판정, 증적 검토, 개선과제와 예외의 상태를 변경하지 않는다. 아래 두 화면을 구현하며 알림·전역 검색·자동 조치는 포함하지 않는다. 초기 개인 기획과 일정은 [개발 이력 요약](development-history-summary.md)에 분리했다.
 
 **운영 기본 상태는 비활성화다.** OpenAI Responses·`gpt-6-luna`·일일 $5를 기본 설정으로 선택했다.
 가상 데이터 로컬 검증을 먼저 진행하고, 실제 운영 메타데이터 전송은 팀 내부 승인 후 허용한다.
@@ -140,9 +140,9 @@ npm run build
 
 브라우저 검증은 같은 로컬 DSN으로 `BE/tests/ai_assist_fixture_server.py`를 실행하고, `AI_TEST_MANIFEST`에 임시 manifest 파일 경로를 지정한다. FE에는 `GRC_API_ORIGIN=http://127.0.0.1:5081`을 전달해 5181 포트로 실행한다. 같은 manifest 경로와 필요 시 `PLAYWRIGHT_MODULE`을 지정해 `FE/tests/browser-ai-assist.mjs`를 실행하면 수동 생성·네 카드·근거·오래된 결과·대상 변경·빈 자료·새로고침 시 자동 호출 없음을 확인한다. 이 서버는 가짜 제공자와 테스트 계정만 쓰는 개발용 fixture이며 배포 실행 파일이 아니다.
 
-기존 권한 테스트는 `integration_auth.resolve_principal`과 `SignedInAccessTest`에 명시된 현재 정책에 맞췄다. `PostgresCatalogTest.test_member_read_access_and_scoped_writes_are_live`는 승인된 활성 사용자의 생성·전체 읽기, 역할 없는 운영 변경 거부, 계정 비활성화의 즉시 반영을 함께 검증한다. 애플리케이션의 권한 정책은 변경하지 않는다.
+AI는 [현행 SAML·담당자 정책](saml-assignee-authorization.md)을 따른다. SAML 허용 목록·세션과 서버가 확인한 읽기 범위를 사용하며 기존 DB 역할이나 디렉터리 상태만으로 새로운 실행 권한·즉시 차단을 추정하지 않는다. 업무 담당자 검사와 AI 사용량 한도는 별개다.
 
-클린 설치 시 `npm audit` 경고도 확인해야 한다. 현재 lockfile은 AI 구현 전과 같으며, 2026-10-01 검사에서 13개 패키지 경고(critical 1, high 7, moderate 3, low 2)가 나왔다. 이는 의존성 감사 결과이며 이 앱에서 각 취약점이 실제로 노출되는지 검증한 결과는 아니다. Next.js·React 서버 패키지·Vite/vinext 등의 영향 및 업데이트 호환성 검토가 별도로 필요하다. 검증 과정에서 자동 의존성 업데이트나 `npm audit fix --force`는 실행하지 않는다.
+클린 설치 시 현재 lockfile의 `npm audit` 결과와 실제 노출·업데이트 호환성을 따로 검토한다. 과거 경고 수는 [개발 이력 요약](development-history-summary.md)에 기록하며 현재 취약점 수로 재사용하지 않는다. 검증 과정에서 자동 의존성 업데이트나 `npm audit fix --force`는 실행하지 않는다.
 
 운영 활성화 전에는 육은서님의 키 등록, 가상 데이터 실API 검증, `0019` 적용·앱 권한 확인,
 실제 운영 메타데이터 전송의 팀 내부 승인, 실제 SSO 세션의 근거 이동 확인이 남는다.
