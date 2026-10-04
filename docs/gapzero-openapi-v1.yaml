@@ -387,7 +387,12 @@ paths:
     get:
       tags: [Organization]
       operationId: getInstanceOverview
-      summary: "Return the live instance-detail overview: coverage, control counts, evidence/test/issue state, and next review window"
+      summary: "Return the live instance-detail overview: control states, evidence coverage, compliance, evidence/test/issue counts"
+      description: >-
+        Every signed-in member who can read the Instance can read its overview.
+        All counts are computed at as_of (the request time) from PostgreSQL;
+        the local SQLite demo answers 501 OVERVIEW_POSTGRES_REQUIRED.
+      x-authorization-policy: saml-member-read
       responses:
         '200':
           description: Operational summary for a legal entity, service, or system instance
@@ -395,8 +400,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InstanceOverview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/PostgresRequired'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
   /instances/{instanceId}/instance-controls:
     parameters:
       - $ref: '#/components/parameters/InstanceId'
@@ -1978,6 +1989,14 @@ components:
       description: Authentication required or invalid
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    PostgresRequired:
+      description: The operation needs the PostgreSQL workflow schema and is unavailable in the local SQLite demo (code OVERVIEW_POSTGRES_REQUIRED)
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    StorageUnavailable:
+      description: The database operation could not be completed
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     NotFound:
       description: Resource does not exist or is not discoverable to caller
       content:
@@ -2182,22 +2201,42 @@ components:
               readOnly: true
     InstanceOverview:
       type: object
-      required: [instance, as_of, linked_instance_controls, coverage, compliance, evidence, tests, issues, next_review_window]
+      required: [instance, as_of, linked_instance_controls, coverage, compliance, evidence, tests, issues]
       properties:
         instance: { $ref: '#/components/schemas/Instance' }
         as_of: { $ref: '#/components/schemas/Timestamp' }
         linked_instance_controls:
           type: object
+          description: >-
+            Instance Controls grouped by their operational state from
+            grc.instance_control_states(as_of): healthy = operating,
+            testing = under_review, needs_attention = exception_active,
+            retest_due, issue_open, evidence_due or not_ready.
+            total = healthy + needs_attention + testing.
           required: [total, healthy, needs_attention, testing]
           properties:
             total: { type: integer, minimum: 0 }
             healthy: { type: integer, minimum: 0 }
             needs_attention: { type: integer, minimum: 0 }
             testing: { type: integer, minimum: 0 }
-        coverage: { $ref: '#/components/schemas/CoverageMetricSet' }
-        compliance: { $ref: '#/components/schemas/InstanceComplianceMetric' }
+        coverage:
+          allOf:
+            - $ref: '#/components/schemas/CoverageMetricSet'
+          description: >-
+            One metric, usable_evidence_control_coverage: controls with at least
+            one usable (accepted, unexpired) Evidence Version over the linked
+            controls. Controls whose effective collection mode is
+            automated_collection are excluded from the denominator and listed in
+            exclusions, because their evidence is judged by the test run rather
+            than by review. Hybrid controls stay in the denominator. This is
+            evidence readiness, not a pass rate.
+        compliance:
+          allOf:
+            - $ref: '#/components/schemas/InstanceComplianceMetric'
+          description: Same metric as instance_summary.compliance.
         evidence:
           type: object
+          description: Evidence workload from the evidence summary for this Instance (requests waiting on time / overdue, and evidence assets with a usable version).
           required: [due, overdue, approved]
           properties:
             due: { type: integer, minimum: 0 }
@@ -2207,19 +2246,37 @@ components:
           type: object
           required: [passed, failed, pending, retest_due]
           properties:
-            passed: { type: integer, minimum: 0 }
-            failed: { type: integer, minimum: 0 }
-            pending: { type: integer, minimum: 0 }
-            retest_due: { type: integer, minimum: 0 }
+            passed: { type: integer, minimum: 0, description: Same as compliance.passed. }
+            failed: { type: integer, minimum: 0, description: Same as compliance.failed. }
+            pending:
+              type: integer
+              minimum: 0
+              description: All linked controls minus passed minus failed (untested, or latest test blocked/inconclusive).
+            retest_due:
+              type: integer
+              minimum: 0
+              description: Controls whose operational_state is retest_due. Such a control can also be counted in failed.
         issues:
           type: object
           required: [open, high_critical, active_exceptions]
           properties:
-            open: { type: integer, minimum: 0 }
-            high_critical: { type: integer, minimum: 0 }
-            active_exceptions: { type: integer, minimum: 0 }
+            open:
+              type: integer
+              minimum: 0
+              description: Issues whose status is not closed (open, in_progress or pending_retest), the same rule as instance_summary.open_issues.
+            high_critical:
+              type: integer
+              minimum: 0
+              description: Issues that are not closed and whose severity is critical or high.
+            active_exceptions:
+              type: integer
+              minimum: 0
+              description: Exceptions whose status is active and whose expires_at is set and later than as_of, the same rule as the exception_active state. No approval operation exists yet, so this is 0 until one is added.
         next_review_window:
           type: object
+          description: >-
+            Planned. Provided after the per-control review cadence data is
+            migrated; not included in the response in this release.
           required: [due_before, instance_control_ids]
           properties:
             due_before: { $ref: '#/components/schemas/Timestamp' }
@@ -2254,14 +2311,14 @@ components:
         denominator:
           type: integer
           minimum: 0
-          description: All Instance Controls automatically provisioned for the Instance.
+          description: All Instance Controls automatically provisioned for the Instance, including controls under an approved exception.
         passed: { type: integer, minimum: 0 }
         failed: { type: integer, minimum: 0 }
         untested: { type: integer, minimum: 0 }
         approved_exceptions:
           type: integer
           minimum: 0
-          description: Reported separately and never added to numerator.
+          description: Controls with an active, unexpired exception. Reported separately; they stay in the denominator and an exception never counts as a pass.
     InstanceControlSummary:
       type: object
       required: [instance_id, as_of, compliance, domains, top_failures]
