@@ -1,12 +1,14 @@
-> 2026-09-27 Sprint 1 전용 버전: 실행 방법과 현재 구현 범위는 [Sprint 1 안내](../docs/sprint1-guide.md)를 먼저 확인하세요.
-
 # GapZer0 Flask API bootstrap
+
+Start with the [project documentation index](../docs/README.md) and
+[local development guide](../docs/local-development-guide.md).
 
 This service registers the HTTP operations in
 `docs/gapzero-openapi-v1.yaml` and serves the same source document to Swagger
 UI. The four framework catalog read routes use a PostgreSQL reader.
-Other documented business operations return `501 Not Implemented` until their
-implementations are delivered.
+Instance workflows, evidence, retests, notifications, business audit and AI
+have their own registered handlers. Individual unimplemented operations still
+return `501 Not Implemented`; a documented route is not proof of deployment.
 
 When deployed, use:
 
@@ -61,7 +63,10 @@ is `503 CATALOG_NOT_CONFIGURED`. Raw request headers never grant access.
 application Secrets Manager credentials. Tests may override the reader and
 catalog access resolver without disabling the SAML session guard.
 
-The default principal resolver now reads active IAM users and current DB grants.
+The default principal resolver mirrors verified, allowlisted SAML members into
+the IAM directory and grants company-wide read access. Legacy DB role grants
+do not authorize execution; the current business assignee does. See
+[the SAML and assignee policy](../docs/saml-assignee-authorization.md).
 `catalog_access` supplies the single `workspace` context to all four readers;
 other workspace identifiers are rejected. This requires migration 0005 and runtime
 DB connectivity. The explicit SQLite demo only supports framework/release lists;
@@ -85,18 +90,21 @@ the reader. Missing source URI/dates remain null; bare SHA-256 digests gain
 the API `sha256:` prefix. Missing owners remain null, and IAM owner IDs are text.
 
 Operational state follows `grc.v_instance_control_register`, which reads
-`grc.instance_control_states(now())` (migration 0041). That function is the single
+`grc.instance_control_states(now())` (migrations 0041 and 0042). That function is the single
 source of the seven states, first match wins: `exception_active` (approved, unexpired
 exception) > `retest_due` (pending_retest Issue past its alert's `retest_due_at`
 without a passing retest) > `issue_open` (open/in_progress remediation Issue) >
-`evidence_due` (manual-upload control without usable evidence and with a rejected or
+`evidence_due` (a non-automated, non-hybrid control without usable evidence and with a rejected or
 expired version or an overdue request) > `not_ready` (no completed or running test) >
 `under_review` (test in progress, latest blocked/inconclusive/failed, or retest not yet
-due) > `operating` (latest passed; manual-upload controls also need usable evidence).
-A passed manual-upload control with no usable evidence is `evidence_due`.
+due) > `operating` (latest passed; controls other than automated/hybrid also need usable evidence).
+A passed manual-upload or unconfigured control with no usable evidence is `evidence_due`.
 The effective mode is the latest rule snapshot's `instance_collection_mode`, else the
 published definition's mode; a control with only collector snapshots (no published
 definition) counts as automated, and one with none of these requires evidence.
+`grc.instance_control_collection_modes(as_of)` provides the effective mode.
+Overview coverage excludes automated controls but includes hybrid controls;
+see [the Overview contract](../docs/instance-overview-contract-addendum.md).
 `state_group` maps operating to healthy, under_review to testing, the rest to
 needs_attention. Usable evidence is `evidence.usable_versions_at(as_of)` (wrapped by
 `evidence.v_usable_versions`). Test vectors live in

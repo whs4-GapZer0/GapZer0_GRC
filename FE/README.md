@@ -1,6 +1,6 @@
-> 2026-09-27 Sprint 1 전용 버전: 실행 방법과 현재 구현 범위는 [Sprint 1 안내](../docs/sprint1-guide.md)를 먼저 확인하세요.
-
 # GapZer0 GRC FE
+
+공식 가이드는 [프로젝트 문서 안내](../docs/README.md), 팀원 PC의 실행은 [로컬 개발 안내](../docs/local-development-guide.md)를 참고하세요.
 
 GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통제 준수, 증적 수명주기, 개선과제·예외를 한 FE 프로젝트에서 관리합니다.
 
@@ -25,7 +25,7 @@ GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통�
 - 운영 데이터는 데모 서비스 기반이며 운영 DB 집계 API는 아직 연결하지 않았습니다. 통제/증적 기준 시각과 서울 기준 기한 분류일을 표시합니다.
 - 프레임워크 구성 및 ISMS-P/CSF 매핑은 전체 v0.1 카탈로그 기준입니다. 매핑 통제 수는 준수율이 아니며 두 기준에 연결된 통제는 중복될 수 있습니다.
 - 요약에서 `/instances/:scopeId?judgment=passed`, `?domain=...`, `/improvements?instance=...&filter=open`, `/evidence?instance=...&evidence=...`, `/controls?class=...` 및 `?mapping=isms|csf|both`로 이동할 수 있습니다.
-- 제목 우측 `AI Assistant` 버튼으로 여는 보조 패널에서 AI 운영 브리핑을 수동 생성합니다. 패널을 열고 닫는 것만으로는 호출하지 않으며 같은 인스턴스의 생성 상태·결과를 유지합니다. 서버 DB 기록을 사용하고, 모델 설정 전에는 기본 비활성화 상태이며 기존 데모 통계·로컬 과제를 입력에 포함하지 않습니다. [AI 운영 보조 기능](../docs/ai-assist-implementation.md)을 참조하세요. 알림 시스템과 전역 용어 통일은 별도 범위입니다.
+- 제목 우측 `AI Assistant` 버튼으로 여는 보조 패널에서 AI 운영 브리핑을 수동 생성합니다. 패널을 열고 닫는 것만으로는 호출하지 않으며 같은 인스턴스의 생성 상태·결과를 유지합니다. 서버 DB 기록을 사용하며 승인·키 등록·활성화 전에는 기본 비활성화입니다. 기존 데모 통계·로컬 과제를 입력에 포함하지 않습니다. [AI 운영 보조 기능](../docs/ai-assist-implementation.md)을 참조하세요.
 
 대시보드 집계 검증: `node --experimental-strip-types --test tests/dashboard-model.test.mjs`
 
@@ -64,12 +64,12 @@ npm run test:design-system
 node --experimental-strip-types --test tests/*.test.mjs
 ```
 
-정적 검사 외에 로컬 Chrome으로 선택 입력·키보드 포커스·필터·320px 레이아웃을 확인하는 `tests/browser-design-system.mjs`를 제공합니다. 실행 준비, 화면 캡처와 검증 한계는 [2026-10-05 QA 결과](../docs/design-system-qa-2026-10-05.md)를 확인하세요.
+정적 검사 외에 로컬 Chrome으로 선택 입력·키보드 포커스·필터·320px 레이아웃을 확인하는 `tests/browser-design-system.mjs`를 제공합니다. 실행 준비·산출물·검증 한계는 [디자인 시스템 검사](../docs/grc-operations-dashboard-design-system.md#ui-검사-재실행), 당시 결과는 [개발 이력 요약](../docs/development-history-summary.md)을 확인하세요.
 
 
-## 최신 main 병합 범위
+## 데이터 연결 경계
 
-메인 대시보드 및 통제별 증적·검증 화면을 유지하고 Issues·History를 DB API에 연결했습니다. DB에서 생성한 통제의 이전·다음 이동과 대시보드 목록은 페이지를 모두 조회합니다. 메인 대시보드의 개선과제·예외 집계는 팀원의 기존 localStorage 방식이므로 DB 개선·예외 화면과 동기화되지 않습니다. 해당 집계의 API 전환은 별도 연동 사항입니다. 공통 알림 UI는 포함하지 않습니다.
+Issues·History는 DB API를 사용합니다. DB에서 생성한 통제의 이전·다음 이동과 대시보드 목록은 페이지를 모두 조회합니다. 메인 대시보드의 개선과제·예외 집계는 localStorage 방식이므로 DB 개선·예외 화면과 동기화되지 않습니다. 해당 집계의 API 전환은 별도 연동 사항입니다. 현재 AppShell의 공통 알림 UI와 API는 [공통 알림 계약](../docs/notifications-implementation.md)을 따릅니다.
 
 ## 증적 화면 데이터 모드
 

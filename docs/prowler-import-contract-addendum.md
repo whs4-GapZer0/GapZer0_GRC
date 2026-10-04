@@ -8,9 +8,10 @@
 ## Boundary and purpose
 
 Prowler is an offline result producer, not a GapZer0 live connector. This import
-path accepts a user-supplied result file only after its original bytes have been
-stored as an immutable `evidence.evidence_versions` record. It makes no browser,
-AWS, Prowler API, account, bucket, credential, or token call.
+path accepts a result only after its original bytes have been stored as an
+immutable `evidence.evidence_versions` record. It reads that version through the
+existing private object store; it does not run a scan or query current provider
+configuration. The import parser never receives provider credentials or tokens.
 
 The service boundary is `gapzero.prowler.service.import_evidence_version`. Its
 caller supplies the stored `source_evidence_version_id`, target `instance_id`,
@@ -41,8 +42,10 @@ Content-Type: application/json
 ```
 
 The API accepts no raw result file and reads the versioned object itself. It
-requires a tenant administrator, control owner, or tester grant for that
-instance; the stored asset must be actively linked to the exact target control
+requires the current control assignee, inheriting the Instance assignee when
+unset, under the [SAML and business-assignee policy](saml-assignee-authorization.md).
+Legacy administrator/tester role grants do not bypass this check.
+The stored asset must be actively linked to the exact target control
 (a snapshot link authorizes only its snapshot version). Identical retries return
 the original safe receipt and a reused key with a different request returns a
 conflict. Its response contains the import ID, summary counts, and materialized

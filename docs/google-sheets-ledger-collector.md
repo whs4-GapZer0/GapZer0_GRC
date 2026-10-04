@@ -24,7 +24,7 @@
 - 이름·이메일·IAM username 추정 매칭은 하지 않는다. 사번·퇴사일·IAM 계정 유형 태그·EmployeeId 태그가 없거나 모호하면 `inconclusive`이며, 서비스 계정은 `AccountType=service`로 명시해 이 사람-퇴직 대조에서 제외한다.
 - 인증·권한·네트워크·형식 오류는 `inconclusive`이다. 파일의 실제 누락·휴지통·이름 불일치는 `failed`로 남는다.
 - `control_links`는 수동 체크리스트에서 고를 수 있는 보조 증적을 해당 인스턴스 통제에만 연결한다. 수동 검토자가 파일 버전을 선택하면 그 버전이 그 Test Run에 직접 연결된다.
-- `tvm_checks`는 TVM-C-06/E-03/E-04의 원본 대조를 인스턴스별로 실행한다. 모든 판정 원본을 보관하고 자동 통과 후 최신 스냅샷의 수동 검토를 기다린다. 설정·표 계약·운영 범위는 [TVM 하이브리드 검증](tvm-hybrid-verification.md)을 따른다.
+- `tvm_checks`는 TVM-C-06/E-03/E-04의 원본 대조를 인스턴스별로 실행한다. 모든 판정 원본을 보관하고 migration 0038 이후에는 자동 대조로 최종 판정한다. 수동 체크리스트를 기다리지 않는다. 설정·표 계약·운영 범위는 [TVM 자동 검증](tvm-hybrid-verification.md)을 따른다.
 
 ## 코드 위치
 

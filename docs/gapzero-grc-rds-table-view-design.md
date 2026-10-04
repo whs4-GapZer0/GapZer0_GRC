@@ -1,10 +1,10 @@
-# GapZer0 GRC RDS 테이블·뷰 현황
+# GapZer0 GRC 핵심 데이터 모델
 
-작성일: 2026-09-26
-대상 DB: GapZer0 PostgreSQL RDS (`gapzero` 데이터베이스)
-적용 상태: `database/migrations/0001~0003`에 문서상 명시된 업무 테이블 41개와 view 8개를 정의했다. `0004`는 GapZer0 Framework v0.1 통제 121건을 적재한다.
-이번 적용 범위: 증적 메타데이터, 프레임워크 변경·영향 검토, 감사 패키지, 준수율 이력
-보류 범위: 워크스페이스·권한, 알림·작업 큐, 자동 수집·커넥터, 실제 서비스/API 연동
+초기 모델 기준: 2026-09-26의 `0001~0004` 마이그레이션.
+아래 테이블·뷰는 초기 핵심 관계의 설명이지 최신 전체 DB 목록이나 운영 RDS 적용 결과가 아니다.
+후속 마이그레이션은 [database/migrations](../database/migrations/)의 실제 SQL을 기준으로 확인한다.
+현행 인증은 [SAML·담당자 정책](saml-assignee-authorization.md), 상태·취득 방식은
+[InstanceOverview 계약](instance-overview-contract-addendum.md)을 함께 읽는다.
 
 ## 1. 용어와 결론
 
@@ -16,7 +16,7 @@
 
 `Scope`, `ControlInstance`는 이 문서에서 사용하지 않는다. 화면에는 **인스턴스**, **통제 항목** 또는 **적용 통제**를 사용하고, DB 물리명은 `instance_controls`로 고정한다.
 
-이 RDS는 파일 원본을 저장하는 장소가 아니라 GRC 업무의 관계·상태·이력 원천이다. 증적 파일의 실제 저장소는 아직 정하지 않았으며, 이번 스키마는 이를 강제하지 않는다. `evidence_versions.storage_reference`에는 미래의 S3 객체 키, 다른 저장소의 불변 키, 외부 원본 URL 중 하나를 **opaque reference**로 저장할 수 있다.
+PostgreSQL은 파일 원본이 아니라 GRC 업무의 관계·상태·이력을 저장한다. 초기 스키마는 저장소 중립 참조를 사용했고, 현재 파일 보관 경로는 비공개 S3와 연결된다. `evidence_versions.storage_reference`는 불변 원본의 참조이며 URL만 등록된 원본 미보관 상태와 실제 저장본을 구분한다.
 
 ## 2. 전체 관계
 
@@ -53,13 +53,13 @@ erDiagram
     AUDIT_PACKAGE ||--o{ AUDIT_PACKAGE_TEST_RUN : fixes
 ```
 
-## 3. 적용된 테이블
+## 3. 초기 핵심 테이블
 
 ### 3.1 Core: 사용자, 인스턴스, 카탈로그
 
 | 스키마 | 테이블 | 역할 |
 |---|---|---|
-| `iam` | `users`, `roles`, `instance_role_assignments` | 제품 사용자·역할·Instance 단위 역할 부여 |
+| `iam` | `users`, `roles`, `instance_role_assignments` | 사용자 디렉터리·초기 역할 테이블. 현재 업무 실행은 담당자 정책이며 legacy 역할 테이블은 권한 원천이 아님 |
 | `grc` | `instances`, `instance_closure` | 인스턴스와 계층 탐색 |
 | `grc` | `instance_controls`, `applicability_decisions` | 통제 항목과 append-only 적용 결정. 적용 결정 테이블은 DB에 보존하지만 v1 목업·API에는 아직 노출하지 않음 |
 | `catalog` | `frameworks`, `framework_releases`, `requirements` | 프레임워크 발행본과 원자 요구사항 |
@@ -115,7 +115,7 @@ erDiagram
 |---|---|
 | 같은 자산의 버전 번호는 하나 | `UNIQUE (evidence_asset_id, version_no)` |
 | 버전 원본·제출 메타데이터는 수정/삭제 금지 | `trg_evidence_versions_immutable_content` |
-| 제출자·수집자는 자기 증적을 검토할 수 없음 | `trg_evidence_version_reviews_independent` |
+| 증적 검토자는 현재 지정 담당자로 검사 | 초기 자기 검토 금지 trigger는 migration 0026에서 제거. 현행 정책은 자기 검토를 허용 |
 | snapshot은 지정 자산에 속한 버전이어야 함 | `trg_control_evidence_links_snapshot_asset` |
 | 동일 통제 항목-자산의 활성 연결은 하나 | partial unique index |
 | 연결 해제는 행 삭제가 아니라 1회성 `unlinked_by/at` 기록 | `trg_control_evidence_links_unlink_only` |
@@ -144,7 +144,7 @@ erDiagram
 EvidenceAsset 생성
   → EvidenceVersion 생성 (원본 reference·해시·제출 정보 고정)
   → content_status = available
-  → 독립 EvidenceVersionReview = accepted
+  → 현재 권한 정책을 통과한 EvidenceVersionReview = accepted
   → 유효기간 충족
   → usable version
   → rolling 연결은 최신 usable version을 사용
@@ -153,35 +153,42 @@ snapshot 연결 / TestRun / Issue / AuditPackage
   → 특정 EvidenceVersion을 직접 참조하여 과거 근거를 고정
 ```
 
-파일 업로드·검사·다운로드 URL은 이후 저장소와 API 방식을 확정할 때 별도 구현한다. 이 결정이 없어도 증적의 자산/버전/검토/연결/요청/제출 데이터는 지금부터 RDS에서 관리할 수 있다.
+현재 업로드·다운로드·검토의 API 계약은 [운영 API 명세](gapzero-production-api-spec-v1.md)와 [OpenAPI](gapzero-openapi-v1.yaml)에 있다. 새 버전이 생겨도 기존 시험·이슈·감사 패키지의 고정 근거는 변경하지 않는다.
 
-## 7. 이번에 의도적으로 보류한 항목
+## 7. 후속 기능과 경계
 
-| 보류 영역 | 이유 | 현재 대체 상태 |
-|---|---|---|
-| 워크스페이스·멤버십·ABAC/RLS | 단일 Instance 역할만 있는 현재 모델을 넘는 제품 경계 결정 필요 | `iam.instance_role_assignments`만 사용 |
-| 알림함·사용자 환경설정·통합 작업 큐 | 채널·재시도·담당자 경험을 포함한 운영 정책 필요 | 기존 `ops.notification_dispatches`만 유지 |
-| Connector 설정·자동 수집 작업 | 연동 대상, 비밀 관리, 재시도 정책이 미확정 | `source_type='connector'` 예약만 함 |
-| S3 등 객체 저장소·업로드 세션·다운로드 | 담당자 검토 중 | 저장소 중립 `storage_reference`만 보유 |
-| 프런트엔드/API의 PostgreSQL 연결 | 별도 구현 작업 | 현 UI의 목업 데이터는 변경하지 않음 |
+| 영역 | 현재 별도 계약 |
+| --- | --- |
+| 인증·업무 담당자·인계 | [SAML·담당자 권한](saml-assignee-authorization.md), migration 0026 |
+| 재시험·자동 요청·하이브리드 | [재시험 계약](retest-contract.md) |
+| 실제 연동·불변 스냅샷·원본 색인 | [수집기 계약](live-security-connectors-test-review-addendum.md), [연동 원본 증적](connector-source-evidence.md) |
+| 업무 알림 | [알림 계약](notifications-implementation.md), migration 0036 |
+| AI 사용량 | [AI 기능](ai-assist-implementation.md), migration 0019 |
+| canonical 통제 상태·취득 방식 | [Overview 계약](instance-overview-contract-addendum.md), migration 0041·0042 |
 
-## 8. 적용 파일과 검증
+다중 테넌트·사용자별 RLS·상용 독립 승인 모델은 현재 한 회사 내부 서비스와 별도의 확장 목표다.
+초기 보류 목록을 현재 미구현 목록으로 재사용하지 않는다.
 
-아래 SQL은 레포의 `database/migrations/`에 포함한다. 원래 문서에는 base table 44개라고만 적혀 있었지만, 표와 본문에서 명시한 물리 테이블은 41개였다. 원본 SQL이 남아 있지 않아 이름·역할이 문서에 없는 3개 테이블은 임의로 만들지 않았다.
+## 8. 초기 SQL과 검증
+
+초기 핵심 SQL은 아래 파일이다. 전체 환경 구성에는 후속 SQL을 포함한 저장소의 실제 마이그레이션 실행기를 사용한다.
 
 - `database/migrations/0001_grc_core_without_s3.sql`
-- `database/migrations/0002_rename_scope_role_assignments.sql`
+- [0002 역할 테이블 명칭](../database/migrations/0002_rename_scope_role_assignments.sql)
 - `database/migrations/0003_grc_evidence_governance_without_storage_or_connectors.sql`
 - `database/migrations/0004_seed_gapzero_framework_v0_1.sql`
 
-로컬 PostgreSQL에서 전체 마이그레이션을 실행해 다음을 검증했다.
+현재 회귀 검증은 [BE 테스트 설정](../BE/README.md#schema-compatibility-and-integration-tests)의 폐기 가능한 PostgreSQL을 사용한다.
+다음 관계를 확인하고, 당시 자기 검토 금지 결과를 현행 정책의 기대값으로 사용하지 않는다.
 
-- 독립 검토가 완료된 증적 Version의 usable 판정
+- accepted 검토가 완료된 증적 Version의 usable 판정
 - 통제 항목 rolling 연결과 증적 수 집계
 - 증적 요청·제출 이력 및 시험의 Version 고정 참조
 - release change → impact review
 - 감사 패키지 구성 후 sealed 처리
 - 100% coverage 및 도메인 snapshot
-- 제출자 자기 검토 차단
+- 현재 지정 검토자·담당자 정책과 검토 이력 불변성
 
-Framework v0.1 시드는 76 Common, 30 Enhancement, 15 Local 통제와 ISMS-P·NIST CSF 2.0 요구사항 매핑 379건을 생성한다. 원본 Excel SHA-256은 `6b1007c518d162e6de3f5d7f23c97281551d73e3af2b231c7cff3653da553895`다.
+Framework v0.1 초기 seed는 76 Common, 30 Enhancement, 15 Local 통제와 매핑 379건을 생성한다.
+이는 초기 seed 기준이며 후속 발행본의 건수를 보장하지 않는다.
+원본 Excel SHA-256은 `6b1007c518d162e6de3f5d7f23c97281551d73e3af2b231c7cff3653da553895`다.
