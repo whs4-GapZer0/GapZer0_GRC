@@ -16,7 +16,9 @@ OPTIONAL_STRING_FIELDS = (
     "branch", "commit_sha", "workflow_run_id",
     "rule_version",
     # IAM-C-03 keeps provenance without storing a username, employee ID, or
-    # raw credential-report content.
+    # raw credential-report content in the snapshot.  The report itself is
+    # kept once as confidential evidence (verification/connector_evidence.py)
+    # and credential_report_sha256 matches that Evidence Version's digest.
     "credential_kinds", "credential_report_sha256", "credential_report_generated_at",
 )
 JUDGMENTS = frozenset({"passed", "failed", "inconclusive"})

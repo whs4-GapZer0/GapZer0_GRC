@@ -13,6 +13,7 @@ import sys
 
 from gapzero import db
 from gapzero.retests.service import run_pending_automated_retests
+from gapzero.verification import connector_evidence
 from gapzero.verification.sheet_documents import source_evidence_context, sync_documents
 from gapzero.verification.snapshots import index_missing_snapshot_sources, run_due_snapshots
 
@@ -24,6 +25,14 @@ def parse_time(value: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         raise ValueError("--at must include a UTC offset, for example 2026-09-29T00:00:00Z")
     return parsed.astimezone(timezone.utc)
+
+
+def merge_source_versions(*contexts: dict[tuple[str, str], tuple[str, ...]]) -> dict[tuple[str, str], tuple[str, ...]]:
+    merged: dict[tuple[str, str], set[str]] = {}
+    for context in contexts:
+        for key, versions in context.items():
+            merged.setdefault(key, set()).update(versions)
+    return {key: tuple(sorted(value)) for key, value in merged.items()}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,7 +58,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("DATABASE_URL or DB_HOST is required")
     with db.transaction() as connection:
         documents = sync_documents(connection, collected_at=at, instance_id=args.instance_id)
+    connector_results: list[dict] = []
+    connector_errors: list[dict[str, str]] = []
+    if not args.only_instance_rules:
+        # Provider source data kept as evidence (AWS IAM Credential Report); a
+        # failure here never blocks the snapshots below.
+        try:
+            with db.transaction() as connection:
+                connector_results = [connector_evidence.sync_credential_report(connection, collected_at=at)]
+        except Exception as error:  # noqa: BLE001 - reported; snapshots still run
+            connector_errors.append({"source": "connector_sources", "error": type(error).__name__, "detail": str(error)[:300]})
     source_versions, source_errors = source_evidence_context(documents)
+    source_versions = merge_source_versions(source_versions, connector_evidence.source_evidence_context(connector_results))
     with db.transaction() as connection:
         created = run_due_snapshots(
             connection,
@@ -81,11 +101,20 @@ def main(argv: list[str] | None = None) -> int:
         for item in documents
         if item.get("status") in {"error", "unavailable"} or "error" in item
     ]
-    errors = [*snapshot_errors, *document_errors, *index_errors]
+    connector_errors.extend(
+        {"source": "connector_sources", "status": item["status"], "error": item.get("error") or item["status"]}
+        for item in connector_results if item.get("status") == "unavailable"
+    )
+    errors = [*snapshot_errors, *document_errors, *connector_errors, *index_errors]
     snapshots = [item for item in created if "error" not in item]
     print(json.dumps({
         "created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests, "documents": documents,
         "source_index": source_index,
+        "connector_sources": [
+            {"source": item["source"], "status": item["status"], "versions": len(item.get("versions") or {}),
+             "controls": len(item.get("controls") or []), "new_links": item.get("new_links", 0)}
+            for item in connector_results
+        ],
     }, ensure_ascii=False))
     return 1 if args.instance_id and errors else 0
 
