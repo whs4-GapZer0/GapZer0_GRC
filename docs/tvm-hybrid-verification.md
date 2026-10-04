@@ -26,15 +26,25 @@
 
 | 파일 | 통제 · 인스턴스 | 탭 |
 |---|---|---|
-| `11_TVM-C-06_변경·예외_검증원본.xlsx` | TVM-C-06 · 채용관리 플랫폼 시스템(`038485873836`), 치뽀컴퍼니 주식회사(`033957805657`), 사내 HR 시스템(`033659450142`), 자산관리 시스템(`032037214549`) | changes, executions, exceptions, coverage |
-| `12_TVM-E-03_도입·무결성_검증원본.xlsx` | TVM-E-03 · 채용관리 플랫폼·사내 HR·자산관리 시스템 | intakes, suppliers, verifications, hardware, deployments, coverage |
-| `13_TVM-E-04_보안이벤트_분석원본.xlsx` | TVM-E-04 · 채용관리 플랫폼·사내 HR·자산관리 시스템 | events, cti, assets, rules, tuning, coverage |
+| `11_TVM-C-06_변경·예외_검증원본.xlsx` | TVM-C-06 · 치뽀컴퍼니 주식회사(`033957805657`), 사내 HR 시스템(`033659450142`), 자산관리 시스템(`032037214549`) | changes, executions, exceptions, coverage |
+| `12_TVM-E-03_도입·무결성_검증원본.xlsx` | TVM-E-03 · 사내 HR·자산관리 시스템 | intakes, suppliers, verifications, hardware, deployments, coverage |
+| `13_TVM-E-04_보안이벤트_분석원본.xlsx` | TVM-E-04 · 사내 HR·자산관리 시스템 | events, cti, assets, rules, tuning, coverage |
+| `s3://…/exports/tvm/chibbo/chibbo-tvm-<UTC>.xlsx` (`chibbo_tvm_export`) | TVM-C-06·E-03·E-04 · 채용관리 플랫폼 시스템(`038485873836`) | 위 세 파일의 데이터 탭 전부 + coverage |
 
 - 각 파일의 첫 탭 `안내`는 사람이 읽는 설명이며 수집기는 읽지 않는다. 데이터 탭은 1행 머리글, 모든 셀은 텍스트, 시각은 `+09:00` ISO 8601이다.
 - 기간은 90일, 최신성은 24시간이다. 파일마다 `drive_folder_id`가 있으므로 같은 이름으로 폴더에 다시 올리면 GRC가 가장 최근 파일을 Evidence Version으로 보관해 판정한다. **coverage는 매일 00:00 KST 이후 다시 내보내야** 하며, 갱신하지 않으면 다음 날부터 평가 불가가 된다.
 - 행 데이터는 00·06·07 관리대장과 같은 인물·자산·변경(CHG)·취약점(VUL) ID를 쓴다. 07 change_log의 긴급 변경 CHG-005·CHG-007은 사후 승인이므로 TVM-C-06(플랫폼)은 자동 대조에서 실패한다. 이는 의도된 실제 발견사항이다.
 - 시스템 인스턴스마다 자기 범위의 행(`instance_id`)으로 판정한다. 사내 HR 시스템은 Microsoft 365·Entra ID(A-09) 변경·FIDO2 키 도입·Entra 로그인 이벤트, 자산관리 시스템은 NetBox(A-13)·노트북(A-12) 변경·이미지 도입·NetBox 이벤트다. 다른 인스턴스의 원본으로 판정하지 않는다.
 - 생성기는 grc 프로젝트 문서 `claude/chippo-ledgers.py`(openpyxl)이다. `python chippo-ledgers.py OUT_DIR 033957805657 038485873836 033659450142 032037214549`로 11~14를 만들고 같은 이름으로 폴더에 올린다.
+
+### 치뽀 채용관리 플랫폼 — 실데이터 내보내기
+
+채용관리 플랫폼(`038485873836`)의 TVM 3건은 가상 11~13이 아니라 치뽀 저장소(virtual_chibbo)의 `tvm-export` 워크플로가 매일 00:40 KST에 만드는 XLSX로 판정한다. 내보내기는 치뽀의 GitHub OIDC 역할로 `exports/tvm/chibbo/`에 쓰고, GRC는 읽기만 한다.
+
+- 원본: main에 병합된 PR(양식의 대상 자산·위험 평가, 작성자가 아닌 사람의 승인 리뷰), chibbo-dev 배포 기록, 파이프라인 밖 수동 변경(CloudTrail 쓰기 이벤트, 서울 + us-east-1), ECS 서비스 배포와 이미지 digest, 배포 전 cosign 검증 보고서, `risk-acceptance` 이슈, 저장소 `governance/` 대장(공급자·자산·CTI·우선순위 규칙·튜닝).
+- 검사 기간은 89일이다. CloudTrail 이력 조회가 90일까지라 90일 창의 첫 몇 분을 증명할 수 없다.
+- E-04 events는 아직 수집하지 않는다(치뽀 자산이 Wazuh에 연결되지 않음). 내보내기가 events coverage 행을 내지 않으므로 E-04는 평가 불가다.
+- 내보내기가 하루 이상 실패하면 coverage 최신성에서 평가 불가가 된다.
 
 ### 원천 시스템의 S3 내보내기
 

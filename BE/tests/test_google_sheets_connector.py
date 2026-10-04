@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from gapzero.verification import live, sheet_documents, snapshots
 from gapzero.verification.connectors import google_sheets as sheets
+from gapzero.verification.connectors import s3_exports
 from gapzero.retests import service as retests
 
 
@@ -572,13 +573,12 @@ class InstanceScopeTest(unittest.TestCase):
             (TVM_C_06_FILE, PRODUCT_ASSET, ("TVM-C-06",), "judgment_basis"),
             (TVM_C_06_FILE, PRODUCT_HR, ("TVM-C-06",), "judgment_basis"),
             (TVM_C_06_FILE, COMPANY, ("TVM-C-06",), "judgment_basis"),
-            (TVM_C_06_FILE, PLATFORM, ("TVM-C-06",), "judgment_basis"),
             (TVM_E_03_FILE, PRODUCT_ASSET, ("TVM-E-03",), "judgment_basis"),
             (TVM_E_03_FILE, PRODUCT_HR, ("TVM-E-03",), "judgment_basis"),
-            (TVM_E_03_FILE, PLATFORM, ("TVM-E-03",), "judgment_basis"),
             (TVM_E_04_FILE, PRODUCT_ASSET, ("TVM-E-04",), "judgment_basis"),
             (TVM_E_04_FILE, PRODUCT_HR, ("TVM-E-04",), "judgment_basis"),
-            (TVM_E_04_FILE, PLATFORM, ("TVM-E-04",), "judgment_basis"),
+            # The platform's three TVM controls share Chibbo's real-data export.
+            ("chibbo_tvm_export", PLATFORM, ("TVM-C-06", "TVM-E-03", "TVM-E-04"), "judgment_basis"),
         ])
         self.assertNotIn(("00_인스턴스_및_증적목록", "sheet_rules"), source.calls)
 
@@ -1433,7 +1433,11 @@ class GoogleDriveSourceTest(unittest.TestCase):
     def test_local_directory_setting_replaces_google_drive(self):
         targets = sheets.load_targets(settings())
         self.assertIsInstance(sheets.default_source(targets, {"GOOGLE_SHEETS_LOCAL_DIR": "/tmp/evidence"}), sheets.LocalSource)
-        self.assertIsInstance(sheets.default_source(targets, {}), sheets.GoogleDriveSource)
+        # The bundled targets include Chibbo's S3 export, so Drive files are
+        # routed beside it rather than replaced.
+        routed = sheets.default_source(targets, {})
+        self.assertIsInstance(routed, s3_exports.RoutedSource)
+        self.assertIsInstance(routed.drive, sheets.GoogleDriveSource)
 
     def test_configuration_errors_are_display_safe(self):
         missing = settings(files={"02_통제운영대장": {"drive_id": ""}})
