@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, CheckCircle2, ClipboardList, FilePlus2, FileUp, Link2, Search, Send, Unlink, XCircle } from "lucide-react";
 
-import { ClassificationSelect, ControlPicker, CreateRequestDialog, PeriodFields, useLinkableControls } from "@/components/evidence/evidence-forms";
+import { ClassificationSelect, ControlPicker, PeriodFields, useLinkableControls } from "@/components/evidence/evidence-forms";
 import { EvidenceBadge, EvidenceSourceFields, NoticeBar, RejectDialog, problemNotice, sourcePayload, type Notice, type SourceValue } from "@/components/evidence/evidence-shared";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,7 +18,6 @@ import type { ActorReference, Classification, EvidenceLibraryItem, EvidenceReque
 import {
   EVIDENCE_API_MODE,
   cancelEvidenceRequest,
-  createEvidenceRequest,
   linkEvidence,
   listEvidenceRequests,
   listInstanceControlEvidenceLinks,
@@ -58,7 +57,7 @@ type ControlEvidenceTabProps = {
  * Evidence tab of an Instance Control: what must be submitted (requests) and what is already
  * linked. Reuse of an existing asset is a first-class action so no file is uploaded twice.
  */
-export function ControlEvidenceTab({ automatedCollection = false, instanceControlId, instanceId, ownerName }: ControlEvidenceTabProps) {
+export function ControlEvidenceTab({ automatedCollection = false, instanceControlId, instanceId }: ControlEvidenceTabProps) {
   const requestedNotification = useSearchParams().get("request");
   const assignment = useAssignment("/instance-controls/" + instanceControlId);
   const canExecute = EVIDENCE_API_MODE === "live" ? assignment.data?.permissions.can_execute === true : true;
@@ -67,7 +66,6 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<Notice>(null);
   const [assignmentTarget, setAssignmentTarget] = useState<EvidenceRequest | null>(null);
-  const [requestOpen, setRequestOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [submitTarget, setSubmitTarget] = useState<EvidenceRequest | null>(null);
@@ -121,12 +119,11 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
   return <div className="space-y-5">
     <NoticeBar notice={notice} />
 
-    <Card>
+    {/* Requests are made on the Evidence page. This tab shows them only when this control has one, because
+        submitting, resubmitting and cancelling a request (and the notification link to it) happen here. */}
+    {requests.length > 0 ? <Card>
       <CardHeader className="gap-3 border-b">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div><CardTitle className="flex items-center gap-2"><ClipboardList className="size-4" aria-hidden="true" /> 필요 증적</CardTitle><CardDescription className="mt-1">이 통제 항목에 제출이 필요한 자료입니다. 반려 후 재제출해도 이전 제출과 반려 사유는 남습니다.</CardDescription></div>
-          {!automatedCollection ? <Button disabled={!canExecute} onClick={() => setRequestOpen(true)} size="sm" type="button" variant="outline"><Send aria-hidden="true" /> 증적 요청</Button> : null}
-        </div>
+        <div><CardTitle className="flex items-center gap-2"><ClipboardList className="size-4" aria-hidden="true" /> 증적 요청 {requests.length}건</CardTitle><CardDescription className="mt-1">이 통제에 요청된 자료입니다. 반려 후 재제출해도 이전 제출과 반려 사유는 남습니다.</CardDescription></div>
       </CardHeader>
       <CardContent className="overflow-x-auto p-0">
         <Table className="min-w-[44rem]">
@@ -159,7 +156,7 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
           </TableBody>
         </Table>
       </CardContent>
-    </Card>
+    </Card> : null}
 
     <Card>
       <CardHeader className="gap-3 border-b">
@@ -198,11 +195,6 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
     </Card>
 
     <Dialog open={assignmentTarget !== null} onOpenChange={open => { if (!open) setAssignmentTarget(null); }}><DialogContent><DialogHeader><DialogTitle>증적 요청 담당자</DialogTitle><DialogDescription>요청 자료를 제출할 담당자를 지정합니다.</DialogDescription></DialogHeader>{assignmentTarget && <AssignmentEditor path={"/evidence-requests/" + assignmentTarget.id} onChanged={() => { setAssignmentTarget(null); void load().catch(error => setNotice(problemNotice(error))); }} />}</DialogContent></Dialog>
-    {!automatedCollection && requestOpen ? <CreateRequestDialog defaultAssignee={ownerName} open={requestOpen} onOpenChange={setRequestOpen} onSubmit={(input) => run(async () => {
-      const created = await createEvidenceRequest({ ...input, instance_control_id: instanceControlId });
-      setRequestOpen(false);
-      return `제출 요청 완료: '${created.title}' · 담당 ${created.assignee?.display_name}`;
-    })} /> : null}
     {!automatedCollection && uploadOpen ? <UploadToControlDialog instanceControlId={instanceControlId} open={uploadOpen} onOpenChange={setUploadOpen} onSubmit={(input) => run(async () => {
       const created = await uploadEvidence({ ...input, instance_control_id: instanceControlId, owner_instance_id: instanceId });
       setUploadOpen(false);
