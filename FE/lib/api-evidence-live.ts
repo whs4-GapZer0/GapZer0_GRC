@@ -9,6 +9,7 @@ import { ApiProblem } from "@/lib/api-problem";
 import { allInstances, listAllInstanceControls } from "@/lib/api-instance-service";
 import type {
   AuditPackagePreview,
+  AuditPackageSummary,
   EvidenceAssetId,
   EvidenceDetail,
   EvidenceVersionDetail,
@@ -129,10 +130,9 @@ export type LiveUploadInput = {
 
 /** `POST /evidence-upload` (multipart). The server re-checks the file and stores it in S3 before recording it. */
 export function uploadEvidence(input: LiveUploadInput): Promise<EvidenceLibraryItem> {
-  if (!input.instance_control_id) throw new ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "연결할 통제 항목을 1개 이상 선택하세요.");
   const form = sourceForm(input);
   form.set("title", input.title.trim());
-  form.set("instance_control_id", input.instance_control_id);
+  if (input.instance_control_id) form.set("instance_control_id", input.instance_control_id);  // none: library-only, reviewer required
   form.set("classification", input.classification ?? "internal");
   for (const key of ["evidence_request_id", "owner_instance_id", "expires_at", "coverage_start", "coverage_end"] as const) {
     if (input[key]) form.set(key, input[key]!);
@@ -167,6 +167,31 @@ export async function createEvidenceVersion(
 /** `POST /audit-packages` — fixes the selection at `as_of_at`; the later ZIP contains exactly these versions. */
 export function createAuditPackage(instanceId: string, asOfAt: string): Promise<AuditPackagePreview> {
   return call("/audit-packages", jsonPost({ instance_id: instanceId, as_of_at: asOfAt }));
+}
+
+/** `GET /audit-packages` — earlier bundles, newest first. */
+export async function listAuditPackages(instanceId?: string): Promise<AuditPackageSummary[]> {
+  return (await call<{ data: AuditPackageSummary[] }>(`/audit-packages${query({ instance_id: instanceId })}`)).data;
+}
+
+/** `GET /audit-packages/{packageId}` — the selection that was fixed when the bundle was made. */
+export function getAuditPackage(packageId: string): Promise<AuditPackagePreview> {
+  return call(`/audit-packages/${encodeURIComponent(packageId)}`);
+}
+
+/** `POST /evidence/{evidenceId}/archive` — out of the library; history is kept. */
+export async function archiveEvidence(evidenceId: string): Promise<void> {
+  await call(`/evidence/${encodeURIComponent(evidenceId)}/archive`, jsonPost({}));
+}
+
+/** `POST /evidence-requests/{requestId}/cancel` — only while it waits for a submission. */
+export async function cancelEvidenceRequest(requestId: string): Promise<void> {
+  await call(`/evidence-requests/${encodeURIComponent(requestId)}/cancel`, jsonPost({}));
+}
+
+/** `POST /evidence-versions/{versionId}/reviewer` — hand an unreviewed version to someone else. */
+export function setEvidenceVersionReviewer(versionId: string, reviewerId: string): Promise<EvidenceVersionDetail> {
+  return call(`/evidence-versions/${encodeURIComponent(versionId)}/reviewer`, jsonPost({ reviewer_id: reviewerId }));
 }
 
 /** `POST /audit-packages/{packageId}/exports` — short-lived link to the ZIP. */

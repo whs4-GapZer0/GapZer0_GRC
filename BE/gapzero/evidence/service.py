@@ -285,7 +285,7 @@ def _page(rows: list[dict[str, Any]], cursor: str | None, limit: int) -> dict[st
 
 def list_evidence(connection: Connection, *, q: str | None, instance_id: str | None, review_status: str | None,
                   validity: str | None, source_type: str | None, cursor: str | None, limit: int) -> dict[str, Any]:
-    clauses, params = ["true"], []
+    clauses, params = ["asset.status = 'active'"], []
     if q:
         clauses.append("(asset.title ILIKE %s OR asset.asset_key ILIKE %s)")
         params += [f"%{q}%", f"%{q}%"]
@@ -575,6 +575,76 @@ def submit_existing(connection: Connection, caller: Caller, request_id: str, ass
            {"evidence_asset_id": asset_id, "evidence_version_id": usable["id"]})
 
 
+def cancel_request(connection: Connection, caller: Caller, request_id: str) -> dict[str, Any]:
+    """Withdraw a request made by mistake. The row and its submissions stay; it only leaves the open lists."""
+    target = connection.execute(
+        """
+        SELECT request.id, request.state, request.requested_by, request.instance_control_id, current.evidence_version_id AS current_version_id,
+               (SELECT decision FROM evidence.evidence_version_reviews
+                WHERE evidence_version_id = current.evidence_version_id ORDER BY reviewed_at DESC, id DESC LIMIT 1) AS current_decision
+        FROM evidence.evidence_requests AS request
+        LEFT JOIN evidence.v_request_current_submission AS current ON current.evidence_request_id = request.id
+        WHERE request.id = %s
+        """,
+        (request_id,),
+    ).fetchone()
+    if target is None:
+        raise ApiProblem(404, "EVIDENCE_REQUEST_NOT_FOUND", "증적 요청을 찾을 수 없습니다.")
+    if caller.id != target["requested_by"]:
+        require_control_executor(connection, caller.id, target["instance_control_id"])  # the requester, or the control's assignee
+    if target["state"] == "cancelled":
+        raise ApiProblem(409, "REQUEST_ALREADY_CANCELLED", "이미 취소된 요청입니다.")
+    if target["current_decision"] == "accepted" or (target["current_version_id"] and target["current_decision"] is None):
+        raise ApiProblem(409, "REQUEST_NOT_OPEN", "확인 대기 중이거나 완료된 요청은 취소할 수 없습니다.")
+    connection.execute("UPDATE evidence.evidence_requests SET state = 'cancelled', updated_at = now() WHERE id = %s", (request_id,))
+    _audit(connection, _control_instance(connection, target["instance_control_id"]), caller, "evidence_request.cancelled", "evidence_request", request_id, {})
+    return {"id": request_id, "status": "cancelled"}
+
+
+def archive_evidence(connection: Connection, caller: Caller, evidence_id: str) -> dict[str, Any]:
+    """Take evidence registered by mistake out of the library. Versions, reviews and files are kept for past audits."""
+    asset = connection.execute("SELECT id, owner_id, owner_instance_id, source_type, status FROM evidence.evidence_assets WHERE id = %s FOR UPDATE",
+                               (evidence_id,)).fetchone()
+    if asset is None:
+        raise ApiProblem(404, "NOT_FOUND", "증적을 찾을 수 없습니다.")
+    if asset["source_type"] == "connector":
+        raise ApiProblem(409, "AUTOMATIC_EVIDENCE", "자동 수집 증적은 보관 처리할 수 없습니다.")
+    require_assignee(caller.id, asset["owner_id"])
+    if asset["status"] != "active":
+        raise ApiProblem(409, "EVIDENCE_NOT_ACTIVE", "이미 보관 처리된 증적입니다.")
+    in_use = connection.execute(
+        "SELECT count(*) AS count FROM evidence.control_evidence_links WHERE evidence_asset_id = %s AND unlinked_at IS NULL", (evidence_id,)).fetchone()["count"]
+    if in_use:
+        raise ApiProblem(409, "EVIDENCE_IN_USE", f"통제 {in_use}곳에 연결된 증적입니다. 연결을 먼저 해제하세요.")
+    connection.execute("UPDATE evidence.evidence_assets SET status = 'archived', updated_at = now() WHERE id = %s", (evidence_id,))
+    _audit(connection, asset["owner_instance_id"], caller, "evidence.archived", "evidence_asset", evidence_id, {})
+    return {"id": evidence_id, "status": "archived"}
+
+
+def set_reviewer(connection: Connection, caller: Caller, version_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Hand an unreviewed version to another reviewer, e.g. when the assigned one is away."""
+    version = connection.execute("SELECT * FROM evidence.evidence_versions WHERE id = %s FOR UPDATE", (version_id,)).fetchone()
+    if version is None:
+        raise ApiProblem(404, "EVIDENCE_VERSION_NOT_FOUND", "증적 버전을 찾을 수 없습니다.")
+    asset = connection.execute("SELECT owner_id, owner_instance_id, source_type FROM evidence.evidence_assets WHERE id = %s", (version["evidence_asset_id"],)).fetchone()
+    if asset["source_type"] == "connector":
+        raise ApiProblem(409, "AUTOMATIC_EVIDENCE", "자동 수집 증적에는 확인자를 지정하지 않습니다.")
+    current = (version["metadata"] or {}).get("reviewer_id") or asset["owner_id"]
+    if caller.id != version["submitted_by"]:
+        require_assignee(caller.id, current)  # the submitter, or the reviewer handing it over
+    if connection.execute("SELECT 1 FROM evidence.evidence_version_reviews WHERE evidence_version_id = %s", (version_id,)).fetchone():
+        raise ApiProblem(409, "EVIDENCE_ALREADY_REVIEWED", "이미 검토 결과가 기록된 버전입니다.")
+    reviewer = connection.execute("SELECT id FROM iam.users WHERE id = %s AND status = 'active' AND id <> '010000000000'",
+                                  (body.get("reviewer_id"),)).fetchone()
+    if reviewer is None:
+        raise ApiProblem(422, "UNKNOWN_REVIEWER", "확인자를 찾을 수 없습니다.")
+    connection.execute("UPDATE evidence.evidence_versions SET metadata = metadata || %s::jsonb WHERE id = %s",
+                       (json.dumps({"reviewer_id": reviewer["id"]}), version_id))
+    _audit(connection, asset["owner_instance_id"], caller, "evidence.reviewer_changed", "evidence_version", version_id,
+           {"previous_reviewer_id": current, "reviewer_id": reviewer["id"]})
+    return version_detail(connection, version["evidence_asset_id"], version_id)
+
+
 def request_out(connection: Connection, request_id: str) -> dict[str, Any]:
     control_id = connection.execute("SELECT instance_control_id FROM evidence.evidence_requests WHERE id = %s", (request_id,)).fetchone()["instance_control_id"]
     return next(row for row in _load_requests(connection, control_id) if row["id"] == request_id)
@@ -621,7 +691,10 @@ def authorize_upload(connection: Connection, form: dict[str, Any], caller: Calle
     """Authorize a retry as well as a new upload, independently of task state."""
     control_id = form.get("instance_control_id")
     if not control_id:
-        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "연결할 통제 항목을 선택하세요.")
+        # Registered in the library first and linked later: someone must still be named to check it.
+        if not form.get("reviewer_id") or not form.get("owner_instance_id") or form.get("evidence_request_id") or form.get("retest_issue_id"):
+            raise ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자와 관리 조직 범위를 지정하세요.")
+        return
     if form.get("evidence_request_id"):
         row = connection.execute("SELECT assignee_id,instance_control_id FROM evidence.evidence_requests WHERE id=%s FOR SHARE",
                                  (form["evidence_request_id"],)).fetchone()
@@ -646,11 +719,13 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
     if classification not in CLASSIFICATIONS:
         raise ApiProblem(422, "INVALID_CLASSIFICATION", f"classification은 {', '.join(sorted(CLASSIFICATIONS))} 중 하나여야 합니다.")
     instance_control_id = form.get("instance_control_id")
-    if not instance_control_id:
-        raise ApiProblem(422, "INSTANCE_CONTROL_REQUIRED", "연결할 통제 항목을 1개 이상 선택하세요.")
+    if not instance_control_id and (not form.get("reviewer_id") or not form.get("owner_instance_id")
+                                    or form.get("evidence_request_id") or form.get("retest_issue_id")):
+        raise ApiProblem(422, "REVIEWER_REQUIRED", "통제와 연결하지 않고 등록할 때는 확인자와 관리 조직 범위를 지정하세요.")
 
-    control = _require_instance_control(connection, instance_control_id)
-    extra_controls = list(dict.fromkeys(value for value in form.get("additional_instance_control_ids", []) if value and value != instance_control_id))
+    control = _require_instance_control(connection, instance_control_id) if instance_control_id else None
+    extra_controls = list(dict.fromkeys(value for value in form.get("additional_instance_control_ids", [])
+                                        if value and value != instance_control_id)) if control else []
     for extra in extra_controls:
         _require_instance_control(connection, extra)
 
@@ -671,7 +746,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
         if reviewer is None:
             raise ApiProblem(422, "UNKNOWN_REVIEWER", "확인자를 찾을 수 없습니다.")
 
-    owner_instance_id = form.get("owner_instance_id") or control["instance_id"]
+    owner_instance_id = form.get("owner_instance_id") or control["instance_id"]  # required above when there is no control
     if connection.execute("SELECT 1 FROM grc.instances WHERE id = %s", (owner_instance_id,)).fetchone() is None:
         raise ApiProblem(404, "INSTANCE_NOT_FOUND", "관리 조직 범위를 찾을 수 없습니다.")
 
@@ -702,7 +777,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
         if not issue or issue["instance_control_id"] != instance_control_id or request:
             raise ApiProblem(422, "INVALID_RETEST_EVIDENCE_TARGET", "재시험 과제와 증적 통제 항목이 일치해야 합니다.")
         require_issue_executor(connection, caller.id, retest_issue_id)
-    elif request is None:
+    elif request is None and control:
         require_control_executor(connection, caller.id, instance_control_id)
     for extra in extra_controls:
         require_control_executor(connection, caller.id, extra)
@@ -759,10 +834,11 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
         current = connection.execute("SELECT assignee_id FROM evidence.evidence_requests WHERE id=%s FOR UPDATE",
                                      (plan["request"]["id"],)).fetchone()
         require_assignee(caller.id, current["assignee_id"] if current else None)
-    else:
+    elif control:
         require_control_executor(connection, caller.id, control["id"])
     for extra in plan["extra_controls"]:
         require_control_executor(connection, caller.id, extra)
+    linked_controls = [control["id"], *plan["extra_controls"]] if control else []
     asset_id = ids.next_id(connection, ids.EVIDENCE_ASSET)
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
     connection.execute(
@@ -793,9 +869,9 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
     if start or end:
         connection.execute(
             "INSERT INTO evidence.evidence_version_coverages (evidence_version_id, instance_id, coverage_start, coverage_end) VALUES (%s, %s, %s, %s)",
-            (version_id, control["instance_id"], start, end),
+            (version_id, control["instance_id"] if control else plan["owner_instance_id"], start, end),
         )
-    for instance_control_id in [control["id"], *plan["extra_controls"]]:
+    for instance_control_id in linked_controls:
         connection.execute(
             """
             INSERT INTO evidence.control_evidence_links (id, instance_control_id, evidence_asset_id, link_mode, purpose, linked_by)
@@ -818,9 +894,9 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
             (request["id"], version_id, (request["submission_no"] or 0) + 1, caller.id),
         )
         connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request["id"],))
-    _audit(connection, control["instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
+    _audit(connection, control["instance_id"] if control else plan["owner_instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
            {"evidence_asset_id": asset_id, "sha256": checked.digest if checked else None, "storage_reference": key, "original_url": plan["original_url"],
-            "instance_control_ids": [control["id"], *plan["extra_controls"]], "test_run_ids": plan["test_runs"]})
+            "instance_control_ids": linked_controls, "test_run_ids": plan["test_runs"]})
     return asset_id
 
 

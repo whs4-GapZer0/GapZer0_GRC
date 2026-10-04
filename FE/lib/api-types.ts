@@ -611,7 +611,12 @@ export type AuditPackageRow = {
   missing_reason: AuditPackageMissingReason | null;
   /** Kept for `original_not_stored` so auditors can still follow the link. */
   original_url: string | null;
+  /** The control's latest finished test at `as_of_at`; absent or null when it had none. */
+  test_status?: "passed" | "failed" | "blocked" | "inconclusive" | null;
+  tested_at?: Timestamp | null;
 };
+
+export type AuditPackageSummary = { id: Id; instance: { id: InstanceId; name: string }; as_of_at: Timestamp; status: "draft" | "sealed"; created_at: Timestamp };
 
 export type AuditPackagePreview = {
   id: Id;

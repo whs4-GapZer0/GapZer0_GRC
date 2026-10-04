@@ -133,13 +133,30 @@ def create(connection: Connection, caller: Caller, body: dict[str, Any]) -> dict
                 row.update(missing_reason="original_not_stored", original_url=chosen["original_url"])
         rows_by_control[link["instance_control_id"]].append(row)
 
+    # What the control's latest finished test said at that time, so the auditor sees evidence and judgement together.
+    tests = {row["instance_control_id"]: row for row in connection.execute(
+        """
+        SELECT DISTINCT ON (instance_control_id) id, instance_control_id, status, finding_summary, completed_at
+        FROM testing.test_runs
+        WHERE instance_control_id = ANY(%s) AND completed_at <= %s AND status IN ('passed', 'failed', 'blocked', 'inconclusive')
+        ORDER BY instance_control_id, completed_at DESC, id DESC
+        """,
+        ([control["id"] for control in controls], as_of),
+    ).fetchall()}
+
     package_id = ids.next_id(connection, ids.AUDIT_PACKAGE)
     connection.execute("INSERT INTO audit.audit_packages (id, instance_id, as_of_at) VALUES (%s, %s, %s)", (package_id, instance["id"], as_of))
     for control in controls:
         rows = rows_by_control[control["id"]] or [{
             "evidence_asset_id": None, "evidence_title": None, "evidence_version_id": None, "version_no": None,
             "result": "missing", "missing_reason": "no_linked_evidence", "original_url": None}]
-        snapshot = {"control_key": control["control_key"], "control_title": control["title"], "rows": rows}
+        test = tests.get(control["id"])
+        snapshot = {"control_key": control["control_key"], "control_title": control["title"], "rows": rows,
+                    "test": {"test_run_id": test["id"], "status": test["status"], "completed_at": iso(test["completed_at"]),
+                             "finding_summary": test["finding_summary"]} if test else None}
+        if test:
+            connection.execute("INSERT INTO audit.audit_package_test_runs (audit_package_id, test_run_id, snapshot) VALUES (%s, %s, %s)",
+                               (package_id, test["id"], json.dumps(snapshot["test"], ensure_ascii=False)))
         connection.execute("INSERT INTO audit.audit_package_control_items (audit_package_id, instance_control_id, snapshot) VALUES (%s, %s, %s)",
                            (package_id, control["id"], json.dumps(snapshot, ensure_ascii=False)))
     for version_id, snapshot in included.items():
@@ -164,7 +181,9 @@ def get(connection: Connection, package_id: str) -> dict[str, Any]:
         raise ApiProblem(404, "NOT_FOUND", "감사 증적 묶음을 찾을 수 없습니다.")
     rows = [
         {"instance_control_id": item["instance_control_id"], "control_key": item["snapshot"]["control_key"],
-         "control_title": item["snapshot"]["control_title"], **row}
+         "control_title": item["snapshot"]["control_title"], **row,
+         "test_status": (item["snapshot"].get("test") or {}).get("status"), "tested_at": (item["snapshot"].get("test") or {}).get("completed_at"),
+         "test_run_id": (item["snapshot"].get("test") or {}).get("test_run_id"), "test_summary": (item["snapshot"].get("test") or {}).get("finding_summary")}
         for item in connection.execute(
             "SELECT instance_control_id, snapshot FROM audit.audit_package_control_items WHERE audit_package_id = %s", (package_id,)).fetchall()
         for row in item["snapshot"]["rows"]
@@ -182,6 +201,22 @@ def get(connection: Connection, package_id: str) -> dict[str, Any]:
         "reproducible_since": iso(package["reproducible_since"]),
         "rows": rows,
     }
+
+
+def list_packages(connection: Connection, instance_id: str | None) -> dict[str, Any]:
+    """Earlier bundles, newest first, so a selection that was already fixed can be opened again."""
+    rows = connection.execute(
+        """
+        SELECT package.id, package.instance_id, instance.name AS instance_name, package.as_of_at, package.status, package.created_at
+        FROM audit.audit_packages AS package JOIN grc.instances AS instance ON instance.id = package.instance_id
+        WHERE %(instance)s::text IS NULL OR package.instance_id = %(instance)s
+        ORDER BY package.created_at DESC, package.id DESC LIMIT 20
+        """,
+        {"instance": instance_id},
+    ).fetchall()
+    data = [{"id": row["id"], "instance": {"id": row["instance_id"], "name": row["instance_name"]}, "as_of_at": iso(row["as_of_at"]),
+             "status": "sealed" if row["status"] == "sealed" else "draft", "created_at": iso(row["created_at"])} for row in rows]
+    return {"data": data, "page": {"next_cursor": None, "limit": len(data)}}
 
 
 def _csv(header: list[str], lines: list[list[Any]]) -> bytes:
@@ -225,6 +260,13 @@ def export(connection: Connection, caller: Caller, package_id: str) -> dict[str,
                 ["조직 범위", "통제", "통제명", "증적 ID", "증적명", "누락 사유", "원본 링크"],
                 [[package["instance"]["name"], row["control_key"], row["control_title"], row["evidence_asset_id"], row["evidence_title"],
                   row["missing_reason"], row["original_url"]] for row in package["rows"] if row["result"] == "missing"]))
+            seen: set[str] = set()
+            bundle.writestr("tests.csv", _csv(
+                ["조직 범위", "통제", "통제명", "시험 결과", "시험 완료일", "시험 ID", "요약"],
+                [[package["instance"]["name"], row["control_key"], row["control_title"], row["test_status"] or "시험 없음", row["tested_at"],
+                  row["test_run_id"], row["test_summary"]]
+                 for row in sorted(package["rows"], key=lambda row: row["control_key"])
+                 if not (row["instance_control_id"] in seen or seen.add(row["instance_control_id"]))]))
             bundle.writestr("bundle.json", json.dumps({**package, "files": paths}, ensure_ascii=False, indent=2))
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         # ponytail: export objects are not cleaned up here; add a lifecycle rule on the exports/ prefix when the bucket grows.

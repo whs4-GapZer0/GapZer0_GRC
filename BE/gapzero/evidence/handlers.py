@@ -301,6 +301,29 @@ def get_evidence_download(versionId: str) -> Response:  # noqa: N803
         return jsonify(service.download_link(connection, current_user(connection), versionId))
 
 
+def cancel_evidence_request(requestId: str) -> Response:  # noqa: N803
+    with db.transaction() as connection:
+        return jsonify(service.cancel_request(connection, current_user(connection), requestId))
+
+
+def archive_evidence(evidenceId: str) -> Response:  # noqa: N803
+    with db.transaction() as connection:
+        return jsonify(service.archive_evidence(connection, current_user(connection), evidenceId))
+
+
+def set_evidence_version_reviewer(versionId: str) -> Response:  # noqa: N803
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiProblem(400, "INVALID_JSON", "JSON 본문이 필요합니다.")
+    with db.transaction() as connection:
+        return jsonify(service.set_reviewer(connection, current_user(connection), versionId, body))
+
+
+def list_audit_packages() -> Response:
+    with db.transaction() as connection:
+        return jsonify(audit_package.list_packages(connection, request.args.get("instance_id")))
+
+
 def create_audit_package() -> tuple[Response, int, dict[str, str]]:
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -321,6 +344,10 @@ def export_audit_package(packageId: str) -> tuple[Response, int]:  # noqa: N803
 
 
 HANDLERS = {
+    "cancelEvidenceRequest": cancel_evidence_request,
+    "archiveEvidence": archive_evidence,
+    "setEvidenceVersionReviewer": set_evidence_version_reviewer,
+    "listAuditPackages": list_audit_packages,
     "createAuditPackage": create_audit_package,
     "getAuditPackage": get_audit_package,
     "exportAuditPackage": export_audit_package,
