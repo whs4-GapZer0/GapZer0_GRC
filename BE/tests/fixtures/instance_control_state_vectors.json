@@ -5,8 +5,9 @@
   "groups": {"operating": "healthy", "under_review": "testing", "exception_active": "needs_attention", "retest_due": "needs_attention", "issue_open": "needs_attention", "evidence_due": "needs_attention", "not_ready": "needs_attention"},
   "fields": {
     "mode": "published test definition collection_mode of the control",
+    "definition": "published (default) or snapshot_only: the control has only the worker's '자동 Test & Review 스냅샷' definition",
     "as_of_offset_seconds": "p_as_of = base_time + offset (default 0)",
-    "runs": "test runs: status, completed_offset_seconds (null while planned/running), created_offset_seconds (default: completed offset or -3600), snapshot_mode (stores a rule snapshot whose instance_collection_mode is this value)",
+    "runs": "test runs: status, completed_offset_seconds (null while planned/running), created_offset_seconds (default: completed offset or -3600), snapshot (stores a collector snapshot for the run without a mode), snapshot_mode (stores a rule snapshot whose instance_collection_mode is this value)",
     "evidence": "linked evidence versions: review accepted/rejected/null, valid_until_offset_days",
     "issues": "status, workstream (default remediation), retest_due_offset_seconds on its verification alert, passed_retest_offset_seconds (records a passed retest and its run)",
     "exceptions": "status, expires_offset_seconds",
@@ -132,6 +133,18 @@
     {"id": "23_automated_ignores_expired_evidence", "mode": "automated_collection",
      "runs": [{"status": "passed", "completed_offset_seconds": -86400}],
      "evidence": [{"review": "accepted", "valid_until_offset_days": -1}],
-     "expected_state": "operating", "expected_group": "healthy"}
+     "expected_state": "operating", "expected_group": "healthy"},
+    {"id": "24_snapshot_only_definition_collector_passed_without_evidence", "mode": null, "definition": "snapshot_only",
+     "runs": [{"status": "passed", "completed_offset_seconds": -86400, "snapshot": true}],
+     "expected_state": "operating", "expected_group": "healthy"},
+    {"id": "25_snapshot_only_definition_collector_failed_without_issue", "mode": null, "definition": "snapshot_only",
+     "runs": [{"status": "failed", "completed_offset_seconds": -86400, "snapshot": true}],
+     "expected_state": "under_review", "expected_group": "testing"},
+    {"id": "26_snapshot_only_definition_without_snapshot_requires_evidence", "mode": null, "definition": "snapshot_only",
+     "runs": [{"status": "passed", "completed_offset_seconds": -86400}],
+     "expected_state": "evidence_due", "expected_group": "needs_attention"},
+    {"id": "27_published_manual_wins_over_collector_snapshot_without_mode", "mode": "manual_upload",
+     "runs": [{"status": "passed", "completed_offset_seconds": -86400, "snapshot": true}],
+     "expected_state": "evidence_due", "expected_group": "needs_attention"}
   ]
 }

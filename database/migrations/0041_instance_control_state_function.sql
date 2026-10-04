@@ -27,7 +27,11 @@
 -- automated_collection and hybrid_collection controls.  The effective mode is
 -- the latest rule snapshot's instance_collection_mode, otherwise the published
 -- (non-snapshot) definition's mode -- the same rule as
--- snapshots.effective_collection_mode.  Without either, evidence is required.
+-- snapshots.effective_collection_mode.  A control with neither a rule mode nor
+-- a published definition but with a live snapshot is collector-verified:
+-- effective_collection_mode returns no mode for it and the verification API
+-- does not treat it as manual, so it counts as automated_collection.  Without
+-- any of these, evidence is required.
 --
 -- The latest test is the latest completed run (passed, failed, blocked or
 -- inconclusive) ordered like the compliance metric (completed_at, id).
@@ -107,7 +111,11 @@ WITH usable AS (
         latest_test.status AS latest_judgment,
         latest_test.completed_at AS latest_tested_at,
         COALESCE(usable_evidence.count, 0) AS usable_evidence_count,
-        COALESCE(snapshot_mode.mode, published.collection_mode) AS collection_mode,
+        CASE
+            WHEN snapshot_mode.mode IS NOT NULL THEN snapshot_mode.mode
+            WHEN published.collection_mode IS NOT NULL THEN published.collection_mode
+            WHEN snapshot_mode.has_snapshot THEN 'automated_collection'
+        END AS collection_mode,
         EXISTS (
             SELECT 1
             FROM workflow.exceptions AS exception
@@ -236,7 +244,8 @@ WITH usable AS (
         SELECT CASE
                    WHEN version.metadata->>'instance_collection_mode' IN ('automated_collection', 'hybrid_collection')
                    THEN version.metadata->>'instance_collection_mode'
-               END AS mode
+               END AS mode,
+               true AS has_snapshot
         FROM testing.live_verification_snapshots AS snapshot
         JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
         WHERE snapshot.instance_control_id = control.id

@@ -89,6 +89,9 @@ expired version or an overdue request) > `not_ready` (no completed or running te
 `under_review` (test in progress, latest blocked/inconclusive/failed, or retest not yet
 due) > `operating` (latest passed; manual-upload controls also need usable evidence).
 A passed manual-upload control with no usable evidence is `evidence_due`.
+The effective mode is the latest rule snapshot's `instance_collection_mode`, else the
+published definition's mode; a control with only collector snapshots (no published
+definition) counts as automated, and one with none of these requires evidence.
 `state_group` maps operating to healthy, under_review to testing, the rest to
 needs_attention. Usable evidence is `evidence.usable_versions_at(as_of)` (wrapped by
 `evidence.v_usable_versions`). Test vectors live in

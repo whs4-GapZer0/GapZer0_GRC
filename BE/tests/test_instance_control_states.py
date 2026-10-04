@@ -77,28 +77,32 @@ class InstanceControlStateTest(unittest.TestCase):
             """SELECT common.id FROM catalog.common_controls AS common
                WHERE NOT EXISTS (SELECT 1 FROM testing.test_definitions AS definition
                                  WHERE definition.common_control_id = common.id AND definition.status = 'active')
-               ORDER BY common.id LIMIT 3"""
+               ORDER BY common.id LIMIT 4"""
         ).fetchall()
+        # The last control gets only the worker's snapshot definition, whose
+        # revision keeps the column default mode exactly as _ensure_definition does.
+        kinds = [(mode, f"state fixture {mode}", mode) for mode in MODES]
+        kinds.append(("snapshot_only", "자동 Test & Review 스냅샷", None))
         definitions = {}
-        for number, (mode, row) in enumerate(zip(MODES, rows), start=1):
+        for number, ((kind, title, mode), row) in enumerate(zip(kinds, rows), start=1):
             definition_id = f"1500990000{number:02d}"
             db.execute(
                 "INSERT INTO testing.test_definitions(id,common_control_id,title,created_at) VALUES (%s,%s,%s,%s)",
-                (definition_id, row["id"], f"state fixture {mode}", cls.base - timedelta(days=60)),
+                (definition_id, row["id"], title, cls.base - timedelta(days=60)),
             )
             revision = db.execute(
                 """INSERT INTO testing.test_definition_revisions
                        (test_definition_id,revision_no,description,method,pass_criteria,collection_mode,created_at)
-                   VALUES (%s,1,'fixture','fixture','fixture',%s,%s) RETURNING id""",
+                   VALUES (%s,1,'fixture','fixture','fixture',COALESCE(%s,'manual_upload'),%s) RETURNING id""",
                 (definition_id, mode, cls.base - timedelta(days=60)),
             ).fetchone()["id"]
-            definitions[mode] = {"common_control_id": row["id"], "definition_id": definition_id, "revision_id": revision}
+            definitions[kind] = {"common_control_id": row["id"], "definition_id": definition_id, "revision_id": revision}
         return definitions
 
     @classmethod
     def _load_case(cls, db, index, case):
         base, created = cls.base, cls.base - timedelta(days=30)
-        definition = cls.definitions[case["mode"]]
+        definition = cls.definitions["snapshot_only" if case.get("definition") == "snapshot_only" else case["mode"]]
         prefix = f"99{index:04d}"
         instance_id, control_id = "03" + prefix + "0001", "09" + prefix + "0001"
         db.execute("INSERT INTO grc.instances(id,instance_type,name,owner_id) VALUES (%s,'legal_entity',%s,%s)",
@@ -147,8 +151,9 @@ class InstanceControlStateTest(unittest.TestCase):
             completed = _at(base, item.get("completed_offset_seconds"))
             created_offset = item.get("created_offset_seconds", item.get("completed_offset_seconds", -3600))
             run_id = run(item["status"], completed, _at(base, created_offset))
-            if item.get("snapshot_mode"):
-                _, version_id = version("snapshot", {"instance_collection_mode": item["snapshot_mode"]}, "connector", submitted=completed)
+            if item.get("snapshot") or item.get("snapshot_mode"):
+                metadata = {"instance_collection_mode": item["snapshot_mode"]} if item.get("snapshot_mode") else {}
+                _, version_id = version("snapshot", metadata, "connector", submitted=completed)
                 db.execute(
                     """INSERT INTO testing.live_verification_snapshots
                            (test_run_id,instance_control_id,evidence_version_id,scheduled_for,collected_at,snapshot_sha256)
@@ -249,6 +254,33 @@ class InstanceControlStateTest(unittest.TestCase):
             self.assertEqual(row["state_group"], VECTORS["groups"][row["operational_state"]])
             groups[row["state_group"]] += 1
         self.assertEqual(sum(groups.values()), total)
+
+    def test_collector_only_controls_match_the_python_effective_mode(self):
+        """Python returns no mode for a collector-only control and does not treat it as manual."""
+
+        from gapzero.verification.snapshots import effective_collection_mode
+
+        expected = {
+            "18_rule_snapshot_mode_overrides_published_manual": "automated_collection",
+            "24_snapshot_only_definition_collector_passed_without_evidence": None,
+            "26_snapshot_only_definition_without_snapshot_requires_evidence": None,
+            "27_published_manual_wins_over_collector_snapshot_without_mode": "manual_upload",
+        }
+        with self.connection() as db:
+            for case_id, mode in expected.items():
+                control_id = self.controls[case_id]
+                # The published mode exactly as verification/service.py:control() selects it.
+                published = db.execute(
+                    """SELECT revision.collection_mode
+                       FROM grc.instance_controls AS control
+                       JOIN testing.test_definitions AS definition ON definition.common_control_id = control.common_control_id
+                       JOIN testing.test_definition_revisions AS revision ON revision.test_definition_id = definition.id
+                       WHERE control.id = %s AND definition.status = 'active' AND definition.title <> '자동 Test & Review 스냅샷'
+                       ORDER BY revision.revision_no DESC, revision.id DESC LIMIT 1""",
+                    (control_id,),
+                ).fetchone()
+                with self.subTest(case=case_id):
+                    self.assertEqual(effective_collection_mode(db, control_id, published and published["collection_mode"]), mode)
 
     # -- compatibility of the existing views ---------------------------------
 
