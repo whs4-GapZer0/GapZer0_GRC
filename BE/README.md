@@ -79,10 +79,22 @@ Common Control metadata retains `id` and `created_at`. No metadata is fabricated
 the reader. Missing source URI/dates remain null; bare SHA-256 digests gain
 the API `sha256:` prefix. Missing owners remain null, and IAM owner IDs are text.
 
-Operational state follows `grc.v_instance_control_register`, including its existing
-latest-test ordering and evidence rules. Pending/running/missing judgments become
-`untested`. `evidence_link_count` counts active links (unlinked_at IS NULL), not
-usable versions. No new issue/exception workflow calculation is introduced.
+Operational state follows `grc.v_instance_control_register`, which reads
+`grc.instance_control_states(now())` (migration 0041). That function is the single
+source of the seven states, first match wins: `exception_active` (approved, unexpired
+exception) > `retest_due` (pending_retest Issue past its alert's `retest_due_at`
+without a passing retest) > `issue_open` (open/in_progress remediation Issue) >
+`evidence_due` (manual-upload control without usable evidence and with a rejected or
+expired version or an overdue request) > `not_ready` (no completed or running test) >
+`under_review` (test in progress, latest blocked/inconclusive/failed, or retest not yet
+due) > `operating` (latest passed; manual-upload controls also need usable evidence).
+A passed manual-upload control with no usable evidence is `evidence_due`.
+`state_group` maps operating to healthy, under_review to testing, the rest to
+needs_attention. Usable evidence is `evidence.usable_versions_at(as_of)` (wrapped by
+`evidence.v_usable_versions`). Test vectors live in
+`tests/fixtures/instance_control_state_vectors.json`. Pending/running/missing judgments
+become `untested`. `evidence_link_count` counts active links (unlinked_at IS NULL), not
+usable versions.
 
 Invalid queries return 400, missing or mismatched release/control pairs 404,
 DB failures 503. Existing controls with no accessible instances return 200 and an
