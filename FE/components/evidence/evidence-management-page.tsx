@@ -249,7 +249,10 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
             </TableHeader>
             <TableBody>
               {items.map((item) => {
-                const latestStatus = latestStatusLabel(item.latest_version, item.usable_version);
+                // Collected evidence is judged by its test run and nobody reviews it here, so "waiting for review" would be wrong.
+                const latestStatus = item.source_type === "connector" && item.latest_version?.review_status === "pending_review"
+                  ? { label: "자동 판정", tone: "neutral" as const }
+                  : latestStatusLabel(item.latest_version, item.usable_version);
                 const differs = item.latest_version && item.usable_version && item.latest_version.id !== item.usable_version.id;
                 return <TableRow data-state={detail?.id === item.id ? "selected" : undefined} key={item.id}>
                   <TableCell className="px-4 py-3">
@@ -261,7 +264,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
                   <TableCell className="text-sm">
                     <span className="font-semibold">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</span>
                     {differs ? <span className="block text-xs text-muted-foreground">사용 가능 v{item.usable_version!.version_no}</span> : null}
-                    {item.latest_version && !item.usable_version ? <span className={cn("block truncate text-xs", item.source_type === "connector" ? "text-muted-foreground" : "text-destructive")}>{item.source_type === "connector" ? "확인 전" : "사용 가능 없음"}</span> : null}
+                    {item.latest_version && !item.usable_version && item.source_type !== "connector" ? <span className="block truncate text-xs text-destructive">사용 가능 없음</span> : null}
                   </TableCell>
                   <TableCell className="truncate text-sm xl:hidden 2xl:table-cell" title={sourceLabel(item.source_type, item.connector)}>{sourceLabel(item.source_type, item.connector)}</TableCell>
                   <TableCell><EvidenceBadge {...latestStatus} /></TableCell>
@@ -467,7 +470,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
           {job.failure_code ? <p className="mt-2 text-xs leading-5 text-destructive"><strong>{collectionFailureLabel[job.failure_code]}</strong> · {job.failure_detail}</p> : null}
         </div> : null}
 
-        {pending ? <section aria-label="확인 대기 버전" className="rounded-lg border p-3">
+        {pending && !automatic ? <section aria-label="확인 대기 버전" className="rounded-lg border p-3">
           <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">v{pending.version_no} 증적 확인</h2><EvidenceBadge label="확인 대기" tone="wait" /></div>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">요청한 대상·기간의 자료인지, 필수 항목과 서명이 있는지 확인합니다. 통제 준수 여부(Pass/Fail) 판정은 검증·재시험 탭에서 합니다.</p>
           {(EVIDENCE_API_MODE === "live" ? pending.permissions?.can_execute !== true : pending.reviewer?.id !== CURRENT_USER.id)
@@ -486,7 +489,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
             {detail.versions.map((version) => <li id={"evidence-version-" + version.id} className={cn("rounded-lg border p-3 text-sm", version.id === detail.usable_version_id && "border-primary/50", version.id === requestedVersion && "bg-primary/5 ring-2 ring-primary")} key={version.id}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2"><strong>v{version.version_no}</strong>{version.id === detail.usable_version_id ? <Badge variant="secondary">사용 가능</Badge> : null}</span>
-                <EvidenceBadge label={version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
+                <EvidenceBadge label={automatic && version.review_status === "pending_review" ? "자동 판정" : version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={automatic && version.review_status === "pending_review" ? "neutral" : version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
               </div>
               <dl className="mt-2 grid grid-cols-[5.5rem_1fr] gap-x-2 gap-y-1 text-xs">
                 <dt className="text-muted-foreground">제출</dt><dd>{formatDateTime(version.submitted_at)} · {submitterName(version.submitted_by)}</dd>
