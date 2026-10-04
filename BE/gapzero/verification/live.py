@@ -260,19 +260,19 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "HRS-C-01": ControlProfile(
-        method="Google Sheets 인사·권한 관리대장 규칙 판정",
-        sample="해당 인스턴스에 연결된 인사 lifecycle 관리대장 행 전체",
-        pass_criteria="승인된 sheet_rules의 계정·권한 회수 조건에 위반 행이 없어야 합니다.",
+        method="Google Drive 인원·권한 관리대장 권한 회수 기록 규칙 판정",
+        sample="05_인원·권한_관리대장 access_log의 회수 행 전체",
+        pass_criteria="회수 행마다 처리일·처리자가 있고, 처리일이 요청일보다 늦지 않아야 합니다(퇴사 당일 회수).",
         required_sources=(
-            RequiredSource("Google Sheets", "sheet_rules"),
+            RequiredSource("Google Drive", "05_인원·권한_관리대장.xlsx / access_log"),
         ),
     ),
     "HRS-C-02": ControlProfile(
-        method="Google Sheets 교육 운영대장 규칙 판정",
-        sample="해당 인스턴스에 연결된 교육 이수 관리대장 행 전체",
-        pass_criteria="승인된 sheet_rules의 필수 보안교육 이수 조건에 위반 행이 없어야 합니다.",
+        method="Google Drive 인원·권한 관리대장 교육 이수 규칙 판정",
+        sample="05_인원·권한_관리대장 security_pledge_training의 구성원 행 전체",
+        pass_criteria="모든 구성원이 교육을 이수했고 교육일이 1년 이내여야 합니다.",
         required_sources=(
-            RequiredSource("Google Sheets", "sheet_rules"),
+            RequiredSource("Google Drive", "05_인원·권한_관리대장.xlsx / security_pledge_training"),
         ),
     ),
     "CON-C-01": ControlProfile(

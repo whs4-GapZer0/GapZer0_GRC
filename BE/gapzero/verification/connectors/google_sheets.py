@@ -176,7 +176,11 @@ def as_date(cell: Cell) -> date | None:
     if isinstance(value, date):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return SERIAL_EPOCH + timedelta(days=int(value))
+        try:
+            return SERIAL_EPOCH + timedelta(days=int(value))
+        except (OverflowError, ValueError):
+            # e.g. 20260315 typed as a number: not a date, never a crash.
+            return None
     for text in (value if isinstance(value, str) else None, cell.text):
         if not text:
             continue
@@ -294,10 +298,16 @@ def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
             raise SheetsError(f"'{title}'에서 탭 '{tab}'을(를) 찾지 못했습니다.")
         cached_sheet, formula_sheet = cached[tab], formulas[tab]
         raw = [list(row) for row in cached_sheet.iter_rows(values_only=True)]
+        empty_results: set[str] | None = None
         for cached_row, formula_row in zip(raw, formula_sheet.iter_rows()):
             for cached_value, formula_cell in zip(cached_row, formula_row):
                 if formula_cell.data_type == "f" and cached_value is None:
-                    raise SheetsError(f"'{title}'의 {tab}!{formula_cell.coordinate} 수식 결과가 계산되어 저장되지 않았습니다.")
+                    # openpyxl reports a calculated empty-string result (e.g.
+                    # IF(x="","",…)) the same way as a never-calculated formula.
+                    if empty_results is None:
+                        empty_results = _empty_string_formula_cells(data, tab)
+                    if formula_cell.coordinate not in empty_results:
+                        raise SheetsError(f"'{title}'의 {tab}!{formula_cell.coordinate} 수식 결과가 계산되어 저장되지 않았습니다.")
     except SheetsError:
         raise
     except Exception as error:
@@ -309,6 +319,49 @@ def xlsx_table(data: bytes, title: str, tab: str, link: Callable[[int | None], s
         formulas.close()
     text = [[text_of(value) for value in row] for row in raw]
     return build_table(title, tab, text, raw, link)
+
+
+SPREADSHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+OFFICE_RELATIONSHIP_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def _empty_string_formula_cells(data: bytes, tab: str) -> set[str]:
+    """Return formula cells of ``tab`` whose calculated result is an empty string.
+
+    Excel and LibreOffice store such a result as ``t="str"`` with a ``<v>``
+    element.  A formula written by a library and never calculated has no
+    ``t="str"`` (openpyxl writes a bare ``<v></v>``), so it stays uncalculated.
+    An unresolvable worksheet part yields an empty set: the strict behaviour.
+    """
+
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        workbook = ET.fromstring(archive.read("xl/workbook.xml"))
+        relationships = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+        relationship_id = next(
+            (sheet.get(OFFICE_RELATIONSHIP_ID) for sheet in workbook.iter(f"{SPREADSHEET_NS}sheet") if sheet.get("name") == tab),
+            None,
+        )
+        target = next(
+            (item.get("Target") for item in relationships if relationship_id and item.get("Id") == relationship_id),
+            None,
+        )
+        if not target:
+            return set()
+        path = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+        empty: set[str] = set()
+        with archive.open(path) as worksheet:
+            for _, element in ET.iterparse(worksheet):
+                if element.tag == f"{SPREADSHEET_NS}c":
+                    value = element.find(f"{SPREADSHEET_NS}v")
+                    if (
+                        element.get("t") == "str"
+                        and element.find(f"{SPREADSHEET_NS}f") is not None
+                        and value is not None
+                        and not (value.text or "")
+                    ):
+                        empty.add(element.get("r") or "")
+                    element.clear()
+        return empty
 
 
 def pdf_table_error(title: str) -> SheetsError:
@@ -369,6 +422,12 @@ class Targets:
     personnel_iam_lifecycle_checks: tuple["PersonnelIamLifecycleCheck", ...] = ()
     global_supporting_documents: tuple["GlobalSupportingDocument", ...] = ()
     tvm_checks: tuple[dict[str, Any], ...] = ()
+    ledger_rule_checks: tuple["LedgerRuleCheck", ...] = ()
+
+    def rule_instance_ids(self) -> set[str]:
+        """Instances named explicitly by reviewed ledger rules."""
+
+        return {instance for check in self.ledger_rule_checks for instance in (check.instance_ids or ())}
 
     def instance_id(self, name: str) -> str:
         name = _header(name)
@@ -432,6 +491,113 @@ class LedgerDueDateCheck:
         return self.control_key == control_key and (
             self.applies_to_all_active_instances or self.instance_id == instance_id
         )
+
+
+@dataclass(frozen=True)
+class LedgerRuleCheck:
+    """One reviewed rule over a Drive ledger tab or a DOCX table.
+
+    The vocabulary is the existing rule engine (필수칸, 값, 비교, 행없음, …).
+    Unlike the retired ``sheet_rules`` tab, these rules live in the reviewed
+    targets file and are bound either to explicit instances or to every
+    active instance that owns the control.  ``tab`` may be a worksheet name
+    or a DOCX table spec such as ``표: 항목, 목표, 실제, 판정``.
+    """
+
+    control_key: str
+    instance_ids: tuple[str, ...] | None  # None = every active instance with this control
+    rule_id: str
+    file: str
+    tab: str
+    kind: str
+    columns: tuple[str, ...]
+    value: str
+    condition: str
+    rows: str
+    description: str
+    lookup_files: tuple[str, ...] = ()
+    # hybrid_collection: the rule is the automated half; a reviewer's
+    # checklist (or another provider, AND-combined) completes the judgment.
+    collection_mode: str = "automated_collection"
+
+    @property
+    def applies_to_all_active_instances(self) -> bool:
+        return self.instance_ids is None
+
+    def applies_to(self, control_key: str, instance_id: str) -> bool:
+        return self.control_key == control_key and (
+            self.instance_ids is None or instance_id in self.instance_ids
+        )
+
+    def sheet_rule(self) -> SheetRule:
+        return SheetRule(self.rule_id, "", self.control_key, "", self.file, self.tab, self.kind,
+                         self.columns, self.value, self.condition, self.rows, self.description)
+
+
+LEDGER_RULE_VALUE_KINDS = frozenset(("값", "값아님", "값포함", "비교", "최근갱신", "두열같음", "행에값필요", "다른탭대조"))
+
+
+def _ledger_rule_check(item: Mapping[str, Any], files: Mapping[str, FileTarget]) -> LedgerRuleCheck:
+    """Validate one ``ledger_rule_checks`` entry at load time, not at judgment time."""
+
+    control_key = _header(item.get("control_key")).upper()
+    rule_id = _header(item.get("rule_id")).upper()
+    scope = str(item.get("scope") or "").strip()
+    raw_instance_ids = item.get("instance_ids")
+    file = _header(item.get("file"))
+    tab = _header(item.get("tab"))
+    kind = _header(item.get("kind"))
+    raw_columns = item.get("columns", [])
+    value = str(item.get("value") or "").strip()
+    condition = str(item.get("condition") or "").strip()
+    rows = _header(item.get("rows") or "전체")
+    description = _header(item.get("description"))
+    collection_mode = _header(item.get("collection_mode") or "automated_collection")
+    problem = (
+        "ledger_rule_checks 항목의 control_key, rule_id, scope·instance_ids, file, tab, kind, "
+        f"columns, value, rows, description 값이 올바르지 않습니다 ({rule_id or control_key or '?'})."
+    )
+    if not isinstance(raw_columns, list) or any(not isinstance(column, str) for column in raw_columns):
+        raise SheetsError(problem)
+    columns = tuple(_header(column) for column in raw_columns if _header(column))
+    instance_ids: tuple[str, ...] | None
+    if scope == "all_active_instances" and raw_instance_ids in (None, []):
+        instance_ids = None
+    elif (
+        scope == "instances"
+        and isinstance(raw_instance_ids, list)
+        and raw_instance_ids
+        and all(isinstance(value_id, str) and re.match(r"^\d{12}$", value_id.strip()) for value_id in raw_instance_ids)
+    ):
+        instance_ids = tuple(sorted({value_id.strip() for value_id in raw_instance_ids}))
+    else:
+        raise SheetsError(problem)
+    if (
+        not re.match(r"^[A-Z]{3}-[A-Z]-\d{2}$", control_key)
+        or not re.match(rf"^{re.escape(control_key)}\.\d{{1,2}}$", rule_id)
+        or not file
+        or not tab
+        or kind not in RULE_KINDS
+        or (kind != "행없음" and not columns)
+        or (kind in LEDGER_RULE_VALUE_KINDS and not value)
+        or rows not in ("전체", "마지막 행")
+        or not description
+        or collection_mode not in ("automated_collection", "hybrid_collection")
+    ):
+        raise SheetsError(problem)
+    if file not in files:
+        raise SheetsError(f"ledger_rule_checks의 파일 '{file}'이(가) targets files 설정에 없습니다.")
+    parse_condition(condition)
+    lookup_files: tuple[str, ...] = ()
+    if kind == "다른탭대조":
+        parts = [part.strip() for part in value.split("/")]
+        if len(parts) != 3 or not all(parts):
+            raise SheetsError(f"ledger_rule_checks '{rule_id}'의 다른탭대조 값은 '파일/탭/열' 형식이어야 합니다.")
+        if parts[0] not in files:
+            raise SheetsError(f"ledger_rule_checks '{rule_id}'의 대조 파일 '{parts[0]}'이(가) targets files 설정에 없습니다.")
+        lookup_files = (parts[0],)
+    return LedgerRuleCheck(control_key, instance_ids, rule_id, file, tab, kind, columns, value, condition,
+                           rows, description, lookup_files, collection_mode)
 
 
 @dataclass(frozen=True)
@@ -517,17 +683,20 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         bundled_due_checks = bundled.get("ledger_due_date_checks", [])
         bundled_personnel_checks = bundled.get("personnel_iam_lifecycle_checks", [])
         bundled_supporting_documents = bundled.get("global_supporting_documents", [])
+        bundled_rule_checks = bundled.get("ledger_rule_checks", [])
         bundled_files = bundled.get("files", {})
         configured_checks = payload.get("document_presence_checks", [])
         configured_due_checks = payload.get("ledger_due_date_checks", [])
         configured_personnel_checks = payload.get("personnel_iam_lifecycle_checks", [])
         configured_supporting_documents = payload.get("global_supporting_documents", [])
+        configured_rule_checks = payload.get("ledger_rule_checks", [])
         configured_files = payload.get("files", {})
         if (isinstance(bundled_checks, list) and isinstance(bundled_files, dict)
                 and isinstance(bundled_due_checks, list) and isinstance(configured_checks, list)
                 and isinstance(bundled_personnel_checks, list) and isinstance(configured_due_checks, list)
                 and isinstance(configured_personnel_checks, list) and isinstance(bundled_supporting_documents, list)
-                and isinstance(configured_supporting_documents, list) and isinstance(configured_files, dict)):
+                and isinstance(configured_supporting_documents, list) and isinstance(configured_files, dict)
+                and isinstance(bundled_rule_checks, list) and isinstance(configured_rule_checks, list)):
             # Product-owned Drive presence checks define their own scope.  An
             # older runtime secret must not turn an all-active check back into
             # a single-instance check, nor replace its reviewed file mapping.
@@ -690,6 +859,26 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                     for file in files:
                         if file in bundled_files:
                             merged_files[file] = bundled_files[file]
+            # Reviewed product rules always ship with the code: a runtime
+            # secret may add rules, but never replace one with the same ID.
+            bundled_rule_ids = {
+                _header(item.get("rule_id")).upper()
+                for item in bundled_rule_checks if isinstance(item, dict)
+            }
+            merged_rule_checks = [
+                item for item in configured_rule_checks
+                if not isinstance(item, dict) or _header(item.get("rule_id")).upper() not in bundled_rule_ids
+            ]
+            for check in bundled_rule_checks:
+                if not isinstance(check, dict):
+                    continue
+                merged_rule_checks.append(check)
+                referenced = [check.get("file")]
+                if check.get("kind") == "다른탭대조":
+                    referenced.append(str(check.get("value") or "").split("/")[0].strip())
+                for file in referenced:
+                    if isinstance(file, str) and file in bundled_files:
+                        merged_files[file] = bundled_files[file]
             payload = {
                 **payload,
                 "files": merged_files,
@@ -699,6 +888,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
                 "personnel_iam_lifecycle_checks": merged_personnel_checks,
                 "global_supporting_documents": merged_supporting_documents,
                 "tvm_checks": merged_tvm_checks,
+                "ledger_rule_checks": merged_rule_checks,
             }
     if not isinstance(payload, dict):
         raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
@@ -859,6 +1049,19 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
     raw_tvm_checks = payload.get("tvm_checks", [])
     if not isinstance(raw_tvm_checks, list) or any(not isinstance(item, dict) for item in raw_tvm_checks):
         raise SheetsError("tvm_checks 형식이 올바르지 않습니다.")
+    rule_checks: list[LedgerRuleCheck] = []
+    raw_rule_checks = payload.get("ledger_rule_checks", [])
+    if not isinstance(raw_rule_checks, list):
+        raise SheetsError("ledger_rule_checks 형식이 올바르지 않습니다.")
+    seen_rule_ids: set[str] = set()
+    for item in raw_rule_checks:
+        if not isinstance(item, dict):
+            raise SheetsError("ledger_rule_checks 항목 형식이 올바르지 않습니다.")
+        rule_check = _ledger_rule_check(item, files)
+        if rule_check.rule_id in seen_rule_ids:
+            raise SheetsError(f"ledger_rule_checks의 규칙 ID '{rule_check.rule_id}'가 중복됐습니다.")
+        seen_rule_ids.add(rule_check.rule_id)
+        rule_checks.append(rule_check)
     return Targets(
         files=files,
         rules_file=str(rules.get("file") or ""),
@@ -871,6 +1074,7 @@ def load_targets(settings: Mapping[str, str] | None = None) -> Targets:
         personnel_iam_lifecycle_checks=tuple(personnel_checks),
         global_supporting_documents=tuple(supporting_documents),
         tvm_checks=tuple(raw_tvm_checks),
+        ledger_rule_checks=tuple(rule_checks),
     )
 
 
@@ -1620,10 +1824,16 @@ def configured_targets(settings: Mapping[str, str] | None = None, source: Source
     del source
     targets = load_targets(settings)
     configured_instances = targets.configured_instance_ids()
-    return {
+    pairs = {
         (check.control_key, check.instance_id)
         for check in (*targets.ledger_due_date_checks, *targets.personnel_iam_lifecycle_checks)
         if check.instance_id is not None and check.instance_id in configured_instances
+    }
+    # Reviewed rules name their instances explicitly (12-digit GRC IDs).
+    return pairs | {
+        (check.control_key, instance)
+        for check in targets.ledger_rule_checks
+        for instance in (check.instance_ids or ())
     }
 
 
@@ -1660,7 +1870,7 @@ def all_active_instance_ledger_controls(settings: Mapping[str, str] | None = Non
     targets = load_targets(settings)
     return {
         check.control_key
-        for check in targets.ledger_due_date_checks
+        for check in (*targets.ledger_due_date_checks, *targets.ledger_rule_checks)
         if check.applies_to_all_active_instances
     }
 
@@ -1717,6 +1927,12 @@ def instance_collection_mode(control_key: str, instance_id: str, *, settings: Ma
         # IAM-C-03's departure check is only its automated technical half.
         # Least privilege and separation-of-duties remain human-reviewed.
         return "hybrid_collection"
+    rule_modes = {
+        check.collection_mode for check in targets.ledger_rule_checks
+        if check.applies_to(control_key, instance_id)
+    }
+    if rule_modes:
+        return "hybrid_collection" if "hybrid_collection" in rule_modes else "automated_collection"
     return None
 
 
@@ -1739,7 +1955,7 @@ def run_rules(source: Source, rules: Sequence[SheetRule], *, today: date | None 
 
 def collect_for_instance(control_key: str, instance_id: str, *, settings: Mapping[str, str] | None = None,
                          source: Source | None = None, today: date | None = None) -> list[dict[str, Any]]:
-    """Collect explicit ledger due-date checks for one instance control."""
+    """Collect explicit ledger due-date checks and reviewed ledger rules for one instance control."""
 
     try:
         targets = load_targets(settings)
@@ -1749,7 +1965,11 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
         check for check in targets.ledger_due_date_checks
         if check.applies_to(control_key, instance_id)
     ]
-    if not checks:
+    rule_checks = [
+        check for check in targets.ledger_rule_checks
+        if check.applies_to(control_key, instance_id)
+    ]
+    if not checks and not rule_checks:
         return []
     active = source or default_source(targets, settings)
     day = today or datetime.now(KST).date()
@@ -1794,7 +2014,56 @@ def collect_for_instance(control_key: str, instance_id: str, *, settings: Mappin
                 source="Google Drive", kind="drive_ledger_due_date", finding_id=check.control_key,
             ))
         observations.extend(check_observations)
+    observations.extend(ledger_rule_observations(rule_checks, active, day))
     return normalize_observations(observations)
+
+
+def ledger_rule_observations(checks: Sequence[LedgerRuleCheck], active: Source, day: date) -> list[dict[str, str]]:
+    """Judge reviewed ledger rules: one failed row per violation, else one pass.
+
+    A file, tab, header or table that cannot be read is inconclusive for that
+    rule only; it never turns into a pass or blocks the other rules.
+    """
+
+    observations: list[dict[str, str]] = []
+    for check in checks:
+        label = f"{check.file} · {check.tab}"
+        prefix = f"[{check.rule_id}] {check.description}"
+        try:
+            table = active.table(check.file, check.tab)
+            found, checked = _violations(check.sheet_rule(), table, day, active.table)
+        except SheetsError as error:
+            observations.append(observation(
+                label, check.file, "inconclusive", f"{prefix}: 원본을 읽거나 검사하지 못했습니다. {error}",
+                source="Google Drive", kind="drive_ledger_rule", finding_id=check.rule_id,
+            ))
+            continue
+        except Exception as error:  # noqa: BLE001 - isolate one malformed cell to its own rule
+            # One malformed cell must not discard the control's other rules or
+            # providers (Trivy, Entra) judged in the same Test Run.
+            observations.append(observation(
+                label, check.file, "inconclusive",
+                f"{prefix}: 원본 값을 해석하지 못했습니다 ({type(error).__name__}).",
+                source="Google Drive", kind="drive_ledger_rule", finding_id=check.rule_id,
+            ))
+            continue
+        if not found:
+            observations.append(observation(
+                label, table.link(None), "passed", f"{prefix}: {checked}행 검사, 위반 0건",
+                source="Google Drive", kind="drive_ledger_rule", finding_id=check.rule_id,
+            ))
+            continue
+        for number, reason in found:
+            observations.append(observation(
+                f"{label} · {number}행" if number else label,
+                table.link(number),
+                "failed",
+                f"{prefix}: {f'{number}행 ' if number else ''}{reason}",
+                source="Google Drive",
+                kind="drive_ledger_rule",
+                finding_id=f"{check.rule_id}:{number}" if number else check.rule_id,
+            ))
+    return observations
 
 
 def personnel_lifecycle_ledger(
@@ -1931,11 +2200,13 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
     links: dict[tuple[str, str | None, str, str], set[str]] = {}
 
     def add(file: str, mapped_instance_id: str | None, control_key: str, role: str, *,
-            scope: str = "instance", require_known_file: bool = False) -> None:
+            scope: str = "instance", require_known_file: bool = False, explicit_instance: bool = False) -> None:
         if not file:
             return
         if scope == "instance":
-            if not mapped_instance_id or mapped_instance_id not in targets.configured_instance_ids():
+            if not mapped_instance_id or (
+                not explicit_instance and mapped_instance_id not in targets.configured_instance_ids()
+            ):
                 return
             if instance_id is not None and mapped_instance_id != instance_id:
                 return
@@ -1989,6 +2260,18 @@ def document_links(settings: Mapping[str, str] | None = None, source: Source | N
             )
         elif check.instance_id in targets.configured_instance_ids():
             add(check.file, check.instance_id, check.control_key, "judgment_basis", require_known_file=True)
+
+    # Reviewed ledger rules judge their file (and any cross-checked file), so
+    # those exact bytes are pinned to the Test Run as its judgment basis.
+    for check in targets.ledger_rule_checks:
+        for file in (check.file, *check.lookup_files):
+            if check.applies_to_all_active_instances:
+                add(file, instance_id, check.control_key, "judgment_basis",
+                    scope="all_active_instances", require_known_file=True)
+            else:
+                for rule_instance_id in check.instance_ids or ():
+                    add(file, rule_instance_id, check.control_key, "judgment_basis",
+                        require_known_file=True, explicit_instance=True)
 
     for document in targets.global_supporting_documents:
         for control_key in document.control_keys:

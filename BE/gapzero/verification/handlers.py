@@ -147,6 +147,9 @@ def materialize_live_verification_snapshot(instanceControlId: str) -> tuple[Resp
                     connection,
                     collected_at=collected_at,
                     instance_id=selected["instance_id"],
+                    # Only this control's files: a manual save must answer
+                    # within the UI's request timeout.
+                    control_key=selected["control_key"],
                 )
                 source_versions, source_errors = sheet_documents.source_evidence_context(documents)
 

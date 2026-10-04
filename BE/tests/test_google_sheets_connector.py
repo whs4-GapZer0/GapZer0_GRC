@@ -7,6 +7,7 @@ import zipfile
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -307,6 +308,60 @@ def xlsx_bytes(rows, *, tab="risk_register"):
     workbook.save(buffer)
     workbook.close()
     return buffer.getvalue()
+
+
+# The reviewed product rule layer (ledger_rule_checks and its PDF supporting
+# links) always merges into runtime overrides.  Mechanics tests below use small
+# configurations, so they run against the bundled file without that layer; the
+# shipped rules are covered by ProductLedgerRuleTest against the real file.
+PRODUCT_TARGETS_FILE = sheets.TARGETS_FILE
+PRODUCT_COMPANY, PRODUCT_SERVICE = "033957805657", "036282962276"
+PRODUCT_PLATFORM, PRODUCT_HR, PRODUCT_ASSET = "038485873836", "033659450142", "032037214549"
+_MECHANICS_DIRECTORY = TemporaryDirectory()
+_MECHANICS_PATCH = None
+
+
+def setUpModule():
+    global _MECHANICS_PATCH
+    payload = json.loads(PRODUCT_TARGETS_FILE.read_text(encoding="utf-8"))
+    payload.pop("ledger_rule_checks", None)
+    payload["global_supporting_documents"] = [
+        item for item in payload["global_supporting_documents"] if item["file"].endswith(".docx")
+    ]
+    payload["files"] = {key: value for key, value in payload["files"].items() if not key.endswith(".pdf")}
+    path = Path(_MECHANICS_DIRECTORY.name, "google_sheets_targets.json")
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    _MECHANICS_PATCH = patch.object(sheets, "TARGETS_FILE", path)
+    _MECHANICS_PATCH.start()
+
+
+def tearDownModule():
+    _MECHANICS_PATCH.stop()
+
+
+def ledger_rule(rule_id, **fields):
+    item = {
+        "rule_id": rule_id,
+        "control_key": rule_id.split(".")[0],
+        "scope": "instances",
+        "instance_ids": [COMPANY],
+        "file": "02_통제운영대장",
+        "tab": "risk_register",
+        "kind": "필수칸",
+        "columns": ["담당자"],
+        "description": "fixture rule",
+    }
+    item.update(fields)
+    return item
+
+
+def rule_settings(*rules, files=None, instances=None):
+    payload = json.loads(json.dumps(TARGETS))
+    payload["ledger_rule_checks"] = list(rules)
+    payload["files"].update(files or {})
+    if instances is not None:
+        payload["instances"] = instances
+    return {"GOOGLE_SHEETS_TARGETS_JSON": json.dumps(payload, ensure_ascii=False)}
 
 
 class RuleKindTest(unittest.TestCase):
@@ -1588,6 +1643,45 @@ class DriveDocumentSyncTest(unittest.TestCase):
             self.assertEqual(sheet_documents.sync_documents(connection, settings=settings(instances={})), [])
         self.assertEqual(connection.executed, [])
 
+    def test_an_instance_named_only_by_a_ledger_rule_is_synced_not_rejected(self):
+        platform = "038485873836"
+        values = rule_settings(
+            ledger_rule("CON-C-02.1", instance_ids=[platform], file="08_침해사고대응_및_복구절차서.docx",
+                        tab="표: 항목, 판정", kind="값", columns=["판정"], value="부적합"),
+            instances={},
+        )
+        targets = replace(sheets.load_targets(values), document_presence_checks=(), ledger_due_date_checks=(),
+                          personnel_iam_lifecycle_checks=(), global_supporting_documents=(), tvm_checks=())
+        connection = ScriptedConnection(lambda text, params: [])
+
+        with patch.object(sheets, "load_targets", return_value=targets):
+            result = sheet_documents.sync_documents(
+                connection, settings=values, source=FakeSource({}), instance_id=platform,
+            )
+
+        self.assertEqual([(item["file"], item["instance_id"], item["link_role"], item["status"]) for item in result], [
+            ("08_침해사고대응_및_복구절차서.docx", platform, "judgment_basis", "no_matching_controls"),
+        ])
+
+    def test_a_control_scoped_save_syncs_only_that_controls_files(self):
+        platform = "038485873836"
+        values = rule_settings(
+            ledger_rule("CON-C-02.1", instance_ids=[platform], file="08_침해사고대응_및_복구절차서.docx",
+                        tab="표: 항목, 판정", kind="값", columns=["판정"], value="부적합"),
+            ledger_rule("AST-C-06.1", instance_ids=[platform], columns=["담당자"]),
+            instances={},
+        )
+        targets = replace(sheets.load_targets(values), document_presence_checks=(), ledger_due_date_checks=(),
+                          personnel_iam_lifecycle_checks=(), global_supporting_documents=(), tvm_checks=())
+
+        with patch.object(sheets, "load_targets", return_value=targets):
+            result = sheet_documents.sync_documents(
+                ScriptedConnection(lambda text, params: []), settings=values, source=FakeSource({}),
+                instance_id=platform, control_key="AST-C-06",
+            )
+
+        self.assertEqual([item["file"] for item in result], ["02_통제운영대장"])
+
     def test_all_active_judgment_document_creates_one_scoped_version_per_active_control(self):
         settings_value = all_active_presence_settings()
         targets = replace(
@@ -2103,6 +2197,285 @@ class RunDueSnapshotsTest(unittest.TestCase):
                 ScriptedConnection(lambda text, params: []), only_instance_rules=True, instance_id=COMPANY,
             )
         self.assertEqual(seen, [(COMPANY, "GOV-C-06")])
+
+
+
+class LedgerRuleCheckTest(unittest.TestCase):
+    """Reviewed per-control rules reuse the rule engine with explicit scope."""
+
+    def register(self):
+        return table(
+            "risk_register", ["위험ID", "담당자", "기한", "대응방식"],
+            ["R-1", "정세일", "2026-10-31", "감소"],
+            ["R-2", "", "2026-10-31", "감소"],
+            ["R-3", "", "", "활용"],
+            title="02_통제운영대장",
+        )
+
+    def test_violations_fail_by_row_and_only_for_the_named_instance(self):
+        values = rule_settings(ledger_rule("GOV-C-06.1", columns=["담당자", "기한"], condition="대응방식 != 활용"))
+        source = FakeSource({("02_통제운영대장", "risk_register"): self.register()})
+
+        company = sheets.collect_for_instance("GOV-C-06", COMPANY, settings=values, source=source, today=TODAY)
+        service = sheets.collect_for_instance("GOV-C-06", SERVICE, settings=values, source=source, today=TODAY)
+
+        self.assertEqual([(item["judgment"], item["finding_id"], item["kind"]) for item in company], [
+            ("failed", "GOV-C-06.1:3", "drive_ledger_rule"),
+        ])
+        self.assertIn("3행 담당자 공란", company[0]["summary"])
+        self.assertEqual(service, [])
+        self.assertIn(("GOV-C-06", COMPANY), sheets.configured_targets(values))
+        self.assertNotIn(("GOV-C-06", SERVICE), sheets.configured_targets(values))
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-06", COMPANY, settings=values), "automated_collection")
+        self.assertIsNone(sheets.instance_collection_mode("GOV-C-06", SERVICE, settings=values))
+
+    def test_a_readable_pass_and_an_unreadable_rule_stay_separate(self):
+        values = rule_settings(
+            ledger_rule("GOV-C-04.1", columns=["위험ID"]),
+            ledger_rule("GOV-C-04.2", tab="risk_appetite", columns=["승인자"]),
+        )
+        source = FakeSource({("02_통제운영대장", "risk_register"): self.register()})
+
+        observations = sheets.collect_for_instance("GOV-C-04", COMPANY, settings=values, source=source, today=TODAY)
+
+        self.assertEqual([(item["judgment"], item["finding_id"]) for item in observations], [
+            ("passed", "GOV-C-04.1"),
+            ("inconclusive", "GOV-C-04.2"),
+        ])
+        # The snapshot judgment is an AND over observations: never a pass here.
+        self.assertEqual(snapshots.judgment_for(observations), "inconclusive")
+
+    def test_an_unexpected_value_error_is_inconclusive_for_that_rule_only(self):
+        values = rule_settings(
+            ledger_rule("GOV-C-04.1", columns=["위험ID"]),
+            ledger_rule("GOV-C-04.2", columns=["담당자"], condition="대응방식 != 활용"),
+        )
+        source = FakeSource({("02_통제운영대장", "risk_register"): self.register()})
+        real = sheets._violations
+
+        def flaky(rule, *args):
+            if rule.number == "GOV-C-04.1":
+                raise OverflowError("date value out of range")
+            return real(rule, *args)
+
+        with patch.object(sheets, "_violations", side_effect=flaky):
+            observations = sheets.collect_for_instance("GOV-C-04", COMPANY, settings=values, source=source, today=TODAY)
+
+        self.assertEqual([(item["judgment"], item["finding_id"]) for item in observations], [
+            ("inconclusive", "GOV-C-04.1"),
+            ("failed", "GOV-C-04.2:3"),
+        ])
+        self.assertIn("OverflowError", observations[0]["summary"])
+        # A date typed as a plain number is "not a date", never an exception.
+        self.assertIsNone(sheets.as_date(sheets.Cell("20260315", 20260315)))
+
+    def test_docx_table_rules_and_cross_file_lookup(self):
+        contacts = table("표: 역할, 담당, 대리", ["역할", "담당", "대리"],
+                         ["지휘", "칠은서", "정세일"], ["실무", "정세일", "정세일"], ["연락", "외부인", "정세일"],
+                         title="08.docx")
+        personnel = table("personnel", ["사번", "이름"], ["E01", "칠은서"], ["E04", "정세일"], title="05")
+        values = rule_settings(
+            ledger_rule("IEM-C-16.1", file="08_침해사고대응_및_복구절차서.docx", tab="표: 역할, 담당, 대리",
+                        kind="두열같음", columns=["담당"], value="대리"),
+            ledger_rule("IEM-C-16.2", file="08_침해사고대응_및_복구절차서.docx", tab="표: 역할, 담당, 대리",
+                        kind="다른탭대조", columns=["담당"], value="05_인원·권한_관리대장/personnel/이름"),
+            files={"05_인원·권한_관리대장": {"drive_id": "ledger-05"}},
+        )
+        source = FakeSource({
+            ("08_침해사고대응_및_복구절차서.docx", "표: 역할, 담당, 대리"): contacts,
+            ("05_인원·권한_관리대장", "personnel"): personnel,
+        })
+
+        observations = sheets.collect_for_instance("IEM-C-16", COMPANY, settings=values, source=source, today=TODAY)
+
+        self.assertEqual([(item["judgment"], item["finding_id"]) for item in observations], [
+            ("failed", "IEM-C-16.1:3"),
+            ("failed", "IEM-C-16.2:4"),
+        ])
+        links = sheets.document_links(values, FakeSource({}), instance_id=COMPANY)
+        self.assertIn(
+            sheets.DocumentLink("05_인원·권한_관리대장", COMPANY, ("IEM-C-16",), "judgment_basis", "instance"), links,
+        )
+
+    def test_explicit_rule_instances_are_pinned_without_an_instances_map_entry(self):
+        platform = "038485873836"
+        values = rule_settings(
+            ledger_rule("CON-C-02.1", instance_ids=[platform], file="08_침해사고대응_및_복구절차서.docx",
+                        tab="표: 항목, 판정", kind="값", columns=["판정"], value="부적합"),
+            ledger_rule("IAM-E-01.1", scope="all_active_instances", instance_ids=None,
+                        file="02_통제운영대장", tab="personnel", columns=["사번"]),
+        )
+
+        own = sheets.document_links(values, FakeSource({}), instance_id=platform)
+        other = sheets.document_links(values, FakeSource({}), instance_id=COMPANY)
+
+        self.assertIn(sheets.DocumentLink("08_침해사고대응_및_복구절차서.docx", platform, ("CON-C-02",),
+                                          "judgment_basis", "instance"), own)
+        self.assertFalse(any(link.control_keys == ("CON-C-02",) for link in other))
+        self.assertIn(sheets.DocumentLink("02_통제운영대장", platform, ("IAM-E-01",), "judgment_basis",
+                                          "all_active_instances"), own)
+        self.assertEqual(sheets.all_active_instance_ledger_controls(values), {"IAM-E-01"})
+        self.assertEqual(sheets.load_targets(values).rule_instance_ids(), {platform})
+
+    def test_hybrid_rule_keeps_the_instance_hybrid(self):
+        values = rule_settings(ledger_rule("AST-C-06.1", collection_mode="hybrid_collection"),
+                               ledger_rule("AST-C-06.2"))
+
+        self.assertEqual(sheets.instance_collection_mode("AST-C-06", COMPANY, settings=values), "hybrid_collection")
+
+    def test_invalid_rules_are_rejected_when_the_targets_load(self):
+        cases = {
+            "unknown kind": ledger_rule("GOV-C-06.1", kind="모름"),
+            "unknown file": ledger_rule("GOV-C-06.1", file="99_없는파일"),
+            "malformed condition": ledger_rule("GOV-C-06.1", condition="대응방식 활용"),
+            "id of another control": ledger_rule("GOV-C-06.1", control_key="GOV-C-07"),
+            "bad instance id": ledger_rule("GOV-C-06.1", instance_ids=["123"]),
+            "missing scope": ledger_rule("GOV-C-06.1", scope=""),
+            "all-active with ids": ledger_rule("GOV-C-06.1", scope="all_active_instances"),
+            "missing description": ledger_rule("GOV-C-06.1", description=""),
+            "value required": ledger_rule("GOV-C-06.1", kind="값", value=""),
+            "bad lookup": ledger_rule("GOV-C-06.1", kind="다른탭대조", value="02_통제운영대장/personnel"),
+            "unknown lookup file": ledger_rule("GOV-C-06.1", kind="다른탭대조", value="99_없는파일/personnel/이름"),
+            "bad rows": ledger_rule("GOV-C-06.1", rows="첫 행"),
+            "bad mode": ledger_rule("GOV-C-06.1", collection_mode="manual"),
+        }
+        for name, item in cases.items():
+            with self.subTest(case=name), self.assertRaises(sheets.SheetsError):
+                sheets.load_targets(rule_settings(item))
+        with self.assertRaisesRegex(sheets.SheetsError, "중복"):
+            sheets.load_targets(rule_settings(ledger_rule("GOV-C-06.1"), ledger_rule("GOV-C-06.1")))
+
+    def test_drive_table_follows_the_newest_upload_in_the_evidence_folder(self):
+        values = settings(files={
+            **TARGETS["files"],
+            "02_통제운영대장": {"drive_id": "stale-id", "drive_folder_id": "folder-1", "local_file": "02_통제운영대장.xlsx"},
+        })
+        source = sheets.GoogleDriveSource(sheets.load_targets(values), values)
+        search = json.dumps({"files": [{
+            "id": "fresh-id", "name": "02_통제운영대장.xlsx", "mimeType": sheets.XLSX_MIME, "trashed": False,
+            "modifiedTime": "2026-10-03T00:00:00Z", "parents": ["folder-1"],
+        }]}).encode()
+        data = xlsx_bytes([["위험ID", "담당자"], ["R-1", "정세일"]])
+
+        with patch.object(source, "_access_token", return_value="token"), \
+             patch.object(source, "_request", side_effect=[search, data]) as request:
+            parsed = source.table("02_통제운영대장", "risk_register")
+
+        self.assertEqual(parsed.rows[0][1]["담당자"].text, "정세일")
+        self.assertIn("fresh-id?alt=media", request.call_args_list[1].args[0])
+        self.assertFalse(any("stale-id" in call.args[0] for call in request.call_args_list))
+
+    def test_calculated_empty_string_formula_is_not_an_uncalculated_formula(self):
+        data = xlsx_bytes([["공고 ID", "파기 예정일", "상태"], ["JP-1", None, "전형 진행 중"]], tab="retention_log")
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            worksheet = archive.read("xl/worksheets/sheet1.xml").decode()
+        calculated = worksheet.replace(
+            '<c r="B2"',
+            '<c r="B2" t="str"><f>IF(A2="x","",1)</f><v/></c><c r="Z2"', 1,
+        )
+        data = rewritten_zip(data, {"xl/worksheets/sheet1.xml": calculated.encode()})
+
+        parsed = sheets.xlsx_table(data, "04", "retention_log", lambda row: "link")
+
+        self.assertEqual(parsed.rows[0][1]["파기 예정일"].text, "")
+        self.assertEqual(parsed.rows[0][1]["상태"].text, "전형 진행 중")
+
+
+class ProductLedgerRuleTest(unittest.TestCase):
+    """The shipped rule set (docs: 1003 수동 점검 매핑) against the real bundled file."""
+
+    def setUp(self):
+        patcher = patch.object(sheets, "TARGETS_FILE", PRODUCT_TARGETS_FILE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_shipped_rules_cover_the_planned_controls_on_their_evidence_instances(self):
+        targets = sheets.load_targets({})
+        controls = {check.control_key for check in targets.ledger_rule_checks}
+
+        self.assertEqual(len(controls), 77)
+        self.assertTrue({"GOV-C-06", "CON-C-05", "LCM-L-09", "IAM-E-01", "AST-C-06", "HRS-C-01"} <= controls)
+        self.assertFalse(controls & {"GOV-E-01", "SUP-C-01", "SUP-C-04", "CON-C-03", "IEM-C-09", "PHY-C-02"})
+        self.assertEqual(targets.rule_instance_ids(),
+                         {PRODUCT_COMPANY, PRODUCT_SERVICE, PRODUCT_PLATFORM, PRODUCT_ASSET})
+        pairs = sheets.configured_targets({})
+        self.assertIn(("CON-C-02", PRODUCT_PLATFORM), pairs)
+        self.assertNotIn(("CON-C-02", PRODUCT_HR), pairs)
+        self.assertNotIn(("CON-C-02", PRODUCT_ASSET), pairs)
+        self.assertEqual(sheets.all_active_instance_ledger_controls({}), {"IAM-E-01"})
+        self.assertEqual(sheets.instance_collection_mode("AST-C-06", PRODUCT_PLATFORM, settings={}), "hybrid_collection")
+        self.assertEqual(sheets.instance_collection_mode("GOV-C-06", PRODUCT_COMPANY, settings={}), "hybrid_collection")
+        self.assertEqual(sheets.instance_collection_mode("CON-C-05", PRODUCT_COMPANY, settings={}), "automated_collection")
+        self.assertEqual(sheets.instance_collection_mode("IAM-C-03", PRODUCT_HR, settings={}), "hybrid_collection")
+        # Ledgers resolve through the evidence folder, never the 백업 copy.
+        for key in ("02_통제운영대장", "04_개인정보_처리현황표", "05_인원·권한_관리대장", "06_자산·공급자_관리대장",
+                    "07_변경·취약점_관리대장"):
+            self.assertEqual(targets.file(key).drive_folder_id, POLICY_FOLDER_ID, key)
+        self.assertNotEqual(targets.file("05_인원·권한_관리대장").drive_id, DEVICE_LEDGER_FILE_ID)
+
+    def test_rules_never_drop_a_published_manual_checklist(self):
+        """A control published with Test & Review questions stays hybrid.
+
+        An automated rule mode would replace the published mode on the
+        snapshot and hide the checklist (and refuse manual results).
+        """
+
+        import re
+        from pathlib import Path
+
+        migrations = Path(__file__).resolve().parents[2] / "database" / "migrations"
+        published = set()
+        for path in migrations.glob("*.sql"):
+            published |= set(re.findall(r"'question_id', '([A-Z]{3}-[A-Z]-\d{2})-", path.read_text(encoding="utf-8")))
+        targets = sheets.load_targets({})
+        ruled = {check.control_key: check for check in targets.ledger_rule_checks}
+        covered = sorted(set(ruled) & published)
+
+        self.assertGreaterEqual(len(covered), 38)
+        for control in covered:
+            instance = (ruled[control].instance_ids or (PRODUCT_PLATFORM,))[0]
+            self.assertEqual(sheets.instance_collection_mode(control, instance, settings={}), "hybrid_collection", control)
+
+    def test_blank_dates_fail_instead_of_passing_a_one_year_check(self):
+        revision = table("표: 버전, 일자, 내용, 승인", ["버전", "일자", "내용", "승인"],
+                         ["1.0", "2026-03-27", "최초 제정", "칠은서"], ["1.1", "", "개정", "칠은서"],
+                         title="01_정보보호및개인정보보호_정책서.docx")
+        signature = table("표: 구분, 성명, 직위, 서명, 일자", ["구분", "성명", "직위", "서명", "일자"],
+                          ["승인", "칠은서", "대표", "칠은서 (서명)", "2026-09-25"],
+                          title="01_정보보호및개인정보보호_정책서.docx")
+        source = FakeSource({
+            ("01_정보보호및개인정보보호_정책서.docx", "표: 버전, 일자, 내용, 승인"): revision,
+            ("01_정보보호및개인정보보호_정책서.docx", "표: 구분, 성명, 직위, 서명, 일자"): signature,
+        })
+
+        observations = sheets.collect_for_instance("GOV-C-03", PRODUCT_COMPANY, settings={}, source=source, today=TODAY)
+
+        self.assertIn(("failed", "GOV-C-03.3:3"), [(item["judgment"], item["finding_id"]) for item in observations])
+        self.assertEqual(snapshots.judgment_for(observations), "failed")
+
+    def test_runtime_override_cannot_drop_or_replace_a_shipped_rule(self):
+        bundled = {check.rule_id: check for check in sheets.load_targets({}).ledger_rule_checks}
+        shadow = ledger_rule("GOV-C-06.1", columns=["위험ID"], description="shadow")
+        extra = ledger_rule("GOV-C-01.9", tab="meeting_minutes", columns=["회의일"])
+
+        targets = sheets.load_targets(rule_settings(shadow, extra))
+        merged = {check.rule_id: check for check in targets.ledger_rule_checks}
+
+        self.assertEqual(len(merged), len(targets.ledger_rule_checks))
+        self.assertEqual(merged["GOV-C-06.1"], bundled["GOV-C-06.1"])
+        self.assertIn("GOV-C-01.9", merged)
+        self.assertEqual(set(bundled) | {"GOV-C-01.9"}, set(merged))
+        # The reviewed folder mapping wins over the override's static Drive ID.
+        self.assertEqual(targets.file("02_통제운영대장").drive_folder_id, POLICY_FOLDER_ID)
+
+    def test_shipped_rule_files_are_judgment_basis_and_pdfs_are_supporting(self):
+        platform = sheets.document_links({}, FakeSource({}), instance_id=PRODUCT_PLATFORM)
+        roles = {(link.file, link.role) for link in platform}
+
+        self.assertIn((RECOVERY_REPORT_FILE, "judgment_basis"), roles)
+        self.assertIn(("07_변경·취약점_관리대장", "judgment_basis"), roles)
+        self.assertIn(("09_점검·훈련·복구시험_결과보고서.pdf", "supporting"), roles)
+        self.assertFalse(any(link.file.endswith(".pdf") and link.role == "judgment_basis" for link in platform))
 
 
 if __name__ == "__main__":

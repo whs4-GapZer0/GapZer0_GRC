@@ -12,7 +12,12 @@
                          └─ ③ 그 정확한 Evidence Version을 같은 Test Run에 연결
 ```
 
-- 자동 Drive 검증은 `document_presence_checks`, `ledger_due_date_checks` 또는 `personnel_iam_lifecycle_checks`의 `(통제 코드, 파일, scope=all_active_instances)`로 선언한다. 실제로 활성 상태이며 그 통제를 가진 모든 Instance Control에만 조회·증적 연결·Test Run을 만든다. 통제가 없거나 inactive·archived인 인스턴스는 대상이 아니다.
+- 자동 Drive 검증은 `document_presence_checks`, `ledger_due_date_checks`, `personnel_iam_lifecycle_checks` 또는 `ledger_rule_checks`의 `(통제 코드, 파일, scope=all_active_instances)`로 선언한다. 실제로 활성 상태이며 그 통제를 가진 모든 Instance Control에만 조회·증적 연결·Test Run을 만든다. 통제가 없거나 inactive·archived인 인스턴스는 대상이 아니다.
+- **통제별 대장·문서 규칙(`ledger_rule_checks`)**: 기존 규칙 엔진(필수칸·값·값아님·값포함·비교·최근갱신·행없음·두열같음·행에값필요·다른탭대조)을 통제별 검토된 설정으로 실행한다. 규칙 하나 = `rule_id`(`통제코드.번호`), 통제, 범위(`scope: instances` + 12자리 `instance_ids` 또는 `all_active_instances`), 파일, 탭(XLSX 탭 이름 또는 DOCX 표 `표: 머리글1, 머리글2`), 종류, 열, 값, 조건, 검사 범위(전체/마지막 행), 설명이다. 형식이 틀린 규칙은 설정을 읽을 때 거부한다.
+    - 위반 행마다 `failed`(행 링크 포함), 위반이 없으면 `passed`, 파일·탭·머리글·표를 읽지 못하면 그 규칙만 `inconclusive`다. 한 통제의 여러 규칙과 기존 시스템 수집(예: AST-C-06 Trivy, IAM-E-01 Entra)은 같은 Test Run에서 AND로 판정된다.
+    - 규칙 파일(및 `다른탭대조` 대상 파일)은 그 인스턴스 통제의 판정 원본(`judgment_basis`)으로 Evidence Version에 고정된다. PDF는 보조 증적(`global_supporting_documents`)으로만 연결한다.
+    - 제품 규칙은 코드와 함께 배포되며, 런타임 targets 덮어쓰기가 같은 `rule_id`를 바꾸거나 지울 수 없다(추가만 가능). 규칙이 참조하는 대장은 증적 폴더의 정확한 파일명으로 찾으며, 판정과 원본 보관이 같은 업로드를 쓴다.
+    - 통제·문서·탭 매핑과 기대 결과는 기획 문서 '1003 수동 점검 — 연결 없음 통제 증적·검증 매핑'을 따른다.
 - `08_침해사고대응_및_복구절차서.docx` 존재 확인은 `IEM-C-03`·`IEM-C-18`·`IEM-E-04`에 같은 자동 증적 원본을 쓰되, 각각의 활성 Instance Control에만 별도 Test Run을 만든다.
 - `IAM-C-03`의 자동 절반은 `05_인원·권한_관리대장.xlsx`의 `personnel` 탭에서 사번·퇴사일을 읽고, IAM 사람 계정의 `EmployeeId`·`AccountType=human` 태그와 대조한다. 기준일(KST)이 `퇴사일 + offboarding_sla_days`를 지난 뒤 콘솔 비밀번호, Access Key, 서비스별 자격증명, CodeCommit SSH 키 또는 서명 인증서가 하나라도 활성 상태이면 `failed`다. 최소권한·직무분리는 같은 통제의 수동 체크리스트로 계속 검토하므로 `hybrid_collection`이다.
 - 이름·이메일·IAM username 추정 매칭은 하지 않는다. 사번·퇴사일·IAM 계정 유형 태그·EmployeeId 태그가 없거나 모호하면 `inconclusive`이며, 서비스 계정은 `AccountType=service`로 명시해 이 사람-퇴직 대조에서 제외한다.

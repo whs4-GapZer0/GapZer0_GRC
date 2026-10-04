@@ -328,13 +328,16 @@ class AssetHrFailureRegressionTest(unittest.TestCase):
 
 
 class HrsGoogleSheetContractTest(unittest.TestCase):
-    def test_hrs_profiles_advertise_only_the_google_sheet_rule_source(self):
-        for control_key in ("HRS-C-01", "HRS-C-02"):
+    def test_hrs_profiles_advertise_the_reviewed_drive_ledger_rules(self):
+        for control_key, tab in (("HRS-C-01", "access_log"), ("HRS-C-02", "security_pledge_training")):
             with self.subTest(control_key=control_key):
                 profile = live.control_profile(control_key)
                 self.assertIsNotNone(profile)
-                self.assertEqual(profile.required_sources[0].source, "Google Sheets")
-                self.assertEqual(profile.required_sources[0].reference, "sheet_rules")
+                self.assertEqual(profile.required_sources[0].source, "Google Drive")
+                self.assertEqual(profile.required_sources[0].reference, f"05_인원·권한_관리대장.xlsx / {tab}")
+                # Judged by the shipped ledger rules on 치뽀컴퍼니, not a control-keyed collector.
+                self.assertNotIn(control_key, live.COLLECTORS)
+                self.assertTrue(live.has_instance_collector(control_key, "033957805657"))
 
 
 if __name__ == "__main__":  # pragma: no cover
