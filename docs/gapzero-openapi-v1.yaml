@@ -1400,6 +1400,39 @@ paths:
                 $ref: '#/components/schemas/AutomatedRetestRequest'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /issues/{issueId}/status-transitions:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    post:
+      tags: [Issues]
+      operationId: transitionIssueStatus
+      summary: Move an Issue open → in_progress → pending_retest, recording the retest due date on its verification alert
+      description: >-
+        Only the transitions open → in_progress and in_progress → pending_retest
+        are allowed; closing is a separate contract. Moving to pending_retest
+        records retest_due_at on the Issue's verification alert (default: 7 days
+        after the transition). A decided retest clears that due date.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        $ref: '#/components/requestBodies/TransitionIssueStatus'
+      responses:
+        '200':
+          $ref: '#/components/responses/Issue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 components:
   securitySchemes:
     iamIdentityCenterSession:
@@ -1460,6 +1493,13 @@ components:
       schema:
         type: string
         format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: The record_version from the resource's ETag. A stale value is rejected with 412.
+      schema:
+        type: string
     InstanceId:
       name: instanceId
       in: path
@@ -1776,6 +1816,12 @@ components:
             required: [test_definition_id]
             properties:
               test_definition_id: { $ref: '#/components/schemas/Id' }
+    TransitionIssueStatus:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/IssueStatusTransitionRequest'
   responses:
     BadRequest:
       description: Invalid request parameter
@@ -1938,6 +1984,10 @@ components:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Conflict:
       description: Lifecycle, duplicate, or idempotency conflict
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    PreconditionFailed:
+      description: If-Match does not name the resource's current record_version
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     ValidationError:
@@ -3128,6 +3178,18 @@ components:
                 - type: string
                 - type: 'null'
             supersedes_id: { $ref: '#/components/schemas/NullableId' }
+    IssueStatusTransitionRequest:
+      type: object
+      additionalProperties: false
+      required: [to_status]
+      properties:
+        to_status: { type: string, enum: [in_progress, pending_retest] }
+        retest_due_at:
+          description: Only with pending_retest. Must not be earlier than the transition; defaults to 7 days after it.
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        note: { type: string, maxLength: 2000 }
     IssueClosureEligibility:
       type: object
       required: [can_close, passing_retest_id, blockers]
