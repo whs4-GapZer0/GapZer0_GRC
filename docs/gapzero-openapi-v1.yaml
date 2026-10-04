@@ -947,8 +947,7 @@ paths:
       summary: Submit or resubmit evidence for a request
       description: |
         새 파일(multipart) 또는 접근 가능한 기존 자산(JSON)을 제출한다. 버전 생성, 통제 연결, 제출 기록을
-        하나의 트랜잭션으로 처리하며 이전 제출과 반려 사유는 유지한다. 확인 대기·완료 요청은 409,
-        대상·기간 불일치는 422를 반환한다.
+        하나의 트랜잭션으로 처리하며 이전 제출과 반려 사유는 유지한다. 확인 대기·완료 요청은 409를 반환한다.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'

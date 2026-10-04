@@ -80,6 +80,16 @@ def validity_status(valid_until: date | None) -> str:
     return "expiring" if days_left <= EXPIRING_WINDOW_DAYS else "valid"
 
 
+def allowed_url(value: Any) -> str | None:
+    """A link registered instead of (or next to) a file. https only, so a stored reference is never a script or a local path."""
+    url = str(value or "").strip()
+    if not url:
+        return None
+    if not url.startswith("https://") or len(url) > 2048 or any(character.isspace() for character in url):
+        raise ApiProblem(422, "INVALID_URL", "원본 URL은 https://로 시작하는 2048자 이내 주소여야 합니다.")
+    return url
+
+
 def actor(user_id: str | None, display_name: str | None) -> dict[str, str] | None:
     return None if user_id is None else {"id": user_id, "display_name": display_name or user_id}
 
@@ -442,19 +452,24 @@ def prepare_version(connection: Connection, caller: Caller, evidence_id: str, fo
     end = kst_date(form["coverage_end"], "coverage_end") if form.get("coverage_end") else None
     if start and end and end < start:
         raise ApiProblem(422, "INVALID_COVERAGE", "대상 기간의 종료일이 시작일보다 빠릅니다.")
-    return {"asset": asset, "valid_until": valid_until, "coverage": (start, end)}
+    return {"asset": asset, "valid_until": valid_until, "coverage": (start, end), "original_url": allowed_url(form.get("original_url"))}
 
 
-def record_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
+def record_version(connection: Connection, caller: Caller, evidence_id: str, form: dict[str, Any], checked: CheckedFile | None, key: str | None,
                    storage_version_id: str | None, idempotency_key: str | None, *, authorized: bool = False) -> str:
-    """Append the next version. It starts unreviewed, so the usable version does not change until someone accepts it."""
+    """Append the next version. It starts unreviewed, so the usable version does not change until someone accepts it.
+
+    ``checked`` is None for a link-only version: the original stays at ``original_url`` and nothing is stored.
+    """
     plan = prepare_version(connection, caller, evidence_id, form, lock=True, authorized=authorized)
+    if checked is None and not plan["original_url"]:
+        raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
     previous = connection.execute(
         "SELECT version_no, metadata FROM evidence.evidence_versions WHERE evidence_asset_id = %s ORDER BY version_no DESC LIMIT 1", (evidence_id,)).fetchone()
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
     version_no = (previous["version_no"] if previous else 0) + 1
     metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
-                "storage_version_id": storage_version_id, "media_type": checked.media_type}
+                "storage_version_id": storage_version_id, "media_type": checked.media_type} if checked else {}
     if idempotency_key:
         metadata["idempotency_key"] = idempotency_key
     reviewer_id = (previous["metadata"] or {}).get("reviewer_id") if previous else None
@@ -463,10 +478,11 @@ def record_version(connection: Connection, caller: Caller, evidence_id: str, for
     connection.execute(
         """
         INSERT INTO evidence.evidence_versions
-            (id, evidence_asset_id, version_no, storage_reference, sha256, content_status, submitted_by, valid_until, metadata)
-        VALUES (%s, %s, %s, %s, %s, 'available', %s, %s, %s)
+            (id, evidence_asset_id, version_no, storage_reference, original_url, sha256, content_status, submitted_by, valid_until, metadata)
+        VALUES (%s, %s, %s, %s, %s, %s, 'available', %s, %s, %s)
         """,
-        (version_id, evidence_id, version_no, key, checked.digest, caller.id, plan["valid_until"], json.dumps(metadata, ensure_ascii=False)),
+        (version_id, evidence_id, version_no, key, plan["original_url"], checked.digest if checked else None, caller.id, plan["valid_until"],
+         json.dumps(metadata, ensure_ascii=False)),
     )
     start, end = plan["coverage"]
     if start or end:
@@ -475,7 +491,8 @@ def record_version(connection: Connection, caller: Caller, evidence_id: str, for
             (version_id, plan["asset"]["owner_instance_id"], start, end),
         )
     _audit(connection, plan["asset"]["owner_instance_id"], caller, "evidence.version.created", "evidence_version", version_id,
-           {"evidence_asset_id": evidence_id, "version_no": version_no, "sha256": checked.digest, "size_bytes": checked.size_bytes})
+           {"evidence_asset_id": evidence_id, "version_no": version_no, "sha256": checked.digest if checked else None,
+            "original_url": plan["original_url"]})
     return version_id
 
 
@@ -519,7 +536,7 @@ def request_submission(connection: Connection, caller: Caller, request_id: str, 
     return {"request": request, "asset_id": asset_id}
 
 
-def record_resubmission(connection: Connection, caller: Caller, request_id: str, form: dict[str, Any], checked: CheckedFile, key: str,
+def record_resubmission(connection: Connection, caller: Caller, request_id: str, form: dict[str, Any], checked: CheckedFile | None, key: str | None,
                         storage_version_id: str | None, idempotency_key: str | None) -> None:
     """After a rejection: the next version of the same evidence, recorded as the next submission. Earlier ones stay."""
     target = request_submission(connection, caller, request_id, lock=True)
@@ -701,7 +718,7 @@ def prepare_upload(connection: Connection, form: dict[str, Any], caller: Caller)
     if coverage[0] and coverage[1] and coverage[1] < coverage[0]:
         raise ApiProblem(422, "INVALID_PERIOD", "대상 기간의 끝이 시작보다 빠릅니다.")
     return {"classification": classification, "control": control, "extra_controls": extra_controls, "request": request,
-            "retest_issue_id": retest_issue_id,
+            "retest_issue_id": retest_issue_id, "original_url": allowed_url(form.get("original_url")),
             "valid_until": valid_until, "coverage": coverage, "test_runs": test_runs, "reviewer": reviewer,
             "owner_instance_id": owner_instance_id}
 
@@ -726,9 +743,12 @@ def object_key() -> str:
     return f"evidence/{ids.TENANT}/{datetime.now(timezone.utc):%Y/%m}/{uuid.uuid4()}"
 
 
-def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], checked: CheckedFile, key: str,
+def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], checked: CheckedFile | None, key: str | None,
                   storage_version_id: str | None, title: str | None, idempotency_key: str | None) -> str:
-    """Insert asset, version, links, request submission and audit event in the caller's transaction."""
+    """Insert asset, version, links, request submission and audit event in the caller's transaction.
+
+    ``checked`` is None for a link-only registration: the original stays at ``plan["original_url"]``.
+    """
 
     control = plan["control"]
     # Upload streams outside a DB transaction. Recheck and lock the assignment
@@ -748,13 +768,14 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
     connection.execute(
         """
         INSERT INTO evidence.evidence_assets (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification)
-        VALUES (%s, %s, %s, %s, %s, %s, 'manual_upload', %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (asset_id, f"EVD-{int(asset_id[-6:]):03d}", plan["owner_instance_id"], caller.id,
-         (title or "").strip() or checked.original_filename.rsplit(".", 1)[0], checked.media_type, plan["classification"]),
+         (title or "").strip() or (checked.original_filename.rsplit(".", 1)[0] if checked else plan["original_url"][:300]),
+         checked.media_type if checked else None, "manual_upload" if checked else "external_reference", plan["classification"]),
     )
     metadata = {"original_filename": checked.original_filename, "size_bytes": checked.size_bytes,
-                "storage_version_id": storage_version_id, "media_type": checked.media_type}
+                "storage_version_id": storage_version_id, "media_type": checked.media_type} if checked else {}
     if idempotency_key:
         metadata["idempotency_key"] = idempotency_key
     if plan["reviewer"]:
@@ -762,10 +783,11 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
     connection.execute(
         """
         INSERT INTO evidence.evidence_versions
-            (id, evidence_asset_id, version_no, storage_reference, sha256, content_status, submitted_by, valid_until, metadata)
-        VALUES (%s, %s, 1, %s, %s, 'available', %s, %s, %s)
+            (id, evidence_asset_id, version_no, storage_reference, original_url, sha256, content_status, submitted_by, valid_until, metadata)
+        VALUES (%s, %s, 1, %s, %s, %s, 'available', %s, %s, %s)
         """,
-        (version_id, asset_id, key, checked.digest, caller.id, plan["valid_until"], json.dumps(metadata, ensure_ascii=False)),
+        (version_id, asset_id, key, plan["original_url"], checked.digest if checked else None, caller.id, plan["valid_until"],
+         json.dumps(metadata, ensure_ascii=False)),
     )
     start, end = plan["coverage"]
     if start or end:
@@ -797,7 +819,7 @@ def record_upload(connection: Connection, caller: Caller, plan: dict[str, Any], 
         )
         connection.execute("UPDATE evidence.evidence_requests SET state = 'submitted', updated_at = now() WHERE id = %s", (request["id"],))
     _audit(connection, control["instance_id"], caller, "evidence.uploaded", "evidence_version", version_id,
-           {"evidence_asset_id": asset_id, "sha256": checked.digest, "size_bytes": checked.size_bytes, "storage_reference": key,
+           {"evidence_asset_id": asset_id, "sha256": checked.digest if checked else None, "storage_reference": key, "original_url": plan["original_url"],
             "instance_control_ids": [control["id"], *plan["extra_controls"]], "test_run_ids": plan["test_runs"]})
     return asset_id
 

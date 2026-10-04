@@ -697,9 +697,6 @@ export async function submitEvidenceRequest(requestId: EvidenceRequestId, input:
   if (input.mode === "existing") {
     const usable = usableVersion(input.evidence_asset_id);
     if (!usable) throw new ApiProblem(409, "NO_USABLE_VERSION", "확인 완료된 유효 버전이 없는 증적은 제출 자료로 선택할 수 없습니다.");
-    if (request.target_period_end && usable.coverage_end && Date.parse(usable.coverage_end) < Date.parse(request.target_period_end) - 31 * DAY_MS) {
-      throw new ApiProblem(422, "PERIOD_MISMATCH", "요청한 대상 기간과 맞지 않는 증적입니다.");
-    }
     if (activeLinks((link) => link.instance_control_id === request.instance_control_id && link.evidence_asset_id === input.evidence_asset_id).length === 0) {
       insertLink(request.instance_control_id, input.evidence_asset_id);
     }

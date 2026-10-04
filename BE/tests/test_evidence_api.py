@@ -450,6 +450,24 @@ class EvidenceApiTest(unittest.TestCase):
         self.assertEqual(past.get_json()["code"], "AS_OF_BEFORE_HISTORY")
         self.assertEqual(self.client.get("/api/v1/audit-packages/259999999999").status_code, 404)
 
+    def test_link_only_evidence_keeps_the_url_and_stores_nothing(self) -> None:
+        url = f"https://docs.example.test/{uuid.uuid4()}"
+        form = {"instance_control_id": CONTROL, "classification": "internal", "title": "외부 문서 링크", "original_url": url}
+        response = self.client.post("/api/v1/evidence-upload", headers=USER, data=form, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 201, response.get_json())
+        asset = response.get_json()
+        self.assertEqual(asset["source_type"], "link")
+        version = self.client.get(f"/api/v1/evidence/{asset['id']}?include=versions").get_json()["versions"][0]
+        self.assertEqual((version["storage_state"], version["original_url"], version["digest"]), ("not_stored", url, None))
+        download = self.client.get(f"/api/v1/evidence-versions/{version['id']}/download")
+        self.assertEqual(download.get_json()["code"], "ORIGINAL_NOT_STORED")
+        second = self.client.post(f"/api/v1/evidence/{asset['id']}/versions", headers=USER, data={"original_url": url + "/v2"},
+                                  content_type="multipart/form-data")
+        self.assertEqual((second.status_code, second.get_json()["version_no"]), (201, 2), second.get_json())
+        for bad in ("http://docs.example.test/a", "javascript:alert(1)", "https://a b"):
+            rejected = self.client.post("/api/v1/evidence-upload", headers=USER, data={**form, "original_url": bad}, content_type="multipart/form-data")
+            self.assertEqual(rejected.get_json()["code"], "INVALID_URL", bad)
+
     def test_unimplemented_operations_stay_501(self) -> None:
         self.assertEqual(self.client.post("/api/v1/evidence/110001000001/collection-jobs", headers=USER).status_code, 501)
 

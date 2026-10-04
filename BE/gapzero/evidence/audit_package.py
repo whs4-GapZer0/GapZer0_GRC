@@ -202,8 +202,12 @@ def export(connection: Connection, caller: Caller, package_id: str) -> dict[str,
         target = Path(directory) / "package.zip"
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as bundle:
             for version_id, snapshot in sorted(stored.items()):
-                data = storage.get_bytes(snapshot["storage_reference"], version_id=snapshot["storage_version_id"],
-                                         maximum_bytes=file_check.max_upload_bytes())
+                try:
+                    data = storage.get_bytes(snapshot["storage_reference"], version_id=snapshot["storage_version_id"],
+                                             maximum_bytes=file_check.max_upload_bytes())
+                except Exception as error:  # noqa: BLE001 - any storage failure means the bundle would be incomplete
+                    raise ApiProblem(409, "ORIGINAL_UNAVAILABLE",
+                                     f"{snapshot['asset_key']} v{snapshot['version_no']}의 보관 파일을 읽지 못했습니다. 묶음을 만들지 않았습니다.") from error
                 if hashlib.sha256(data).hexdigest() != snapshot["sha256"].removeprefix("sha256:"):
                     raise ApiProblem(409, "INTEGRITY_MISMATCH",
                                      f"{snapshot['asset_key']} v{snapshot['version_no']}의 보관 파일이 등록된 SHA-256과 다릅니다. 묶음을 만들지 않았습니다.")

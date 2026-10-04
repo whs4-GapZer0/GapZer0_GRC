@@ -84,9 +84,7 @@ def upload_evidence() -> tuple[Response, int, dict[str, str]]:
 
 def _upload(form: dict[str, Any]) -> tuple[Response, int, dict[str, str]]:
     upload = request.files.get("file")
-    if upload is None:
-        if form.get("original_url"):
-            raise ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 Sprint 2에 지원합니다. 원본 파일을 첨부하세요.")
+    if upload is None and not form.get("original_url"):
         raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
     idempotency_key = (request.headers.get("Idempotency-Key") or "").strip() or None
 
@@ -99,6 +97,10 @@ def _upload(form: dict[str, Any]) -> tuple[Response, int, dict[str, str]]:
             if existing:
                 return jsonify(service.get_library_item(connection, existing)), 200, {"Location": f"/api/v1/evidence/{existing}"}
         plan = service.prepare_upload(connection, form, caller)
+        if upload is None:
+            # Link only: the original stays at its URL, so there is nothing to check or store.
+            asset_id = service.record_upload(connection, caller, plan, None, None, None, form.get("title"), idempotency_key)
+            return jsonify(service.get_library_item(connection, asset_id)), 201, {"Location": f"/api/v1/evidence/{asset_id}"}
 
     # 2) Stream to a temp file and check it, 3) store in S3, 4) record in one DB transaction.
     checked = file_check.receive(upload.stream, upload.filename or "")
@@ -196,9 +198,7 @@ def review_evidence_version(versionId: str) -> tuple[Response, int]:  # noqa: N8
 def create_evidence_version(evidenceId: str) -> tuple[Response, int]:  # noqa: N803
     form: dict[str, Any] = {key: request.form.get(key) for key in request.form}
     upload = request.files.get("file")
-    if upload is None:
-        if form.get("original_url"):
-            raise ApiProblem(422, "NOT_SUPPORTED_YET", "링크만 등록하는 기능은 아직 지원하지 않습니다. 원본 파일을 첨부하세요.")
+    if upload is None and not form.get("original_url"):
         raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
     idempotency_key = (request.headers.get("Idempotency-Key") or "").strip() or None
 
@@ -209,6 +209,9 @@ def create_evidence_version(evidenceId: str) -> tuple[Response, int]:  # noqa: N
             existing = service.find_idempotent_version(connection, caller, evidenceId, idempotency_key)
             if existing:
                 return jsonify(service.version_detail(connection, evidenceId, existing)), 200
+        if upload is None:
+            version_id = service.record_version(connection, caller, evidenceId, form, None, None, None, idempotency_key)
+            return jsonify(service.version_detail(connection, evidenceId, version_id)), 201
 
     checked = file_check.receive(upload.stream, upload.filename or "")
     key = service.object_key()
@@ -252,17 +255,22 @@ def submit_evidence_request(requestId: str) -> tuple[Response, int]:  # noqa: N8
         form: dict[str, Any] = {
             "instance_control_id": row["instance_control_id"], "classification": "internal", "evidence_request_id": requestId,
             "title": request.form.get("title") or row["title"], "expires_at": request.form.get("expires_at"),
+            "original_url": request.form.get("original_url"),
             "coverage_start": service.start_of_day_utc(row["target_period_start"]), "coverage_end": service.end_of_day_utc(row["target_period_end"]),
             "additional_instance_control_ids": [], "verification_result_ids": [],
         }
         _upload(form)
     else:
         upload = request.files.get("file")
-        if upload is None:
-            raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
-        form = {"expires_at": request.form.get("expires_at"),
+        form = {"expires_at": request.form.get("expires_at"), "original_url": request.form.get("original_url"),
                 "coverage_start": service.start_of_day_utc(row["target_period_start"]), "coverage_end": service.end_of_day_utc(row["target_period_end"])}
         idempotency_key = (request.headers.get("Idempotency-Key") or "").strip() or None
+        if upload is None:
+            if not form["original_url"]:
+                raise ApiProblem(422, "FILE_REQUIRED", "업로드할 파일(file)이 없습니다.")
+            with db.transaction() as connection:
+                service.record_resubmission(connection, caller, requestId, form, None, None, None, idempotency_key)
+                return jsonify(service.request_out(connection, requestId)), 201
         checked = file_check.receive(upload.stream, upload.filename or "")
         key = service.object_key()
         try:
