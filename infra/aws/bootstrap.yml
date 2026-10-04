@@ -426,14 +426,17 @@ Resources:
                   - rds:DescribeDBInstanceAutomatedBackups
                 Resource: '*'
               - Sid: ListOnlyProwlerSourceArtifacts
-                # TVM-C-01 picks the newest fresh Prowler OCSF artifact, which
-                # needs ListObjectsV2 on this one prefix of the evidence bucket.
+                # TVM-C-01 picks the newest fresh Prowler OCSF artifact, and the
+                # Chibbo TVM-C-06/E-03/E-04 source reads the newest exporter
+                # workbook; both need ListObjectsV2 on exactly these prefixes.
                 Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt EvidenceBucket.Arn
                 Condition:
                   StringLike:
-                    's3:prefix': exports/prowler/chibbo/*
+                    's3:prefix':
+                      - exports/prowler/chibbo/*
+                      - exports/tvm/chibbo/*
         - PolicyName: ReadSecurityConnectorSecret
           PolicyDocument:
             Version: '2012-10-17'
