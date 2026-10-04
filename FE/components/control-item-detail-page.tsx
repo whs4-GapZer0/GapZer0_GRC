@@ -239,11 +239,11 @@ function TaskOperationRow({ active, card, onActiveChange, onTabChange }: {
   onActiveChange: (task: TaskKey | null) => void;
   onTabChange: (task: TaskKey) => void;
 }) {
-  return <button aria-label={`${card.title} 작업 열기`} className="task-operation-row group w-full rounded-xl border bg-card px-3 py-3 text-left outline-none shadow-xs transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" data-active={active} data-tone={card.tone} onBlur={() => onActiveChange(null)} onClick={() => onTabChange(card.key)} onFocus={() => onActiveChange(card.key)} onPointerEnter={() => onActiveChange(card.key)} onPointerLeave={() => onActiveChange(null)} type="button">
+  return <Button variant="ghost" aria-label={`${card.title} 작업 열기`} className="task-operation-row group h-auto w-full flex-col items-stretch gap-0 rounded-xl border bg-card px-3 py-3 text-left whitespace-normal shadow-xs" data-active={active} data-tone={card.tone} onBlur={() => onActiveChange(null)} onClick={() => onTabChange(card.key)} onFocus={() => onActiveChange(card.key)} onPointerEnter={() => onActiveChange(card.key)} onPointerLeave={() => onActiveChange(null)} type="button">
     <span className="flex items-start justify-between gap-3"><span className="flex min-w-0 items-center gap-2"><span className="task-operation-indicator size-2 shrink-0 rounded-full" /><span className="task-operation-title font-semibold">{card.title}</span></span><ArrowRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5" aria-hidden="true" /></span>
     <span className="mt-2 block text-xs leading-5 text-muted-foreground"><Bot className="task-operation-icon mr-1 inline size-3.5" aria-hidden="true" /><span className="font-semibold text-foreground">{card.aiGenerated ? "AI 요약" : "운영 기록"}</span> · {card.compactSummary}</span>
     <span className="mt-1 block text-xs text-muted-foreground">{card.detail}</span>
-  </button>;
+  </Button>;
 }
 
 const aiKeys = { evidence: "evidence", test: "verification", issue: "improvement", history: "history" } as const;

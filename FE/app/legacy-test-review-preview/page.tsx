@@ -26,9 +26,9 @@ export default function LegacyTestReviewPreviewPage() {
   return (
     <main className="min-h-screen bg-muted/20 px-4 py-8 sm:px-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <header className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
+        <header className="rounded-xl border border-judgment-pending-border bg-judgment-pending-background p-5 text-judgment-pending-foreground">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="border-amber-500 bg-transparent text-amber-950 dark:text-amber-100">LOCAL PREVIEW</Badge>
+            <Badge variant="outline" className="border-judgment-pending-border bg-transparent text-judgment-pending-foreground">LOCAL PREVIEW</Badge>
             <Badge variant="destructive">Mock / static data</Badge>
           </div>
           <h1 className="mt-3 text-xl font-bold">이전 Test &amp; Review 보드 미리보기</h1>
@@ -56,7 +56,7 @@ export default function LegacyTestReviewPreviewPage() {
           <p className="mt-3 text-sm text-muted-foreground">{control.title} · {control.domain}</p>
         </section>
 
-        {recorded ? <p role="status" className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">미리보기에서만 시험 결과 기록 동작을 확인했습니다. 어떤 실제 데이터도 저장하지 않았습니다.</p> : null}
+        {recorded ? <p role="status" className="rounded-lg border border-border bg-accent px-4 py-3 text-sm text-accent-foreground">미리보기에서만 시험 결과 기록 동작을 확인했습니다. 어떤 실제 데이터도 저장하지 않았습니다.</p> : null}
 
         <section className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
           <DomainVerificationDashboard control={control} onRecordTest={() => setRecorded(true)} />

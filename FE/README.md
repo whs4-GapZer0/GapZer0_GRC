@@ -56,6 +56,16 @@ npm run start
 
 디자인 토큰과 Shadcn/ui 사용 기준은 [운영 대시보드 디자인 시스템](../docs/grc-operations-dashboard-design-system.md)을 따릅니다.
 
+제품 화면의 원시 입력·버튼·표, 직접 지정한 팔레트·색상 값과 잘못된 TSX를 검사합니다. UI 프리미티브 구현인 `components/ui`는 제외합니다.
+
+```bash
+npm run qa:design-system
+npm run test:design-system
+node --experimental-strip-types --test tests/*.test.mjs
+```
+
+정적 검사 외에 로컬 Chrome으로 선택 입력·키보드 포커스·필터·320px 레이아웃을 확인하는 `tests/browser-design-system.mjs`를 제공합니다. 실행 준비, 화면 캡처와 검증 한계는 [2026-10-05 QA 결과](../docs/design-system-qa-2026-10-05.md)를 확인하세요.
+
 
 ## 최신 main 병합 범위
 

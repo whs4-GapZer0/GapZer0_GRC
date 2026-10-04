@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
-const module = await import(pathToFileURL(createRequire(import.meta.url).resolve(process.env.PLAYWRIGHT_MODULE || "playwright")).href);
-const { chromium } = module.default ?? module;
+const playwrightModule = await import(pathToFileURL(createRequire(import.meta.url).resolve(process.env.PLAYWRIGHT_MODULE || "playwright")).href);
+const { chromium } = playwrightModule.default ?? playwrightModule;
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const base = process.env.GRC_TEST_BASE_URL || "http://localhost:5186";
 try {

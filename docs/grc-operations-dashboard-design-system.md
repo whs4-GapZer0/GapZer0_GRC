@@ -41,6 +41,8 @@ Sidebar는 차콜 배경과 밝은 전경을 사용하고 활성 메뉴를 별�
 | --- | --- | --- |
 | 주요·보조·아이콘 액션 | Button | 원시 button, 클릭 가능한 아이콘 |
 | 메뉴/컨텍스트 선택 | DropdownMenu, Select, Command | div 기반 팝오버, 자체 키보드 처리 |
+| 단순 값 선택·HTML 폼 입력 | NativeSelect + NativeSelectOption | 화면에서 직접 작성한 select·option |
+| 입력 레이블 연결 | Label 또는 FormField | 레이블과 연결되지 않은 입력 |
 | 카드·패널·요약 지표 | Card | 임의 테두리 div 카드 |
 | 상태·분류·샘플 표시 | Badge | 스타일 전용 span |
 | 사람/조직 이니셜 | Avatar, AvatarFallback | 스타일 전용 이니셜 원형 |
@@ -50,6 +52,19 @@ Sidebar는 차콜 배경과 밝은 전경을 사용하고 활성 메뉴를 별�
 | 아이콘 전용 제어 | Button + aria-label, 필요 시 Tooltip | 라벨 없는 SVG 클릭 |
 
 Button은 서버 상태를 바꾸는 액션에, a href는 실제 URL 이동에 사용한다. 링크를 Button처럼 보여야 할 때는 buttonVariants를 사용한다. 라우팅이 생기기 전의 목업 액션은 type=button을 명시한다.
+
+`NativeSelect`는 `FE/components/ui/native-select.tsx`의 공통 래퍼다. 높이 36px, 글자 14px, 의미 색상 토큰, `focus-visible` 링을 사용하고 컨테이너 너비에 맞춘다. 실제 `<select>`를 유지하므로 키보드 조작, `disabled`, `required`, `name`과 기본 폼 동작을 브라우저가 처리한다. 펼쳐진 옵션 목록은 운영체제·브라우저의 기본 UI를 사용한다. 검색·복합 옵션 또는 팝오버 디자인이 필요하면 기존 Radix `Select`·`Command`를 사용한다.
+
+`FormField`는 Input·Textarea·NativeSelect 하나를 받으며, 기존 `id`를 보존하거나 `useId`로 ID를 생성해 `Label.htmlFor`와 연결한다. 여러 입력을 묶는 그룹에는 `fieldset`·`legend` 또는 각 입력의 Label을 사용한다. Radix Select의 경우 `SelectTrigger`에 직접 Label을 연결한다.
+
+```tsx
+<FormField label="인스턴스 선택">
+  <NativeSelect value={instanceId} onChange={(event) => setInstanceId(event.target.value)}>
+    <NativeSelectOption value="">전체 보기</NativeSelectOption>
+    <NativeSelectOption value="example">고객 서비스 A</NativeSelectOption>
+  </NativeSelect>
+</FormField>
+```
 
 ## 토큰과 표면
 
@@ -118,7 +133,9 @@ FE/app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
 
 - **운영 대시보드:** 요약 카드는 좁은 화면에서 재배치하고 작업 표는 독립 가로 스크롤을 사용한다. 증적 확보 상세는 접었다 펼칠 수 있고 목록 내부 스크롤을 제공한다. 섹션·지표·이동 경로는 [대시보드 구현](./grc-operations-dashboard-implementation.md)에 있다.
 - **프레임워크 카탈로그:** 필터·검색은 컨테이너 너비에 따라 재배치하고 Control ID·통제명·운영 문장은 줄바꿈한다. release 이력은 Dialog, 통제 요약은 Sheet를 사용한다. 데이터 탐색은 [카탈로그 구현](./gapzero-framework-catalog-implementation.md)에 있다.
-- **컴포넌트 경계:** 현재 대시보드의 일부 선택 입력·작업 표는 native `select`·`table`, 요약 링크는 별도 CSS 클래스를 사용한다. 새 화면의 공통 UI 구현에는 위 Shadcn/ui 기준을 적용한다.
+- **컴포넌트 경계:** 선택 입력은 NativeSelect 또는 Select, 작업 표는 Table, 액션은 Button을 사용한다. 네이티브 DOM 구현은 `components/ui` 안에서 관리한다. 제품 TSX의 원시 입력·버튼·표와 직접 지정한 팔레트 색상은 `npm run qa:design-system`으로 검사한다.
+
+2026-10-05 적용 점검과 화면 검증 범위는 [디자인 시스템 QA 결과](./design-system-qa-2026-10-05.md)에 기록한다. 정적 검사는 일부 소스 패턴만 검사하므로 화면 검증과 함께 수행한다.
 
 ## 리서치 근거와 검증 결과
 
@@ -141,6 +158,7 @@ FE/app/globals.css의 Shadcn 의미 토큰이 제품의 기본 팔레트다.
 ## 검증 체크리스트
 
 - [ ] npm run lint
+- [ ] npm run qa:design-system 및 npm run test:design-system
 - [ ] npm run build
 - [ ] 320px 및 400% 확대에서 요약/행동/탐색 확인
 - [ ] 키보드만으로 탐색·드롭다운·작업 메뉴·아이콘 버튼 확인

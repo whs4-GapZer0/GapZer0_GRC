@@ -21,8 +21,8 @@ export function AiAssistToolbar({ assist, briefing = false }: { assist: Assist; 
       {assist.loading && <p role="status" className="text-sm">한 요청으로 네 영역을 생성하고 있습니다.</p>}
       {assist.error && <p role="alert" className="text-sm text-destructive">{assist.error}</p>}
       {assist.result && <p className="text-xs text-muted-foreground">{assist.result.status === "insufficient_data" ? "자료 부족 · AI 호출 없음" : assist.result.status === "partial" ? "일부 자료로 생성" : "AI 생성 결과"} · 생성 {aiStamp(assist.result.generated_at)} · DB 기준 {aiStamp(assist.result.data_as_of)} (서울)</p>}
-      {assist.stale && <p role="status" className="text-sm text-amber-700">생성 이후 기록이 변경되었습니다. 현재 요약은 이전 기록 기준입니다. 필요하면 다시 생성하세요.</p>}
-      {!!assist.result?.unavailable_sources.length && <p className="text-xs text-amber-700">조회 불가: {assist.result.unavailable_sources.map(source => sourceLabels[source] ?? source).join(", ")}. 기록 없음과 구분됩니다.</p>}
+      {assist.stale && <p role="status" className="text-sm text-judgment-pending-foreground">생성 이후 기록이 변경되었습니다. 현재 요약은 이전 기록 기준입니다. 필요하면 다시 생성하세요.</p>}
+      {!!assist.result?.unavailable_sources.length && <p className="text-xs text-judgment-pending-foreground">조회 불가: {assist.result.unavailable_sources.map(source => sourceLabels[source] ?? source).join(", ")}. 기록 없음과 구분됩니다.</p>}
     </div>
   </div>;
 }

@@ -1,8 +1,11 @@
 "use client";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, BookOpenCheck, CheckCircle2, FileCheck2, ListTodo } from "lucide-react";
+import { FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -23,7 +26,7 @@ const panel = "gap-4 p-5 sm:p-6 min-w-0";
 
 function TaskStatus({ task, today }: { task: DashboardTask; today: string }) {
   const days = task.due ? daysAway(task.due, today) : null;
-  return <span className={days !== null && days < 0 ? "text-red-700" : days !== null && days <= 7 ? "text-amber-800" : "text-muted-foreground"}>
+  return <span className={days !== null && days < 0 ? "text-judgment-fail-foreground" : days !== null && days <= 7 ? "text-judgment-pending-foreground" : "text-muted-foreground"}>
     {task.status}{days !== null && days < 0 ? " · 기한 초과" : days === 0 ? " · 오늘 기한" : ""}
   </span>;
 }
@@ -81,7 +84,7 @@ function InstanceDashboard({ instance }: { instance: Instance }) {
     <section aria-labelledby="dashboard-metrics-title" className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 id="dashboard-metrics-title" className="text-lg font-semibold">{instance.name} 운영 요약</h2><Link className="text-sm underline" href={registerPath}>인스턴스 상세 →</Link></div>
       <p className="text-xs leading-5 text-muted-foreground">통제 기준: {stamp(source.asOf)} · 증적 기준: {stamp(source.evidenceAsOf)} (서울). 기한 분류: {today}. 운영 통계는 데모 상세 목록 기준이며, 개선과제는 브라우저 저장 데이터입니다.</p>
-      {workflow.error && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">{workflow.error} 개선과제 집계 및 작업 목록은 불완전합니다.</p>}
+      {workflow.error && <p role="alert" className="rounded-lg border border-judgment-pending-border bg-judgment-pending-background p-3 text-sm">{workflow.error} 개선과제 집계 및 작업 목록은 불완전합니다.</p>}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{metrics.map(metric => <Link href={metric.href} key={metric.title} className="dashboard-summary-link" onClick={metric.title === "유효 증적 확보율" ? () => setCoverageOpen(true) : undefined}>
         <span className="flex items-center gap-2"><metric.icon className="size-4 text-primary" aria-hidden="true" />{metric.title}</span><strong>{metric.value}</strong><span className="text-xs leading-5 text-muted-foreground">{metric.detail}</span>
       </Link>)}</div>
@@ -110,10 +113,10 @@ function InstanceDashboard({ instance }: { instance: Instance }) {
     </div>
     <Card className={`${panel} scroll-mt-20`} id="dashboard-tasks">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">WORK QUEUE</p><h2 className="mt-1 text-lg font-semibold">작업 목록 · {tasks.length} / {model.tasks.length}건</h2></div>
-        <div className="flex flex-wrap gap-2"><label className="text-xs">기한<select aria-label="작업 기한 필터" className="dashboard-select mt-1" value={filter} onChange={event => setFilter(event.target.value as TaskFilter)}><option value="all">전체</option><option value="overdue">기한 초과</option><option value="week">7일 이내 (오늘 포함)</option></select></label>
-        <label className="text-xs">유형<select aria-label="작업 유형 필터" className="dashboard-select mt-1" value={kind} onChange={event => setKind(event.target.value)}><option value="all">전체 유형</option>{[...new Set(model.tasks.map(task => task.kind))].map(value => <option key={value}>{value}</option>)}</select></label></div>
+        <div className="grid w-full gap-2 sm:w-auto sm:grid-cols-2"><FormField label="기한" labelClassName="text-xs"><NativeSelect aria-label="작업 기한 필터" value={filter} onChange={event => setFilter(event.target.value as TaskFilter)}><NativeSelectOption value="all">전체</NativeSelectOption><NativeSelectOption value="overdue">기한 초과</NativeSelectOption><NativeSelectOption value="week">7일 이내 (오늘 포함)</NativeSelectOption></NativeSelect></FormField>
+        <FormField label="유형" labelClassName="text-xs"><NativeSelect aria-label="작업 유형 필터" value={kind} onChange={event => setKind(event.target.value)}><NativeSelectOption value="all">전체 유형</NativeSelectOption>{[...new Set(model.tasks.map(task => task.kind))].map(value => <NativeSelectOption key={value}>{value}</NativeSelectOption>)}</NativeSelect></FormField></div>
       </div>
-      <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[620px] text-left text-sm"><thead className="bg-muted/50"><tr>{["작업 / 대상", "담당자", "기한", "상태"].map(title => <th className="p-3 font-medium" key={title}>{title}</th>)}</tr></thead><tbody>{tasks.map(task => <tr className="border-t" key={task.id}><td className="max-w-80 p-3"><span className="block text-xs text-muted-foreground">{task.kind}</span><a className="font-medium underline underline-offset-4 wrap-anywhere" href={task.href}>{task.title}</a></td><td className="p-3">{task.owner}</td><td className="whitespace-nowrap p-3">{task.due ?? "미지정"}</td><td className="p-3"><TaskStatus task={task} today={today} /></td></tr>)}</tbody></table></div>
+      <div className="overflow-x-auto rounded-lg border"><Table className="table-auto w-full min-w-[620px] text-left text-sm"><TableHeader className="bg-muted/50"><TableRow>{["작업 / 대상", "담당자", "기한", "상태"].map(title => <TableHead className="p-3 font-medium" key={title}>{title}</TableHead>)}</TableRow></TableHeader><TableBody>{tasks.map(task => <TableRow className="border-t" key={task.id}><TableCell className="max-w-80 p-3"><span className="block text-xs text-muted-foreground">{task.kind}</span><a className="font-medium underline underline-offset-4 wrap-anywhere" href={task.href}>{task.title}</a></TableCell><TableCell className="p-3">{task.owner}</TableCell><TableCell className="whitespace-nowrap p-3">{task.due ?? "미지정"}</TableCell><TableCell className="p-3"><TaskStatus task={task} today={today} /></TableCell></TableRow>)}</TableBody></Table></div>
       {!tasks.length && <p role="status" className="py-4 text-center text-sm text-muted-foreground">조건에 해당하는 작업이 없습니다.</p>}
       <details id="dashboard-coverage" className="scroll-mt-20 text-sm" open={coverageOpen} onToggle={event => setCoverageOpen(event.currentTarget.open)}><summary className="cursor-pointer">유효 증적 확보 상세 · {model.covered} / {model.total}개 통제</summary><ul className="mt-3 grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">{source.rows.map(row => <li key={row.instance_control_id}><span className="mr-2 text-xs text-muted-foreground">{model.coveredIds.has(row.instance_control_id) ? "확보" : "미확보"}</span><Link className="underline" href={`/control-items/${row.instance_control_id}`}>{row.common_control.control_key} · {row.common_control.title}</Link></li>)}</ul><p className="mt-2 text-xs text-muted-foreground">통제 상세의 증적 탭에서 연결 버전과 검토 상태를 확인하세요.</p></details>
     </Card>
@@ -150,10 +153,10 @@ export function OperationsDashboard() {
         <AiAssistantSheet instance={instance} />
       </div>
       <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border bg-card p-4">
-        <label className="grid w-full max-w-md gap-2 text-sm font-medium">조회 인스턴스<select aria-label="조회 인스턴스" className="dashboard-select" value={selected} disabled={!instances} onChange={event => selectInstance(event.target.value)}><option value="">인스턴스를 선택하세요</option>{instances?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <FormField label="조회 인스턴스" className="w-full max-w-md"><NativeSelect aria-label="조회 인스턴스" value={selected} disabled={!instances} onChange={event => selectInstance(event.target.value)}><NativeSelectOption value="">인스턴스를 선택하세요</NativeSelectOption>{instances?.map(item => <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>)}</NativeSelect></FormField>
       </div>
       <p className="text-xs text-muted-foreground">조회할 인스턴스를 선택하세요. 마지막으로 선택한 인스턴스를 이 브라우저에 기억합니다.</p>
-      {notice && <p role="status" className="text-sm text-amber-800">{notice}</p>}
+      {notice && <p role="status" className="text-sm text-judgment-pending-foreground">{notice}</p>}
     </section>
     {error ? <Card className={panel}><p role="alert">{error}</p><Button className="self-start" onClick={() => { setError(""); setAttempt(value => value + 1); }}>다시 불러오기</Button></Card>
       : !instances ? <p role="status">인스턴스 목록을 불러오는 중입니다.</p>

@@ -240,8 +240,8 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
       </section>
 
       {/* 좌: 목록, 우: 상세. 상세는 화면에 고정(sticky)되어 목록이 길어져도 스크롤 없이 보인다. */}
-      <section className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
+      <section className="mt-4 grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
+        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card shadow-xs">
           <Table className="min-w-[32rem] table-fixed">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
@@ -443,7 +443,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
   const automatic = detail.source_type === "connector";
   const sourceUrl = webLink(latest?.original_url);
 
-  return <aside aria-label="선택한 증적 상세" className="scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
+  return <aside aria-label="선택한 증적 상세" className="min-w-0 scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
     <Card>
       <CardHeader className="gap-2 border-b">
         <CardDescription className="font-mono text-xs">{detail.asset_key} · {detail.owner_instance?.name} · {sourceLabel(detail.source_type, detail.connector)}</CardDescription>
@@ -487,7 +487,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
               <Button onClick={() => onReject(pending)} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button>
             </div>}
           {/* The submitter or the current reviewer can hand the check to someone else; the server decides who may. */}
-          {automatic ? null : <div className="mt-3 flex items-center gap-2 text-xs"><span className="shrink-0 text-muted-foreground">확인자 변경</span><Select value={pending.reviewer?.id ?? ""} onValueChange={(id) => { const next = reviewers.find((actor) => actor.id === id); if (next && next.id !== pending.reviewer?.id) onReviewer(pending, next); }}><SelectTrigger aria-label="확인자 변경" className="h-8 w-48"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
+          {automatic ? null : <div className="mt-3 grid gap-2 text-xs sm:flex sm:items-center"><span className="shrink-0 text-muted-foreground">확인자 변경</span><Select value={pending.reviewer?.id ?? ""} onValueChange={(id) => { const next = reviewers.find((actor) => actor.id === id); if (next && next.id !== pending.reviewer?.id) onReviewer(pending, next); }}><SelectTrigger aria-label="확인자 변경" className="h-8 w-full min-w-0 sm:w-48"><SelectValue placeholder="확인자 선택" /></SelectTrigger><SelectContent>{reviewers.map((actor) => <SelectItem key={actor.id} value={actor.id}>{actor.display_name}</SelectItem>)}</SelectContent></Select></div>}
         </section> : null}
 
         <section aria-labelledby="version-history-title">
@@ -498,7 +498,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
                 <span className="flex items-center gap-2"><strong>v{version.version_no}</strong>{version.id === detail.usable_version_id ? <Badge variant="secondary">사용 가능</Badge> : null}</span>
                 <EvidenceBadge label={automatic && version.review_status === "pending_review" ? "자동 판정" : version.review_status === "accepted" && version.validity_status === "expired" ? "만료" : reviewStatusLabel[version.review_status]} tone={automatic && version.review_status === "pending_review" ? "neutral" : version.review_status === "accepted" && version.validity_status === "expired" ? "danger" : reviewStatusTone[version.review_status]} />
               </div>
-              <dl className="mt-2 grid grid-cols-[5.5rem_1fr] gap-x-2 gap-y-1 text-xs">
+              <dl className="mt-2 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                 <dt className="text-muted-foreground">제출</dt><dd>{formatDateTime(version.submitted_at)} · {submitterName(version.submitted_by)}</dd>
                 {version.source_generated_at ? <><dt className="text-muted-foreground">원본 생성</dt><dd>{formatDateTime(version.source_generated_at)} <span className="text-muted-foreground">(수집 {formatDateTime(version.collected_at)})</span></dd></> : null}
                 <dt className="text-muted-foreground">확인</dt><dd>{automatic && !version.reviewed_by ? "자동 판정 (검증·재시험 탭)" : version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>

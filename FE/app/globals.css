@@ -251,7 +251,6 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .dashboard-summary-link:hover { border-color: var(--primary); background: var(--accent); }
 .dashboard-summary-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .dashboard-summary-link > strong { font-size: 1.75rem; line-height: 1.2; }
-.dashboard-select { display: block; min-width: 0; max-width: 100%; width: 100%; border: 1px solid var(--border); border-radius: var(--radius); padding: 0.55rem 0.75rem; background: var(--background); font-size: 0.875rem; }
 .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem; margin-bottom: 1.25rem; }
 .eyebrow, .panel-kicker { color: #868e89; font-size: 0.6875rem; font-weight: 750; letter-spacing: 0.11em; line-height: 1.35; }
 .page-heading h1 { margin-top: 0.3rem; font-size: clamp(1.5rem, 2vw, 2rem); font-weight: 700; line-height: 1.2; letter-spacing: -0.035em; }

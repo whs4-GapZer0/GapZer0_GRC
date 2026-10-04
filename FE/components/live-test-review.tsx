@@ -1,8 +1,10 @@
 "use client";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
 import { useState, type ReactNode } from "react";
 import type { EvidenceVerificationResult, InstanceControlVerification, LiveVerificationJudgment, ManualVerificationChecklistItem } from "@/lib/api-types";
 
+import { FormField } from "@/components/form-field";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -93,7 +95,7 @@ export function ManualEvidenceChecklist({ checklist, evidenceVersions, saving, o
     <div className="space-y-3 border-t px-6 py-4 text-sm text-muted-foreground">
       {readOnly && <p>체크리스트는 조회할 수 있으며, 결과 기록은 통제 담당자만 가능합니다.</p>}
       <p>{checkedQuestionIds.size} / {checklist.length}개 확인</p>
-      {evidenceVersions.length ? <label className="grid gap-1.5"><span className="font-medium text-foreground">시험할 저장 증적</span><select aria-label="시험할 저장 증적" className="h-9 rounded-md border bg-background px-3 text-sm text-foreground" disabled={readOnly || saving} onChange={(event) => setEvidenceVersionId(event.target.value)} value={evidenceVersionId}><option value="">Evidence Version을 선택하세요</option>{evidenceVersions.map((version) => <option key={version.id} value={version.id}>{version.title} · v{version.version_no} · {version.evidence_reference}</option>)}</select></label> : <p>시험할 수동 증적이 없습니다. 증적 탭에서 Evidence Version을 업로드하거나 연결하세요.</p>}
+      {evidenceVersions.length ? <FormField label="시험할 저장 증적"><NativeSelect aria-label="시험할 저장 증적" disabled={readOnly || saving} onChange={(event) => setEvidenceVersionId(event.target.value)} value={evidenceVersionId}><NativeSelectOption value="">Evidence Version을 선택하세요</NativeSelectOption>{evidenceVersions.map((version) => <NativeSelectOption key={version.id} value={version.id}>{version.title} · v{version.version_no} · {version.evidence_reference}</NativeSelectOption>)}</NativeSelect></FormField> : <p>시험할 수동 증적이 없습니다. 증적 탭에서 Evidence Version을 업로드하거나 연결하세요.</p>}
       <div className="flex flex-wrap items-center justify-between gap-3"><p>저장하면 선택한 Evidence Version과 체크 수가 불변 시험 결과로 기록됩니다.</p><Button aria-label="수동 증적 시험 결과 저장" disabled={readOnly || !evidenceVersionId || saving} onClick={() => void onSave({ evidenceVersionId, checkedQuestionIds: checklist.filter((item) => checkedQuestionIds.has(item.question_id)).map((item) => item.question_id) })} size="sm">{saving ? "저장 중…" : `${checkedQuestionIds.size}/${checklist.length}개 확인 결과 저장`}</Button></div>
     </div>
   </section>;
