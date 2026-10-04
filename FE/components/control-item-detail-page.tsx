@@ -345,6 +345,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   // ExistingDomainTestReview's showManualChecklist gate below.
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
+  const tabListRef = useRef<HTMLDivElement>(null);
   const [verification, setVerification] = useState<InstanceControlVerification | null>(null);
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [verificationLoading, setVerificationLoading] = useState(true);
@@ -353,6 +354,21 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const fetchesVerification = usesLiveTestReview || LIVE_BOARD_CONTROL_IDS.has(control.id) || verificationProfile.mode === "manual";
   const materializeRetry = useRef<{ controlId: string; key: string } | null>(null);
   const manualResultRetry = useRef<{ controlId: string; evidenceVersionId: string; checkedQuestionIds: string[]; key: string } | null>(null);
+
+  useEffect(() => {
+    const revealActiveTab = () => {
+      const list = tabListRef.current;
+      const active = list?.querySelector<HTMLElement>('[data-state="active"]');
+      if (!list || !active) return;
+      const listBounds = list.getBoundingClientRect();
+      const activeBounds = active.getBoundingClientRect();
+      if (activeBounds.left < listBounds.left) list.scrollLeft += activeBounds.left - listBounds.left;
+      else if (activeBounds.right > listBounds.right) list.scrollLeft += activeBounds.right - listBounds.right;
+    };
+    revealActiveTab();
+    window.addEventListener("resize", revealActiveTab);
+    return () => window.removeEventListener("resize", revealActiveTab);
+  }, [activeTab]);
 
   useEffect(() => {
     if (!fetchesVerification) return;
@@ -462,14 +478,14 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       </div>
     </section>
 
-    <AssignmentEditor path={"/instance-controls/" + instanceControlId} onChanged={refreshVerification} />
     <Tabs className="gap-5" onValueChange={setActiveTab} value={activeTab}>
-      <TabsList aria-label="통제 항목 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
+      <TabsList ref={tabListRef} aria-label="통제 항목 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="overview">개요</TabsTrigger>
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="evidence">증적</TabsTrigger>
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="test">검증·재시험</TabsTrigger>
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="issue">개선·예외</TabsTrigger>
         <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
+        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="settings">설정</TabsTrigger>
       </TabsList>
 
       <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} verification={verification} assist={assist} /></TabsContent>
@@ -484,6 +500,16 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       <TabsContent className="mt-0" value="issue"><ControlIssuesPanel controlId={identity.id} /></TabsContent>
 
       <TabsContent className="mt-0" value="history"><ControlHistoryPanel controlId={identity.id} /></TabsContent>
+
+      <TabsContent className="mt-0 min-w-0" value="settings">
+        <section aria-labelledby="control-settings-title" className="max-w-3xl space-y-4">
+          <div className="space-y-1">
+            <h2 className="text-lg font-semibold" id="control-settings-title">담당자 및 권한</h2>
+            <p className="text-sm text-muted-foreground">이 통제의 담당자를 확인하고 변경합니다.</p>
+          </div>
+          <AssignmentEditor path={"/instance-controls/" + instanceControlId} onChanged={refreshVerification} />
+        </section>
+      </TabsContent>
     </Tabs>
 
   </div>;

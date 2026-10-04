@@ -1,0 +1,35 @@
+{
+  "fixture": "loopback read-only",
+  "checks": [
+    {
+      "name": "settings-desktop",
+      "width": 1440,
+      "scrollWidth": 1440
+    },
+    {
+      "name": "settings-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "settings-direct-link-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    },
+    {
+      "name": "settings-read-only-mobile-320",
+      "width": 320,
+      "scrollWidth": 320
+    }
+  ],
+  "errors": [],
+  "behaviors": [
+    "tab order",
+    "keyboard navigation",
+    "settings-only editor",
+    "same-owner disabled",
+    "new-owner selection",
+    "direct link",
+    "read-only permission"
+  ]
+}
