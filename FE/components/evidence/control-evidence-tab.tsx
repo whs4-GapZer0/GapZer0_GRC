@@ -174,19 +174,22 @@ export function ControlEvidenceTab({ automatedCollection = false, instanceContro
           const usable = item.usable_version;
           const status = latestStatusLabel(latest, usable);
           const canReview = latest?.review_status === "pending_review" && (EVIDENCE_API_MODE === "live" ? latest.permissions?.can_execute === true : latest.reviewer?.id === CURRENT_USER.id);
+          const collected = item.evidence_asset.source_type === "connector";
           return <article className="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center" key={item.evidence_link.id}>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2"><p className="font-semibold">{item.evidence_asset.title}</p><EvidenceBadge {...status} /></div>
+              {/* Collected evidence is judged by its test run: no review state, no usable-version wording. */}
+              <div className="flex flex-wrap items-center gap-2"><p className="font-semibold">{item.evidence_asset.title}</p>{collected && latest?.review_status === "pending_review" ? <EvidenceBadge label="자동 판정" tone="neutral" /> : <EvidenceBadge {...status} />}</div>
               <p className="mt-1 text-sm text-muted-foreground">
-                최신 <strong className="text-foreground">{latest ? `v${latest.version_no}` : "—"}</strong> · 사용 가능 <strong className="text-foreground">{usable ? `v${usable.version_no}` : "없음"}</strong>
-                {" · "}유효기한 <span className={validityTone(usable?.validity_status) === "danger" ? "text-destructive" : undefined}>{validityLabel(usable?.validity_status, usable?.expires_at)}</span>
+                최신 <strong className="text-foreground">{latest ? `v${latest.version_no}` : "—"}</strong>
+                {collected ? null : <> · 사용 가능 <strong className="text-foreground">{usable ? `v${usable.version_no}` : "없음"}</strong>
+                {" · "}유효기한 <span className={validityTone(usable?.validity_status) === "danger" ? "text-destructive" : undefined}>{validityLabel(usable?.validity_status, usable?.expires_at)}</span></>}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{item.evidence_asset.asset_key} · {sourceLabel(item.evidence_asset.source_type, item.evidence_asset.connector)} · {submitterName(item.evidence_link.linked_by)} {formatDate(item.evidence_link.linked_at)} 연결{item.evidence_asset.active_usage_count > 1 ? <span className="font-medium text-foreground"> · {item.evidence_asset.active_usage_count}개 통제에서 재사용 중</span> : null}</p>
             </div>
             <div className="flex flex-wrap gap-2 lg:justify-end">
               {!automatedCollection && canReview ? <><Button onClick={() => reviewLatest(item, "accepted")} size="sm" type="button"><CheckCircle2 aria-hidden="true" /> v{latest.version_no} 확인</Button><Button onClick={() => setRejectTarget({ id: latest.id, version_no: latest.version_no })} size="sm" type="button" variant="outline"><XCircle aria-hidden="true" /> 반려</Button></> : null}
               <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={`/evidence?evidence=${encodeURIComponent(item.evidence_asset.id)}&instance=${encodeURIComponent(instanceId)}`}>Evidence Version 보기 <ArrowRight aria-hidden="true" /></a>
-              {!automatedCollection ? <Button disabled={!canExecute} aria-label={`${item.evidence_asset.title} 연결 해제`} onClick={() => run(async () => { await unlinkEvidence(item.evidence_link.id); return `연결 해제: ${item.evidence_asset.title}. 과거 감사 기준 시점의 연결 이력은 유지됩니다.`; })} size="sm" type="button" variant="ghost"><Unlink aria-hidden="true" /> 해제</Button> : null}
+              {!automatedCollection && !collected ? <Button disabled={!canExecute} aria-label={`${item.evidence_asset.title} 연결 해제`} onClick={() => run(async () => { await unlinkEvidence(item.evidence_link.id); return `연결 해제: ${item.evidence_asset.title}. 과거 감사 기준 시점의 연결 이력은 유지됩니다.`; })} size="sm" type="button" variant="ghost"><Unlink aria-hidden="true" /> 해제</Button> : null}
             </div>
           </article>;
         })}

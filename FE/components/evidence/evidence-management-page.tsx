@@ -74,6 +74,9 @@ const statusFilterLabel: Record<StatusFilter, string> = {
   expired: "만료",
 };
 
+/** Asset key prefix the verification worker gives to the snapshot it keeps for each automatic test run. */
+const SNAPSHOT_PREFIX = "LIVE-VERIFICATION-";
+
 const sourceFilterLabel: Record<"all" | EvidenceSourceType, string> = {
   all: "수집 방식 전체",
   manual_upload: "파일 업로드",
@@ -105,6 +108,9 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
   const router = useRouter();
   const searchParams = useSearchParams();
   const [items, setItems] = useState(initialItems);
+  // Each automatic test run stores its own snapshot as evidence; hidden by default so documents are not buried under them.
+  const [showSnapshots, setShowSnapshots] = useState(false);
+  const snapshotCount = items.filter((item) => item.asset_key.startsWith(SNAPSHOT_PREFIX)).length;
   const [summary, setSummary] = useState(initialSummary);
   const [overdue, setOverdue] = useState(initialOverdue);
   const [view, setView] = useState<View>(searchParams?.get("view") === "overdue" ? "overdue" : "list");
@@ -229,6 +235,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
           <SelectTrigger aria-label="수집 방식" className="lg:w-44"><SelectValue /></SelectTrigger>
           <SelectContent>{(Object.keys(sourceFilterLabel) as Array<keyof typeof sourceFilterLabel>).map((key) => <SelectItem key={key} value={key}>{sourceFilterLabel[key]}</SelectItem>)}</SelectContent>
         </Select>
+        {snapshotCount > 0 ? <Button onClick={() => setShowSnapshots((shown) => !shown)} size="sm" type="button" variant="outline">{showSnapshots ? "판정 스냅샷 숨기기" : `판정 스냅샷 ${snapshotCount}건 보기`}</Button> : null}
         <div className="relative flex-1"><Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden="true" /><Input aria-label="증적명 검색" className="pl-9" onChange={(event) => setQuery(event.target.value)} placeholder="증적명 또는 EVD 번호 검색" value={query} /></div>
       </section>
 
@@ -248,7 +255,7 @@ export function EvidenceManagementPage({ initialItems, initialSummary, initialOv
               </TableRow>
             </TableHeader>
             <TableBody>
-              {items.map((item) => {
+              {(showSnapshots ? items : items.filter((item) => !item.asset_key.startsWith(SNAPSHOT_PREFIX))).map((item) => {
                 // Collected evidence is judged by its test run and nobody reviews it here, so "waiting for review" would be wrong.
                 const latestStatus = item.source_type === "connector" && item.latest_version?.review_status === "pending_review"
                   ? { label: "자동 판정", tone: "neutral" as const }
@@ -443,11 +450,11 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
         <CardTitle className="text-lg">{detail.title}</CardTitle>
         <div className="evidence-version-callout mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-sm">
           <span>최신 <strong>{latest ? `v${latest.version_no}` : "—"}</strong></span>
-          <span aria-hidden="true" className="text-muted-foreground">·</span>
-          <span>사용 가능 <strong>{usable ? `v${usable.version_no}` : "없음"}</strong></span>
+          {automatic ? null : <><span aria-hidden="true" className="text-muted-foreground">·</span>
+          <span>사용 가능 <strong>{usable ? `v${usable.version_no}` : "없음"}</strong></span></>}
           {usable ? <span className="text-xs text-muted-foreground">({validityLabel(usable.validity_status, usable.expires_at)})</span> : null}
         </div>
-        {detail.usages.length > 1 ? <p className="evidence-reuse-note rounded-lg border px-3 py-2 text-xs leading-5"><Link2 className="mr-1 inline size-3.5" aria-hidden="true" />연결된 <strong>{detail.usages.length}개 통제</strong>에서 이 증적을 재사용합니다. 새 버전은 모든 통제에서 조회되고, 확인이 끝나야 사용 가능한 버전에 반영됩니다.</p> : null}
+        {detail.usages.length > 1 ? <p className="evidence-reuse-note rounded-lg border px-3 py-2 text-xs leading-5"><Link2 className="mr-1 inline size-3.5" aria-hidden="true" />연결된 <strong>{detail.usages.length}개 통제</strong>에서 이 증적을 재사용합니다.{automatic ? "" : " 새 버전은 모든 통제에서 조회되고, 확인이 끝나야 사용 가능한 버전에 반영됩니다."}</p> : null}
       </CardHeader>
       <CardContent className="space-y-5 pt-5">
         <div className="flex flex-wrap gap-2">
@@ -494,7 +501,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
               <dl className="mt-2 grid grid-cols-[5.5rem_1fr] gap-x-2 gap-y-1 text-xs">
                 <dt className="text-muted-foreground">제출</dt><dd>{formatDateTime(version.submitted_at)} · {submitterName(version.submitted_by)}</dd>
                 {version.source_generated_at ? <><dt className="text-muted-foreground">원본 생성</dt><dd>{formatDateTime(version.source_generated_at)} <span className="text-muted-foreground">(수집 {formatDateTime(version.collected_at)})</span></dd></> : null}
-                <dt className="text-muted-foreground">확인</dt><dd>{version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>
+                <dt className="text-muted-foreground">확인</dt><dd>{automatic && !version.reviewed_by ? "자동 판정 (검증·재시험 탭)" : version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>
                 {version.coverage ? <><dt className="text-muted-foreground">대상 기간</dt><dd>{formatDate(version.coverage.start)} ~ {formatDate(version.coverage.end)}</dd></> : null}
                 <dt className="text-muted-foreground">유효기한</dt><dd>{version.expires_at ? `${formatDate(version.expires_at)} (${validityLabel(version.validity_status, version.expires_at)})` : "미지정"}</dd>
                 <dt className="text-muted-foreground">원본</dt><dd className="min-w-0">{version.storage_state === "stored" ? <span className="break-all">{version.file_name} · {formatBytes(version.size_bytes)} · <span className="font-mono">{shortDigest(version.digest)}</span> · {contentStatusLabel[version.content_status]}</span> : <span className="text-destructive">원본 미보관 · <span className="break-all">{version.original_url}</span></span>}</dd>

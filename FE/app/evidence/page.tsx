@@ -17,7 +17,9 @@ export default async function EvidencePage() {
     items = page.data;
     summary = nextSummary;
     overdue = overduePage.data;
-    initialDetail = items[0] ? (await getEvidence(items[0].id)) ?? null : null;
+    // Judgement snapshots are hidden in the list by default, so open the first document instead of one of them.
+    const first = items.find((item) => !item.asset_key.startsWith("LIVE-VERIFICATION-")) ?? items[0];
+    initialDetail = first ? (await getEvidence(first.id)) ?? null : null;
   } catch (error) {
     // Live mode: render the page with the reason instead of an error screen.
     initialNotice = { kind: "error", message: error instanceof ApiProblem ? `${error.message} (${error.status} ${error.code})` : "증적 데이터를 불러오지 못했습니다." };
