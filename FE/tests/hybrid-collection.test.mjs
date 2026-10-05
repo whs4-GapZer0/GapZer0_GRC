@@ -16,6 +16,7 @@ const vite = await createServer({
 });
 const { DomainVerificationDashboard, getControlVerificationProfile } = await vite.ssrLoadModule("/components/control-verification-dashboard.tsx");
 const { ExistingDomainTestReview } = await vite.ssrLoadModule("/components/existing-domain-test-review.tsx");
+const { describeSourceReference } = await vite.ssrLoadModule("/lib/source-reference-display.ts");
 
 function reviewMarkup(id, title, domain, props = {}) {
   return renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control: { id, title, domain }, ...props }));
@@ -137,7 +138,7 @@ for (const [controlId, domain, item] of liveBoards) {
     assert.doesNotMatch(markup, /EMP-0142|EMP-0189|EMP-0211|openssl|rds-customer-prod|ec2-batch-worker/);
     assert.ok(markup.includes(item.target), "target은 매트릭스 행 이름");
     assert.ok(markup.includes(item.summary), "summary는 판정 근거");
-    assert.ok(markup.includes(item.reference), "reference는 원본 참조");
+    assert.ok(markup.includes(describeSourceReference(item.reference, { source: item.source }).label), "출처는 원본 참조의 읽기 쉬운 이름");
     assert.ok(markup.includes(item.source), "source는 수집 원천");
     assert.match(markup, item.judgment === "failed" ? /개선 필요/ : /통과/);
   });
@@ -152,7 +153,7 @@ for (const [controlId, domain, item] of liveBoards) {
     const awaiting = reviewMarkup(controlId, controlId, domain, { verification: sourced });
     assert.match(awaiting, /검증 원천은 정의되어 있지만, 구성된 제공자가 아직 수집 결과를 반환하지 않았습니다/);
     assert.match(awaiting, /aria-label="검증 원천"/);
-    assert.ok(awaiting.includes("Fixture Provider") && awaiting.includes("원본: fixture:read"), "required_sources 배지");
+    assert.ok(awaiting.includes("Fixture Provider") && awaiting.includes("Fixture Provider · 조회 기록"), "required_sources 배지");
     for (const value of ["시험 방법", "표본", "통과 기준", "원천 대조", "대상 전체", "실패 없음"]) assert.ok(!awaiting.includes(value), `제거한 시험 정의 카드: ${value}`);
 
     const loading = reviewMarkup(controlId, controlId, domain, { verificationLoading: true });

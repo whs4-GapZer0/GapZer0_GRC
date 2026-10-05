@@ -42,6 +42,12 @@ GapZer0 Framework v0.1 기반의 GRC 운영 화면입니다. 인스턴스, 통�
 
 검증: `npm run test:framework`.
 
+## 원본 출처 표시
+
+검증·재시험, 기준선, 검증 경고, 개선과제, 증적 버전과 감사 묶음의 출처는 `components/reference-link.tsx`를 사용합니다. `lib/source-reference-display.ts`에서 API 참조·S3 주소·문서 링크를 읽기 쉬운 이름으로 바꾸고, 정보 아이콘에서 전체 원본 참조를 확인할 수 있습니다. HTTPS 링크는 원래 주소로 열리며 저장 데이터와 감사 내보내기 값은 그대로 유지됩니다.
+
+표시 규칙 검증은 `npm run test:sources`로 실행합니다. 브라우저 검증은 FE 디렉터리에서 `node tests/browser-source-reference.mjs --serve`로 샘플 화면을 띄운 뒤, Playwright와 Chromium이 준비된 환경의 다른 터미널에서 `node tests/browser-source-reference.mjs`를 실행합니다. 실제 컴포넌트의 원본 확인·링크·키보드 조작·모바일 표시를 검사하며 서버나 제공자 API를 호출하지 않습니다.
+
 ## 실행 및 검증
 
 Node.js 22.13.0 이상이 필요합니다.

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Archive, CheckCircle2, Download, FilePlus2, FileUp, History, Link2, RefreshCw, Search, Send, ShieldCheck, XCircle } from "lucide-react";
 
+import { ReferenceLink } from "@/components/reference-link";
 import { PageHeader } from "@/components/page-header";
 import { currentUserName, useCurrentUser } from "@/components/current-user";
 import { ClassificationSelect, ControlPicker, CreateRequestDialog, LinkControlsDialog, PeriodFields, useLinkableControls } from "@/components/evidence/evidence-forms";
@@ -504,7 +505,7 @@ function EvidenceDetailPanel({ detail, job, onAccept, onReject, onNewVersion, on
                 <dt className="text-muted-foreground">확인</dt><dd>{automatic && !version.reviewed_by ? "자동 판정 (검증·재시험 탭)" : version.reviewed_by ? `${formatDateTime(version.reviewed_at)} · ${version.reviewed_by.display_name}` : `대기 · 확인자 ${version.reviewer?.display_name ?? "미지정"}`}</dd>
                 {version.coverage ? <><dt className="text-muted-foreground">대상 기간</dt><dd>{formatDate(version.coverage.start)} ~ {formatDate(version.coverage.end)}</dd></> : null}
                 <dt className="text-muted-foreground">유효기한</dt><dd>{version.expires_at ? `${formatDate(version.expires_at)} (${validityLabel(version.validity_status, version.expires_at)})` : "미지정"}</dd>
-                <dt className="text-muted-foreground">원본</dt><dd className="min-w-0">{version.storage_state === "stored" ? <span className="break-all">{version.file_name} · {formatBytes(version.size_bytes)} · <span className="font-mono">{shortDigest(version.digest)}</span> · {contentStatusLabel[version.content_status]}</span> : <span className="text-destructive">원본 미보관 · <span className="break-all">{version.original_url}</span></span>}</dd>
+                <dt className="text-muted-foreground">원본</dt><dd className="min-w-0">{version.storage_state === "stored" ? <span className="break-all">{version.file_name} · {formatBytes(version.size_bytes)} · <span className="font-mono">{shortDigest(version.digest)}</span> · {contentStatusLabel[version.content_status]}</span> : <span className="block space-y-1"><span className="block text-destructive">원본 미보관</span><ReferenceLink reference={version.original_url} /></span>}</dd>
               </dl>
               {version.review_comment ? <p className={cn("mt-2 rounded-md px-2 py-1.5 text-xs", version.review_status === "rejected" ? "bg-destructive/5 text-destructive" : "bg-muted")}>{version.review_status === "rejected" ? "반려 사유: " : "확인 메모: "}{version.review_comment}</p> : null}
             </li>)}

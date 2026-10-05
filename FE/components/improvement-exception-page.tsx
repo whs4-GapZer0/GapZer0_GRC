@@ -4,6 +4,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
+import { ReferenceLink } from "@/components/reference-link";
 import { PageHeader } from "@/components/page-header";
 import { FormField as Field } from "@/components/form-field";
 import { StatusBadge } from "@/components/status-badge";
@@ -28,7 +29,7 @@ function Details({ issue, run, now }: { issue: Issue; run: (command: Command) =>
     <dl className="grid grid-cols-2 gap-2 text-sm">
       <dt>담당자</dt><dd>{issue.owner}</dd><dt>기한</dt><dd>{issue.dueOn}</dd>
       <dt>출처</dt><dd>실패 시험</dd>
-      <dt>출처 근거</dt><dd className="break-words">{issue.sourceReference}</dd>
+      <dt>출처 근거</dt><dd className="break-words"><ReferenceLink reference={issue.sourceReference} source="실패 시험" /></dd>
     </dl>
     <p className="text-sm whitespace-pre-wrap">{issue.rationale}</p>
     <a className="text-sm underline" href={`/control-items/${issue.controlId}`}>통제 상세 보기</a>

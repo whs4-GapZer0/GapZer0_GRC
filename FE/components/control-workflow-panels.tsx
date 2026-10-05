@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useApiList } from "@/hooks/use-api-list";
 import { useAssignment } from "@/lib/business-permissions";
+import { ReferenceLink } from "@/components/reference-link";
 import { AssignmentEditor } from "@/components/assignment-editor";
 import type { InstanceControlRegisterRow } from "@/lib/api-types";
 import { endOfLocalDay } from "@/lib/evidence-display";
@@ -457,7 +458,15 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
     {notice && <p role="status" className="rounded border p-3">{notice}</p>}
     {notifications.length > 0 && <section className="rounded border border-judgment-pending-border bg-judgment-pending-background p-4 text-judgment-pending-foreground"><h3 className="font-semibold">예외 만료·재검토 대상 {notifications.length}건</h3><ul>{notifications.map(item => <li key={item.id}><Button variant="link" className="h-auto min-h-6 justify-start p-0 text-left whitespace-normal text-foreground underline" onClick={() => { setTab("exceptions"); if (item.issue_id) selectIssue(item.issue_id); }}>{item.instance_control.instance_name} · {item.instance_control.name} · {item.expiry_state === "expired" ? "만료" : "7일 이내 만료"} · {(item.expiry_at?.slice(0, 10) ?? "미지정")}</Button></li>)}</ul></section>}
     {controlId && <section className="rounded-lg border bg-card p-4"><h3 className="font-semibold">검증 경고</h3>
-      {alerts.loading ? <p>경고를 불러오는 중입니다.</p> : !alerts.data.length ? <p className="mt-2 text-sm">등록된 검증 경고가 없습니다.</p> : <ul className="mt-3 space-y-3">{alerts.data.map(alert => <li className="rounded border p-3" key={alert.id}><strong>{alert.title}</strong><p className="my-2 text-sm">{alert.finding_summary}</p><p className="text-xs">{alert.source_reference}</p>{alert.resolution_state === "open" && assignment.data?.permissions.can_execute ? <div className="mt-3 flex gap-2"><Button onClick={() => setTarget({ alert, kind: "issue" })}>개선과제 등록</Button><Button variant="outline" onClick={() => setTarget({ alert, kind: "exception" })}>예외 처리</Button></div> : <Button variant="link" onClick={() => alert.resolution_id && selectIssue(alert.resolution_id)}>등록된 과제 보기</Button>}</li>)}</ul>}
+      {alerts.loading ? <p>경고를 불러오는 중입니다.</p> : !alerts.data.length ? <p className="mt-2 text-sm">등록된 검증 경고가 없습니다.</p> : <ul className="mt-3 space-y-3">{alerts.data.map(alert => <li className="rounded border p-3" key={alert.id}>
+        <strong>{alert.title}</strong>
+        <p className="my-2 text-sm">{alert.finding_summary}</p>
+        <p className="text-xs text-muted-foreground">출처: <ReferenceLink reference={alert.source_reference} source="검증 결과" /></p>
+        {alert.resolution_state === "open" && assignment.data?.permissions.can_execute ? <div className="mt-3 flex gap-2">
+          <Button onClick={() => setTarget({ alert, kind: "issue" })}>개선과제 등록</Button>
+          <Button variant="outline" onClick={() => setTarget({ alert, kind: "exception" })}>예외 처리</Button>
+        </div> : <Button variant="link" onClick={() => alert.resolution_id && selectIssue(alert.resolution_id)}>등록된 과제 보기</Button>}
+      </li>)}</ul>}
     </section>}
     {target && <Registration key={target.alert.id + target.kind + (target.existingIssue?.id ?? "")} target={target} onCancel={() => setTarget(null)} onSaved={() => { setTarget(null); setSelected(null); setNotice("DB에 저장했습니다."); setRevision(value => value + 1); }} />}
     <div className="flex gap-2"><Button variant={tab === "issues" ? "default" : "outline"} onClick={() => setTab("issues")}>개선과제 목록</Button><Button variant={tab === "exceptions" ? "default" : "outline"} onClick={() => setTab("exceptions")}>예외 목록</Button></div>

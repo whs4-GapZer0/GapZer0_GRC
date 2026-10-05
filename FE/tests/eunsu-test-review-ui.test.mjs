@@ -34,7 +34,7 @@ test("은서 대상 통제와 기존 실시간 보드만 라이브 관측을 사
 
 test("물리 보드가 실제 원천·참조·시각·상태와 시뮬레이션 표기를 렌더링한다", () => {
   const markup = renderToStaticMarkup(React.createElement(ExistingDomainTestReview, { control, verification: verification() }));
-  for (const value of [observation.source, observation.target, observation.reference, observation.summary, "Finding TB-42", "high", "시뮬레이션", "개선 필요", "2026. 10. 1."]) assert.match(markup, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  for (const value of [observation.source, observation.target, "ThingsBoard 알림 · 42", observation.summary, "Finding TB-42", "high", "시뮬레이션", "개선 필요", "2026. 10. 1."]) assert.match(markup, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(markup, /door-hq-01|rds-customer-prod|SCAN-TVM|2 \/ 3|2026-09-27/);
 });
 
@@ -48,7 +48,7 @@ test("IEM-C-04는 고정 예시 대신 저장된 Flow Log 관측과 실패 판�
     verification: verification({ live_observations: [flowLog] }),
   }));
 
-  for (const value of ["네트워크 이상 탐지 검증 매트릭스", flowLog.source, flowLog.reference, flowLog.summary, "개선 필요"]) assert.match(markup, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  for (const value of ["네트워크 이상 탐지 검증 매트릭스", flowLog.source, "CloudWatch 로그 분석", flowLog.summary, "개선 필요"]) assert.match(markup, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(markup, /vpc-prod|vnet-customer|48분 수집 공백/);
 });
 

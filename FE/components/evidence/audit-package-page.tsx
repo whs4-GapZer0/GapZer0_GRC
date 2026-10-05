@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Download, FileArchive, FileSpreadsheet, FileWarning, Eye, Lock } from "lucide-react";
 
+import { ReferenceLink } from "@/components/reference-link";
 import { PageHeader } from "@/components/page-header";
 import { EvidenceBadge, NoticeBar, SampleDataBadge, problemNotice, type Notice } from "@/components/evidence/evidence-shared";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -106,7 +107,7 @@ export function AuditPackagePage({ instances }: { instances: Array<{ id: string;
             <TableBody>
               {preview.rows.map((row, index) => <TableRow key={`${row.instance_control_id}-${row.evidence_asset_id ?? "none"}-${index}`}>
                 <TableCell className="px-4 py-3"><p className="font-medium">{row.control_key}</p><p className="text-xs text-muted-foreground">{row.control_title}</p></TableCell>
-                <TableCell className="text-sm">{row.evidence_title ?? "—"}{row.original_url ? <span className="block break-all text-xs text-muted-foreground">{row.original_url}</span> : null}</TableCell>
+                <TableCell className="text-sm">{row.evidence_title ?? "—"}{row.original_url ? <span className="mt-1 block text-xs text-muted-foreground"><ReferenceLink reference={row.original_url} /></span> : null}</TableCell>
                 <TableCell className="text-sm font-semibold">{row.version_no ? `v${row.version_no}` : "—"}</TableCell>
                 <TableCell className="text-sm">{row.test_status ? <>{testLabel[row.test_status]}<span className="block text-xs text-muted-foreground">{formatDate(row.tested_at ?? null)}</span></> : <span className="text-muted-foreground">시험 없음</span>}</TableCell>
                 <TableCell className="px-4">{row.result === "included" ? <EvidenceBadge label="포함" tone="ok" /> : <EvidenceBadge label={`누락 · ${missingReasonLabel[row.missing_reason!]}`} tone="danger" />}</TableCell>

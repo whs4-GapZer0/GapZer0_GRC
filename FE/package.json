@@ -15,7 +15,8 @@
     "test:design-system": "node --test tests/design-system-audit.test.mjs",
     "test:workflow": "node --experimental-strip-types --test tests/local-workflow.test.mjs",
     "test:framework": "node --experimental-strip-types --test tests/framework-navigation.test.mjs tests/framework-order.test.mjs",
-    "test:ai": "node --experimental-strip-types --test tests/ai-assist.test.mjs tests/ai-proxy.test.mjs tests/control-task-overview.test.mjs"
+    "test:ai": "node --experimental-strip-types --test tests/ai-assist.test.mjs tests/ai-proxy.test.mjs tests/control-task-overview.test.mjs",
+    "test:sources": "node --experimental-strip-types --test tests/source-reference-display.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
