@@ -365,7 +365,7 @@ class LiveVerificationCollectorTest(unittest.TestCase):
                 "RouteTableId": "rtb-123",
                 "Routes": [{"GatewayId": "igw-123", "DestinationCidrBlock": "0.0.0.0/0"}],
             }],
-            flow_logs=[{"FlowLogStatus": "ACTIVE", "ResourceId": "vpc-123", "TrafficType": "ALL"}],
+            flow_logs=[{"FlowLogId": "fl-123", "FlowLogStatus": "ACTIVE", "ResourceId": "vpc-123", "TrafficType": "ALL", "DeliverLogsStatus": "SUCCESS"}],
             vpcs=[{"VpcId": "vpc-123"}],
         )
         with patch.object(live, "_netbox_network_baseline", return_value=(_netbox_baseline(), "42")):
@@ -379,7 +379,7 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertIn("인터넷 게이트웨이 허용", baseline[0]["summary"])
         self.assertIn("공개 TCP 80, 443", baseline[0]["summary"])
         self.assertIn("공개 UDP 없음", baseline[0]["summary"])
-        self.assertIn("VPC Flow Log(ACTIVE·ALL) 필수", baseline[0]["summary"])
+        self.assertIn("VPC Flow Log(ACTIVE·ALL·전달 성공) 필수", baseline[0]["summary"])
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
     @patch("gapzero.verification.live.boto3.client")

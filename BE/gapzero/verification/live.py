@@ -213,7 +213,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     "SNS-C-01": ControlProfile(
         method="AWS VPC 네트워크 규칙과 NetBox 승인 기준선 대조",
         sample="NetBox 기준선에 등록된 AWS VPC의 보안그룹·NACL·경로·Flow Log 전체",
-        pass_criteria="외부 공개 SSH/RDP·DB 관리 포트와 NetBox 기준선 밖 인바운드 규칙이 없고, 요구된 VPC Flow Log가 활성 상태여야 합니다.",
+        pass_criteria="외부 공개 SSH/RDP·DB 관리 포트와 NetBox 기준선 밖 인바운드 규칙이 없고, 요구된 VPC의 ALL Traffic Flow Log가 ACTIVE이면서 전달 상태가 SUCCESS여야 합니다(존재만으로는 통과하지 않음).",
         required_sources=(
             RequiredSource("NetBox Config Context", "/api/extras/config-contexts/{id}/"),
             RequiredSource("AWS EC2 Security Groups", "ec2:DescribeSecurityGroups"),
@@ -244,7 +244,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     "AST-E-01": ControlProfile(
         method="AWS 네트워크 구성·NetBox 자산대장 대조 + 승인된 구성도 수동 검토",
         sample="승인된 AWS 자산 범위의 NACL·VPC·EC2 인스턴스 전체",
-        pass_criteria="자산대장 등록 구성과 실제 구성이 일치하고, NACL이 인터넷 전체의 SSH/RDP를 허용하지 않으며 VPC Flow Logs가 활성이어야 합니다.",
+        pass_criteria="자산대장 등록 구성과 실제 구성이 일치하고, NACL이 인터넷 전체의 SSH/RDP를 허용하지 않으며 각 VPC의 ALL Traffic Flow Log가 ACTIVE이면서 전달 상태가 SUCCESS여야 합니다.",
         required_sources=(
             RequiredSource("AWS EC2 Network ACL", "ec2:DescribeNetworkAcls"),
             RequiredSource("AWS VPC Flow Logs", "ec2:DescribeFlowLogs"),
@@ -342,10 +342,11 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         required_sources=(RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),),
     ),
     "IEM-C-07": ControlProfile(
-        method="Microsoft Graph·Wazuh event source 최신성 확인",
-        sample="같은 제한된 시간창의 두 event source",
-        pass_criteria="두 source 모두 읽히고 조직이 정한 최신성 기준을 충족해야 합니다.",
+        method="AWS CloudTrail 추적 동작 확인 + Microsoft Graph·Wazuh event source의 최신 기록 시각 대조",
+        sample="계정의 CloudTrail 추적 전체와 최신성 기준 시간창(기본 24시간)의 두 event source",
+        pass_criteria="멀티리전 관리 이벤트(읽기·쓰기) 추적이 하나 이상 로깅 중이고 전달 오류 없이 실재하는 S3 버킷으로 24시간 안에 로그를 전달했으며, Graph·Wazuh 두 source 모두 최신성 기준 안의 기록이 있어야 합니다. API 응답이나 추적 존재만으로는 통과하지 않습니다.",
         required_sources=(
+            RequiredSource("AWS CloudTrail", "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus, cloudtrail:GetEventSelectors, s3:GetBucketLocation"),
             RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)"),
             RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),
         ),
@@ -794,7 +795,7 @@ def _netbox_network_baseline_observations(baseline: dict[str, dict[str, Any]], c
             f"인터넷 게이트웨이 {'허용' if policy['allow_internet_gateway'] else '금지'} · "
             f"공개 TCP {ports(policy['allowed_public_tcp_ports'])} · "
             f"공개 UDP {ports(policy['allowed_public_udp_ports'])} · "
-            f"VPC Flow Log(ACTIVE·ALL) {'필수' if policy['require_vpc_flow_logs'] else '예외 승인'}.",
+            f"VPC Flow Log(ACTIVE·ALL·전달 성공) {'필수' if policy['require_vpc_flow_logs'] else '예외 승인'}.",
             kind="network_baseline",
         )
         for vpc_id, policy in sorted(baseline.items())
@@ -1027,23 +1028,97 @@ def _route_table_observations(client: Any, baseline: dict[str, dict[str, Any]] |
         return [observation("AWS VPC Route Tables", "AWS account", "ec2:DescribeRouteTables", "inconclusive", str(safe))]
 
 
+# ``FlowLogStatus`` has a single documented value, ``ACTIVE``: it says the
+# flow log exists, not that its records arrive.  Delivery is reported
+# separately.  AWS documents these three ``DeliverLogsErrorMessage`` values;
+# any other text is reduced to a generic description because provider error
+# text is never surfaced verbatim.
+FLOW_LOG_DELIVERY_ERRORS = {
+    "Access error": "Access error: Flow Log 역할에 대상에 기록할 권한이 없습니다",
+    "Rate limited": "Rate limited: 대상 서비스가 기록을 제한하고 있습니다",
+    "Unknown error": "Unknown error: AWS 내부 전달 오류입니다",
+}
+
+
+@dataclass(frozen=True)
+class FlowLogDelivery:
+    """Whether one Flow Log is proven to deliver records."""
+
+    flow_log_id: str
+    resource_id: str
+    traffic_type: str
+    state: str  # "delivering", "failed" or "unknown"
+    detail: str
+
+
+def _flow_log_delivery(flow_log: dict[str, Any]) -> FlowLogDelivery:
+    """Classify a DescribeFlowLogs item by delivery, not by existence.
+
+    Only ``ACTIVE`` with ``DeliverLogsStatus == "SUCCESS"`` counts as a log
+    that is being written.  ``FAILED`` is a defect.  An absent or unexpected
+    delivery status cannot be proven either way and stays ``unknown``.
+    """
+
+    flow_log_id = str(flow_log.get("FlowLogId") or "unknown")
+    resource_id = str(flow_log.get("ResourceId") or "")
+    traffic_type = str(flow_log.get("TrafficType") or "")
+    if flow_log.get("FlowLogStatus") != "ACTIVE":
+        return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "failed", "Flow Log 상태가 ACTIVE가 아닙니다")
+    status = flow_log.get("DeliverLogsStatus")
+    if status == "SUCCESS":
+        return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "delivering", "전달 상태 SUCCESS")
+    if status == "FAILED":
+        message = flow_log.get("DeliverLogsErrorMessage")
+        detail = FLOW_LOG_DELIVERY_ERRORS.get(message, "전달 오류가 보고되었습니다") if isinstance(message, str) else "전달 오류가 보고되었습니다"
+        return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "failed", f"전달 실패({detail})")
+    return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "unknown", "전달 상태(DeliverLogsStatus)가 응답에 없습니다")
+
+
+def _flow_log_deliveries(client: Any) -> list[FlowLogDelivery]:
+    return [
+        _flow_log_delivery(flow_log)
+        for page in client.get_paginator("describe_flow_logs").paginate()
+        for flow_log in page.get("FlowLogs", [])
+        if isinstance(flow_log, dict)
+    ]
+
+
+def _vpc_flow_log_judgment(vpc_id: str, deliveries: list[FlowLogDelivery], *, require_all_traffic: bool) -> tuple[str, str, str]:
+    """Return (judgment, reference, summary) for one VPC's required Flow Log.
+
+    The VPC passes when at least one VPC-scope log of the required traffic
+    type is delivering.  Otherwise a log that exists but cannot deliver is
+    named in the failure, because a delivering-looking log that writes
+    nothing is exactly the false pass this check exists to prevent.
+    """
+
+    scope = [item for item in deliveries if item.resource_id == vpc_id]
+    eligible = [item for item in scope if item.traffic_type == "ALL" or not require_all_traffic]
+    label = "ALL Traffic Flow Log" if require_all_traffic else "Flow Log"
+    delivering = next((item for item in eligible if item.state == "delivering"), None)
+    if delivering:
+        return "passed", f"ec2:flow-log/{delivering.flow_log_id}", f"VPC {vpc_id}의 {label} {delivering.flow_log_id}가 ACTIVE이고 전달 상태가 SUCCESS입니다."
+    broken = next((item for item in eligible if item.state == "failed"), None)
+    if broken:
+        return "failed", f"ec2:flow-log/{broken.flow_log_id}", f"VPC {vpc_id}의 {label} {broken.flow_log_id}가 있지만 {broken.detail}. 로그가 쌓이지 않으므로 통과로 볼 수 없습니다."
+    unknown = next((item for item in eligible if item.state == "unknown"), None)
+    if unknown:
+        return "inconclusive", f"ec2:flow-log/{unknown.flow_log_id}", f"VPC {vpc_id}의 {label} {unknown.flow_log_id}는 {unknown.detail}. 기록이 전달되는지 확인하지 못했습니다."
+    partial = sorted({item.traffic_type or "미상" for item in scope})
+    extra = f" (트래픽 유형 {', '.join(partial)} Flow Log만 있습니다)" if partial else ""
+    return "failed", f"ec2:vpc/{vpc_id}", f"VPC {vpc_id}에서 전달 중인 {label}를 찾지 못했습니다{extra}."
+
+
 def _flow_log_observations(client: Any, baseline: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
     try:
-        active_vpc_logs: dict[str, set[str]] = {}
-        paginator = client.get_paginator("describe_flow_logs")
-        for page in paginator.paginate():
-            for flow_log in page.get("FlowLogs", []):
-                resource_id = flow_log.get("ResourceId")
-                if flow_log.get("FlowLogStatus") == "ACTIVE" and isinstance(resource_id, str) and resource_id.startswith("vpc-"):
-                    active_vpc_logs.setdefault(resource_id, set()).add(str(flow_log.get("TrafficType", "")))
+        deliveries = _flow_log_deliveries(client)
         results = []
         for vpc_id, policy in baseline.items():
             if not policy["require_vpc_flow_logs"]:
-                results.append(observation("AWS VPC Flow Logs", "VPC Flow Log", "ec2:DescribeFlowLogs", "passed", "이 VPC의 Flow Log 요구사항은 NetBox 기준선에서 명시적으로 면제되었습니다."))
-            elif "ALL" in active_vpc_logs.get(vpc_id, set()):
-                results.append(observation("AWS VPC Flow Logs", "VPC Flow Log", "ec2:DescribeFlowLogs", "passed", "NetBox 기준선이 요구하는 VPC 범위의 ALL Traffic Flow Log가 ACTIVE 상태입니다."))
-            else:
-                results.append(observation("AWS VPC Flow Logs", "VPC Flow Log", "ec2:DescribeFlowLogs", "failed", "NetBox 기준선이 요구하는 VPC 범위의 ACTIVE ALL Traffic Flow Log를 찾지 못했습니다."))
+                results.append(observation("AWS VPC Flow Logs", vpc_id, f"ec2:vpc/{vpc_id}", "passed", "이 VPC의 Flow Log 요구사항은 NetBox 기준선에서 명시적으로 면제되었습니다."))
+                continue
+            judgment, reference, summary = _vpc_flow_log_judgment(vpc_id, deliveries, require_all_traffic=True)
+            results.append(observation("AWS VPC Flow Logs", vpc_id, reference, judgment, summary))
         return results
     except Exception as error:
         safe = error if isinstance(error, ConnectorError) else _aws_error(error)
@@ -1051,19 +1126,20 @@ def _flow_log_observations(client: Any, baseline: dict[str, dict[str, Any]]) -> 
 
 
 def _flow_log_observation(client: Any) -> dict[str, str]:
-    """Report a count without treating account-wide presence as compliance."""
+    """Report counts without treating account-wide presence as compliance."""
 
     try:
-        active = 0
-        paginator = client.get_paginator("describe_flow_logs")
-        for page in paginator.paginate():
-            active += sum(1 for flow_log in page.get("FlowLogs", []) if flow_log.get("FlowLogStatus") == "ACTIVE")
+        deliveries = _flow_log_deliveries(client)
+        delivering = sum(1 for item in deliveries if item.state == "delivering")
+        failed = sum(1 for item in deliveries if item.state == "failed")
+        unknown = sum(1 for item in deliveries if item.state == "unknown")
         return observation(
             "AWS VPC Flow Logs",
             "AWS account",
             "ec2:DescribeFlowLogs",
             "inconclusive",
-            f"활성 VPC Flow Logs {active}건을 읽었습니다. Flow Log 요구 VPC는 NetBox 승인 기준선으로 확정해야 합니다.",
+            f"VPC Flow Logs {len(deliveries)}건 중 전달 성공 {delivering}건, 전달 실패 {failed}건, 전달 상태 미확인 {unknown}건을 읽었습니다. "
+            "Flow Log 요구 VPC는 NetBox 승인 기준선으로 확정해야 합니다.",
         )
     except Exception as error:
         safe = error if isinstance(error, ConnectorError) else _aws_error(error)
@@ -1491,6 +1567,175 @@ def aws_cloudtrail_wazuh_correlation(*, now: datetime | None = None) -> list[dic
         return [observation("AWS CloudTrail + Wazuh", "event time window", reference, "inconclusive", str(error))]
     except Exception as error:
         return [observation("AWS CloudTrail + Wazuh", "event time window", reference, "inconclusive", str(_aws_error(error)))]
+
+
+# A trail can exist, be "logging" and still deliver nothing.  The newest
+# delivered log file must be recent: CloudTrail writes a file every few
+# minutes while an account has any API activity, and this collector's own
+# DescribeTrails call is such activity.
+CLOUDTRAIL_MAX_DELIVERY_AGE = timedelta(hours=24)
+CLOUDTRAIL_MAX_TRAILS = 50
+_S3_ERROR_CODE_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.")
+
+
+@dataclass(frozen=True)
+class TrailAssessment:
+    """One trail's management-event coverage, judged by what it delivers."""
+
+    name: str
+    arn: str
+    state: str  # "qualified", "defective" or "unverified"
+    issues: tuple[str, ...]
+    latest_delivery: datetime | None = None
+
+
+def _cloudtrail_records_all_management_events(selectors: dict[str, Any]) -> bool | None:
+    """Whether the selectors record both read and write management events.
+
+    Returns ``None`` when the response has neither selector form, which is a
+    shape this collector does not know how to judge.
+    """
+
+    basic = selectors.get("EventSelectors")
+    advanced = selectors.get("AdvancedEventSelectors")
+    if isinstance(basic, list) and basic:
+        return any(
+            isinstance(item, dict) and item.get("IncludeManagementEvents") is True and item.get("ReadWriteType") == "All"
+            for item in basic
+        )
+    if isinstance(advanced, list) and advanced:
+        for item in advanced:
+            fields = item.get("FieldSelectors") if isinstance(item, dict) else None
+            if not isinstance(fields, list):
+                continue
+            by_field = {field.get("Field"): field for field in fields if isinstance(field, dict)}
+            category = by_field.get("eventCategory") or {}
+            # A ``readOnly`` field selector narrows the selector to reads or
+            # writes only; without one, both are recorded.
+            if category.get("Equals") == ["Management"] and "readOnly" not in by_field:
+                return True
+        return False
+    if isinstance(basic, list) or isinstance(advanced, list):
+        return False
+    return None
+
+
+def _s3_error_label(value: Any) -> str:
+    if isinstance(value, str) and 0 < len(value) <= 64 and set(value) <= _S3_ERROR_CODE_CHARACTERS:
+        return value
+    return "S3 전달 오류"
+
+
+def _assess_trail(trail: dict[str, Any], now: datetime, clients: dict[str, Any], s3_client: Any) -> TrailAssessment:
+    name = str(trail.get("Name") or "unknown")
+    arn = str(trail.get("TrailARN") or name)
+    region = str(trail.get("HomeRegion") or os.environ.get("AWS_REGION", "")).strip() or None
+    issues: list[str] = []
+    unverified: list[str] = []
+    if trail.get("IsMultiRegionTrail") is not True:
+        issues.append("단일 리전 추적입니다")
+    try:
+        client = clients.get(region or "") or clients.setdefault(region or "", _aws_client("cloudtrail", region=region))
+        status = client.get_trail_status(Name=arn)
+        selectors = client.get_event_selectors(TrailName=arn)
+    except (BotoCoreError, ClientError, ConnectorError) as error:
+        safe = error if isinstance(error, ConnectorError) else _aws_error(error)
+        return TrailAssessment(name, arn, "unverified", (f"추적 상태를 읽지 못했습니다({safe})",))
+    coverage = _cloudtrail_records_all_management_events(selectors if isinstance(selectors, dict) else {})
+    if coverage is None:
+        unverified.append("이벤트 선택기 형식을 판정하지 못했습니다")
+    elif not coverage:
+        issues.append("관리 이벤트(읽기·쓰기 전체)를 기록하지 않습니다")
+    if not isinstance(status, dict) or status.get("IsLogging") is not True:
+        issues.append("로깅이 중지되어 있습니다")
+    error_code = status.get("LatestDeliveryError") if isinstance(status, dict) else None
+    if error_code:
+        issues.append(f"최근 S3 전달 오류({_s3_error_label(error_code)})가 있습니다")
+    latest = status.get("LatestDeliveryTime") if isinstance(status, dict) else None
+    latest_at = (latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)).astimezone(timezone.utc) if isinstance(latest, datetime) else None
+    if latest_at is None:
+        issues.append("S3로 전달된 로그 파일이 없습니다")
+    elif now - latest_at > CLOUDTRAIL_MAX_DELIVERY_AGE:
+        hours = int((now - latest_at).total_seconds() // 3600)
+        issues.append(f"마지막 로그 전달이 {hours}시간 전입니다")
+    bucket = trail.get("S3BucketName")
+    if not isinstance(bucket, str) or not bucket:
+        issues.append("대상 S3 버킷이 지정되지 않았습니다")
+    else:
+        try:
+            s3_client.get_bucket_location(Bucket=bucket)
+        except ClientError as error:
+            code = error.response.get("Error", {}).get("Code")
+            if code == "NoSuchBucket":
+                issues.append(f"대상 S3 버킷 {bucket}이(가) 존재하지 않습니다")
+            else:
+                unverified.append(f"대상 S3 버킷 {bucket}의 실재를 확인하지 못했습니다({_aws_error(error)})")
+        except BotoCoreError as error:
+            unverified.append(f"대상 S3 버킷 {bucket}의 실재를 확인하지 못했습니다({_aws_error(error)})")
+    if issues:
+        return TrailAssessment(name, arn, "defective", tuple(issues + unverified), latest_at)
+    if unverified:
+        return TrailAssessment(name, arn, "unverified", tuple(unverified), latest_at)
+    return TrailAssessment(name, arn, "qualified", (), latest_at)
+
+
+def aws_cloudtrail_trail_coverage(*, now: datetime | None = None) -> list[dict[str, str]]:
+    """IEM-C-07: prove a multi-Region management-event trail is delivering.
+
+    ``cloudtrail:LookupEvents`` answers from the 90-day event history even
+    when an account has no trail at all, so a sign-in correlation can never
+    reveal that nothing is being retained.  This check reads the trails
+    themselves and passes only when at least one trail is multi-Region,
+    records read and write management events, is logging, reports no S3
+    delivery error, delivered a log file recently, and targets a bucket that
+    exists.  A trail whose state cannot be read is inconclusive, never a pass.
+    """
+
+    reference = "cloudtrail:DescribeTrails"
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        home = os.environ.get("AWS_REGION", "").strip() or None
+        client = _aws_client("cloudtrail", region=home)
+        payload = client.describe_trails(includeShadowTrails=True)
+        trails = payload.get("trailList") if isinstance(payload, dict) else None
+        if not isinstance(trails, list) or any(not isinstance(trail, dict) for trail in trails):
+            raise ConnectorError("AWS CloudTrail 추적 목록 형식이 올바르지 않습니다.")
+        if len(trails) > CLOUDTRAIL_MAX_TRAILS:
+            raise ConnectorError(f"AWS CloudTrail 추적이 {CLOUDTRAIL_MAX_TRAILS}개를 넘어 전체를 판정하지 않았습니다.")
+        if not trails:
+            return [observation(
+                "AWS CloudTrail", "AWS account", reference, "failed",
+                "이 계정에 CloudTrail 추적이 하나도 없습니다. LookupEvents의 90일 이벤트 기록은 관리 이벤트를 보관·전달하는 추적을 대신하지 않습니다.",
+                kind="trail_coverage",
+            )]
+        clients: dict[str, Any] = {home or "": client}
+        s3_client = _aws_client("s3", region=home)
+        assessments = [_assess_trail(trail, current, clients, s3_client) for trail in trails]
+    except ConnectorError as error:
+        return [observation("AWS CloudTrail", "AWS account", reference, "inconclusive", str(error), kind="trail_coverage")]
+    except Exception as error:
+        return [observation("AWS CloudTrail", "AWS account", reference, "inconclusive", str(_aws_error(error)), kind="trail_coverage")]
+
+    qualified = [item for item in assessments if item.state == "qualified"]
+    if qualified:
+        return [observation(
+            "AWS CloudTrail", item.name, item.arn, "passed",
+            "멀티리전 관리 이벤트(읽기·쓰기) 추적이 로깅 중이며, 전달 오류 없이 실재하는 S3 버킷으로 "
+            f"최근 로그를 전달했습니다(마지막 전달 {item.latest_delivery.isoformat(timespec='minutes').replace('+00:00', 'Z')}).",
+            kind="trail_coverage",
+        ) for item in qualified]
+    unverified = [item for item in assessments if item.state == "unverified"]
+    if unverified:
+        return [observation(
+            "AWS CloudTrail", item.name, item.arn, "inconclusive",
+            "관리 이벤트 추적 요건을 확인하지 못했습니다: " + "; ".join(item.issues) + ".",
+            kind="trail_coverage",
+        ) for item in unverified]
+    return [observation(
+        "AWS CloudTrail", item.name, item.arn, "failed",
+        "이 추적은 계정의 관리 이벤트 감사 기록을 보장하지 못합니다: " + "; ".join(item.issues) + ".",
+        kind="trail_coverage",
+    ) for item in assessments]
 
 
 def aws_iam_mfa() -> list[dict[str, str]]:
@@ -3087,20 +3332,10 @@ def _aws_network_observations(client: Any) -> list[dict[str, str]]:
             "failed" if exposed else "passed",
             f"인터넷 전체에서 관리 포트 {', '.join(map(str, exposed))} 인바운드를 허용합니다." if exposed else "인터넷 전체에서 SSH/RDP 인바운드를 허용하지 않습니다.",
         ))
-    logged = {
-        item.get("ResourceId")
-        for item in _paginate(client, "describe_flow_logs", "FlowLogs")
-        if item.get("FlowLogStatus") == "ACTIVE"
-    }
+    deliveries = _flow_log_deliveries(client)
     for vpc in _paginate(client, "describe_vpcs", "Vpcs"):
-        enabled = vpc["VpcId"] in logged
-        results.append(observation(
-            "AWS VPC Flow Logs",
-            _tag_name(vpc) or vpc["VpcId"],
-            f"ec2:vpc/{vpc['VpcId']}",
-            "passed" if enabled else "failed",
-            "VPC Flow Logs가 활성화되어 있습니다." if enabled else "VPC Flow Logs가 활성화되지 않았습니다.",
-        ))
+        judgment, reference, summary = _vpc_flow_log_judgment(vpc["VpcId"], deliveries, require_all_traffic=True)
+        results.append(observation("AWS VPC Flow Logs", _tag_name(vpc) or vpc["VpcId"], reference, judgment, summary))
     return results
 
 
@@ -3406,7 +3641,7 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "IEM-C-04": (aws_iem_c_04_flow_log_insights,),
     "IEM-C-05": (graph_iem_c_05_directory_audit_review,),
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
-    "IEM-C-07": (information_event.collect_event_source_freshness,),
+    "IEM-C-07": (aws_cloudtrail_trail_coverage, information_event.collect_event_source_freshness),
     "PHY-C-01": (continuity_physical.collect_phy_c_01,),
     "TVM-C-01": (greenbone.collect_completed_report, vulnerability_supplier.dependency_track, prowler.collect_tvm_c_01),
     "SUP-C-02": (partial(vulnerability_supplier.collect, "SUP-C-02"),),

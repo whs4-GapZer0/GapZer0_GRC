@@ -84,6 +84,10 @@ class ProviderHTTPError(CollectorError):
 # relax the threshold with IEM_C06_MIN_RULE_LEVEL (1-16).
 IEM_C06_DEFAULT_MIN_RULE_LEVEL = 12
 IEM_C06_MAX_RULE_GROUPS = 50
+# IEM-C-07 judges each event source by its newest record, not by whether its
+# API answered.  The organization may tighten the default with
+# IEM_C07_MAX_EVENT_AGE_HOURS (1-168).
+IEM_C07_DEFAULT_MAX_EVENT_AGE_HOURS = 24
 
 # Microsoft Graph returns this code for APIs that require Entra ID P1/P2.
 GRAPH_NON_PREMIUM_TENANT_ERROR = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
@@ -652,13 +656,120 @@ def wazuh_alert_window(
     return url, alerts
 
 
-def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None, window: timedelta = timedelta(hours=24)) -> list[dict[str, Any]]:
-    """IEM-C-07: verifies Graph and Wazuh's alert index in one time window."""
+def _iem_c_07_max_age(settings: Mapping[str, str]) -> timedelta:
+    if not (settings.get("IEM_C07_MAX_EVENT_AGE_HOURS", "") or "").strip():
+        return timedelta(hours=IEM_C07_DEFAULT_MAX_EVENT_AGE_HOURS)
+    return timedelta(hours=_bounded_integer(settings, "IEM_C07_MAX_EVENT_AGE_HOURS", minimum=1, maximum=168))
+
+
+def _graph_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
     try:
-        _config(_settings(config), "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL", "WAZUH_INDEXER_URL", "WAZUH_INDEXER_USERNAME", "WAZUH_INDEXER_PASSWORD")
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else None
+
+
+def _graph_freshness(settings: Mapping[str, str], transport: Transport, since: datetime, now: datetime, max_age: timedelta) -> dict[str, Any]:
+    """Return one Graph freshness observation from a single bounded page.
+
+    Entra ID Free tenants cannot read sign-in logs; their directory audit log
+    is the event source instead.  A quiet tenant can legitimately have no
+    records in the window, so an empty window is inconclusive, never passed.
+    """
+
+    token, base = _graph_token(settings, transport)
+    since_value = since.isoformat().replace("+00:00", "Z")
+    source, endpoint, field = "Microsoft Graph sign-ins", "/auditLogs/signIns", "createdDateTime"
+    try:
+        payload = _response(HttpRequest("GET", f"{base}{endpoint}?$filter={quote(f'{field} ge {since_value}')}&$top=1", {"Authorization": f"Bearer {token}"}), transport)
+    except ProviderHTTPError as error:
+        if error.status != 403 or error.provider_code != GRAPH_NON_PREMIUM_TENANT_ERROR:
+            raise
+        source, endpoint, field = "Microsoft Graph directory audits", "/auditLogs/directoryAudits", "activityDateTime"
+        payload = _response(HttpRequest("GET", f"{base}{endpoint}?$filter={quote(f'{field} ge {since_value}')}&$top=1", {"Authorization": f"Bearer {token}"}), transport)
+    values = payload.get("value") if isinstance(payload, dict) else None
+    if not isinstance(values, list) or any(not isinstance(item, dict) for item in values):
+        raise CollectorError("Microsoft Graph 목록 형식이 올바르지 않습니다.")
+    reference = f"{base}{endpoint}"
+    hours = int(max_age.total_seconds() // 3600)
+    if not values:
+        return _obs(source, "Entra tenant", reference, "inconclusive", f"최근 {hours}시간 안의 기록이 없어 이 event source가 기록을 만들고 있는지 확인하지 못했습니다.", kind="freshness")
+    observed = _graph_time(values[0].get(field))
+    if observed is None or observed > now + timedelta(minutes=5):
+        return _obs(source, "Entra tenant", reference, "inconclusive", f"기록의 {field} 시각을 해석하지 못해 최신성을 판정하지 못했습니다.", kind="freshness")
+    if now - observed > max_age:
+        return _obs(source, "Entra tenant", reference, "failed", f"최신 기록이 최신성 기준 {hours}시간보다 오래되었습니다.", kind="freshness")
+    return _obs(source, "Entra tenant", reference, "passed", f"최신성 기준 {hours}시간 안의 기록({observed.isoformat(timespec='minutes').replace('+00:00', 'Z')})이 있습니다.", kind="freshness")
+
+
+def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: datetime, now: datetime, max_age: timedelta) -> dict[str, Any]:
+    """Return the Wazuh indexer's newest alert time across all rule levels.
+
+    Connected agents emit low-level alerts (SCA, syscheck, session notices)
+    continuously, so an empty or stale alert index means ingestion stopped:
+    log availability is not achieved, which is a failure, not an absence of
+    incidents.
+    """
+
+    base, username, password = _config(settings, "WAZUH_INDEXER_URL", "WAZUH_INDEXER_USERNAME", "WAZUH_INDEXER_PASSWORD")
+    _https(base)
+    basic = base64.b64encode(f"{username}:{password}".encode()).decode()
+    url = base.rstrip("/") + "/wazuh-alerts-*/_search"
+    query = {
+        "size": 1,
+        "track_total_hits": True,
+        "sort": [{"timestamp": {"order": "desc"}}],
+        "query": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}},
+        "_source": ["timestamp"],
+    }
+    payload = _response(
+        HttpRequest("POST", url, {"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, json.dumps(query, separators=(",", ":")).encode(), _wazuh_context(settings, "WAZUH_INDEXER_CA_BUNDLE")),
+        transport,
+    )
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    items = hits.get("hits") if isinstance(hits, dict) else None
+    total = hits.get("total") if isinstance(hits, dict) else None
+    count = total.get("value") if isinstance(total, dict) else None
+    if not isinstance(items, list) or isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise CollectorError("Wazuh indexer alert 응답 형식이 올바르지 않습니다.")
+    hours = int(max_age.total_seconds() // 3600)
+    if not items:
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"최근 {hours}시간 동안 Wazuh indexer에 들어온 alert가 없습니다. 수집 중단을 의심해야 하며 통과로 볼 수 없습니다.", kind="freshness")
+    source = items[0].get("_source") if isinstance(items[0], dict) else None
+    observed = _graph_time(source.get("timestamp")) if isinstance(source, dict) else None
+    if observed is None or observed > now + timedelta(minutes=5):
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "inconclusive", "최신 alert의 timestamp를 해석하지 못해 최신성을 판정하지 못했습니다.", kind="freshness")
+    if now - observed > max_age:
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"최신 alert가 최신성 기준 {hours}시간보다 오래되었습니다.", kind="freshness")
+    return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", f"최신성 기준 {hours}시간 안에 alert {count}건이 들어왔고 최신 alert는 {observed.isoformat(timespec='minutes').replace('+00:00', 'Z')}입니다.", kind="freshness")
+
+
+def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None) -> list[dict[str, Any]]:
+    """IEM-C-07: each event source must hold a record newer than the threshold.
+
+    A source passes on the timestamp of its newest record.  An API that merely
+    answers, or answers with nothing, is not evidence that logs are being
+    generated and made available.
+    """
+
+    try:
+        settings = _settings(config)
+        _config(settings, "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "GRAPH_API_URL", "WAZUH_INDEXER_URL", "WAZUH_INDEXER_USERNAME", "WAZUH_INDEXER_PASSWORD")
+        max_age = _iem_c_07_max_age(settings)
     except CollectorError as error:
         return _inconclusive("Graph + Wazuh freshness", "GRAPH_API_URL|WAZUH_INDEXER_URL", error)
-    graph_result = collect_graph_directory_activity(config, transport=transport, now=now, window=window)
-    wazuh_result = collect_wazuh_endpoint_alerts(config, transport=transport, now=now, window=window)
-    complete = all(item.get("connection_state") == "connected" for item in graph_result + wazuh_result)
-    return normalize_observations([_obs("Graph + Wazuh freshness", "event sources", "GRAPH_API_URL|WAZUH_INDEXER_URL", "passed" if complete else "inconclusive", "두 event source를 같은 제한된 시간창에서 읽었습니다." if complete else "event source 전체를 읽지 못해 freshness를 판정할 수 없습니다.", state="connected" if complete else "unavailable", kind="freshness")])
+    current = _now(now)
+    since = current - max_age
+    results: list[dict[str, Any]] = []
+    for name, reference, read in (
+        ("Microsoft Graph sign-ins", "GRAPH_API_URL", _graph_freshness),
+        ("Wazuh indexer alerts", "WAZUH_INDEXER_URL", _wazuh_freshness),
+    ):
+        try:
+            results.append(read(settings, transport, since, current, max_age))
+        except CollectorError as error:
+            results.extend(_inconclusive(name, reference, error))
+    return normalize_observations(results)

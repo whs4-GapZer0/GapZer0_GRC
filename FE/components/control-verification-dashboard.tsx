@@ -38,7 +38,7 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "IEM-C-04": { schedule: "일일", sources: "CloudWatch Logs Insights · AWS VPC Flow Logs", cadence: "daily" },
   "IEM-C-05": { schedule: "일일", sources: "Microsoft Graph Directory Audits · Directory Roles", cadence: "daily" },
   "IEM-C-06": { schedule: "일일", sources: "Wazuh API · Wazuh Indexer", cadence: "daily" },
-  "IEM-C-07": { schedule: "일일", sources: "Microsoft Graph · Wazuh", cadence: "daily" },
+  "IEM-C-07": { schedule: "일일", sources: "AWS CloudTrail 추적 · Microsoft Graph · Wazuh", cadence: "daily" },
   "TVM-C-01": { schedule: "CI/이미지 빌드마다 + Prowler 일일 + Greenbone 주간", sources: "Trivy · Prowler · Greenbone · Dependency-Track", cadence: "daily" },
   "HRS-C-01": { schedule: "월 1회 + 인사 이벤트 발생 시", sources: "Google Sheets 관리대장 · Drive 문서", cadence: "monthly" },
   "HRS-C-02": { schedule: "연 1회 + 신규 입사 시", sources: "Google Sheets 관리대장 · Drive 문서", cadence: "annual" },
@@ -344,7 +344,7 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
       "IEM-C-04": { finding: "네트워크 이상 탐지 결과", title: "네트워크 이상 탐지 검증 매트릭스", rule: "Flow Log group별 수집 공백 및 승인 임계값 초과 거부 흐름", expected: "모든 Flow Log group의 최신성 기준 충족 및 거부 흐름 임계값 이내", source: "CloudWatch Logs Insights · AWS VPC Flow Logs" },
       "IEM-C-05": { finding: "사용자·권한 이상 탐지 결과", title: "사용자·권한 이상 탐지 검증 매트릭스", rule: "관리자 역할이 없는 주체의 고위험 디렉터리 작업(역할 부여·앱 비밀키·권한 동의·보안 정책·사용자 삭제)", expected: "고위험 작업은 모두 관리자 역할 보유자가 수행", source: "Microsoft Graph Directory Audits · Directory Roles" },
       "IEM-C-06": { finding: "엔드포인트 이상 탐지 결과", title: "엔드포인트 이상 탐지 검증 매트릭스", rule: "엔드포인트 Agent·High 경보 수집", expected: "Agent 활성 및 High 경보 수집", source: "Wazuh" },
-      "IEM-C-07": { finding: "로그 생성·가용성 결과", title: "로그 생성·가용성 검증 매트릭스", rule: "필수 수집원 로그 최신성", expected: "조직이 정한 최신성 기준 이내", source: "Microsoft Graph · CloudTrail · Wazuh" },
+      "IEM-C-07": { finding: "로그 생성·가용성 결과", title: "로그 생성·가용성 검증 매트릭스", rule: "관리 이벤트 추적 전달 + 필수 수집원 최신 기록 시각", expected: "추적 전달 24시간 이내 · 최신 기록이 최신성 기준 이내", source: "Microsoft Graph · CloudTrail · Wazuh" },
     };
     const contract = contracts[controlId];
     if (contract) return <LiveObservationMatrix finding={contract.finding} live={live} problem={contract} title={contract.title} />;
