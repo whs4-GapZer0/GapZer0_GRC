@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import subprocess
@@ -97,7 +98,10 @@ class DeploymentSecretBoundaryTests(unittest.TestCase):
         self.assertLess(template.index("python ai_assist_runtime_env.py"), template.index("docker rm -f gapzero-api"))
         self.assertIn('trap \'rm -f "$ai_runtime_env_file"\' EXIT', template)
         self.assertNotIn("GAPZERO_AI_API_KEY", workflow)
-        self.assertNotIn("AIAssistConfigurationSecret", template[template.index("GitHubDeployRole:"):])
+        # Inspect only the IAM resource, excluding later resources and Outputs.
+        deploy_role = re.search(r"(?ms)^  GitHubDeployRole:\n.*?(?=^  \S|^\S|\Z)", template)
+        self.assertIsNotNone(deploy_role)
+        self.assertNotIn("AIAssistConfigurationSecret", deploy_role.group())
 
 
 if __name__ == "__main__":

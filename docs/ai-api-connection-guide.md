@@ -51,6 +51,22 @@
 
 ## 1. 로컬 가상 DB 준비
 
+Windows에서는 Docker Desktop의 Linux 컨테이너만 준비하면 아래 스크립트가
+Python 3.14 검증 이미지를 빌드하고 전용 PostgreSQL을 준비한다.
+로컬 Python이나 `BE/.venv` 의존성을 바꾸지 않는다.
+
+```powershell
+# 저장소 루트
+./scripts/test-ai-openai.ps1 -Mode Check
+./scripts/test-ai-openai.ps1 -Mode Fixture
+```
+
+`Check`는 생성 없이 준비 상태를 확인하고, `Fixture`는 두 내부 API를 가짜 제공자로 검증한다.
+둘 다 OpenAI 키를 전달하지 않으며 유료 호출을 만들지 않는다.
+가상 예약은 기존 전용 볼륨에 유지된다.
+
+직접 설치하여 실행하는 경우:
+
 Python 3.14, Node.js 22 이상, Docker Desktop의 Linux 컨테이너와 Compose v2를 사용한다.
 아래 명령은 저장소 루트에서 실행한다. 일반 개발 DB와 분리된 `gapzero-ai-local` 프로젝트이며 `127.0.0.1:15441`만 연다.
 
@@ -103,7 +119,22 @@ npm run dev
 ## 3. 실제 OpenAI 연결 검증 — 육은서님
 
 전용 OpenAI 프로젝트 키를 발급한다. 키는 채팅·GitHub·FE `.env`에 붙여넣지 않는다.
-아래 PowerShell 명령은 키 입력을 가리고, 프로세스 환경에만 전달한 뒤 제거한다.
+Docker 실행 스크립트는 `GAPZERO_AI_API_KEY`의 프로세스 환경, Windows 사용자 환경 순서로
+키를 확인하고, 없으면 숨김 입력을 요청한다. 키 값은 명령줄 인자나 빌드 인자로 넣지 않는다.
+
+```powershell
+./scripts/test-ai-openai.ps1 -Mode Live
+# 자동 실행에서는 숨김 입력을 기다리지 않고, 키가 없으면 호출 전에 종료한다.
+./scripts/test-ai-openai.ps1 -Mode Live -NonInteractive
+```
+
+`Live`만 실제 OpenAI를 호출하며, 전용 가상 DB의 메타데이터로 최대 두 번 호출한다.
+각 결과에는 상태 코드, 결과 상태와 `elapsed_ms`를 표시한다. 생성 문장 원문은 출력하지 않는다.
+실패 시 자동 재시도하지 않으며, 키가 없으면 이미지 빌드와 DB 준비 전 종료한다.
+스크립트는 사용한 프로세스 키를 실행 전 상태로 복원하고 사용자 환경변수는 변경하지 않는다.
+
+직접 설치한 Python을 사용하는 경우에는 아래 PowerShell 명령으로 키 입력을 가리고,
+프로세스 환경에만 전달한 뒤 제거한다.
 한 번의 live smoke는 가상 메타데이터로 최대 두 유료 호출을 실행한다. 실패 시 자동 재시도하지 않는다.
 
 ```powershell
@@ -206,3 +237,6 @@ npm run build
 [개발 이력 요약](development-history-summary.md#1-ai-기획과-로컬-검증)에 분리했다.
 과거 고정 제공자 테스트 통과는 실제 OpenAI 호출 성공이나 운영 배포 완료를 뜻하지 않는다.
 활성화 전 육은서님의 가상 데이터 실API 검증과 실제 운영 메타데이터 전송의 팀 내부 승인을 별도로 확인한다.
+
+AWS 서버 담당자에게 전달할 적용 순서·설정·완료 기준은
+[AWS AI 활성화 전달문](ai-aws-server-handoff.txt)에 정리했다.

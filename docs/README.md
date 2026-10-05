@@ -50,6 +50,7 @@
 | [공통 알림](notifications-implementation.md) | 수신자별 업무 알림·읽음 처리·검증 절차 |
 | [AI 운영 보조 기능](ai-assist-implementation.md) | 수동 생성·DB 근거·API·검증 경계 |
 | [AI 연결 가이드](ai-api-connection-guide.md) | 가상 데이터 로컬 검증·비밀키·예산·승인 후 활성화 |
+| [AWS AI 활성화 전달문](ai-aws-server-handoff.txt) | 서버 담당자에게 전달할 적용 순서·설정·준비 검사·완료 기준 |
 
 ### 연동·검증
 

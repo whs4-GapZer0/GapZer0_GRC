@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from time import perf_counter
 from uuid import uuid4
 
 import psycopg
@@ -160,7 +161,8 @@ def report(factory, settings, live, instance_id, control_id):
         calls, used = db.execute("""SELECT count(*),COALESCE(sum(reserved_micro_usd),0) FROM ai_assist.requests
             WHERE started_at>=%s AND started_at<%s""", (start, end)).fetchone()
     tokens, cost = reservation(settings)
-    print(json.dumps({"mode": "live-synthetic" if live else "fixture", "model": settings.model,
+    print(json.dumps({"checked_at": datetime.now(timezone.utc).isoformat(),
+                      "mode": "live-synthetic" if live else "fixture", "model": settings.model,
                       "daily_budget_usd": str(settings.daily_micro_usd / 1_000_000),
                       "reserved_today_usd": str(used / 1_000_000), "requests_today": calls,
                       "max_reserved_per_request_usd": str(cost / 1_000_000), "max_reserved_tokens": tokens,
@@ -186,10 +188,12 @@ def main():
         if args.smoke:
             client = app.test_client()
             for path in (f"/instance-controls/{control_id}/ai-summary", f"/instances/{instance_id}/ai-briefing"):
+                started = perf_counter()
                 response = client.post("/api/v1" + path, headers={"Origin": "http://127.0.0.1:5081", "Idempotency-Key": str(uuid4())})
                 payload = response.get_json() or {}
                 print(json.dumps({"path": path, "http_status": response.status_code,
-                                  "result": payload.get("status", payload.get("code", "unknown"))}))
+                                  "result": payload.get("status", payload.get("code", "unknown")),
+                                  "elapsed_ms": round((perf_counter() - started) * 1000)}))
                 if response.status_code != 200 or payload.get("status") != "complete":
                     return 1
             report(factory, settings, args.live, instance_id, control_id)
