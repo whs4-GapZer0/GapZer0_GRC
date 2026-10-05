@@ -26,8 +26,10 @@ export default async function InstancePage({ params }: { params: Promise<{ insta
   const [instance, rows, overview] = result;
   return <AppShell current="instances" title={instance.name}>
     <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<a className="no-underline transition-colors hover:text-accent-foreground" href="/instances">목록으로</a>} />
-    {overview ? <InstanceOverviewCard overview={overview} /> : instance.instance_summary && <InstanceSummaryLine summary={instance.instance_summary} />}
-    <AssignmentEditor path={"/instances/" + instanceId} />
+    <div className="space-y-4">
+      {overview ? <InstanceOverviewCard overview={overview} /> : instance.instance_summary && <InstanceSummaryLine summary={instance.instance_summary} />}
+      <AssignmentEditor path={"/instances/" + instanceId} />
+    </div>
     <InstanceControlRegister rows={rows} />
   </AppShell>;
 }

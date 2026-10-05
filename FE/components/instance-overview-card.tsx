@@ -1,4 +1,4 @@
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { StatusBadge } from "@/components/status-badge";
 import type { InstanceOverview, InstanceSummary } from "@/lib/api-types";
@@ -9,7 +9,11 @@ const asOfFormat = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", da
 
 /** The summary line the Instance page showed before the overview API; kept as the fallback. */
 export function InstanceSummaryLine({ summary }: { summary: InstanceSummary }) {
-  return <p className="rounded border bg-card p-4">준수율 {compliancePercent(summary.compliance)}% · 통제 {summary.provisioned_instance_controls}개 · Fail {summary.compliance.failed}개</p>;
+  return <Card aria-label="인스턴스 요약">
+    <CardContent>
+      <p className="text-sm">준수율 {compliancePercent(summary.compliance)}% · 통제 {summary.provisioned_instance_controls}개 · Fail {summary.compliance.failed}개</p>
+    </CardContent>
+  </Card>;
 }
 
 function Counts({ items, unit, label }: { items: OverviewCount[]; unit: string; label: string }) {
