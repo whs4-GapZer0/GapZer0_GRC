@@ -221,7 +221,7 @@ Resources:
     Properties:
       Name: gapzero/ai-assist
       Description: >-
-        Operator-managed AI API key and spending settings. Owner: Yuk Eunseo.
+        Operator-managed AI API key and spending settings. Owner: Hong Seokhyeon.
         Disabled until local synthetic validation and internal data approval.
         GitHub deployment never writes this secret.
       GenerateSecretString:

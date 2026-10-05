@@ -20,7 +20,7 @@ workflow:
 - `gapzero/ai-assist`: independently operator-managed AI API key and spending
   configuration, initially disabled. The EC2 role reads it; GitHub deployment
   never writes it. Only the API receives a validated temporary env file.
-  Yuk Eunseo manages the OpenAI key and billing; the AWS operator manages
+  Hong Seokhyeon manages the OpenAI key and billing; the AWS operator manages
   server configuration and deployment. See the
   [AI connection guide](../../docs/ai-api-connection-guide.md) for local synthetic
   verification, internal data approval and the stack-update/app-deploy order.
