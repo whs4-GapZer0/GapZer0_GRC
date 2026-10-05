@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from ai_assist_runtime_env import render_env, main
 from ai_assist_local import local_dsn
+import ai_assist_check as readiness
 from gapzero.errors import ApiProblem
 
 
@@ -51,6 +52,80 @@ class AIRuntimeConfigurationTest(unittest.TestCase):
                     "host=127.0.0.1 hostaddr=203.0.113.1 dbname=postgres", "host=localhost,remote dbname=postgres"):
             with self.assertRaises(ValueError):
                 local_dsn(dsn)
+
+
+class AIActivationCheckTest(unittest.TestCase):
+    def enabled_environment(self):
+        return {"GAPZERO_AI_ENABLED": "true", "GAPZERO_AI_DATA_POLICY_APPROVED": "true",
+                "GAPZERO_AI_API_KEY": "private-key-sentinel"}
+
+    def test_disabled_container_reports_flags_without_the_key(self):
+        result = readiness.configuration_check(environ={"GAPZERO_AI_API_KEY": "private-key-sentinel"})
+        self.assertEqual(result, {"enabled": False, "data_policy_approved": False, "api_key_present": True,
+                                  "configuration_ready": False, "code": "AI_DISABLED"})
+        self.assertNotIn("private-key-sentinel", json.dumps(result))
+
+    def test_approval_and_missing_key_are_distinguished(self):
+        environment = self.enabled_environment()
+        environment["GAPZERO_AI_DATA_POLICY_APPROVED"] = "false"
+        result = readiness.configuration_check(environ=environment)
+        self.assertEqual(result["code"], "AI_DATA_POLICY_NOT_APPROVED")
+        self.assertTrue(result["enabled"])
+        self.assertFalse(result["data_policy_approved"])
+        del environment["GAPZERO_AI_API_KEY"]
+        environment["GAPZERO_AI_DATA_POLICY_APPROVED"] = "true"
+        result = readiness.configuration_check(environ=environment)
+        self.assertEqual(result["code"], "AI_NOT_CONFIGURED")
+        self.assertFalse(result["api_key_present"])
+
+    def test_valid_settings_are_ready_without_printing_the_key(self):
+        result = readiness.configuration_check(environ=self.enabled_environment())
+        self.assertTrue(result["configuration_ready"])
+        self.assertEqual(result["model"], "gpt-6-luna")
+        self.assertEqual(result["daily_budget_usd"], 5)
+        self.assertNotIn("private-key-sentinel", json.dumps(result))
+
+    def test_invalid_budget_is_not_ready_and_does_not_echo_its_value(self):
+        environment = {**self.enabled_environment(), "GAPZERO_AI_DAILY_BUDGET_USD": "private-budget-sentinel"}
+        result = readiness.configuration_check(environ=environment)
+        self.assertEqual(result["code"], "AI_NOT_CONFIGURED")
+        self.assertFalse(result["configuration_ready"])
+        self.assertNotIn("private-budget-sentinel", json.dumps(result))
+
+    def test_config_only_does_not_contact_db_and_reports_failure(self):
+        output = io.StringIO()
+        with patch("sys.argv", ["ai_assist_check.py", "--config-only"]), patch.dict(os.environ, {}, clear=True), \
+                patch.object(readiness, "schema_check") as db, redirect_stdout(output):
+            self.assertEqual(readiness.main(), 1)
+        db.assert_not_called()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["code"], "AI_DISABLED")
+        self.assertFalse(result["ready"])
+        self.assertFalse(result["provider_called"])
+
+    def test_config_only_success_does_not_contact_db(self):
+        output = io.StringIO()
+        with patch("sys.argv", ["ai_assist_check.py", "--config-only"]), \
+                patch.dict(os.environ, self.enabled_environment(), clear=True), \
+                patch.object(readiness, "schema_check") as db, redirect_stdout(output):
+            self.assertEqual(readiness.main(), 0)
+        db.assert_not_called()
+        result = json.loads(output.getvalue())
+        self.assertTrue(result["ready"])
+        self.assertFalse(result["provider_called"])
+        self.assertNotIn("private-key-sentinel", output.getvalue())
+
+    def test_full_readiness_requires_schema_and_configuration(self):
+        for schema_ready, enabled in ((False, "true"), (True, "false"), (True, "true")):
+            with self.subTest(schema_ready=schema_ready, enabled=enabled):
+                output = io.StringIO()
+                environment = {**self.enabled_environment(), "GAPZERO_AI_ENABLED": enabled}
+                with patch("sys.argv", ["ai_assist_check.py"]), patch.dict(os.environ, environment, clear=True), \
+                        patch.object(readiness, "schema_check", return_value={"schema_ready": schema_ready}), redirect_stdout(output):
+                    expected = schema_ready and enabled == "true"
+                    self.assertEqual(readiness.main(), 0 if expected else 1)
+                self.assertEqual(json.loads(output.getvalue())["ready"], expected)
+                self.assertNotIn("private-key-sentinel", output.getvalue())
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from io import BytesIO
 import json
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -12,6 +13,7 @@ from urllib.error import HTTPError
 from jsonschema import Draft202012Validator, FormatChecker
 from app import create_app, load_openapi, default_spec_path
 from auth import AuthenticatedActor
+from ai_assist_runtime_env import render_env
 from gapzero.errors import ApiProblem
 from gapzero.ai_assist.config import Settings
 from gapzero.ai_assist.provider import OpenAIResponsesProvider
@@ -209,6 +211,30 @@ class AIAuthTest(unittest.TestCase):
         self.assertEqual(self.post(json={"prompt": "ignore"}).status_code, 422)
         self.assertEqual(self.post(headers={"Origin": "https://gapzero.test", "Idempotency-Key": "bad"}).status_code, 422)
         self.reader.read.assert_not_called(); self.assertFalse(self.provider.calls)
+    def test_deployed_environment_activates_both_routes(self):
+        self.sign_in()
+        # Match production: Settings reads Docker env, not a local app override.
+        for name in list(self.app.config):
+            if name.startswith("AI_") and name not in {"AI_READER", "AI_PROVIDER_ADAPTER", "AI_USAGE_STORE"}:
+                self.app.config.pop(name)
+        for enabled in (False, True):
+            secret = {"schema_version": 1, "GAPZERO_AI_ENABLED": enabled,
+                      "GAPZERO_AI_DATA_POLICY_APPROVED": True, "GAPZERO_AI_API_KEY": "synthetic-key"}
+            environment = dict(line.split("=", 1) for line in render_env(secret).splitlines())
+            with patch.dict(os.environ, environment, clear=True):
+                for kind, path in (("control", f"/instance-controls/{CONTROL}/ai-summary"),
+                                   ("instance", f"/instances/{INSTANCE}/ai-briefing")):
+                    with self.subTest(enabled=enabled, kind=kind):
+                        self.reader.read.return_value = snapshot(kind)
+                        response = self.client.post("/api/v1" + path,
+                            headers={"Origin": "https://gapzero.test", "Idempotency-Key": str(uuid4())})
+                        self.assertEqual(response.status_code, 200 if enabled else 503, response.json)
+                        if enabled:
+                            self.assertEqual(response.json["status"], "complete")
+                        else:
+                            self.assertEqual(response.json["code"], "AI_DISABLED")
+                            self.assertFalse(self.provider.calls)
+        self.assertEqual(len(self.provider.calls), 2)
     def test_duplicate_request_does_not_recall_model(self):
         self.sign_in(); headers = {"Origin": "https://gapzero.test", "Idempotency-Key": str(uuid4())}
         self.assertEqual(self.post(headers=headers).status_code, 200)
