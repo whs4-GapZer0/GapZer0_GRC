@@ -94,6 +94,25 @@ test("실시간 Test & Review가 API observation의 출처·대상·수집 시�
   assert.ok(markup.includes(`수집: ${formattedTime}`), "observed_at is not rendered in Asia/Seoul time");
 });
 
+test("검증 사이클은 검증 주기를 현재 상황 위에 보이고, 주기가 없으면 그 줄을 숨긴다", () => {
+  const cycleCard = (props) => {
+    const markup = renderToStaticMarkup(React.createElement(LiveTestReview, { error: null, loading: false, onRefresh: () => {}, verification, ...props }));
+    return markup.slice(markup.indexOf('aria-label="검증 사이클"'));
+  };
+  const scheduled = cycleCard({ verificationSchedule: "일일 대조" });
+  assert.match(scheduled, /<span class="text-muted-foreground">검증 주기<\/span><strong class="text-right">일일 대조<\/strong>/);
+  const order = ["검증 주기", "현재 상황", "최근 시험", "다음 시험 예정"].map((label) => scheduled.indexOf(`>${label}</span>`));
+  assert.ok(order.every((index, position) => index >= 0 && (position === 0 || index > order[position - 1])), `row order: ${order}`);
+
+  for (const props of [{}, { verificationSchedule: "" }]) {
+    const hidden = cycleCard(props);
+    assert.doesNotMatch(hidden, /검증 주기/);
+    for (const label of ["현재 상황", "최근 시험", "다음 시험 예정"]) assert.ok(hidden.includes(`>${label}</span>`), `${label} row is missing`);
+    // The existing rows are unchanged by the new optional prop.
+    assert.equal(hidden, scheduled.replace('<div class="flex justify-between gap-3"><span class="text-muted-foreground">검증 주기</span><strong class="text-right">일일 대조</strong></div>', ""));
+  }
+});
+
 test("브랜치별 CI/CD 관측은 branch·commit·run provenance를 함께 렌더링한다", () => {
   const branch = "codex/app-e01-evidence-bundle";
   const commit = "652e552ccd7619fa5ab2b3b4bf8bde84f911960d";
@@ -408,4 +427,6 @@ test("통제 상세 Test & Review 탭은 실제 verification endpoint와 화면�
   await assert.rejects(readFile(path.join(frontendRoot, "components/prowler-evidence-import.tsx"), "utf8"), { code: "ENOENT" });
   assert.match(detailPage, /const testTabConfiguration = control\.id === "IAM-C-01"/);
   assert.match(detailPage, /<LiveTestReview afterOverview=\{testTabConfiguration\}.*onMaterializeFailure=\{canExecute \? materializeVerificationFailure : undefined\}.*onOpenIssues=\{\(\) => setActiveTab\("issue"\)\}/);
+  // The live card shows the same "검증 주기" wording as ControlVerificationCycle.
+  assert.match(detailPage, /<LiveTestReview [^\n]*verificationSchedule=\{verificationProfile\.schedule\}/);
 });
