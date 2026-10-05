@@ -2,10 +2,12 @@
 import copy
 from datetime import datetime, timezone
 from decimal import Decimal
+from io import BytesIO
 import json
 import unittest
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
+from urllib.error import HTTPError
 
 from jsonschema import Draft202012Validator, FormatChecker
 from app import create_app, load_openapi, default_spec_path
@@ -212,6 +214,20 @@ class AIAuthTest(unittest.TestCase):
         self.assertEqual(self.post(headers=headers).status_code, 200)
         self.assertEqual(self.post(headers=headers).status_code, 409)
         self.assertEqual(len(self.provider.calls), 1)
+    def test_upstream_diagnostic_never_enters_public_problem_response(self):
+        self.sign_in()
+        provider = OpenAIResponsesProvider(diagnostics=True)
+        self.app.config["AI_PROVIDER_ADAPTER"] = provider
+        body = BytesIO(json.dumps({"error": {"code": "invalid_api_key", "message": "private-key-sentinel"}}).encode())
+        error = HTTPError("https://api.openai.com/v1/responses", 401, "private-key-sentinel", {}, body)
+        with patch("gapzero.ai_assist.provider.urlopen", side_effect=error) as call:
+            response = self.post()
+        call.assert_called_once()
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json["code"], "AI_PROVIDER_UNAVAILABLE")
+        self.assertNotIn("provider_diagnostic", response.json)
+        self.assertNotIn("private-key-sentinel", response.get_data(as_text=True))
+        self.assertEqual(provider.last_diagnostic["code"], "invalid_api_key")
     def test_missing_membership_rejects_before_sources(self):
         factory = MagicMock(); cursor = factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [{"at": AS_OF}, {"instance_id": "030001999999"}]

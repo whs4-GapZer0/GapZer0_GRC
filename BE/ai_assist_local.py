@@ -18,6 +18,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.errors import DuplicateDatabase
 
 from gapzero.ai_assist.config import Settings
+from gapzero.ai_assist.provider import OpenAIResponsesProvider
 from gapzero.ai_assist.usage import day_bounds, reservation
 from gapzero.errors import ApiProblem
 from ai_assist_runtime_env import NAMES, PREFIX
@@ -139,7 +140,9 @@ def build_app(factory, instance_id, live):
                   DOMAIN_STORE=Store(connection_factory=factory), FRAMEWORK_READER=PostgresFrameworkReader(factory),
                   AI_READER=PostgresAIReader(factory), AI_USAGE_STORE=PostgresUsageStore(factory),
                   PRINCIPAL_RESOLVER=lambda _: {"actor_id": ACTOR, "roles": [], "instance_ids": [instance_id], "instance_roles": {}})
-    if not live:
+    if live:
+        config["AI_PROVIDER_ADAPTER"] = OpenAIResponsesProvider(diagnostics=True)
+    else:
         config.update(AI_API_KEY="synthetic-fixture-no-network", AI_PROVIDER_ADAPTER=FixedMetadataProvider())
     settings = Settings.load(config, environ={})
     app = create_app(config=config)
@@ -169,6 +172,18 @@ def report(factory, settings, live, instance_id, control_id):
                       "instance_id": instance_id, "control_id": control_id, "timezone": "Asia/Seoul"}, ensure_ascii=False))
 
 
+def smoke_result(app, path, response, elapsed_ms):
+    payload = response.get_json() or {}
+    result = {"path": path, "http_status": response.status_code,
+              "result": payload.get("status", "unknown") if response.status_code == 200 else payload.get("code", "unknown"),
+              "elapsed_ms": elapsed_ms}
+    if response.status_code != 200 and payload.get("code") == "AI_PROVIDER_UNAVAILABLE":
+        provider = app.config.get("AI_PROVIDER_ADAPTER")
+        if isinstance(provider, OpenAIResponsesProvider) and provider.last_diagnostic:
+            result["provider_diagnostic"] = provider.last_diagnostic
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="call OpenAI using synthetic metadata only")
@@ -191,9 +206,7 @@ def main():
                 started = perf_counter()
                 response = client.post("/api/v1" + path, headers={"Origin": "http://127.0.0.1:5081", "Idempotency-Key": str(uuid4())})
                 payload = response.get_json() or {}
-                print(json.dumps({"path": path, "http_status": response.status_code,
-                                  "result": payload.get("status", payload.get("code", "unknown")),
-                                  "elapsed_ms": round((perf_counter() - started) * 1000)}))
+                print(json.dumps(smoke_result(app, path, response, round((perf_counter() - started) * 1000))))
                 if response.status_code != 200 or payload.get("status") != "complete":
                     return 1
             report(factory, settings, args.live, instance_id, control_id)

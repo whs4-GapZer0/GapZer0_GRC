@@ -1,5 +1,8 @@
 """Replaceable provider boundary. No SDK dependency, retries, or payload logging."""
 import json
+import socket
+import ssl
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 from gapzero.errors import ApiProblem
@@ -32,7 +35,70 @@ def output_schema(keys):
             "properties": {key: section for key in keys}, "required": list(keys)}
 
 
+def _safe_diagnostic(error):
+    """Local opt-in only: allowlisted fields, never an upstream message or payload."""
+    if isinstance(error, HTTPError):
+        diagnostic = {"category": "http_error", "http_status": error.code}
+        try:
+            raw = error.read(8193)
+            if len(raw) > 8192:
+                return diagnostic
+            payload = json.loads(raw)
+            upstream = payload.get("error") if isinstance(payload, dict) else None
+            if not isinstance(upstream, dict):
+                return diagnostic
+            allowed_codes = {
+                "invalid_api_key", "insufficient_permissions", "model_not_found", "unsupported_model",
+                "unsupported_parameter", "unsupported_value", "invalid_json_schema", "invalid_request_error",
+                "insufficient_quota", "credit_balance_exhausted", "rate_limit_exceeded", "slow_down",
+                "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+                "org_usage_limit_exceeded", "server_error", "server_is_overloaded",
+            }
+            allowed_types = {
+                "invalid_request_error", "authentication_error", "permission_error", "rate_limit_error",
+                "insufficient_quota", "server_error", "service_unavailable_error",
+            }
+            allowed_params = {
+                "model", "service_tier", "reasoning", "reasoning.effort", "max_output_tokens",
+                "text", "text.format", "text.format.schema", "text.format.name", "text.format.strict",
+            }
+            for field, allowed in (("code", allowed_codes), ("type", allowed_types), ("param", allowed_params)):
+                value = upstream.get(field)
+                if isinstance(value, str) and value in allowed:
+                    diagnostic[field] = value
+            # Permission messages may include echoed credentials. Extract known scope names only.
+            message = upstream.get("message")
+            if isinstance(message, str) and "Missing scopes:" in message:
+                scope_text = message.partition("Missing scopes:")[2].replace(",", " ")
+                scopes = {token.strip(" .;[]()") for token in scope_text.split()}
+                known_scopes = {"api.responses.write", "api.responses.read", "api.model.read", "api.model.request", "model.request"}
+                missing = sorted(scopes & known_scopes)
+                if missing:
+                    diagnostic["missing_scopes"] = missing
+        except Exception:
+            pass
+        return diagnostic
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        category = "tls_certificate_error"
+    elif isinstance(reason, ssl.SSLError):
+        category = "tls_error"
+    elif isinstance(reason, socket.gaierror):
+        category = "dns_error"
+    elif isinstance(reason, TimeoutError):
+        category = "timeout"
+    elif isinstance(error, URLError) or isinstance(reason, OSError):
+        category = "connection_error"
+    else:
+        category = "invalid_response"
+    return {"category": category}
+
+
 class OpenAIResponsesProvider:
+    def __init__(self, *, diagnostics=False):
+        self.diagnostics = diagnostics
+        self.last_diagnostic = None
+
     @staticmethod
     def body(settings, sections):
         body = {"model": settings.model, "store": False, "service_tier": "default", "instructions": INSTRUCTIONS,
@@ -46,6 +112,7 @@ class OpenAIResponsesProvider:
         return body
 
     def generate(self, settings, sections):
+        self.last_diagnostic = None
         body = self.body(settings, sections)
         request = Request("https://api.openai.com/v1/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
                           headers={"Authorization": "Bearer " + settings.api_key, "Content-Type": "application/json"})
@@ -66,7 +133,11 @@ class OpenAIResponsesProvider:
             if len(texts) != 1:
                 raise ValueError()
             return json.loads(texts[0])
-        except Exception:
+        except Exception as error:
             # Includes timeout, HTTP provider errors, refusals and incomplete JSON.
             # Do not expose the upstream response, headers, model input or secret.
+            if self.diagnostics:
+                self.last_diagnostic = _safe_diagnostic(error)
+            if isinstance(error, HTTPError):
+                error.close()
             raise ApiProblem(503, "AI_PROVIDER_UNAVAILABLE", "AI 제공자 응답을 받지 못했습니다. 자동 재시도는 하지 않습니다.") from None

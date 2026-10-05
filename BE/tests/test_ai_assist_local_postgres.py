@@ -1,8 +1,11 @@
 """Synthetic sandbox reuse, immutable fixture and activation boundaries."""
 import os
+from io import BytesIO
+import json
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+from urllib.error import HTTPError
 
 import psycopg
 from psycopg import sql
@@ -62,6 +65,26 @@ class AILocalPostgresTest(unittest.TestCase):
         self.assertEqual(client.post(f"/api/v1/instances/{self.instance}/ai-briefing",
                                      headers={"Origin": "https://remote.test", "Idempotency-Key": str(uuid4())}).status_code, 403)
         self.assertEqual(client.get("/api/v1/instances", environ_overrides={"REMOTE_ADDR": "203.0.113.1"}).status_code, 403)
+
+    def test_live_failure_is_diagnosed_locally_without_leaking_to_api(self):
+        with patch.dict(os.environ, {"GAPZERO_AI_API_KEY": "private-key-sentinel"}):
+            app, _ = local.build_app(self.factory, self.instance, True)
+        path = f"/instance-controls/{self.control}/ai-summary"
+        body = BytesIO(json.dumps({"error": {"code": "invalid_api_key", "message": "private-key-sentinel"}}).encode())
+        error = HTTPError("https://api.openai.com/v1/responses", 401, "private-key-sentinel", {}, body)
+        with patch("gapzero.ai_assist.provider.urlopen", side_effect=error) as call:
+            response = app.test_client().post("/api/v1" + path,
+                headers={"Origin": "http://localhost:5173", "Idempotency-Key": str(uuid4())})
+        call.assert_called_once()
+        self.assertEqual(response.status_code, 503, response.json)
+        self.assertEqual(response.json["code"], "AI_PROVIDER_UNAVAILABLE")
+        self.assertNotIn("provider_diagnostic", response.json)
+        self.assertNotIn("private-key-sentinel", response.get_data(as_text=True))
+        result = local.smoke_result(app, path, response, 100)
+        self.assertEqual(result["result"], "AI_PROVIDER_UNAVAILABLE")
+        self.assertEqual(result["provider_diagnostic"], {"category": "http_error", "http_status": 401, "code": "invalid_api_key"})
+        with self.factory() as db:
+            self.assertEqual(db.execute("SELECT count(*),sum(reserved_micro_usd) FROM ai_assist.requests WHERE state='failed'").fetchone(), (1, 3600))
 
 
 if __name__ == "__main__":

@@ -133,6 +133,27 @@ Docker 실행 스크립트는 `GAPZERO_AI_API_KEY`의 프로세스 환경, Windo
 실패 시 자동 재시도하지 않으며, 키가 없으면 이미지 빌드와 DB 준비 전 종료한다.
 스크립트는 사용한 프로세스 키를 실행 전 상태로 복원하고 사용자 환경변수는 변경하지 않는다.
 
+실패 결과의 `result`는 내부 오류 코드다. `AI_PROVIDER_UNAVAILABLE`일 때는 로컬 검증에만
+`provider_diagnostic`을 추가하여 OpenAI HTTP 상태, 허용된 오류 코드·타입·파라미터·누락 권한을 표시한다.
+키, 오류 메시지 원문, 모델 입력/응답, 응답 헤더는 출력하지 않으며 운영 API 오류 응답에는 추가하지 않는다.
+
+| 진단 | 확인할 내용 |
+| --- | --- |
+| `401` / `invalid_api_key` | 입력한 키의 프로젝트, 유효 여부, 폐기 여부 |
+| `401` 또는 `403` / `missing_scopes` | 표시된 권한과 프로젝트 사용자 역할. 권한 변경 후 반영 시간을 두고 확인 |
+| `404` / `model_not_found` | 같은 프로젝트 키로 해당 모델에 접근할 수 있는지 |
+| `429` / `insufficient_quota` 또는 `credit_balance_exhausted` | OpenAI 크레딧과 조직·프로젝트 사용 한도 |
+| `429` / `rate_limit_exceeded` | OpenAI 분당 토큰·호출 한도 |
+| `400` / `param` | 표시된 요청 필드의 모델 지원 여부 및 스키마 |
+| `tls_certificate_error`, `dns_error`, `connection_error`, `timeout` | 테스트 컨테이너의 인증서·DNS·HTTPS 연결 |
+| `invalid_response` | 응답 JSON, 완료 상태 또는 거절 여부. 유료 요청 이후 발생할 수 있음 |
+
+원인을 확인하고 수정한 뒤 다시 실행한다. `reserved_today_usd`는 가짜 호출과 실패도 포함하는
+애플리케이션의 보수적 예약 금액이며 실제 OpenAI 청구액이 아니다. 실패해도 예약은 유지한다.
+진단 출력만으로 원인이 확인되지 않으면 원문 로그나 키 대신 안전한 진단 결과를 공유한다.
+OpenAI 오류 및 권한 기준: [오류 코드](https://developers.openai.com/api/docs/guides/error-codes),
+[프로젝트 권한](https://developers.openai.com/api/docs/guides/rbac).
+
 직접 설치한 Python을 사용하는 경우에는 아래 PowerShell 명령으로 키 입력을 가리고,
 프로세스 환경에만 전달한 뒤 제거한다.
 한 번의 live smoke는 가상 메타데이터로 최대 두 유료 호출을 실행한다. 실패 시 자동 재시도하지 않는다.
