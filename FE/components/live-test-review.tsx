@@ -40,7 +40,7 @@ function EvidenceResult({ result }: { result: EvidenceVerificationResult }) {
   </article>;
 }
 
-function CycleSummary({ onOpenIssues, verification }: { onOpenIssues?: () => void; verification: InstanceControlVerification }) {
+function CycleSummary({ onOpenIssues, verification, verificationSchedule }: { onOpenIssues?: () => void; verification: InstanceControlVerification; verificationSchedule?: string }) {
   const { cycle } = verification;
   const total = Math.max(cycle.evidence_total, 1);
   const attention = cycle.failed_count + cycle.inconclusive_count;
@@ -48,7 +48,7 @@ function CycleSummary({ onOpenIssues, verification }: { onOpenIssues?: () => voi
   const variant = cycle.status === "retest_due" || cycle.status === "improvement_required" ? "destructive" as const : "secondary" as const;
   const situation = attention ? `실패·평가 불가 ${attention}건 확인 필요` : "저장된 시험 결과에 조치 필요 항목이 없습니다.";
 
-  return <Card aria-label="검증 사이클" className="min-w-0 h-full"><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">저장된 시험 결과와 다음 시험 일정을 확인합니다.</CardDescription></div><Badge variant={variant}>{status}</Badge></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-36 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>{cycle.passed_count} / {total}</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-4 space-y-2 text-sm"><div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong className="text-right">{situation}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong className="text-right">{formatTime(cycle.latest_tested_at)}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong className="text-right">{formatTime(cycle.next_test_at)}</strong></div></div>{cycle.failed_count > 0 && onOpenIssues ? <Button className="mt-4 w-full" onClick={onOpenIssues} variant="outline">개선·예외에서 검증 경고 처리</Button> : null}</CardContent></Card>;
+  return <Card aria-label="검증 사이클" className="min-w-0 h-full"><CardHeader><div className="flex items-center justify-between gap-2"><div><CardTitle>검증 사이클</CardTitle><CardDescription className="mt-1">저장된 시험 결과와 다음 시험 일정을 확인합니다.</CardDescription></div><Badge variant={variant}>{status}</Badge></div></CardHeader><CardContent><div className="test-cycle-donut mx-auto grid size-36 place-items-center rounded-full p-5"><div className="grid size-full place-items-center rounded-full bg-card text-center"><strong>{cycle.passed_count} / {total}</strong><span className="text-xs text-muted-foreground">통과 증적</span></div></div><div className="mt-4 space-y-2 text-sm">{verificationSchedule ? <div className="flex justify-between gap-3"><span className="text-muted-foreground">검증 주기</span><strong className="text-right">{verificationSchedule}</strong></div> : null}<div className="flex justify-between gap-3"><span className="text-muted-foreground">현재 상황</span><strong className="text-right">{situation}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">최근 시험</span><strong className="text-right">{formatTime(cycle.latest_tested_at)}</strong></div><div className="flex justify-between gap-3"><span className="text-muted-foreground">다음 시험 예정</span><strong className="text-right">{formatTime(cycle.next_test_at)}</strong></div></div>{cycle.failed_count > 0 && onOpenIssues ? <Button className="mt-4 w-full" onClick={onOpenIssues} variant="outline">개선·예외에서 검증 경고 처리</Button> : null}</CardContent></Card>;
 }
 
 export function ManualEvidenceChecklist({ checklist, evidenceVersions, saving, onSave, readOnly = false }: {
@@ -101,7 +101,7 @@ export function ManualEvidenceChecklist({ checklist, evidenceVersions, saving, o
   </section>;
 }
 
-export function LiveTestReview({ afterOverview, controlStatement, error, loading, onMaterializeFailure, onOpenIssues, onRefresh, onSaveManualResult, verification }: {
+export function LiveTestReview({ afterOverview, controlStatement, error, loading, onMaterializeFailure, onOpenIssues, onRefresh, onSaveManualResult, verification, verificationSchedule }: {
   afterOverview?: ReactNode;
   controlStatement: string;
   error: string | null;
@@ -111,6 +111,8 @@ export function LiveTestReview({ afterOverview, controlStatement, error, loading
   onRefresh: () => void;
   onSaveManualResult?: (input: { evidenceVersionId: string; checkedQuestionIds: string[] }) => Promise<void>;
   verification: InstanceControlVerification | null;
+  /** The "검증 주기" wording the detail page already shows elsewhere; the row is hidden without it. */
+  verificationSchedule?: string;
 }) {
   if (loading && !verification) return <Card><CardContent className="py-10 text-sm text-muted-foreground">실제 보안 제공자 결과를 조회하고 있습니다.</CardContent></Card>;
   if (error && !verification) return <Card><CardHeader><CardTitle>실시간 Test &amp; Review를 불러오지 못했습니다.</CardTitle><CardDescription>{error}</CardDescription></CardHeader><CardContent><Button onClick={onRefresh} size="sm" variant="outline"><RefreshCw /> 다시 시도</Button></CardContent></Card>;
@@ -138,7 +140,7 @@ export function LiveTestReview({ afterOverview, controlStatement, error, loading
       </CardContent>
     </Card>
 
-    <CycleSummary onOpenIssues={onOpenIssues} verification={verification} />
+    <CycleSummary onOpenIssues={onOpenIssues} verification={verification} verificationSchedule={verificationSchedule} />
 
     {!isManualTest && afterOverview ? <div className="min-w-0 xl:col-span-2">{afterOverview}</div> : null}
 

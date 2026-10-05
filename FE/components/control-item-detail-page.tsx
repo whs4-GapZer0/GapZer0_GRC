@@ -428,7 +428,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
       <TabsContent className="mt-0" value="evidence"><ControlEvidenceTab automatedCollection={verificationProfile.mode === "automatic"} instanceControlId={instanceControlId} instanceId={instance.id} ownerName={instance.owner} /></TabsContent>
 
       <TabsContent className="mt-0" value="test">{usesLiveTestReview
-        ? <LiveTestReview afterOverview={testTabConfiguration} controlStatement={control.summary} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} />
+        ? <LiveTestReview afterOverview={testTabConfiguration} controlStatement={control.summary} error={verificationError} loading={verificationLoading} onMaterializeFailure={canExecute ? materializeVerificationFailure : undefined} onOpenIssues={() => setActiveTab("issue")} onRefresh={refreshVerification} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationSchedule={verificationProfile.schedule} />
         : <ExistingDomainTestReview control={control} onSaveManualResult={saveManualVerificationResult} verification={verification} verificationError={verificationError} verificationLoading={fetchesVerification && verificationLoading} />}
       </TabsContent>
 
