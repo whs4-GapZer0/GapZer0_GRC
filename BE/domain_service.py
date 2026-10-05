@@ -248,7 +248,10 @@ def list_instances_page(s, p, args):
     kind, owner_id = args.get("type", ""), args.get("owner_id", "")
     scope_clause, scope_values = permitted_instance_clause(p)
     at = now()
+    # Archived Instances keep their controls and audit history but leave the
+    # Instance management list; they stay readable by id.
     where = """i.name IS NOT NULL
+        AND i.status<>'archived'
         AND (?='' OR LOWER(i.name) LIKE ? ESCAPE '\\')
         AND (?='' OR i.type=?)
         AND (?='' OR i.owner_id=?)""" + scope_clause

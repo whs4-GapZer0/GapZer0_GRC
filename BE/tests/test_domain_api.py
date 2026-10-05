@@ -199,6 +199,19 @@ class DomainApiTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/instances?q=x").status_code, 422)
         self.assertEqual(self.client.get("/api/v1/instances/039999999999").status_code, 404)
 
+    def test_archived_instances_leave_the_list_but_stay_readable(self):
+        listed = self.client.get("/api/v1/instances?include=instance_summary").json["data"]
+        archived = next(row for row in listed if row["id"] != SCOPE)
+        with self.store.transaction(write=True) as s:
+            s.execute("UPDATE grc_instances SET status='archived' WHERE id=?", (archived["id"],))
+        page = self.validate("InstancePage", self.client.get("/api/v1/instances?include=instance_summary"))
+        self.assertEqual([row["id"] for row in page["data"]], [row["id"] for row in listed if row != archived])
+        searched = self.client.get("/api/v1/instances", query_string={"q": archived["name"]}).json["data"]
+        self.assertNotIn(archived["id"], [row["id"] for row in searched])
+        detail = self.client.get(f"/api/v1/instances/{archived['id']}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json["status"], "retired")
+
     def test_latest_test_only_top_five_and_zero_domain(self):
         result = self.validate("InstanceControlSummary", self.client.get(f"/api/v1/instances/{SCOPE}/control-summary"))
         self.assertEqual(len(result["top_failures"]), 5)
