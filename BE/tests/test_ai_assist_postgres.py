@@ -1,7 +1,9 @@
 """Disposable loopback-only PostgreSQL; uses the repository's entire migration chain."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from gapzero.errors import ApiProblem
@@ -20,7 +22,7 @@ class AIPostgresTest(unittest.TestCase):
     def setUp(self):
         self.fixture = pg.PostgresCatalogTest(); self.fixture.setUp(); self.addCleanup(self.fixture.doCleanups)
         self.instance = self.fixture.instance()
-        self.control, _ = self.fixture.failure(self.instance)
+        self.control, self.alert = self.fixture.failure(self.instance)
         self.provider = FakeProvider()
         self.reader = PostgresAIReader(self.fixture.factory)
         self.usage = PostgresUsageStore(self.fixture.factory)
@@ -135,6 +137,103 @@ class AIPostgresTest(unittest.TestCase):
         data = self.reader.read("control", self.control, self.principal)
         row = data["sources"]["evidence"]["records"][0]
         self.assertEqual(row["version_id"], "120000000000"); self.assertFalse(row["usable"])
+
+    def pending_issue(self, retest_due_at):
+        issue_id = "400000000001"
+        with self.fixture.factory() as db:
+            db.execute("""INSERT INTO workflow.issues
+                (id,instance_control_id,alert_id,title,status,owner_id,due_at)
+                VALUES (%s,%s,%s,'AI pending retest fixture','resolved',%s,now()-interval '30 days')""",
+                       (issue_id, self.control, self.alert, pg.ACTOR))
+            db.execute("UPDATE workflow.verification_alerts SET retest_due_at=%s WHERE id=%s",
+                       (retest_due_at, self.alert))
+            # A passing latest judgment lets priority selection prove the
+            # unresolved Issue is included independently of failed-test scoring.
+            db.execute("UPDATE testing.test_runs SET status='passed' WHERE instance_control_id=%s", (self.control,))
+        return issue_id
+
+    def test_pending_retest_is_in_both_snapshots_and_uses_the_retest_deadline(self):
+        due = datetime.now(timezone.utc) + timedelta(days=1)
+        issue_id = self.pending_issue(due)
+        for kind, target in (("control", self.control), ("instance", self.instance["id"])):
+            data = self.reader.read(kind, target, self.principal)
+            self.assertEqual(data["unavailable_sources"], [])
+            issues = data["sources"]["issues"]
+            self.assertEqual((issues["count"], issues["overdue_count"], issues["upcoming_count"]), (1, 0, 1))
+            self.assertEqual(issues["records"][0]["id"], issue_id)
+            self.assertEqual(issues["records"][0]["status"], "pending_retest")
+            self.assertEqual(datetime.fromisoformat(issues["records"][0]["due_at"]), due)
+            if kind == "instance":
+                priority = data["sources"]["priority_controls"]["records"]
+                self.assertEqual([(row["control_id"], row["status"], row["score"]) for row in priority],
+                                 [(self.control, "open_issue", 3)])
+
+    def test_overdue_retest_is_prioritized_and_an_unknown_deadline_is_not_overdue(self):
+        self.pending_issue(datetime.now(timezone.utc) - timedelta(days=1))
+        data = self.reader.read("instance", self.instance["id"], self.principal)
+        self.assertEqual(data["sources"]["issues"]["overdue_count"], 1)
+        self.assertEqual(data["sources"]["priority_controls"]["records"][0]["status"], "overdue_issue")
+        with self.fixture.factory() as db:
+            db.execute("UPDATE workflow.verification_alerts SET retest_due_at=NULL WHERE id=%s", (self.alert,))
+        data = self.reader.read("instance", self.instance["id"], self.principal)
+        self.assertEqual(data["sources"]["issues"]["overdue_count"], 0)
+        self.assertIsNone(data["sources"]["issues"]["records"][0]["due_at"])
+        self.assertEqual(data["sources"]["priority_controls"]["records"][0]["status"], "open_issue")
+
+    def test_passing_retest_removes_the_deadline_but_only_closure_removes_the_issue(self):
+        issue_id = self.pending_issue(datetime.now(timezone.utc) - timedelta(days=1))
+        with self.fixture.factory() as db:
+            db.row_factory = pg.dict_row
+            self.fixture.manual(db, issue_id)
+        for kind, target in (("control", self.control), ("instance", self.instance["id"])):
+            data = self.reader.read(kind, target, self.principal)
+            issues = data["sources"]["issues"]
+            self.assertEqual((issues["count"], issues["overdue_count"], issues["upcoming_count"]), (1, 0, 0))
+            self.assertIsNone(issues["records"][0]["due_at"])
+        self.principal["roles"] = ["tenant_admin"]
+
+        @contextmanager
+        def transaction():
+            with self.fixture.factory() as db:
+                db.row_factory = pg.dict_row
+                yield db
+
+        with patch("gapzero.db.transaction", transaction):
+            closed = self.fixture.post("/issues/" + issue_id + "/closure", {})
+        self.assertEqual(closed.status_code, 200, closed.json)
+        for kind, target in (("control", self.control), ("instance", self.instance["id"])):
+            data = self.reader.read(kind, target, self.principal)
+            self.assertEqual(data["sources"]["issues"]["count"], 0)
+            if kind == "instance":
+                self.assertEqual(data["sources"]["priority_controls"]["count"], 0)
+
+    def test_latest_completed_test_matches_canonical_state_cutoff_and_tie_breaker(self):
+        with self.fixture.factory() as db:
+            revision, completed = db.execute("SELECT test_definition_revision_id,completed_at FROM testing.test_runs WHERE id='200000000001'").fetchone()
+            for run_id, status, at, created in (
+                ("200000000002", "passed", completed, completed - timedelta(days=1)),
+                ("200000000003", "failed", completed + timedelta(days=1), completed),
+                ("200000000004", "running", None, completed),
+            ):
+                db.execute("""INSERT INTO testing.test_runs
+                    (id,instance_control_id,test_definition_revision_id,status,completed_at,created_at)
+                    VALUES (%s,%s,%s,%s,%s,%s)""", (run_id, self.control, revision, status, at, created))
+            canonical = db.execute("""SELECT latest_judgment,latest_tested_at
+                FROM grc.instance_control_states(now()) WHERE instance_control_id=%s""", (self.control,)).fetchone()
+        for kind, target in (("control", self.control), ("instance", self.instance["id"])):
+            data = self.reader.read(kind, target, self.principal)
+            verification = data["sources"]["verification"]
+            self.assertEqual((verification["count"], verification["failed_count"]), (1, 0))
+            row = verification["records"][0]
+            self.assertEqual(row["id"], "200000000002")
+            self.assertEqual((row["status"], datetime.fromisoformat(row["completed_at"])), canonical)
+            if kind == "instance":
+                self.assertEqual(data["sources"]["priority_controls"]["count"], 0)
+        with self.fixture.factory() as db:
+            db.execute("UPDATE testing.test_runs SET completed_at=NULL WHERE instance_control_id=%s", (self.control,))
+        data = self.reader.read("control", self.control, self.principal)
+        self.assertEqual(data["sources"]["verification"]["count"], 0)
+
     def test_shared_atomic_reservation_allows_one_concurrent_request(self):
         settings = Settings.load(CONFIG)
         def reserve(_):

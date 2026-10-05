@@ -17,10 +17,26 @@ try {
   await page.goto(`${base}/control-items/${fixture.control_id}`);
   await page.waitForLoadState('networkidle');
   await page.getByRole('button', { name: 'AI 요약 생성', exact: true }).waitFor();
+  await page.getByLabel('저장된 검증 결과', { exact: true }).waitFor();
   assert.equal(calls.length, 0);
+  const generatedResponse = page.waitForResponse(response => response.url().endsWith('/ai-summary') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'AI 요약 생성', exact: true }).click();
+  const generated = await (await generatedResponse).json();
   await page.getByText(/AI 생성 결과 · 생성/).waitFor();
   assert.equal(calls.length, 1);
+  const cards = [['증적', 'evidence'], ['검증', 'verification'], ['개선', 'improvement'], ['이력', 'history']];
+  assert.equal(new Set(cards.map(([, key]) => generated.sections[key].summary)).size, 4);
+  const assertGeneratedCards = async () => {
+    for (const [title, key] of cards) {
+      const text = await page.getByRole('button', { name: `${title} 작업 열기`, exact: true }).textContent();
+      assert.ok(text.includes(generated.sections[key].summary), `${title} must display the generated summary even when verification is loaded`);
+    }
+    const improvement = await page.getByRole('button', { name: '개선 작업 열기', exact: true }).textContent();
+    assert.ok(improvement.includes(`미완료 과제 ${generated.facts.issues.count}건`));
+    const history = await page.getByRole('button', { name: '이력 작업 열기', exact: true }).textContent();
+    assert.ok(history.includes(`변경 이력 ${generated.facts.history.count}건`));
+  };
+  await assertGeneratedCards();
   // A separate browser session must not inherit another session's AI result.
   const otherContext = await browser.newContext();
   try {
@@ -35,11 +51,16 @@ try {
   } finally { await otherContext.close(); }
   assert.equal(await page.getByText('AI 요약', { exact: true }).count(), 4);
   await page.locator('summary').filter({ hasText: 'DB 근거:' }).first().click();
-  await page.getByText(/증적 화면이 데모 설정/).waitFor();
+  const evidenceReference = page.locator('details[open]').filter({ hasText: 'DB 근거:' }).first();
+  await evidenceReference.getByText(/연결 버전:/).waitFor();
+  const demoEvidence = await evidenceReference.getByText(/증적 화면이 데모 설정/).count() > 0;
+  assert.equal(await evidenceReference.getByRole('link', { name: '해당 통제의 관련 작업 열기 →' }).count(), demoEvidence ? 0 : 1);
   await page.getByRole('tab', { name: '이력', exact: true }).click();
   await page.evaluate(() => window.dispatchEvent(new Event('grc-workflow-changed')));
   await page.getByRole('tab', { name: '개요', exact: true }).click();
   await page.getByText(/생성 이후 기록이 변경/).waitFor();
+  await page.waitForLoadState('networkidle');
+  await assertGeneratedCards();
   assert.equal(calls.length, 1);
   await page.goto(base + '/');
   await page.waitForLoadState('networkidle');

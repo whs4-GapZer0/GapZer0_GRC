@@ -32,14 +32,27 @@ SOURCE_QUERIES = {
         FROM evidence.evidence_requests r JOIN grc.instance_controls c ON c.id=r.instance_control_id
         WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
           AND r.state NOT IN ('accepted','cancelled')""",
-    "verification": """SELECT DISTINCT ON (c.id) t.id,c.id AS control_id,t.status,t.completed_at,COALESCE(t.completed_at,t.started_at,t.created_at) AS at
+    # Same completed-run cutoff and tie-breaker as grc.instance_control_states.
+    # Planned/running runs are not completed judgments, even with a timestamp.
+    "verification": """SELECT DISTINCT ON (c.id) t.id,c.id AS control_id,t.status,t.completed_at,t.completed_at AS at
         FROM testing.test_runs t JOIN grc.instance_controls c ON c.id=t.instance_control_id
         WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
-        ORDER BY c.id,t.completed_at DESC NULLS LAST,t.created_at DESC,t.id DESC""",
-    "issues": """SELECT i.id,i.instance_control_id AS control_id,i.status,i.due_at,i.updated_at AS at
+          AND t.status IN ('passed','failed','blocked','inconclusive')
+          AND t.completed_at IS NOT NULL AND t.completed_at<=%(as_of)s
+        ORDER BY c.id,t.completed_at DESC,t.id DESC""",
+    # resolved is pending_retest in the public workflow, not a closed Issue.
+    # Its next deadline is the alert's retest deadline. A passing retest removes
+    # that deadline, but the Issue remains open until explicitly closed.
+    "issues": """SELECT i.id,i.instance_control_id AS control_id,
+        CASE WHEN i.status='resolved' THEN 'pending_retest' ELSE i.status END AS status,
+        CASE WHEN i.status<>'resolved' THEN i.due_at
+             WHEN NOT EXISTS (SELECT 1 FROM workflow.retests r WHERE r.issue_id=i.id
+                              AND r.outcome='passed' AND r.executed_at<=%(as_of)s)
+             THEN a.retest_due_at END AS due_at,i.updated_at AS at
         FROM workflow.issues i JOIN grc.instance_controls c ON c.id=i.instance_control_id
+        LEFT JOIN workflow.verification_alerts a ON a.id=i.alert_id
         WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
-          AND i.status NOT IN ('resolved','closed')""",
+          AND i.status<>'closed' AND i.opened_at<=%(as_of)s""",
     "exceptions": """SELECT e.id,e.instance_control_id AS control_id,e.status,LEAST(e.expires_at,e.review_at) AS due_at,e.updated_at AS at
         FROM workflow.exceptions e JOIN grc.instance_controls c ON c.id=e.instance_control_id
         WHERE c.instance_id=%(instance)s AND (%(control)s::text IS NULL OR c.id=%(control)s)
@@ -63,15 +76,16 @@ SOURCE_QUERIES = {
                 AND a.subject_type='evidence_request' AND a.subject_id=r.id))""",
 }
 
-PRIORITY_QUERY = """SELECT c.id,c.id AS control_id,c.created_at AS at,'needs_review' AS status,
-    (CASE WHEN EXISTS (SELECT 1 FROM workflow.issues i WHERE i.instance_control_id=c.id
-        AND i.status NOT IN ('resolved','closed') AND i.due_at<%(as_of)s) THEN 5
-      WHEN (SELECT status FROM testing.test_runs t WHERE t.instance_control_id=c.id
-            ORDER BY completed_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 1)='failed' THEN 4
-      WHEN EXISTS (SELECT 1 FROM workflow.issues i WHERE i.instance_control_id=c.id AND i.status NOT IN ('resolved','closed')) THEN 3
+PRIORITY_QUERY = """WITH issues AS (""" + SOURCE_QUERIES["issues"] + """),
+    verification AS (""" + SOURCE_QUERIES["verification"] + """)
+    SELECT c.id,c.id AS control_id,c.created_at AS at,'needs_review' AS status,
+    (CASE WHEN EXISTS (SELECT 1 FROM issues i WHERE i.control_id=c.id AND i.due_at<%(as_of)s) THEN 5
+      WHEN v.status='failed' THEN 4
+      WHEN EXISTS (SELECT 1 FROM issues i WHERE i.control_id=c.id) THEN 3
       WHEN EXISTS (SELECT 1 FROM evidence.evidence_requests r WHERE r.instance_control_id=c.id
                    AND r.state NOT IN ('accepted','cancelled')) THEN 2 ELSE 0 END) AS score
-    FROM grc.instance_controls c WHERE c.instance_id=%(instance)s"""
+    FROM grc.instance_controls c LEFT JOIN verification v ON v.control_id=c.id
+    WHERE c.instance_id=%(instance)s"""
 
 
 def windows(now):

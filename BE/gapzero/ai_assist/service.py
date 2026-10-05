@@ -12,7 +12,7 @@ INSTANCE_KEYS = ("attention", "recent_changes", "upcoming_actions", "priority_co
 STATUS_VALUES = {
     "available", "pending", "quarantined", "unavailable", "accepted", "rejected", "needs_information",
     "draft", "open", "submitted", "in_review", "cancelled", "planned", "running", "passed", "failed",
-    "blocked", "inconclusive", "in_progress", "pending_approval", "active", "needs_review",
+    "blocked", "inconclusive", "in_progress", "pending_retest", "pending_approval", "active", "needs_review",
     "evidence_submitted", "evidence_reviewed", "test_completed", "failure_assessed", "issue_created",
     "issue_workstream_changed", "issue_status_changed", "retest_completed", "automated_retest_requested", "exception_status_changed",
     "evidence.uploaded", "evidence.linked", "evidence.unlinked", "evidence_request.created",

@@ -11,6 +11,7 @@ import { IamComparisonRules } from "@/components/iam-comparison-rules";
 import { AiAssistToolbar, AiReferences, aiStamp } from "@/components/ai-assist";
 import { useAiAssist } from "@/hooks/use-ai-assist";
 import type { AiSection } from "@/lib/api-ai-service";
+import { buildControlTaskCards, controlTaskSectionKeys, type TaskCard, type TaskKey } from "@/lib/control-task-overview-model";
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -24,26 +25,6 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { findCommonControl, findControlItem } from "@/lib/grc-mock-data";
 import { getTestReviewDomainMode } from "@/lib/test-review-domain-mode";
-
-type TaskKey = "evidence" | "test" | "issue" | "history";
-type TaskTone = "evidence" | "test" | "issue" | "history";
-
-type TaskCard = {
-  key: TaskKey;
-  tone: TaskTone;
-  title: string;
-  count: number | null;
-  aiGenerated?: boolean;
-  detail: string;
-  compactSummary: string;
-};
-
-const taskCards: TaskCard[] = [
-  { key: "evidence", tone: "evidence", title: "증적", count: null, detail: "증적 탭에서 연결·검토 기록을 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
-  { key: "test", tone: "test", title: "검증", count: null, detail: "검증 탭에서 실제 시험 결과를 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
-  { key: "issue", tone: "issue", title: "개선", count: null, detail: "개선·예외 탭에서 진행 상태를 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
-  { key: "history", tone: "history", title: "이력", count: null, detail: "이력 탭에서 변경 기록을 확인하세요.", compactSummary: "AI 요약을 생성하면 서버의 운영 기록을 설명합니다." },
-];
 
 const donutColors: Record<TaskKey, { highlight: string; side: string; top: string }> = {
   evidence: { highlight: "var(--task-evidence-highlight)", side: "var(--task-evidence-side)", top: "var(--task-evidence)" },
@@ -246,58 +227,11 @@ function TaskOperationRow({ active, card, onActiveChange, onTabChange }: {
   </Button>;
 }
 
-const aiKeys = { evidence: "evidence", test: "verification", issue: "improvement", history: "history" } as const;
-const cardSources = { evidence: ["evidence", "requests"], test: ["verification"], issue: ["issues", "exceptions"], history: ["history", "audit"] } as const;
-const cardSourceLabels: Record<string, string> = { evidence: "증적 연결", requests: "미완료 요청", verification: "최신 시험", issues: "미완료 과제", exceptions: "진행 중 예외", history: "변경 이력", audit: "감사 이력" };
-
 function TaskOverview({ controlCode, onTabChange, verification, assist }: { controlCode: string; onTabChange: (tab: TaskKey) => void; verification: InstanceControlVerification | null; assist: ReturnType<typeof useAiAssist> }) {
   const result = assist.result;
   const sections = result?.sections;
-  const sectionFor = (key: TaskKey): AiSection | null => sections && aiKeys[key] in sections ? (sections as Record<string, AiSection>)[aiKeys[key]] : null;
-  const aiCards = taskCards.map((card) => {
-    const section = sectionFor(card.key);
-    if (result && section) {
-      const sources = cardSources[card.key];
-      const unavailable = sources.some(source => result.unavailable_sources.includes(source));
-      const count = unavailable ? null : sources.reduce((sum, source) => sum + (result.facts[source]?.count ?? 0), 0);
-      const latest = sources.flatMap(source => result.facts[source]?.latest_at ? [result.facts[source].latest_at!] : []).sort().at(-1);
-      return { ...card, count, aiGenerated: result.status !== "insufficient_data", compactSummary: section.summary,
-        detail: sources.map(source => `${cardSourceLabels[source]} ${result.facts[source] ? `${result.facts[source].count}건` : "조회 불가"}`).join(" · ") + (latest ? ` · 최근 ${aiStamp(latest)}` : "") + (sources.some(source => result.facts[source]?.truncated) ? " · 일부 근거만 요약" : "") };
-    }
-    return card;
-  });
-  const operationCards = aiCards.map((card) => {
-    if (card.key !== "test") return card;
-    if (!verification) return card;
-    const attention = verification.cycle.failed_count + verification.cycle.inconclusive_count;
-    return {
-      ...card,
-      count: attention,
-      detail: `저장된 시험 ${verification.cycle.evidence_total}건 · 실패 ${verification.cycle.failed_count}건`,
-      compactSummary: attention ? `실패·평가 불가 ${attention}건 · 실제 API 결과를 확인하세요.` : "실패·평가 불가 결과가 없습니다.",
-    };
-  }).map((card) => {
-    if (!verification) return card;
-    if (card.key === "evidence") return {
-      ...card,
-      count: verification.cycle.evidence_total,
-      detail: `저장된 시험 증적 ${verification.cycle.evidence_total}건`,
-      compactSummary: "실제 Evidence Version 기반 시험 결과입니다.",
-    };
-    if (card.key === "issue") return {
-      ...card,
-      count: verification.cycle.failed_count,
-      detail: verification.cycle.failed_count ? `실패 시험 ${verification.cycle.failed_count}건` : "저장된 실패 시험이 없습니다.",
-      compactSummary: verification.cycle.failed_count ? "실패 결과를 개선·예외에서 검토하세요." : "개선 요청으로 연결된 실패 시험이 없습니다.",
-    };
-    if (card.key === "history") return {
-      ...card,
-      count: verification.evidence_results.length,
-      detail: `불변 시험 이력 ${verification.evidence_results.length}건`,
-      compactSummary: "저장된 시험 결과 기준으로 표시합니다.",
-    };
-    return card;
-  });
+  const sectionFor = (key: TaskKey): AiSection | null => sections && controlTaskSectionKeys[key] in sections ? (sections as Record<string, AiSection>)[controlTaskSectionKeys[key]] : null;
+  const operationCards = buildControlTaskCards(result, aiStamp);
   const visualTotal = operationCards.reduce((sum, card) => sum + Math.max(card.count ?? 0, 1), 0);
   const donutSlices: DonutSlice[] = [];
   let cursor = 0;
@@ -322,6 +256,7 @@ function TaskOverview({ controlCode, onTabChange, verification, assist }: { cont
     </section>
     <aside aria-label="세부 운영 작업" className="grid gap-2 lg:w-full lg:pt-4">
       <AiAssistToolbar assist={assist} />
+      {verification && <p aria-label="저장된 검증 결과" className="text-xs leading-5 text-muted-foreground">저장된 검증 결과 · 시험 증적 {verification.cycle.evidence_total}건 · 실패 {verification.cycle.failed_count}건 · 평가 불가 {verification.cycle.inconclusive_count}건</p>}
       {operationCards.map((card) => <div key={card.key}><TaskOperationRow active={activeTask === card.key} card={card} onActiveChange={setActiveTask} onTabChange={onTabChange} />{result && sectionFor(card.key) && <AiReferences result={result} section={sectionFor(card.key)!} />}</div>)}
     </aside>
   </div>;

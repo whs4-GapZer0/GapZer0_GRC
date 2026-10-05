@@ -85,6 +85,18 @@ class AIServiceTest(unittest.TestCase):
         for secret in ("Ignore", "secret", CONTROL, INSTANCE, "title"):
             self.assertNotIn(secret, sent)
 
+    def test_pending_retest_state_survives_in_improvement_and_briefing_metadata(self):
+        for kind, destination in (("control", "improvement"), ("instance", "attention")):
+            data = snapshot(kind)
+            data["sources"]["issues"]["records"][0]["status"] = "pending_retest"
+            sections, references, _ = prepare(data)
+            issue_reference = next(key for key, value in references.items() if value["record_type"] == "issues")
+            self.assertEqual(references[issue_reference]["state"], "pending_retest")
+            record = next(row for row in sections[destination]["records"] if row["reference_id"] == issue_reference)
+            self.assertEqual(record["status"], "pending_retest")
+            if kind == "instance":
+                self.assertIn(record, sections["upcoming_actions"]["records"])
+
     def test_invalid_citation_numbers_and_compliance_are_rejected(self):
         sections, _, _ = prepare(snapshot())
         output = self.provider.generate(self.settings, sections)
