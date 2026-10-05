@@ -682,6 +682,9 @@ def execute(s, operation, params, data, p, args):
         if operation == "listInstanceControlVerificationAlerts":
             rows = s.all("SELECT * FROM grc_verification_alerts WHERE instance_control_id=? ORDER BY id", (ic["id"],))
             return page([{**meta(a, a["detected_at"], a["reported_by"]), **a, "reported_by": actor(s, a["reported_by"])} for a in rows], args)
+        if s.postgres:
+            from gapzero.control_history import list_history
+            return list_history(s.connection, ic["id"], args)
         rows = s.all("SELECT * FROM grc_timeline WHERE instance_control_id=? ORDER BY occurred_at DESC,id DESC", (ic["id"],))
         return page([{**e, "actor": actor(s, e["actor_id"]), "transition": None} for e in rows], args)
     if operation == "createIssueRecord":

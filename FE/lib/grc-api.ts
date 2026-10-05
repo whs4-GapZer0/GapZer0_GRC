@@ -74,6 +74,8 @@ export type ExceptionRecord = {
   instance_control: { id: string; name: string; instance_name: string };
 };
 export type TimelineEvent = {
+  source?: "workflow" | "business"; subject_name?: string | null; href?: string | null;
+  transition?: { from: string; to: string } | null;
   id: string; type: string; subject_type: string; subject_id: string; occurred_at: string;
   summary: string; actor: { id: string; display_name: string } | null;
 };
