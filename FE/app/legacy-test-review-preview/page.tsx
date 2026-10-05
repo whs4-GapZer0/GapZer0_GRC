@@ -9,6 +9,7 @@ import {
 } from "@/components/control-verification-dashboard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { findCommonControl } from "@/lib/grc-mock-data";
 
 const previewControls: ControlVerificationInput[] = [
   { id: "SCF-C-01", title: "보안 구성 기준 적용", domain: "Secure configuration" },
@@ -16,7 +17,7 @@ const previewControls: ControlVerificationInput[] = [
   { id: "IAM-C-02", title: "특권 계정 추가 인증", domain: "Identity and access management" },
   { id: "IAM-E-02", title: "연합 인증 애플리케이션 보호", domain: "Identity and access management" },
   { id: "APP-E-01", title: "애플리케이션 보안 검토", domain: "Application security" },
-];
+].map((control) => ({ ...control, summary: findCommonControl(control.id).summary }));
 
 export default function LegacyTestReviewPreviewPage() {
   const [selectedId, setSelectedId] = useState(previewControls[0].id);

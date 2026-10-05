@@ -60,6 +60,8 @@ export type ControlVerificationInput = {
   id: string;
   title: string;
   domain: string;
+  /** Control statement from the framework catalog. */
+  summary: string;
   frequency?: string;
   evidence?: string;
   assessmentQuestions?: string;
@@ -488,7 +490,7 @@ export type ManualTestPanelData = {
 
 export function DomainVerificationDashboard({ control, live, manual, onRecordTest, afterOverview, collectionMode }: { control: ControlVerificationInput; live?: LiveBoardData; manual?: ManualTestPanelData; onRecordTest?: () => void; afterOverview?: ReactNode; collectionMode?: CollectionMode }) {
   const resolvedDomain = resolveDomain(control.domain);
-  if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1">이 통제에서 무엇을 어떤 기준으로 시험하는지 정의합니다.</CardDescription></div>{onRecordTest ? <Button onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p></CardContent></Card>;
+  if (!resolvedDomain) return <Card><CardHeader className="border-b"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle>검증 정의</CardTitle><CardDescription className="mt-1 whitespace-pre-line break-words leading-6">{control.summary}</CardDescription></div>{onRecordTest ? <Button onClick={onRecordTest}>시험 결과 기록</Button> : null}</div></CardHeader><CardContent><p className="text-sm leading-7 text-muted-foreground">제출된 증적의 적용 범위와 최신성, 승인자 권한, 위험·개선조치 연결을 검토합니다. 판정 기준을 충족하지 못한 증적은 재시험 대상으로 유지합니다.</p></CardContent></Card>;
   const profile = getControlVerificationProfile(control.id, control.frequency, collectionMode);
   if (profile.mode === "manual") {
     // Mirrors LiveTestReview's manual-test card exactly (same title/description,
@@ -496,7 +498,7 @@ export function DomainVerificationDashboard({ control, live, manual, onRecordTes
     // manual-only control looks identical whichever path renders it.
     return <Card className="min-w-0 h-full gap-0">
       <CardHeader className="!block min-w-0 border-b !px-6 !py-4">
-        <div className="min-w-0"><CardTitle>수동 증적 시험</CardTitle><CardDescription className="mt-1">업로드된 증적을 발행된 평가 질문으로 확인합니다.</CardDescription></div>
+        <div className="min-w-0"><CardTitle>수동 증적 시험</CardTitle><CardDescription className="mt-1 whitespace-pre-line break-words leading-6">{control.summary}</CardDescription></div>
       </CardHeader>
       <CardContent className="p-0">
         {manual?.error ? <p className="border-b px-6 py-3 text-sm text-destructive">최근 저장 실패: {manual.error}</p> : null}
@@ -506,7 +508,7 @@ export function DomainVerificationDashboard({ control, live, manual, onRecordTes
   }
   const isHybrid = profile.mode === "hybrid";
   const requiredSources = live?.definition?.requiredSources ?? [];
-  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div>{requiredSources.length ? <div aria-label="검증 원천" className="mt-3"><p className="text-xs font-medium text-muted-foreground">검증 원천 <span className="font-normal">· 수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다.</span></p><div className="mt-2 flex flex-wrap gap-2">{requiredSources.map((item) => <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 px-2 py-1 text-xs" key={`${item.source}:${item.reference}`} title={item.reference}><span className="font-medium">{item.source}</span><span className="truncate font-mono text-muted-foreground">원본: {item.reference}</span></span>)}</div></div> : null}</CardHeader><CardContent className="min-w-0 space-y-8 px-6 py-4"><DomainContent collectionMode={collectionMode} controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
+  return <Card className="min-w-0 h-full gap-0"><CardHeader className="!block min-w-0 border-b !px-6 !py-4"><div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><CardTitle>{control.id} · {isHybrid ? "수동 증적 + 자동 대조" : "자동 검증 현황"}</CardTitle><CardDescription className="mt-1 whitespace-pre-line break-words leading-6">{control.summary}</CardDescription><CardDescription className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 truncate">{profile.sources}</span><span className="shrink-0 text-border">|</span><span className="shrink-0 text-muted-foreground">{profile.schedule}{profile.trigger ? ` · ${profile.trigger}` : ""}</span></CardDescription></div>{onRecordTest ? <Button className="self-start" onClick={onRecordTest}>시험 결과 기록</Button> : null}</div>{requiredSources.length ? <div aria-label="검증 원천" className="mt-3"><p className="text-xs font-medium text-muted-foreground">검증 원천 <span className="font-normal">· 수집 결과와 별도로, 이 통제에서 확인해야 하는 원천입니다.</span></p><div className="mt-2 flex flex-wrap gap-2">{requiredSources.map((item) => <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 px-2 py-1 text-xs" key={`${item.source}:${item.reference}`} title={item.reference}><span className="font-medium">{item.source}</span><span className="truncate font-mono text-muted-foreground">원본: {item.reference}</span></span>)}</div></div> : null}</CardHeader><CardContent className="min-w-0 space-y-8 px-6 py-4"><DomainContent collectionMode={collectionMode} controlId={control.id} domain={resolvedDomain} live={live} />{afterOverview}{isHybrid ? <section className="border-t pt-6"><div className="mb-4"><p className="font-semibold">제출 증적 검토</p><p className="mt-1 text-sm text-muted-foreground">자동 대조 원천과 함께 승인된 수동 증적을 보관·검토합니다.</p></div><ManualEvidenceBoard control={control} /></section> : null}</CardContent></Card>;
 }
 
 export function ControlVerificationCycle({ control, verification }: { control: ControlVerificationInput; verification?: InstanceControlVerification | null }) {
