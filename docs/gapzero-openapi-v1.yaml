@@ -3498,8 +3498,11 @@ components:
       type: object
       required: [id, type, occurred_at, subject_type, subject_id, summary, actor]
       properties:
-        id: { $ref: '#/components/schemas/Id' }
-        type: { type: string, enum: [evidence_submitted, evidence_reviewed, test_completed, failure_assessed, issue_created, issue_workstream_changed, issue_status_changed, retest_completed, automated_retest_requested, exception_status_changed] }
+        id: { type: string, description: 'Source-prefixed event identifier; opaque to clients.' }
+        type: { type: string }
+        source: { type: string, enum: [workflow, business] }
+        subject_name: { type: [string, "null"] }
+        href: { type: [string, "null"] }
         occurred_at: { $ref: '#/components/schemas/Timestamp' }
         subject_type: { type: string }
         subject_id: { $ref: '#/components/schemas/Id' }
