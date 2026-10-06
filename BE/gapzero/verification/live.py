@@ -346,7 +346,7 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="계정의 CloudTrail 추적 전체와 최신성 기준 시간창(기본 24시간)의 두 event source",
         pass_criteria="멀티리전 관리 이벤트(읽기·쓰기) 추적이 하나 이상 로깅 중이고 전달 오류 없이 실재하는 S3 버킷으로 24시간 안에 로그를 전달했으며, Graph·Wazuh 두 source 모두 최신성 기준 안의 기록이 있어야 합니다. API 응답이나 추적 존재만으로는 통과하지 않습니다.",
         required_sources=(
-            RequiredSource("AWS CloudTrail", "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus, cloudtrail:GetEventSelectors, s3:GetBucketLocation"),
+            RequiredSource("AWS CloudTrail", "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus, cloudtrail:GetEventSelectors, s3:HeadBucket"),
             RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)"),
             RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),
         ),
@@ -1063,7 +1063,7 @@ def _flow_log_delivery(flow_log: dict[str, Any]) -> FlowLogDelivery:
     resource_id = str(flow_log.get("ResourceId") or "")
     traffic_type = str(flow_log.get("TrafficType") or "")
     if flow_log.get("FlowLogStatus") != "ACTIVE":
-        return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "failed", "Flow Log 상태가 ACTIVE가 아닙니다")
+        return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "unknown", "Flow Log 상태(FlowLogStatus)가 ACTIVE로 보고되지 않았습니다")
     status = flow_log.get("DeliverLogsStatus")
     if status == "SUCCESS":
         return FlowLogDelivery(flow_log_id, resource_id, traffic_type, "delivering", "전달 상태 SUCCESS")
@@ -1075,12 +1075,16 @@ def _flow_log_delivery(flow_log: dict[str, Any]) -> FlowLogDelivery:
 
 
 def _flow_log_deliveries(client: Any) -> list[FlowLogDelivery]:
-    return [
-        _flow_log_delivery(flow_log)
-        for page in client.get_paginator("describe_flow_logs").paginate()
-        for flow_log in page.get("FlowLogs", [])
-        if isinstance(flow_log, dict)
-    ]
+    # Sorted so the evidence reference does not change with AWS response order.
+    return sorted(
+        (
+            _flow_log_delivery(flow_log)
+            for page in client.get_paginator("describe_flow_logs").paginate()
+            for flow_log in page.get("FlowLogs", [])
+            if isinstance(flow_log, dict)
+        ),
+        key=lambda item: item.flow_log_id,
+    )
 
 
 def _vpc_flow_log_judgment(vpc_id: str, deliveries: list[FlowLogDelivery], *, require_all_traffic: bool) -> tuple[str, str, str]:
@@ -1099,11 +1103,14 @@ def _vpc_flow_log_judgment(vpc_id: str, deliveries: list[FlowLogDelivery], *, re
     if delivering:
         return "passed", f"ec2:flow-log/{delivering.flow_log_id}", f"VPC {vpc_id}의 {label} {delivering.flow_log_id}가 ACTIVE이고 전달 상태가 SUCCESS입니다."
     broken = next((item for item in eligible if item.state == "failed"), None)
-    if broken:
-        return "failed", f"ec2:flow-log/{broken.flow_log_id}", f"VPC {vpc_id}의 {label} {broken.flow_log_id}가 있지만 {broken.detail}. 로그가 쌓이지 않으므로 통과로 볼 수 없습니다."
     unknown = next((item for item in eligible if item.state == "unknown"), None)
     if unknown:
-        return "inconclusive", f"ec2:flow-log/{unknown.flow_log_id}", f"VPC {vpc_id}의 {label} {unknown.flow_log_id}는 {unknown.detail}. 기록이 전달되는지 확인하지 못했습니다."
+        # An unknown log may still be delivering, so the VPC is undecided
+        # even when another log has visibly failed.
+        also = f" 같은 VPC의 {broken.flow_log_id}는 {broken.detail}입니다." if broken else ""
+        return "inconclusive", f"ec2:flow-log/{unknown.flow_log_id}", f"VPC {vpc_id}의 {label} {unknown.flow_log_id}는 {unknown.detail}. 기록이 전달되는지 확인하지 못했습니다.{also}"
+    if broken:
+        return "failed", f"ec2:flow-log/{broken.flow_log_id}", f"VPC {vpc_id}의 {label} {broken.flow_log_id}가 있지만 {broken.detail}. 로그가 쌓이지 않으므로 통과로 볼 수 없습니다."
     partial = sorted({item.traffic_type or "미상" for item in scope})
     extra = f" (트래픽 유형 {', '.join(partial)} Flow Log만 있습니다)" if partial else ""
     return "failed", f"ec2:vpc/{vpc_id}", f"VPC {vpc_id}에서 전달 중인 {label}를 찾지 못했습니다{extra}."
@@ -1589,35 +1596,58 @@ class TrailAssessment:
     latest_delivery: datetime | None = None
 
 
-def _cloudtrail_records_all_management_events(selectors: dict[str, Any]) -> bool | None:
-    """Whether the selectors record both read and write management events.
+def _cloudtrail_management_coverage(selectors: dict[str, Any]) -> str | None:
+    """Return ``None`` when every read and write management event is recorded.
 
-    Returns ``None`` when the response has neither selector form, which is a
-    shape this collector does not know how to judge.
+    Otherwise return the reason in Korean.  A selector narrowed by event
+    source, event name or excluded management sources records only a slice
+    of the account's management activity and does not qualify.  Reads and
+    writes may be split across two selectors.
     """
 
     basic = selectors.get("EventSelectors")
     advanced = selectors.get("AdvancedEventSelectors")
+    covered: set[str] = set()
+    excluded = False
     if isinstance(basic, list) and basic:
-        return any(
-            isinstance(item, dict) and item.get("IncludeManagementEvents") is True and item.get("ReadWriteType") == "All"
-            for item in basic
-        )
-    if isinstance(advanced, list) and advanced:
+        for item in basic:
+            if not isinstance(item, dict) or item.get("IncludeManagementEvents") is not True:
+                continue
+            if item.get("ExcludeManagementEventSources"):
+                excluded = True
+                continue
+            mode = item.get("ReadWriteType")
+            covered |= {"read", "write"} if mode == "All" else {"read"} if mode == "ReadOnly" else {"write"} if mode == "WriteOnly" else set()
+    elif isinstance(advanced, list) and advanced:
         for item in advanced:
             fields = item.get("FieldSelectors") if isinstance(item, dict) else None
-            if not isinstance(fields, list):
+            if not isinstance(fields, list) or any(not isinstance(field, dict) for field in fields):
                 continue
-            by_field = {field.get("Field"): field for field in fields if isinstance(field, dict)}
-            category = by_field.get("eventCategory") or {}
-            # A ``readOnly`` field selector narrows the selector to reads or
-            # writes only; without one, both are recorded.
-            if category.get("Equals") == ["Management"] and "readOnly" not in by_field:
-                return True
-        return False
-    if isinstance(basic, list) or isinstance(advanced, list):
-        return False
-    return None
+            by_field: dict[str, dict[str, Any]] = {}
+            for field in fields:
+                by_field.setdefault(str(field.get("Field")), field)
+            category = by_field.pop("eventCategory", {})
+            if category.get("Equals") != ["Management"] or len(category) != 2:
+                continue
+            read_only = by_field.pop("readOnly", None)
+            if by_field:
+                excluded = True
+                continue
+            if read_only is None:
+                covered |= {"read", "write"}
+            elif set(read_only) == {"Field", "Equals"} and read_only.get("Equals") == ["true"]:
+                covered.add("read")
+            elif set(read_only) == {"Field", "Equals"} and read_only.get("Equals") == ["false"]:
+                covered.add("write")
+    elif basic is None and advanced is None:
+        return "이벤트 선택기 응답 형식을 판정하지 못했습니다"
+    if covered == {"read", "write"}:
+        return None
+    if excluded:
+        return "관리 이벤트 일부(이벤트 소스·이름 제한 또는 제외 소스)만 기록합니다"
+    if covered:
+        return "관리 이벤트 중 " + ("읽기" if covered == {"read"} else "쓰기") + "만 기록합니다"
+    return "관리 이벤트를 기록하지 않습니다"
 
 
 def _s3_error_label(value: Any) -> str:
@@ -1641,11 +1671,11 @@ def _assess_trail(trail: dict[str, Any], now: datetime, clients: dict[str, Any],
     except (BotoCoreError, ClientError, ConnectorError) as error:
         safe = error if isinstance(error, ConnectorError) else _aws_error(error)
         return TrailAssessment(name, arn, "unverified", (f"추적 상태를 읽지 못했습니다({safe})",))
-    coverage = _cloudtrail_records_all_management_events(selectors if isinstance(selectors, dict) else {})
-    if coverage is None:
-        unverified.append("이벤트 선택기 형식을 판정하지 못했습니다")
-    elif not coverage:
-        issues.append("관리 이벤트(읽기·쓰기 전체)를 기록하지 않습니다")
+    coverage_issue = _cloudtrail_management_coverage(selectors if isinstance(selectors, dict) else {})
+    if coverage_issue == "이벤트 선택기 응답 형식을 판정하지 못했습니다":
+        unverified.append(coverage_issue)
+    elif coverage_issue:
+        issues.append(coverage_issue)
     if not isinstance(status, dict) or status.get("IsLogging") is not True:
         issues.append("로깅이 중지되어 있습니다")
     error_code = status.get("LatestDeliveryError") if isinstance(status, dict) else None
@@ -1653,9 +1683,10 @@ def _assess_trail(trail: dict[str, Any], now: datetime, clients: dict[str, Any],
         issues.append(f"최근 S3 전달 오류({_s3_error_label(error_code)})가 있습니다")
     latest = status.get("LatestDeliveryTime") if isinstance(status, dict) else None
     latest_at = (latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)).astimezone(timezone.utc) if isinstance(latest, datetime) else None
+    fresh = latest_at is not None and now - latest_at <= CLOUDTRAIL_MAX_DELIVERY_AGE
     if latest_at is None:
         issues.append("S3로 전달된 로그 파일이 없습니다")
-    elif now - latest_at > CLOUDTRAIL_MAX_DELIVERY_AGE:
+    elif not fresh:
         hours = int((now - latest_at).total_seconds() // 3600)
         issues.append(f"마지막 로그 전달이 {hours}시간 전입니다")
     bucket = trail.get("S3BucketName")
@@ -1663,15 +1694,18 @@ def _assess_trail(trail: dict[str, Any], now: datetime, clients: dict[str, Any],
         issues.append("대상 S3 버킷이 지정되지 않았습니다")
     else:
         try:
-            s3_client.get_bucket_location(Bucket=bucket)
+            s3_client.head_bucket(Bucket=bucket)
         except ClientError as error:
-            code = error.response.get("Error", {}).get("Code")
-            if code == "NoSuchBucket":
+            code = str(error.response.get("Error", {}).get("Code"))
+            if code in {"NoSuchBucket", "404", "NotFound"}:
                 issues.append(f"대상 S3 버킷 {bucket}이(가) 존재하지 않습니다")
-            else:
+            elif not (fresh and not error_code):
+                # A central log bucket in another account is often unreadable
+                # by design; recent error-free delivery already proves it.
                 unverified.append(f"대상 S3 버킷 {bucket}의 실재를 확인하지 못했습니다({_aws_error(error)})")
         except BotoCoreError as error:
-            unverified.append(f"대상 S3 버킷 {bucket}의 실재를 확인하지 못했습니다({_aws_error(error)})")
+            if not (fresh and not error_code):
+                unverified.append(f"대상 S3 버킷 {bucket}의 실재를 확인하지 못했습니다({_aws_error(error)})")
     if issues:
         return TrailAssessment(name, arn, "defective", tuple(issues + unverified), latest_at)
     if unverified:
@@ -1724,13 +1758,14 @@ def aws_cloudtrail_trail_coverage(*, now: datetime | None = None) -> list[dict[s
             f"최근 로그를 전달했습니다(마지막 전달 {item.latest_delivery.isoformat(timespec='minutes').replace('+00:00', 'Z')}).",
             kind="trail_coverage",
         ) for item in qualified]
-    unverified = [item for item in assessments if item.state == "unverified"]
-    if unverified:
+    if any(item.state == "unverified" for item in assessments):
+        # No trail is proven, but one that could not be read may qualify.
         return [observation(
             "AWS CloudTrail", item.name, item.arn, "inconclusive",
-            "관리 이벤트 추적 요건을 확인하지 못했습니다: " + "; ".join(item.issues) + ".",
+            ("관리 이벤트 추적 요건을 확인하지 못했습니다: " if item.state == "unverified" else "이 추적은 요건을 충족하지 않습니다: ")
+            + "; ".join(item.issues) + ".",
             kind="trail_coverage",
-        ) for item in unverified]
+        ) for item in assessments]
     return [observation(
         "AWS CloudTrail", item.name, item.arn, "failed",
         "이 추적은 계정의 관리 이벤트 감사 기록을 보장하지 못합니다: " + "; ".join(item.issues) + ".",
@@ -3521,7 +3556,7 @@ def aws_network_config_check() -> list[dict[str, str]]:
         return [observation("AWS EC2 Network", "AWS account", "ec2:DescribeNetworkAcls", "inconclusive", str(error))]
     try:
         results = _aws_network_observations(client)
-    except (BotoCoreError, ClientError) as error:
+    except Exception as error:  # A malformed page must stay a visible non-pass.
         results = [observation("AWS EC2 Network", "AWS account", "ec2:DescribeNetworkAcls", "inconclusive", _aws_error(error).args[0])]
     try:
         results += _netbox_register_observations(client)

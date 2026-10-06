@@ -8,6 +8,7 @@ tests; the built-in transport rejects redirects and reads a small response.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import re
 import ssl
@@ -131,7 +132,7 @@ def _default_transport(request: HttpRequest) -> HttpResponse:
         except (OSError, ValueError):
             body = b""
         raise ProviderHTTPError(error.code, _provider_error_code(body if isinstance(body, bytes) else b"")) from error
-    except (URLError, TimeoutError, OSError) as error:
+    except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
         raise CollectorError("외부 API에 연결하거나 응답을 읽지 못했습니다.") from error
 
 
@@ -667,9 +668,9 @@ def _graph_time(value: Any) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        return parsed.astimezone(UTC) if parsed.tzinfo else None
+    except (ValueError, OverflowError):
         return None
-    return parsed.astimezone(UTC) if parsed.tzinfo else None
 
 
 def _graph_freshness(settings: Mapping[str, str], transport: Transport, since: datetime, now: datetime, max_age: timedelta) -> dict[str, Any]:
@@ -698,10 +699,10 @@ def _graph_freshness(settings: Mapping[str, str], transport: Transport, since: d
     if not values:
         return _obs(source, "Entra tenant", reference, "inconclusive", f"최근 {hours}시간 안의 기록이 없어 이 event source가 기록을 만들고 있는지 확인하지 못했습니다.", kind="freshness")
     observed = _graph_time(values[0].get(field))
-    if observed is None or observed > now + timedelta(minutes=5):
-        return _obs(source, "Entra tenant", reference, "inconclusive", f"기록의 {field} 시각을 해석하지 못해 최신성을 판정하지 못했습니다.", kind="freshness")
-    if now - observed > max_age:
-        return _obs(source, "Entra tenant", reference, "failed", f"최신 기록이 최신성 기준 {hours}시간보다 오래되었습니다.", kind="freshness")
+    # The query already bounds the window; the timestamp is re-checked so a
+    # provider that ignores the filter cannot turn an old record into a pass.
+    if observed is None or observed > now + timedelta(minutes=5) or now - observed > max_age:
+        return _obs(source, "Entra tenant", reference, "inconclusive", f"반환된 기록의 {field} 시각이 최신성 기준 {hours}시간 안에 있는지 확인하지 못했습니다.", kind="freshness")
     return _obs(source, "Entra tenant", reference, "passed", f"최신성 기준 {hours}시간 안의 기록({observed.isoformat(timespec='minutes').replace('+00:00', 'Z')})이 있습니다.", kind="freshness")
 
 
@@ -711,7 +712,8 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
     Connected agents emit low-level alerts (SCA, syscheck, session notices)
     continuously, so an empty or stale alert index means ingestion stopped:
     log availability is not achieved, which is a failure, not an absence of
-    incidents.
+    incidents.  The query is deliberately not limited to the window, so a
+    stale index reports when its last alert arrived.
     """
 
     base, username, password = _config(settings, "WAZUH_INDEXER_URL", "WAZUH_INDEXER_USERNAME", "WAZUH_INDEXER_PASSWORD")
@@ -720,9 +722,10 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
     url = base.rstrip("/") + "/wazuh-alerts-*/_search"
     query = {
         "size": 1,
-        "track_total_hits": True,
+        "track_total_hits": False,
         "sort": [{"timestamp": {"order": "desc"}}],
-        "query": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}},
+        "query": {"match_all": {}},
+        "aggs": {"in_window": {"filter": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}}}},
         "_source": ["timestamp"],
     }
     payload = _response(
@@ -731,20 +734,24 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
     )
     hits = payload.get("hits") if isinstance(payload, dict) else None
     items = hits.get("hits") if isinstance(hits, dict) else None
-    total = hits.get("total") if isinstance(hits, dict) else None
-    count = total.get("value") if isinstance(total, dict) else None
-    if not isinstance(items, list) or isinstance(count, bool) or not isinstance(count, int) or count < 0:
+    aggregations = payload.get("aggregations") if isinstance(payload, dict) else None
+    bucket = aggregations.get("in_window") if isinstance(aggregations, dict) else None
+    count = bucket.get("doc_count") if isinstance(bucket, dict) else None
+    count = count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+    if not isinstance(items, list):
         raise CollectorError("Wazuh indexer alert 응답 형식이 올바르지 않습니다.")
     hours = int(max_age.total_seconds() // 3600)
     if not items:
-        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"최근 {hours}시간 동안 Wazuh indexer에 들어온 alert가 없습니다. 수집 중단을 의심해야 하며 통과로 볼 수 없습니다.", kind="freshness")
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", "Wazuh indexer에 alert가 하나도 없습니다. 수집이 동작하지 않으므로 통과로 볼 수 없습니다.", kind="freshness")
     source = items[0].get("_source") if isinstance(items[0], dict) else None
     observed = _graph_time(source.get("timestamp")) if isinstance(source, dict) else None
     if observed is None or observed > now + timedelta(minutes=5):
         return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "inconclusive", "최신 alert의 timestamp를 해석하지 못해 최신성을 판정하지 못했습니다.", kind="freshness")
+    latest = observed.isoformat(timespec="minutes").replace("+00:00", "Z")
     if now - observed > max_age:
-        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"최신 alert가 최신성 기준 {hours}시간보다 오래되었습니다.", kind="freshness")
-    return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", f"최신성 기준 {hours}시간 안에 alert {count}건이 들어왔고 최신 alert는 {observed.isoformat(timespec='minutes').replace('+00:00', 'Z')}입니다.", kind="freshness")
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", f"마지막 alert가 {latest}에 들어온 뒤 최신성 기준 {hours}시간 동안 새 alert가 없습니다. 수집 중단을 의심해야 합니다.", kind="freshness")
+    counted = f"alert {count}건이 들어왔고 " if count is not None else ""
+    return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", f"최신성 기준 {hours}시간 안에 {counted}최신 alert는 {latest}입니다.", kind="freshness")
 
 
 def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, transport: Transport = _default_transport, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -772,4 +779,6 @@ def collect_event_source_freshness(config: Mapping[str, str] | None = None, *, t
             results.append(read(settings, transport, since, current, max_age))
         except CollectorError as error:
             results.extend(_inconclusive(name, reference, error))
+        except Exception:  # Never let one provider fault raise or pass.
+            results.extend(_inconclusive(name, reference, CollectorError("외부 API 응답을 처리하지 못했습니다.")))
     return normalize_observations(results)

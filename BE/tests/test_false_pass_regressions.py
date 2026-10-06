@@ -113,6 +113,15 @@ class FlowLogDeliveryRegressionTest(unittest.TestCase):
         self.assertEqual(control, "failed")
         self.assertIn("REJECT", flow_logs[0]["summary"])
 
+    def test_failed_beside_unknown_log_is_inconclusive_not_failed(self):
+        flow_logs, control = self.sns_c_01(
+            _flow_log(FlowLogId="fl-a", DeliverLogsStatus="FAILED", DeliverLogsErrorMessage="Access error"),
+            _flow_log(FlowLogId="fl-b", DeliverLogsStatus=None),
+        )
+
+        self.assertEqual(control, "inconclusive")
+        self.assertIn("fl-a", flow_logs[0]["summary"])
+
     def test_one_delivering_log_satisfies_the_vpc_even_beside_a_broken_one(self):
         _, control = self.sns_c_01(
             _flow_log(FlowLogId="fl-broken", DeliverLogsStatus="FAILED", DeliverLogsErrorMessage="Rate limited"),
@@ -174,12 +183,13 @@ class _S3:
     def __init__(self, missing=(), denied=()):
         self.missing, self.denied = set(missing), set(denied)
 
-    def get_bucket_location(self, Bucket):
+    def head_bucket(self, Bucket):
+        # HeadBucket has no body, so botocore reports the HTTP status as the code.
         if Bucket in self.missing:
-            raise _client_error("NoSuchBucket", "GetBucketLocation")
+            raise _client_error("404", "HeadBucket")
         if Bucket in self.denied:
-            raise _client_error("AccessDenied", "GetBucketLocation")
-        return {"LocationConstraint": "ap-northeast-2"}
+            raise _client_error("403", "HeadBucket")
+        return {}
 
 
 def _trail(name, **overrides):
@@ -203,10 +213,16 @@ ALL_MANAGEMENT = {"EventSelectors": [{"ReadWriteType": "All", "IncludeManagement
 class CloudTrailCoverageRegressionTest(unittest.TestCase):
     """H-1: LookupEvents answers without any trail; the trail itself is judged."""
 
-    def run_check(self, cloudtrail, s3=None):
+    def run_check(self, cloudtrail, s3=None, requested=None):
         clients = {"cloudtrail": cloudtrail, "s3": s3 or _S3()}
+
+        def client(service, region=None):
+            if requested is not None:
+                requested.append((service, region))
+            return clients[service]
+
         with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True), \
-                patch.object(live, "_aws_client", side_effect=lambda service, region=None: clients[service]):
+                patch.object(live, "_aws_client", side_effect=client):
             return live.aws_cloudtrail_trail_coverage(now=NOW)
 
     def test_seeded_account_without_any_trail_fails(self):
@@ -303,13 +319,69 @@ class CloudTrailCoverageRegressionTest(unittest.TestCase):
         self.assertEqual(judgment_for(observations), "inconclusive")
         self.assertIn("읽기 권한", observations[0]["summary"])
 
-    def test_unverifiable_bucket_is_inconclusive_not_passed(self):
-        trail = _trail("central")
+    def test_unreadable_central_bucket_is_settled_by_recent_error_free_delivery(self):
+        trail = _trail("organization")
         cloudtrail = _CloudTrail([trail], statuses={trail["TrailARN"]: _healthy_status()}, selectors={trail["TrailARN"]: ALL_MANAGEMENT})
 
-        observations = self.run_check(cloudtrail, _S3(denied={"central-logs"}))
+        self.assertEqual(judgment_for(self.run_check(cloudtrail, _S3(denied={"organization-logs"}))), "passed")
 
-        self.assertEqual(judgment_for(observations), "inconclusive")
+    def test_unreadable_bucket_does_not_rescue_a_stale_trail(self):
+        trail = _trail("organization")
+        cloudtrail = _CloudTrail(
+            [trail],
+            statuses={trail["TrailARN"]: _healthy_status(LatestDeliveryTime=NOW - timedelta(hours=26))},
+            selectors={trail["TrailARN"]: ALL_MANAGEMENT},
+        )
+
+        self.assertEqual(judgment_for(self.run_check(cloudtrail, _S3(denied={"organization-logs"}))), "failed")
+
+    def test_narrowed_management_selectors_do_not_qualify(self):
+        narrowed = [
+            {"AdvancedEventSelectors": [{"FieldSelectors": [
+                {"Field": "eventCategory", "Equals": ["Management"]},
+                {"Field": "eventSource", "Equals": ["s3.amazonaws.com"]},
+            ]}]},
+            {"AdvancedEventSelectors": [{"FieldSelectors": [
+                {"Field": "eventCategory", "Equals": ["Management"]},
+                {"Field": "eventSource", "NotEquals": ["kms.amazonaws.com"]},
+            ]}]},
+            {"EventSelectors": [{"ReadWriteType": "All", "IncludeManagementEvents": True, "ExcludeManagementEventSources": ["kms.amazonaws.com"]}]},
+        ]
+        for selectors in narrowed:
+            with self.subTest(selectors=selectors):
+                trail = _trail("narrowed")
+                cloudtrail = _CloudTrail([trail], statuses={trail["TrailARN"]: _healthy_status()}, selectors={trail["TrailARN"]: selectors})
+
+                observations = self.run_check(cloudtrail)
+
+                self.assertEqual(judgment_for(observations), "failed")
+                self.assertIn("일부", observations[0]["summary"])
+
+    def test_reads_and_writes_split_across_selectors_qualify(self):
+        split = [
+            {"AdvancedEventSelectors": [
+                {"FieldSelectors": [{"Field": "eventCategory", "Equals": ["Management"]}, {"Field": "readOnly", "Equals": ["true"]}]},
+                {"FieldSelectors": [{"Field": "eventCategory", "Equals": ["Management"]}, {"Field": "readOnly", "Equals": ["false"]}]},
+            ]},
+            {"EventSelectors": [
+                {"ReadWriteType": "ReadOnly", "IncludeManagementEvents": True},
+                {"ReadWriteType": "WriteOnly", "IncludeManagementEvents": True},
+            ]},
+        ]
+        for selectors in split:
+            with self.subTest(selectors=selectors):
+                trail = _trail("split")
+                cloudtrail = _CloudTrail([trail], statuses={trail["TrailARN"]: _healthy_status()}, selectors={trail["TrailARN"]: selectors})
+
+                self.assertEqual(judgment_for(self.run_check(cloudtrail)), "passed")
+
+    def test_shadow_trail_status_is_read_in_its_home_region(self):
+        trail = _trail("org-wide", HomeRegion="us-east-1", TrailARN="arn:aws:cloudtrail:us-east-1:111122223333:trail/org-wide")
+        cloudtrail = _CloudTrail([trail], statuses={trail["TrailARN"]: _healthy_status()}, selectors={trail["TrailARN"]: ALL_MANAGEMENT})
+        requested = []
+
+        self.assertEqual(judgment_for(self.run_check(cloudtrail, requested=requested)), "passed")
+        self.assertIn(("cloudtrail", "us-east-1"), requested)
 
     def test_describe_failure_is_inconclusive(self):
         observations = self.run_check(_CloudTrail([], errors={"describe_trails": _client_error("ThrottlingException", "DescribeTrails")}))
@@ -360,19 +432,35 @@ class EventSourceFreshnessRegressionTest(unittest.TestCase):
         transport = _Transport(responses)
         return collect_event_source_freshness(config, transport=transport, now=NOW), transport
 
-    def test_seeded_silent_wazuh_index_fails(self):
+    def test_seeded_empty_wazuh_index_fails(self):
         observations, _ = self.run_check(_graph([{"createdDateTime": "2026-10-05T23:40:00Z"}]) + [_wazuh([])])
 
         self.assertEqual(judgment_for(observations), "failed")
         self.assertEqual([item["judgment"] for item in observations], ["passed", "failed"])
 
-    def test_seeded_stale_wazuh_alert_fails(self):
+    def test_seeded_stale_wazuh_index_fails_with_its_last_alert_time(self):
         observations, _ = self.run_check(
             _graph([{"createdDateTime": "2026-10-05T23:40:00Z"}])
             + [_wazuh([{"_source": {"timestamp": "2026-10-03T00:00:00.000+0000"}}])],
         )
 
         self.assertEqual(observations[1]["judgment"], "failed")
+        self.assertIn("2026-10-03T00:00Z", observations[1]["summary"])
+
+    def test_provider_fault_outside_the_collector_contract_is_inconclusive(self):
+        class Broken(_Transport):
+            def __call__(self, request):
+                raise RuntimeError("socket closed mid-body")
+
+        observations = collect_event_source_freshness(GRAPH_CONFIG, transport=Broken([]), now=NOW)
+
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive", "inconclusive"])
+        self.assertNotIn("socket", str(observations))
+
+    def test_unparseable_extreme_timestamp_is_inconclusive(self):
+        observations, _ = self.run_check(_graph([{"createdDateTime": "0001-01-01T00:00:00+01:00"}]) + [_wazuh([{"_source": {"timestamp": "0001-01-01T00:00:00+01:00"}}])])
+
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive", "inconclusive"])
 
     def test_empty_graph_window_is_inconclusive(self):
         observations, _ = self.run_check(_graph([]) + [_wazuh([{"_source": {"timestamp": "2026-10-05T23:59:00.000+0000"}}], total=40)])
@@ -391,6 +479,8 @@ class EventSourceFreshnessRegressionTest(unittest.TestCase):
         self.assertIn("$top=1", transport.requests[1].url)
         body = json.loads(transport.requests[2].body)
         self.assertEqual(body["size"], 1)
+        # Newest alert across the whole index, so a stale index can say when it went quiet.
+        self.assertEqual(body["query"], {"match_all": {}})
         self.assertNotIn("post_filter", body)
 
     def test_configured_threshold_is_validated(self):

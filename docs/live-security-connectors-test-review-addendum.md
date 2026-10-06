@@ -186,25 +186,35 @@ rule level 12 이상이며, connector 설정 `IEM_C06_MIN_RULE_LEVEL`(1~16)로 �
 
 | 수집원 | 통과 | 개선 필요 | 평가 불가 |
 | --- | --- | --- | --- |
-| Wazuh Indexer (레벨 제한 없는 최신 alert 1건) | 기준 안의 alert가 있음 | 기준 안 alert 0건, 또는 최신 alert가 기준보다 오래됨. 연결된 agent는 낮은 레벨 alert를 계속 만들므로 0건은 수집 중단으로 본다 | 응답 형식·timestamp 해석 오류, 연결 실패 |
-| Graph sign-in(Free 테넌트는 `directoryAudits`) `$top=1` | 기준 안의 기록이 있음 | 반환된 기록이 기준보다 오래됨 | 기준 안 기록 0건(조용한 테넌트와 수집 중단을 구분할 수 없음), 연결 실패 |
+| Wazuh Indexer (시간창 제한 없이 레벨 무관 최신 alert 1건) | 최신 alert가 기준 안에 있음 | index에 alert가 없거나, 마지막 alert 시각이 기준보다 오래됨(그 시각을 근거로 기록). 연결된 agent는 낮은 레벨 alert를 계속 만들므로 공백은 수집 중단으로 본다 | 응답 형식·timestamp 해석 오류, 연결 실패 |
+| Graph sign-in(Free 테넌트는 `directoryAudits`), 기준 시간창 `$filter` + `$top=1` | 기준 안의 기록이 있음 | — | 기준 안 기록 0건(조용한 테넌트와 수집 중단을 구분할 수 없음), 시각 해석 불가, 연결 실패 |
 
 같은 통제에서 AWS CloudTrail 추적도 판정한다. `LookupEvents`는 추적이 하나도 없어도
 90일 이벤트 기록으로 응답하므로, 추적의 존재·동작은 아래 조건을 모두 충족하는 추적이
 하나 이상 있을 때만 `통과`다.
 
 1. `DescribeTrails(includeShadowTrails=true)`에서 멀티리전 추적이다.
-2. `GetEventSelectors`가 관리 이벤트를 읽기·쓰기 모두 기록한다(기본 선택기 `ReadWriteType=All`,
-   또는 `eventCategory=Management`이며 `readOnly` 필드 선택기가 없는 고급 선택기).
+2. `GetEventSelectors`가 관리 이벤트를 읽기·쓰기 모두 기록한다. 기본 선택기는
+   `ReadWriteType=All`(또는 `ReadOnly`·`WriteOnly` 두 선택기)이고 `ExcludeManagementEventSources`가
+   비어 있어야 한다. 고급 선택기는 `eventCategory=Management` 외의 필드가 없어야 하며,
+   `readOnly`로 읽기·쓰기를 두 선택기에 나눈 경우만 허용한다. 이벤트 소스·이름 제한이나
+   제외 소스가 있으면 관리 이벤트 일부만 기록하므로 결함이다.
 3. `GetTrailStatus`가 `IsLogging=true`이고 `LatestDeliveryError`가 비어 있으며
    `LatestDeliveryTime`이 24시간 이내다.
-4. 대상 S3 버킷이 `GetBucketLocation`으로 실재한다(`NoSuchBucket`이면 결함).
+4. 대상 S3 버킷이 `HeadBucket`으로 실재한다(404면 결함). 다른 계정의 중앙 로그 버킷처럼
+   읽을 수 없는 버킷은 3의 오류 없는 최근 전달이 실재를 증명하므로 판정을 막지 않는다.
 
 조건을 충족하는 추적이 없으면 추적마다 어긴 조건을 근거로 `개선 필요`다. 추적이 0개여도
 `개선 필요`다. 상태·선택기·버킷을 권한 부족 등으로 읽지 못한 추적만 있으면 `평가 불가`다.
 조건을 충족하는 추적이 있으면 그 추적만 증적으로 남기고, 다른 깨진 추적은 판정에 넣지 않는다.
-호출은 `GapZeroReadOnlyRole`의 `cloudtrail:Describe*`·`cloudtrail:Get*`·`s3:GetBucket*`
-범위 안에 있다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
+추적 상태는 추적의 `HomeRegion` 클라이언트로 읽는다. 호출은 `GapZeroReadOnlyRole`의
+`cloudtrail:Describe*`·`cloudtrail:Get*` 범위 안에 있다(`HeadBucket`은 `s3:ListBucket`이 없어
+403이 될 수 있으며, 그때는 위 4의 전달 증거로 판정한다).
+
+알려진 한계: AWS 문서는 `LatestDeliveryError`가 이후 전달 성공 시 지워지는지 명시하지 않는다.
+버킷을 바꾼 뒤에도 오류가 남아 `개선 필요`가 계속되면 추적을 다시 만들거나 이 규칙을 조정한다.
+VPC Flow Log의 `DeliverLogsStatus`는 S3·Firehose 대상에서도 보고되지만, 문서화된 오류 종류는
+CloudWatch Logs 기준이다. CloudWatch Logs 대상의 실제 기록 최신성은 IEM-C-04가 별도로 판정한다. 두 통제는 Wazuh manager API의 `/security/events` 같은 비-alert 경로를
 사용하지 않는다.
 
 ### Entra ID Free 대체 판정 (IEM-C-01 / IEM-C-05)

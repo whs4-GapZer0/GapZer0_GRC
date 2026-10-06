@@ -187,7 +187,7 @@ class InformationEventConnectorTest(unittest.TestCase):
         self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z&$top=1", transport.requests[2].url)
         self.assertNotIn("tenant detail", str(result))
 
-    def test_alert_window_over_the_page_cap_is_still_a_failure_and_freshness_reads(self):
+    def test_alert_window_over_the_page_cap_is_still_a_failure(self):
         hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}, "rule": {"id": "5712", "level": 12, "description": "sshd: brute force"}}} for index in range(500)]
         capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}, "aggregations": {"below_min_level": {"doc_count": 40}}}
         result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
