@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import boto3
@@ -675,11 +675,20 @@ def aws_s3_baseline() -> list[dict[str, str]]:
     try:
         client = _aws_client("s3")
         buckets = client.list_buckets().get("Buckets", [])
-        results: list[dict[str, str]] = [_account_public_access_block()]
+        account = _account_public_access_block()
+        account_blocked = account["judgment"] == "passed"
+        results: list[dict[str, str]] = [account]
         for bucket in buckets:
             name = bucket["Name"]
             try:
-                block = client.get_public_access_block(Bucket=name)["PublicAccessBlockConfiguration"]
+                try:
+                    block = client.get_public_access_block(Bucket=name)["PublicAccessBlockConfiguration"]
+                except ClientError as error:
+                    # A bucket without its own block inherits a complete
+                    # account-level block; without one it is unprotected.
+                    if error.response.get("Error", {}).get("Code") != "NoSuchPublicAccessBlockConfiguration":
+                        raise
+                    block = {field: account_blocked for field in S3_PUBLIC_ACCESS_BLOCK_FIELDS}
                 encrypted = True
                 try:
                     client.get_bucket_encryption(Bucket=name)
@@ -1048,12 +1057,7 @@ def _network_acl_observations(client: Any, baseline: dict[str, dict[str, Any]] |
                     continue
                 policy = baseline.get(network_acl.get("VpcId"))
                 reference = f"ec2:network-acl/{network_acl.get('NetworkAclId', 'unknown')}"
-                # Only explicit port rules are judged here: an all-protocol
-                # allow is already outside every approved port list.
-                restricted = sorted({
-                    name for entry in public_entries if str(entry.get("IpProtocol")) != "-1"
-                    for name in _restricted_ports(entry.get("IpProtocol"), entry.get("FromPort"), entry.get("ToPort"))
-                })
+                restricted = _nacl_restricted_exposure(network_acl.get("Entries", []))
                 if restricted:
                     findings.append(observation("AWS VPC Network ACLs", "VPC network ACL", reference, "failed", f"인터넷 전체에 관리·DB 포트({', '.join(restricted)})를 허용하는 NACL 규칙이 있습니다. NetBox 기준선의 승인과 무관하게 금지된 노출입니다."))
                 elif policy is None:
@@ -1858,6 +1862,17 @@ def aws_cloudtrail_trail_coverage(*, now: datetime | None = None) -> list[dict[s
     ) for item in assessments]
 
 
+def _root_has_no_credentials(client: Any) -> bool:
+    """True only when the account summary proves root has no credential at all."""
+
+    try:
+        summary = client.get_account_summary().get("SummaryMap", {})
+    except (BotoCoreError, ClientError, AttributeError):
+        return False
+    keys = ("AccountPasswordPresent", "AccountAccessKeysPresent", "AccountSigningCertificatesPresent")
+    return isinstance(summary, dict) and all(summary.get(key) == 0 for key in keys)
+
+
 def aws_iam_mfa() -> list[dict[str, str]]:
     try:
         client = _aws_client("iam")
@@ -1873,13 +1888,14 @@ def aws_iam_mfa() -> list[dict[str, str]]:
         root = next((row for row in rows if row.get("user") == "<root_account>"), None)
         if root is None:
             results.append(observation("AWS IAM Credential Report", "root account", "iam:GetCredentialReport", "inconclusive", "자격증명 보고서에 root 계정 행이 없어 root MFA를 판정하지 못했습니다."))
+        elif root.get("mfa_active") == "true":
+            results.append(observation("AWS IAM Credential Report", "root account", "iam:GetCredentialReport", "passed", "root 계정에 MFA가 활성화되었습니다."))
+        elif _root_has_no_credentials(client):
+            # Organizations centralized root access removes member-account
+            # root credentials; with nothing to sign in with, MFA is moot.
+            results.append(observation("AWS IAM Credential Report", "root account", "iam:GetAccountSummary", "passed", "root 계정에 비밀번호·액세스 키·서명 인증서가 없어 로그인할 수 없습니다."))
         else:
-            root_mfa = root.get("mfa_active") == "true"
-            results.append(observation(
-                "AWS IAM Credential Report", "root account", "iam:GetCredentialReport",
-                "passed" if root_mfa else "failed",
-                "root 계정에 MFA가 활성화되었습니다." if root_mfa else "root 계정에 MFA가 없습니다.",
-            ))
+            results.append(observation("AWS IAM Credential Report", "root account", "iam:GetCredentialReport", "failed", "root 계정에 MFA가 없습니다."))
         for row in rows:
             if row.get("user") == "<root_account>" or row.get("password_enabled") != "true":
                 continue
@@ -2247,10 +2263,11 @@ def _wazuh_agents() -> tuple[str, dict[str, str], ssl.SSLContext, list[dict[str,
         headers=headers,
         context=context,
     )
-    agents = data.get("data", {}).get("affected_items") if isinstance(data, dict) else None
+    body = (data.get("data") or {}) if isinstance(data, dict) else {}
+    agents = body.get("affected_items") if isinstance(body, dict) else None
     if not isinstance(agents, list) or any(not isinstance(agent, dict) for agent in agents):
         raise ConnectorError("Wazuh API가 agent 목록 응답을 반환하지 않았습니다.")
-    total = data.get("data", {}).get("total_affected_items")
+    total = body.get("total_affected_items")
     if isinstance(total, int) and not isinstance(total, bool) and total > len(agents):
         raise ConnectorError(f"Wazuh agent {total}개 중 {len(agents)}개만 읽어 관리 범위 전체를 판정할 수 없습니다.")
     # Agent 000 is the manager monitoring itself.  It is always active, so a
@@ -2867,6 +2884,14 @@ def graph_mfa() -> list[dict[str, str]]:
         return [observation("Microsoft Graph", "Entra tenant", reference, "inconclusive", str(error))]
 
 
+def _is_loopback_uri(uri: str) -> bool:
+    try:
+        host = urlparse(uri).hostname
+    except ValueError:
+        return False
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
 def graph_applications() -> list[dict[str, str]]:
     try:
         token, endpoint = _graph_token()
@@ -2881,6 +2906,9 @@ def graph_applications() -> list[dict[str, str]]:
                 for platform in ("web", "spa", "publicClient")
                 for uri in ((app.get(platform) or {}).get("redirectUris") or [])
                 if isinstance(uri, str)
+                # Native apps redirect to a loopback listener over http
+                # (RFC 8252); Entra accepts http only for localhost there.
+                and not (platform == "publicClient" and _is_loopback_uri(uri))
             ]
             credentials = [*app.get("passwordCredentials", []), *app.get("keyCredentials", [])]
             expired = any(datetime.fromisoformat(item["endDateTime"].replace("Z", "+00:00")) <= current for item in credentials if item.get("endDateTime"))
@@ -2888,22 +2916,56 @@ def graph_applications() -> list[dict[str, str]]:
             passed = not unsafe_uri and not expired
             summary = "HTTPS redirect URI와 유효한 애플리케이션 자격증명이 확인되었습니다." if passed else "HTTP redirect URI 또는 만료된 애플리케이션 자격증명이 있습니다."
             results.append(observation("Microsoft Graph", app.get("displayName", app.get("id", "unknown")), f"/applications/{app.get('id', 'unknown')}", "passed" if passed else "failed", summary))
-        return results or [observation("Microsoft Graph", "Entra tenant", "/applications", "passed", "검사할 Entra 애플리케이션이 없습니다.")]
+        return results or [observation("Microsoft Graph", "Entra tenant", "/applications", "inconclusive", "Entra 애플리케이션을 하나도 읽지 못해 Redirect URI·자격증명을 판정하지 않았습니다.")]
     except (ConnectorError, ValueError) as error:
         return [observation("Microsoft Graph", "Entra tenant", "/applications", "inconclusive", str(error))]
 
 
-def _conditional_access_covers_all_users(policy: dict[str, Any]) -> bool:
-    """Accept only a single enabled MFA policy whose scope is demonstrably global."""
+# Built-in authentication strengths that require multifactor authentication
+# (MFA, passwordless MFA, phishing-resistant MFA).
+GRAPH_MFA_AUTHENTICATION_STRENGTHS = frozenset({
+    "00000000-0000-0000-0000-000000000002",
+    "00000000-0000-0000-0000-000000000003",
+    "00000000-0000-0000-0000-000000000004",
+})
 
-    if policy.get("state") != "enabled":
+
+def _conditional_access_requires_mfa(controls: Any) -> bool:
+    """Every path through the grant must include MFA.
+
+    With ``OR``, any single control satisfies the grant, so the grant forces
+    MFA only when MFA is its sole control.  Terms of use, custom factors and
+    authentication strengths count as controls too.
+    """
+
+    if not isinstance(controls, dict):
         return False
-    controls = policy.get("grantControls")
-    built_in = controls.get("builtInControls", []) if isinstance(controls, dict) else []
-    if "mfa" not in built_in:
+    built_in = controls.get("builtInControls") if isinstance(controls.get("builtInControls"), list) else []
+    strength = controls.get("authenticationStrength")
+    strength_id = strength.get("id") if isinstance(strength, dict) else None
+    mfa_by_strength = strength_id in GRAPH_MFA_AUTHENTICATION_STRENGTHS
+    if "mfa" not in built_in and not mfa_by_strength:
         return False
-    # ``mfa OR compliantDevice`` lets a compliant device sign in without MFA.
-    if len(built_in) > 1 and (controls.get("operator") or "OR").upper() != "AND":
+    other_controls = (
+        [item for item in built_in if item != "mfa"]
+        + list(controls.get("termsOfUse") or [])
+        + list(controls.get("customAuthenticationFactors") or [])
+        + ([strength_id] if strength_id and not mfa_by_strength else [])
+        + (["authenticationStrength"] if mfa_by_strength and "mfa" in built_in else [])
+    )
+    return not other_controls or (controls.get("operator") or "OR").upper() == "AND"
+
+
+def _conditional_access_covers_all_users(policy: dict[str, Any], approved_exclusions: frozenset[str] = frozenset()) -> bool:
+    """Accept only an enabled MFA policy whose scope is demonstrably global.
+
+    Exclusions are allowed only for object IDs (break-glass accounts, the
+    directory-sync role template) approved in IAM_C02_CA_APPROVED_EXCLUSIONS.
+    Any include or exclude narrowing by location, platform, client app, risk,
+    device, authentication flow or application filter makes it a subset.
+    """
+
+    if policy.get("state") != "enabled" or not _conditional_access_requires_mfa(policy.get("grantControls")):
         return False
     conditions = policy.get("conditions")
     if not isinstance(conditions, dict):
@@ -2912,22 +2974,43 @@ def _conditional_access_covers_all_users(policy: dict[str, Any]) -> bool:
     applications = conditions.get("applications") if isinstance(conditions.get("applications"), dict) else {}
     if users.get("includeUsers") != ["All"] or applications.get("includeApplications") != ["All"]:
         return False
-    # Any exclusion makes the policy less than global.
-    if any(users.get(key) for key in ("excludeUsers", "excludeGroups", "excludeRoles", "excludeGuestsOrExternalUsers")):
+    excluded = [
+        str(item)
+        for key in ("excludeUsers", "excludeGroups", "excludeRoles")
+        for item in (users.get(key) or [])
+    ]
+    if users.get("excludeGuestsOrExternalUsers") or not set(excluded) <= approved_exclusions:
         return False
-    if applications.get("excludeApplications"):
+    if any(applications.get(key) for key in ("excludeApplications", "includeUserActions", "includeAuthenticationContextClassReferences", "applicationFilter")):
         return False
     locations = conditions.get("locations")
-    if isinstance(locations, dict) and locations.get("excludeLocations"):
+    if isinstance(locations, dict) and (locations.get("excludeLocations") or locations.get("includeLocations") not in (None, [], ["All"])):
         return False
     platforms = conditions.get("platforms")
     if isinstance(platforms, dict) and (platforms.get("excludePlatforms") or (platforms.get("includePlatforms") not in (None, ["all"]))):
         return False
-    client_apps = conditions.get("clientAppTypes")
-    if client_apps not in (None, [], ["all"]):
+    if conditions.get("clientAppTypes") not in (None, [], ["all"]):
         return False
-    # Risk-, device- or sign-in-filtered policies apply only to a subset.
-    return not any(conditions.get(key) for key in ("userRiskLevels", "signInRiskLevels", "devices"))
+    devices = conditions.get("devices")
+    if isinstance(devices, dict) and any(devices.get(key) for key in ("deviceFilter", "includeDevices", "excludeDevices", "includeDeviceStates", "excludeDeviceStates")):
+        return False
+    # Risk-filtered or flow-filtered policies apply only to a subset.
+    return not any(conditions.get(key) for key in (
+        "userRiskLevels", "signInRiskLevels", "servicePrincipalRiskLevels", "insiderRiskLevels", "authenticationFlows",
+    ))
+
+
+def _conditional_access_approved_exclusions() -> frozenset[str]:
+    raw = _connector_value("IAM_C02_CA_APPROVED_EXCLUSIONS")
+    if not raw:
+        return frozenset()
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ConnectorError("IAM_C02_CA_APPROVED_EXCLUSIONS는 객체 ID JSON 배열이어야 합니다.") from error
+    if not isinstance(values, list) or len(values) > 20 or any(not isinstance(item, str) or not 1 <= len(item) <= 64 for item in values):
+        raise ConnectorError("IAM_C02_CA_APPROVED_EXCLUSIONS에 최대 20개의 객체 ID를 JSON 배열로 설정해야 합니다.")
+    return frozenset(values)
 
 
 def _graph_security_defaults(token: str, endpoint: str, *, reason: str) -> list[dict[str, str]]:
@@ -2969,7 +3052,8 @@ def graph_conditional_access() -> list[dict[str, str]]:
             if not _graph_requires_premium(error):
                 raise
             return _graph_security_defaults(token, endpoint, reason="Entra ID Free 테넌트라 Conditional Access를 사용할 수 없어,")
-        if any(_conditional_access_covers_all_users(policy) for policy in policies):
+        approved = _conditional_access_approved_exclusions()
+        if any(_conditional_access_covers_all_users(policy, approved) for policy in policies if isinstance(policy, dict)):
             return [observation("Microsoft Graph", "Entra tenant", reference, "passed", "모든 사용자·애플리케이션에 적용되는 활성 MFA Conditional Access 정책이 있습니다.")]
         if not policies:
             # A tenant without any Conditional Access policy may still enforce
@@ -3048,12 +3132,12 @@ def _github_action_run(payload: Any, *, branch: str, commit_sha: str) -> dict[st
 GITHUB_FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
 
 
-def _github_failing_workflows(payload: Any, *, branch: str, commit_sha: str) -> list[str]:
-    """Workflows whose newest completed run for this commit did not succeed.
+def _github_workflow_outcomes(payload: Any, *, branch: str, commit_sha: str) -> tuple[list[str], int]:
+    """(failing workflow names, succeeded workflow count) for one commit.
 
-    Each workflow is judged by its own newest run, so a successful re-run
-    supersedes an earlier failure.  A cancelled run (superseded by
-    concurrency) is not a failure.
+    Each workflow is judged by its own newest completed run, so a successful
+    re-run supersedes an earlier failure.  A cancelled run (superseded by
+    concurrency) is neither a failure nor a success.
     """
 
     newest: dict[str, dict[str, Any]] = {}
@@ -3066,10 +3150,12 @@ def _github_failing_workflows(payload: Any, *, branch: str, commit_sha: str) -> 
         key = str(item.get("workflow_id") or item.get("path") or item.get("name") or "unknown")
         if key not in newest or str(item.get("created_at") or "") > str(newest[key].get("created_at") or ""):
             newest[key] = item
-    return sorted(
+    failing = sorted(
         str(item.get("name") or key)[:80] for key, item in newest.items()
         if str(item.get("conclusion") or "") in GITHUB_FAILED_CONCLUSIONS
     )
+    succeeded = sum(1 for item in newest.values() if item.get("conclusion") == "success")
+    return failing, succeeded
 
 
 def _github_ci_context(branch: str, commit_sha: str | None, run: dict[str, Any] | None = None) -> dict[str, str]:
@@ -3333,8 +3419,9 @@ def _github_branch_ci_observations(
     else:
         # The newest run alone can be an unrelated green workflow (docs,
         # lint) that hides a failed security workflow on the same commit.
-        failing = _github_failing_workflows(runs, branch=branch, commit_sha=commit_sha)
-        passed = latest.get("conclusion") == "success" and not failing
+        failing, succeeded = _github_workflow_outcomes(runs, branch=branch, commit_sha=commit_sha)
+        # The newest run may be skipped or cancelled while every workflow is green.
+        passed = not failing and succeeded > 0
         results = [observation(
             "GitHub Actions",
             target,
@@ -3351,6 +3438,67 @@ def _github_branch_ci_observations(
     return results
 
 
+def _github_required_check_names(value: Any) -> set[str]:
+    """Context names from classic protection; ``contexts`` and ``checks`` repeat each other."""
+
+    if not isinstance(value, dict):
+        return set()
+    names = {item for item in value.get("contexts") or [] if isinstance(item, str) and item}
+    names |= {item.get("context") for item in value.get("checks") or [] if isinstance(item, dict) and isinstance(item.get("context"), str) and item.get("context")}
+    return names
+
+
+def _github_ruleset_check_names(base: str, headers: dict[str, str], branch: str) -> set[str]:
+    """Required checks enforced by repository rulesets on this branch."""
+
+    rules = _json_request(f"{base}/rules/branches/{quote(branch, safe='')}", headers=headers)
+    if not isinstance(rules, list):
+        raise ConnectorError("GitHub 브랜치 룰셋 응답이 올바르지 않습니다.")
+    names: set[str] = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        parameters = rule.get("parameters") if isinstance(rule.get("parameters"), dict) else {}
+        names |= {
+            item.get("context") for item in parameters.get("required_status_checks") or []
+            if isinstance(item, dict) and isinstance(item.get("context"), str) and item.get("context")
+        }
+    return names
+
+
+def _github_protection_observation(base: str, headers: dict[str, str], target: str, branch: str) -> dict[str, str]:
+    """APP-E-01 requires branch protection *with* required status checks.
+
+    PR reviews alone, or a protection object whose check list is empty, do
+    not stop an unchecked merge.  Required checks may come from classic
+    branch protection or from repository rulesets.
+    """
+
+    reference = f"{base}/branches/{quote(branch, safe='')}/protection"
+    classic_exists = True
+    try:
+        protection = _json_request(reference, headers=headers)
+    except ConnectorHTTPError as error:
+        if error.status_code != 404:
+            return observation("GitHub REST API", target, reference, "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch)
+        protection, classic_exists = {}, False
+    except ConnectorError:
+        return observation("GitHub REST API", target, reference, "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch)
+    names = _github_required_check_names(protection.get("required_status_checks") if isinstance(protection, dict) else None)
+    if not names:
+        try:
+            names = _github_ruleset_check_names(base, headers, branch)
+        except ConnectorHTTPError as error:
+            if error.status_code != 404:
+                return observation("GitHub REST API", target, reference, "inconclusive", "브랜치 룰셋의 필수 상태 검사를 조회하지 못했습니다.", branch=branch)
+        except ConnectorError:
+            return observation("GitHub REST API", target, reference, "inconclusive", "브랜치 룰셋의 필수 상태 검사를 조회하지 못했습니다.", branch=branch)
+    if names:
+        return observation("GitHub REST API", target, reference, "passed", f"기본 브랜치에 필수 상태 검사 {len(names)}개가 설정되어 있습니다.", branch=branch)
+    summary = "기본 브랜치 보호에 필수 상태 검사가 없어 검사 없이 병합할 수 있습니다." if classic_exists else "기본 브랜치 보호가 설정되지 않았습니다."
+    return observation("GitHub REST API", target, reference, "failed", summary, branch=branch)
+
+
 def github_release_gate() -> list[dict[str, str]]:
     try:
         owner, repository, token = _configured("GITHUB_OWNER", "GITHUB_REPOSITORY", "GITHUB_TOKEN")
@@ -3364,42 +3512,7 @@ def github_release_gate() -> list[dict[str, str]]:
         commit_sha = commit.get("sha") if isinstance(commit, dict) else None
         if not isinstance(commit_sha, str) or not commit_sha:
             raise ConnectorError("GitHub 기본 브랜치의 커밋 SHA를 확인하지 못했습니다.")
-        try:
-            protection = _json_request(f"{base}/branches/{quote(branch, safe='')}/protection", headers=headers)
-        except ConnectorHTTPError as error:
-            if error.status_code != 404:
-                protection_observation = observation(
-                    "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
-                    "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch,
-                )
-            else:
-                protection_observation = observation(
-                    "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
-                    "failed", "기본 브랜치 보호가 설정되지 않았습니다.", branch=branch,
-                )
-        except ConnectorError:
-            protection_observation = observation(
-                "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
-                "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch,
-            )
-        else:
-            # The criterion is branch protection *and* required checks.  PR
-            # reviews alone, or a required-status-checks object with no
-            # check in it, do not stop an unchecked merge.
-            checks = protection.get("required_status_checks") if isinstance(protection, dict) else None
-            required = [
-                *(checks.get("contexts") or [] if isinstance(checks, dict) else []),
-                *(checks.get("checks") or [] if isinstance(checks, dict) else []),
-            ]
-            protected = bool(required)
-            protection_observation = observation(
-                "GitHub REST API", f"{owner}/{repository}:{branch}", f"{base}/branches/{quote(branch, safe='')}/protection",
-                "passed" if protected else "failed",
-                f"기본 브랜치 보호에 필수 상태 검사 {len(required)}개가 설정되어 있습니다." if protected
-                else "기본 브랜치 보호에 필수 상태 검사가 없어 검사 없이 병합할 수 있습니다." if isinstance(protection, dict) and protection
-                else "기본 브랜치 보호가 설정되지 않았습니다.",
-                branch=branch,
-            )
+        protection_observation = _github_protection_observation(base, headers, f"{owner}/{repository}:{branch}", branch)
         results = [protection_observation]
         results.extend(_github_branch_ci_observations(
             base=base, headers=headers, owner=owner, repository=repository, branch=branch, commit_sha=commit_sha,
@@ -3536,15 +3649,16 @@ def _paginate(client: Any, operation: str, key: str) -> list[dict[str, Any]]:
     return [item for page in client.get_paginator(operation).paginate() for item in page.get(key, [])]
 
 
-def _nacl_first_match_allows(entries: list[dict[str, Any]], port: int) -> bool:
-    """Evaluate ingress NACL rules in rule-number order, as AWS does, for internet traffic to one port.
+def _nacl_allowing_rules(entries: list[dict[str, Any]], port: int) -> list[dict[str, Any]]:
+    """The first-matching ingress rule per address family, when it allows internet TCP to ``port``.
 
-    IPv4 and IPv6 packets are matched by separate rules, so each address
-    family is its own first-match chain.  A ``::/0`` deny placed before a
-    ``0.0.0.0/0`` allow does not stop IPv4 traffic.
+    AWS evaluates NACL rules in rule-number order.  IPv4 and IPv6 packets are
+    matched by separate rules, so each address family is its own first-match
+    chain: a ``::/0`` deny before a ``0.0.0.0/0`` allow does not stop IPv4.
     """
 
-    ordered = sorted((item for item in entries if not item.get("Egress")), key=lambda item: item.get("RuleNumber", 32767))
+    ordered = sorted((item for item in entries if isinstance(item, dict) and not item.get("Egress")), key=lambda item: item.get("RuleNumber", 32767))
+    allowing: list[dict[str, Any]] = []
     for field, internet in (("CidrBlock", "0.0.0.0/0"), ("Ipv6CidrBlock", "::/0")):
         for entry in ordered:
             if entry.get(field) != internet:
@@ -3553,9 +3667,35 @@ def _nacl_first_match_allows(entries: list[dict[str, Any]], port: int) -> bool:
             port_range = entry.get("PortRange") or {}
             if protocol == "-1" or (protocol == "6" and port_range.get("From", 0) <= port <= port_range.get("To", -1)):
                 if entry.get("RuleAction") == "allow":
-                    return True
+                    allowing.append(entry)
                 break
-    return False
+    return allowing
+
+
+def _nacl_first_match_allows(entries: list[dict[str, Any]], port: int) -> bool:
+    """Evaluate ingress NACL rules for internet traffic to one port, as AWS does."""
+
+    return bool(_nacl_allowing_rules(entries, port))
+
+
+def _nacl_restricted_exposure(entries: list[dict[str, Any]]) -> list[str]:
+    """Restricted ports an explicit NACL port rule lets in from the internet.
+
+    All-protocol allows (such as the default NACL) are judged by the approved
+    port comparison instead.  The stateless return-traffic rule for ephemeral
+    ports (1024-65535) is a normal NACL requirement; whether a service is
+    actually reachable on those ports is the security-group observation.
+    """
+
+    exposed = []
+    for port, name in sorted(RESTRICTED_PUBLIC_PORTS.items()):
+        for rule in _nacl_allowing_rules(entries, port):
+            port_range = rule.get("PortRange") or {}
+            ephemeral = isinstance(port_range.get("From"), int) and port_range["From"] >= 1024 and port_range.get("To") == 65535
+            if str(rule.get("Protocol")) == "6" and not ephemeral:
+                exposed.append(name)
+                break
+    return exposed
 
 
 def _tag_name(resource: dict[str, Any]) -> str | None:

@@ -237,9 +237,6 @@ def _trivy_s3_report(uri: str, client: Any) -> tuple[Any, str]:
         raise CollectorError("Trivy S3 보고서 JSON 형식이 올바르지 않습니다.") from error
     version = response.get("VersionId")
     reference = f"{uri}?versionId={quote(version, safe='')}" if isinstance(version, str) and version else uri
-    modified = response.get("LastModified")
-    if isinstance(payload, dict) and isinstance(modified, datetime) and not any(payload.get(key) for key in ("GeneratedAt", "CreatedAt")):
-        payload = {**payload, "GeneratedAt": (modified if modified.tzinfo else modified.replace(tzinfo=UTC)).isoformat()}
     return payload, reference
 
 
@@ -530,7 +527,12 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
         # post_filter narrows the returned hits and their total; the
         # aggregation still runs on the whole time window.
         query["post_filter"] = {"range": {"rule.level": {"gte": min_level}}}
-        query["aggs"] = {"below_min_level": {"filter": {"range": {"rule.level": {"lt": min_level}}}}}
+        # Endpoint liveness: the manager's own alerts (agent 000) do not show
+        # that any endpoint is reporting.
+        query["aggs"] = {"below_min_level": {"filter": {"bool": {
+            "filter": [{"range": {"rule.level": {"lt": min_level}}}],
+            "must_not": [{"term": {"agent.id": "000"}}],
+        }}}}
     body = json.dumps(query, separators=(",", ":")).encode()
     payload = _response(
         HttpRequest("POST", url, {"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, body, _wazuh_context(settings, "WAZUH_INDEXER_CA_BUNDLE")),
@@ -750,7 +752,9 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
         "size": 1,
         "track_total_hits": False,
         "sort": [{"timestamp": {"order": "desc"}}],
-        "query": {"match_all": {}},
+        # The manager monitors itself (agent 000); only endpoint alerts show
+        # that the logs IEM-C-07 depends on are arriving.
+        "query": {"bool": {"must_not": [{"term": {"agent.id": "000"}}]}},
         "aggs": {"in_window": {"filter": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}}}},
         "_source": ["timestamp"],
     }
@@ -768,7 +772,7 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
         raise CollectorError("Wazuh indexer alert 응답 형식이 올바르지 않습니다.")
     hours = int(max_age.total_seconds() // 3600)
     if not items:
-        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", "Wazuh indexer에 alert가 하나도 없습니다. 수집이 동작하지 않으므로 통과로 볼 수 없습니다.", kind="freshness")
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", "Wazuh indexer에 endpoint alert가 하나도 없습니다(manager 자체 alert 제외). 수집이 동작하지 않으므로 통과로 볼 수 없습니다.", kind="freshness")
     source = items[0].get("_source") if isinstance(items[0], dict) else None
     observed = _graph_time(source.get("timestamp")) if isinstance(source, dict) else None
     if observed is None or observed > now + timedelta(minutes=5):

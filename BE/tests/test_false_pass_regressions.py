@@ -481,7 +481,7 @@ class EventSourceFreshnessRegressionTest(unittest.TestCase):
         body = json.loads(transport.requests[2].body)
         self.assertEqual(body["size"], 1)
         # Newest alert across the whole index, so a stale index can say when it went quiet.
-        self.assertEqual(body["query"], {"match_all": {}})
+        self.assertEqual(body["query"], {"bool": {"must_not": [{"term": {"agent.id": "000"}}]}})
         self.assertNotIn("post_filter", body)
 
     def test_configured_threshold_is_validated(self):
@@ -526,6 +526,15 @@ class DependencyTrackSeverityRegressionTest(unittest.TestCase):
 
     def test_full_page_without_severe_findings_is_inconclusive(self):
         self.assertEqual(judgment_for(self.judge([_dt_finding("LOW"), _dt_finding("MEDIUM")], page_size="2")), "inconclusive")
+
+    def test_full_page_is_settled_by_project_metrics(self):
+        page = [_dt_finding("LOW"), _dt_finding("MEDIUM")]
+        for metrics, expected in (({"critical": 1, "high": 0}, "failed"), ({"critical": 0, "high": 0}, "passed")):
+            with self.subTest(metrics=metrics), patch.dict(os.environ, {"DEPENDENCY_TRACK_FINDING_LIMIT": "2"}, clear=False), \
+                    patch.object(vulnerability_supplier, "_dependency_track_components", return_value=[{"name": "lib", "version": "1.0", "purl": "pkg:pypi/lib@1.0", "uuid": "u"}]), \
+                    patch.object(vulnerability_supplier, "_configured", return_value=("https://dt.example", "key", "project")), \
+                    patch.object(vulnerability_supplier, "_dependency_track_get_json", side_effect=[page, metrics]):
+                self.assertEqual(judgment_for(vulnerability_supplier.dependency_track()), expected)
 
 
 ASSET = "arn:aws:ec2:ap-northeast-2:111122223333:volume/vol-1"
@@ -616,11 +625,12 @@ class GitHubGateRegressionTest(unittest.TestCase):
 
     BASE = "https://api.github.com/repos/o/r"
 
-    def protection(self, protection):
+    def protection(self, protection, rules=None):
         routes = {
             self.BASE: {"default_branch": "main"},
             f"{self.BASE}/commits/main": {"sha": "a" * 40},
             f"{self.BASE}/branches/main/protection": protection,
+            f"{self.BASE}/rules/branches/main": rules or [],
         }
         with patch.object(live, "_configured", return_value=("o", "r", "token")), \
                 patch.object(live, "_json_request", side_effect=_routes(routes)), \
@@ -646,11 +656,17 @@ class GitHubGateRegressionTest(unittest.TestCase):
             {"id": 1, "workflow_id": 10, "name": "security", "head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "failure", "created_at": "2026-10-05T00:00:00Z"},
             {"id": 2, "workflow_id": 20, "name": "docs", "head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "success", "created_at": "2026-10-05T00:05:00Z"},
         ]}
-        self.assertEqual(live._github_failing_workflows(runs, branch="main", commit_sha=sha), ["security"])
+        self.assertEqual(live._github_workflow_outcomes(runs, branch="main", commit_sha=sha), (["security"], 1))
         rerun = {"workflow_runs": runs["workflow_runs"] + [
             {"id": 3, "workflow_id": 10, "name": "security", "head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "success", "created_at": "2026-10-05T00:10:00Z"},
         ]}
-        self.assertEqual(live._github_failing_workflows(rerun, branch="main", commit_sha=sha), [])
+        self.assertEqual(live._github_workflow_outcomes(rerun, branch="main", commit_sha=sha), ([], 2))
+
+    def test_required_checks_from_a_ruleset_pass(self):
+        rules = [{"type": "pull_request", "parameters": {}}, {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "verify"}]}}]
+        result = self.protection(live.ConnectorHTTPError(404), rules=rules)
+        self.assertEqual(result["judgment"], "passed")
+        self.assertIn("1개", result["summary"])
 
     def test_semgrep_errors_and_empty_sbom_are_not_clean_results(self):
         with self.assertRaises(live.ConnectorError):
@@ -703,8 +719,12 @@ class GreenboneRegressionTest(unittest.TestCase):
 
 
 class _Iam:
-    def __init__(self, report):
+    def __init__(self, report, summary=None):
         self.report = report
+        self.summary = summary or {"AccountPasswordPresent": 1, "AccountAccessKeysPresent": 0, "AccountSigningCertificatesPresent": 0}
+
+    def get_account_summary(self):
+        return {"SummaryMap": self.summary}
 
     def generate_credential_report(self):
         return {"State": "COMPLETE"}
@@ -723,6 +743,12 @@ class IdentityRegressionTest(unittest.TestCase):
         observations = self.iam(["<root_account>,arn:aws:iam::1:root,not_supported,false"])
         self.assertEqual(judgment_for(observations), "failed")
         self.assertEqual(observations[0]["target"], "root account")
+
+    def test_member_account_without_root_credentials_passes(self):
+        report = "user,arn,password_enabled,mfa_active\n<root_account>,arn:aws:iam::1:root,not_supported,false\n"
+        client = _Iam(report, {"AccountPasswordPresent": 0, "AccountAccessKeysPresent": 0, "AccountSigningCertificatesPresent": 0})
+        with patch.object(live, "_aws_client", return_value=client):
+            self.assertEqual(judgment_for(live.aws_iam_mfa()), "passed")
 
     def test_console_user_without_mfa_fails(self):
         observations = self.iam(["<root_account>,arn:aws:iam::1:root,not_supported,true", "gapzero-platform,arn:aws:iam::1:user/gapzero-platform,true,false"])
@@ -747,6 +773,42 @@ class IdentityRegressionTest(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 self.assertFalse(live._conditional_access_covers_all_users({**base, **change}))
+
+    def test_conditional_access_scope_narrowing_and_approved_exclusions(self):
+        base = {
+            "state": "enabled",
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+            "conditions": {
+                "users": {"includeUsers": ["All"], "excludeUsers": [], "excludeGroups": [], "excludeRoles": [], "excludeGuestsOrExternalUsers": None},
+                "applications": {"includeApplications": ["All"], "excludeApplications": [], "includeUserActions": [], "applicationFilter": None},
+                "clientAppTypes": ["all"], "platforms": None, "locations": None, "userRiskLevels": [], "signInRiskLevels": [],
+                "devices": {"deviceFilter": None, "includeDevices": [], "excludeDevices": []},
+            },
+        }
+        # Graph's default shape for a plain "require MFA for all users" policy is global.
+        self.assertTrue(live._conditional_access_covers_all_users(base))
+        narrowed = (
+            {"conditions": {**base["conditions"], "locations": {"includeLocations": ["AllTrusted"], "excludeLocations": []}}},
+            {"conditions": {**base["conditions"], "authenticationFlows": {"transferMethods": "deviceCodeFlow"}}},
+            {"grantControls": {"operator": "OR", "builtInControls": ["mfa"], "termsOfUse": ["tou-1"]}},
+        )
+        for change in narrowed:
+            with self.subTest(change=change):
+                self.assertFalse(live._conditional_access_covers_all_users({**base, **change}))
+        breakglass = {**base, "conditions": {**base["conditions"], "users": {"includeUsers": ["All"], "excludeUsers": ["breakglass-1"]}}}
+        self.assertFalse(live._conditional_access_covers_all_users(breakglass))
+        self.assertTrue(live._conditional_access_covers_all_users(breakglass, frozenset({"breakglass-1"})))
+        strength = {**base, "grantControls": {"operator": "OR", "builtInControls": [], "authenticationStrength": {"id": "00000000-0000-0000-0000-000000000004"}}}
+        self.assertTrue(live._conditional_access_covers_all_users(strength))
+
+    def test_loopback_public_client_uri_is_allowed_and_empty_tenant_is_inconclusive(self):
+        app = {"id": "1", "displayName": "cli", "publicClient": {"redirectUris": ["http://localhost:8400", "http://127.0.0.1"]}, "passwordCredentials": [], "keyCredentials": []}
+        with patch.object(live, "_graph_token", return_value=("token", "https://graph.example/v1.0")), \
+                patch.object(live, "_graph_items", return_value=[app]):
+            self.assertEqual(judgment_for(live.graph_applications()), "passed")
+        with patch.object(live, "_graph_token", return_value=("token", "https://graph.example/v1.0")), \
+                patch.object(live, "_graph_items", return_value=[]):
+            self.assertEqual(judgment_for(live.graph_applications()), "inconclusive")
 
     def test_http_spa_redirect_uri_fails(self):
         app = {"id": "1", "displayName": "portal", "web": {"redirectUris": ["https://ok.example/cb"]}, "spa": {"redirectUris": ["http://insecure.example/cb"]}, "passwordCredentials": [], "keyCredentials": []}
@@ -784,6 +846,15 @@ class NetworkExposureRegressionTest(unittest.TestCase):
             {"RuleNumber": 100, "Egress": False, "Protocol": "-1", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0"},
         ]
         self.assertTrue(live._nacl_first_match_allows(entries, 22))
+
+    def test_nacl_return_traffic_rule_is_not_a_restricted_port_exposure(self):
+        entries = [
+            {"RuleNumber": 100, "Egress": False, "Protocol": "6", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 443, "To": 443}},
+            {"RuleNumber": 110, "Egress": False, "Protocol": "6", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 1024, "To": 65535}},
+        ]
+        self.assertEqual(live._nacl_restricted_exposure(entries), [])
+        entries.insert(0, {"RuleNumber": 90, "Egress": False, "Protocol": "6", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 5432, "To": 5432}})
+        self.assertEqual(live._nacl_restricted_exposure(entries), ["PostgreSQL"])
 
     def test_baseline_cannot_approve_public_ssh(self):
         group = {"GroupId": "sg-1", "GroupName": "bastion", "VpcId": "vpc-a", "IpPermissions": [
