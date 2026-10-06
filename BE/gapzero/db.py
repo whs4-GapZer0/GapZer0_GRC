@@ -33,7 +33,7 @@ def _connection_kwargs() -> dict[str, Any]:
         "dbname": settings["DB_NAME"],
         "user": credentials["username"],
         "password": credentials["password"],
-        "sslmode": os.environ.get("DB_SSLMODE", "require"),
+        **database.tls_settings(),
     }
 
 
