@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
-import json
+from typing import Iterator
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
 from flask import Response, current_app, jsonify, request
 
-from gapzero import db
+from gapzero import db, storage
 from gapzero.auth import current_user
 from gapzero.errors import ApiProblem
 from gapzero.retests import service
@@ -105,18 +106,43 @@ def transition_issue_status(issueId: str) -> tuple[Response, int, dict[str, str]
     except ValueError as error:
         raise ApiProblem(422, "IDEMPOTENCY_KEY_REQUIRED", "UUID 형식 Idempotency-Key가 필요합니다.") from error
     principal = _principal()
+    if_match = request.headers.get("If-Match")
     live = None
-    if body.get("to_status") == "pending_retest":
-        live = _prepare_live_retest(issueId, "transitionIssueStatus", idempotency_key, "in_progress")
-    try:
+    # A request the write transaction would reject as malformed never reaches the Drive copy.
+    if service.transition_request(body)[0] == "pending_retest":
+        live = _prepare_live_retest(issueId, "transitionIssueStatus", idempotency_key, "in_progress", if_match)
+    with _removing_stored_snapshot_on_failure(live):
         with db.transaction() as connection:
             caller = current_user(connection)
             result, _replayed = service.transition_status(
-                connection, caller, principal, issueId, body, idempotency_key, request.headers.get("If-Match"), live=live,
+                connection, caller, principal, issueId, body, idempotency_key, if_match, live=live,
             )
-    except (BotoCoreError, ClientError, OSError):
-        raise ApiProblem(503, "LIVE_VERIFICATION_STORAGE_UNAVAILABLE", "기존 검증 결과를 불변 증적으로 저장하지 못해 재시험을 요청하지 않았습니다.") from None
     return jsonify(result), 200, {"ETag": f'"{result["record_version"]}"'}
+
+
+@contextmanager
+def _removing_stored_snapshot_on_failure(live: service.LiveRetestSources | None) -> Iterator[None]:
+    """Delete a snapshot object written by a retest transaction that did not commit.
+
+    Object storage is outside PostgreSQL; the snapshot's own write cleans up
+    its failures, but a later step of the retest can still roll it back.
+    Storage failures become the 503 the explicit verification save returns.
+    """
+
+    try:
+        yield
+    except BaseException as error:
+        for key in live.stored if live is not None else ():
+            try:
+                storage.delete(key)
+            except Exception:  # noqa: BLE001 - best effort; the rollback already happened
+                pass
+        if isinstance(error, (BotoCoreError, ClientError, OSError)):
+            raise ApiProblem(
+                503, "LIVE_VERIFICATION_STORAGE_UNAVAILABLE",
+                "기존 검증 결과를 불변 증적으로 저장하지 못해 재시험을 기록하지 않았습니다.",
+            ) from None
+        raise
 
 
 def _prepare_live_retest(
@@ -124,46 +150,44 @@ def _prepare_live_retest(
     operation: str,
     idempotency_key: str,
     expected_status: str,
+    if_match: str | None = None,
 ) -> service.LiveRetestSources | None:
     """Decide whether the retest re-runs a live verification, and stage its Drive sources.
 
-    Returns None when the request is a replay, the Issue is not in the state
-    the request starts from (the write transaction reports that), or the
-    control has no live collector.  Drive source files are committed here, in
-    their own transaction, as the control's explicit verification save does.
+    Returns None when the request is a replay, the write transaction will
+    reject it anyway, or the control has no live collector.  Drive source
+    files are committed here, in their own transaction, as the control's
+    explicit verification save does.  Nothing here locks the Issue: a
+    Drive copy may wait for the snapshot worker, which must never wait on us.
     """
 
-    from gapzero.authorization import require_issue_executor
+    from gapzero.authorization import issue_assignee, require_assignee
     from gapzero.verification import handlers as verification_handlers
     from gapzero.verification import service as verification
 
-    collected_at = datetime.now(timezone.utc)
     try:
         with db.transaction() as connection:
             caller = current_user(connection)
-            require_issue_executor(connection, caller.id, issue_id)
+            require_assignee(caller.id, issue_assignee(connection, issue_id))
             if connection.execute(
                 "SELECT 1 FROM workflow.idempotency WHERE actor_id=%s AND operation=%s AND key=%s",
                 (caller.id, operation, idempotency_key),
             ).fetchone():
                 return None
-            issue = connection.execute(
-                "SELECT instance_control_id, status FROM workflow.issues WHERE id=%s",
-                (issue_id,),
-            ).fetchone()
-            if issue is None or issue["status"] != expected_status:
+            instance_control_id = service.live_retest_preconditions(connection, issue_id, expected_status, if_match)
+            if instance_control_id is None:
                 return None
-            selected = verification.control(connection, issue["instance_control_id"], None)
+            selected = verification.control(connection, instance_control_id, None)
             available, instance_scoped = verification.live_collector(selected)
             if not available:
                 return None
             versions, errors = (
-                verification_handlers.sync_control_sources(connection, selected, collected_at)
+                verification_handlers.sync_control_sources(connection, selected, datetime.now(timezone.utc))
                 if instance_scoped else ({}, {})
             )
     except (BotoCoreError, ClientError, OSError):
         raise ApiProblem(503, "LIVE_VERIFICATION_STORAGE_UNAVAILABLE", "검증 원본 증적을 저장하지 못해 재시험을 실행하지 않았습니다.") from None
-    return service.LiveRetestSources(collected_at, versions, errors)
+    return service.LiveRetestSources(versions, errors)
 
 
 def run_live_retest(issueId: str) -> tuple[Response, int]:  # noqa: N803 - OpenAPI path parameter name
@@ -177,26 +201,11 @@ def run_live_retest(issueId: str) -> tuple[Response, int]:  # noqa: N803 - OpenA
         raise ApiProblem(422, "IDEMPOTENCY_KEY_REQUIRED", "UUID 형식 Idempotency-Key가 필요합니다.") from error
     principal = _principal()
     live = _prepare_live_retest(issueId, "runLiveRetest", idempotency_key, "resolved")
-    try:
+    with _removing_stored_snapshot_on_failure(live):
         with db.transaction() as connection:
             caller = current_user(connection)
-            if live is None:
-                # A replay returns its saved result; otherwise say why nothing ran.
-                saved = connection.execute(
-                    "SELECT response, status FROM workflow.idempotency WHERE actor_id=%s AND operation='runLiveRetest' AND key=%s",
-                    (caller.id, idempotency_key),
-                ).fetchone()
-                if saved:
-                    return jsonify(json.loads(saved["response"])), 200
-                issue = connection.execute("SELECT status FROM workflow.issues WHERE id=%s", (issueId,)).fetchone()
-                if issue is None:
-                    raise ApiProblem(404, "ISSUE_NOT_FOUND", "개선과제를 찾을 수 없습니다.")
-                if issue["status"] != "resolved":
-                    raise ApiProblem(409, "ISSUE_NOT_PENDING_RETEST", "재시험은 pending_retest 상태의 개선과제에만 실행할 수 있습니다.")
-                raise ApiProblem(409, "LIVE_PROVIDER_NOT_CONFIGURED", "이 통제에는 다시 실행할 실시간 검증 연동이 없습니다. 재시험 결과를 직접 기록하세요.")
+            # live is None for a replay too: the service returns the saved result.
             result, replayed = service.run_live_retest(connection, caller, principal, issueId, idempotency_key, live)
-    except (BotoCoreError, ClientError, OSError):
-        raise ApiProblem(503, "LIVE_VERIFICATION_STORAGE_UNAVAILABLE", "기존 검증 결과를 불변 증적으로 저장하지 못했습니다.") from None
     if replayed:
         return jsonify(result), 200
     return jsonify(result), 202 if "component" in result else 201

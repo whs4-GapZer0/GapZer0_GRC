@@ -267,6 +267,112 @@ class LiveRetestTest(unittest.TestCase):
         self.assertEqual(denied.status_code, 403, denied.json)
         self.assertEqual(self.calls, 0)
 
+    def test_rerun_endpoint_rejects_a_key_used_for_another_issue(self):
+        first, _ = self.open_issue()
+        self.request_retest(first["id"])
+        key = str(uuid.uuid4())
+        with self.collector_for_control():
+            created = self.post(f"/issues/{first['id']}/verification-retests", key=key)
+        self.assertEqual(created.status_code, 201, created.json)
+        with self.factory() as db:
+            db.execute(
+                """INSERT INTO workflow.issues (id, instance_control_id, title, description, owner_id, status, created_by)
+                   SELECT '180001009999', instance_control_id, 'second', 'second', owner_id, 'resolved', created_by
+                   FROM workflow.issues WHERE id=%s""",
+                (first["id"],),
+            )
+        with self.collector_for_control():
+            reused = self.post("/issues/180001009999/verification-retests", key=key)
+        self.assertEqual(reused.status_code, 409, reused.json)
+        self.assertEqual(reused.json["code"], "IDEMPOTENCY_KEY_REUSED")
+        self.assertEqual(self.calls, 1)
+
+    def test_storage_failure_on_rerun_endpoint_records_nothing(self):
+        issue, _ = self.open_issue()
+        self.request_retest(issue["id"])
+        with self.collector_for_control(), \
+             patch.object(snapshots.storage, "put_bytes", side_effect=EndpointConnectionError(endpoint_url="https://s3.invalid")):
+            response = self.post(f"/issues/{issue['id']}/verification-retests")
+        self.assertEqual(response.status_code, 503, response.json)
+        self.assertEqual(response.json["code"], "LIVE_VERIFICATION_STORAGE_UNAVAILABLE")
+        self.assertEqual(self.query("SELECT id FROM workflow.retests WHERE issue_id=%s", (issue["id"],)), [])
+
+    def test_a_rolled_back_retest_deletes_the_snapshot_object_it_stored(self):
+        issue, _ = self.open_issue()
+        self.assertEqual(self.post(f"/issues/{issue['id']}/status-transitions", {"to_status": "in_progress"}).status_code, 200)
+        with self.collector_for_control(), \
+             patch("gapzero.retests.service._issue_resource", side_effect=RuntimeError("after the snapshot")), \
+             patch("gapzero.retests.handlers.storage.delete") as delete:
+            with self.assertRaises(RuntimeError):
+                self.post(f"/issues/{issue['id']}/status-transitions", {"to_status": "pending_retest"})
+        [key] = [call.args[0] for call in delete.call_args_list]
+        self.assertTrue(key.startswith("evidence/0001/live-verification/"))
+        self.assertEqual(self.query("SELECT 1 FROM testing.live_verification_snapshots"), [])
+        [row] = self.query("SELECT status FROM workflow.issues WHERE id=%s", (issue["id"],))
+        self.assertEqual(row["status"], "in_progress")
+
+    def test_retest_does_not_wait_for_the_snapshot_worker_and_asks_to_retry(self):
+        issue, control = self.open_issue()
+        self.assertEqual(self.post(f"/issues/{issue['id']}/status-transitions", {"to_status": "in_progress"}).status_code, 200)
+        # A worker run in progress holds the control's snapshot lock until it commits.
+        worker = self.factory()
+        self.addCleanup(worker.close)
+        worker.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-snapshot:{control}",))
+        with self.collector_for_control(), \
+             patch("gapzero.retests.service.LIVE_RETEST_LOCK_ATTEMPTS", 2), \
+             patch("gapzero.retests.service.LIVE_RETEST_LOCK_RETRY_SECONDS", 0.01):
+            busy = self.post(f"/issues/{issue['id']}/status-transitions", {"to_status": "pending_retest"})
+        self.assertEqual(busy.status_code, 409, busy.json)
+        self.assertEqual(busy.json["code"], "LIVE_VERIFICATION_BUSY")
+        self.assertEqual(self.calls, 0)
+        [row] = self.query("SELECT status FROM workflow.issues WHERE id=%s", (issue["id"],))
+        self.assertEqual(row["status"], "in_progress")
+
+        worker.rollback()  # the worker run ended
+        with self.collector_for_control():
+            retried = self.post(f"/issues/{issue['id']}/status-transitions", {"to_status": "pending_retest"})
+        self.assertEqual(retried.status_code, 200, retried.json)
+        self.assertEqual(retried.json["retest"]["outcome"], "passed")
+
+    def test_a_held_id_allocation_lock_is_busy_too(self):
+        from gapzero import ids
+        issue, _ = self.open_issue()
+        self.request_retest(issue["id"])
+        worker = self.factory()
+        self.addCleanup(worker.close)
+        worker.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (ids.lock_key(ids.TEST_RUN),))
+        with self.collector_for_control(), \
+             patch("gapzero.retests.service.LIVE_RETEST_LOCK_ATTEMPTS", 1):
+            busy = self.post(f"/issues/{issue['id']}/verification-retests")
+        self.assertEqual(busy.status_code, 409, busy.json)
+        self.assertEqual(busy.json["code"], "LIVE_VERIFICATION_BUSY")
+        worker.rollback()
+
+    def test_hybrid_rerun_cancels_a_queued_worker_request(self):
+        issue, _ = self.open_issue()
+        self.request_retest(issue["id"])
+        self.queue_worker_request(issue["id"])
+        self.mode = "hybrid_collection"
+        with self.collector_for_control():
+            half = self.post(f"/issues/{issue['id']}/verification-retests")
+        self.assertEqual(half.status_code, 202, half.json)
+        [request] = self.query("SELECT status FROM workflow.automated_retest_requests WHERE test_run_id='160009000001'")
+        self.assertEqual(request["status"], "cancelled")
+
+    def queue_worker_request(self, issue_id):
+        with self.factory() as db:
+            db.execute(
+                """INSERT INTO testing.test_runs (id, instance_control_id, test_definition_revision_id, status, finding_summary)
+                   SELECT '160009000001', instance_control_id, (SELECT id FROM testing.test_definition_revisions WHERE test_definition_id='100000000001'), 'planned', '자동 검증 대기'
+                   FROM workflow.issues WHERE id=%s""",
+                (issue_id,),
+            )
+            db.execute(
+                """INSERT INTO workflow.automated_retest_requests (test_run_id, issue_id, test_definition_id, status, requested_by)
+                   VALUES ('160009000001', %s, '100000000001', 'pending_automation', %s)""",
+                (issue_id, pg.ACTOR),
+            )
+
     def test_rerun_cancels_a_queued_worker_request(self):
         issue, _ = self.open_issue()
         self.request_retest(issue["id"])

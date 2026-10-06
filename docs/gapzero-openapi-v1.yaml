@@ -1432,7 +1432,10 @@ paths:
         in_progress. For a hybrid_collection control the run is the automated
         half and the manual half is recorded with createRetest. A control
         without a live collector only changes state; its retest is recorded
-        with createRetest. If the snapshot cannot be stored nothing changes (503).
+        with createRetest. If the snapshot cannot be stored the transition is
+        rolled back and the Issue stays in_progress (503). While the scheduled
+        snapshot worker holds this control's locks the request is refused
+        with LIVE_VERIFICATION_BUSY (409) instead of waiting; retry shortly.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1460,7 +1463,7 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
         '503':
-          $ref: '#/components/responses/EvidenceContentUnavailable'
+          $ref: '#/components/responses/LiveRetestStorageUnavailable'
   /issues/{issueId}/verification-retests:
     parameters:
       - $ref: '#/components/parameters/IssueId'
@@ -1474,7 +1477,8 @@ paths:
         hybrid retest whose automated half is still open). Runs the same live
         verification and records its judgment exactly as transitionIssueStatus
         does. LIVE_PROVIDER_NOT_CONFIGURED (409) means the control has no live
-        collector; record its retest with createRetest.
+        collector; record its retest with createRetest. LIVE_VERIFICATION_BUSY
+        (409) means the scheduled snapshot worker is running; retry shortly.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1510,7 +1514,7 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
         '503':
-          $ref: '#/components/responses/EvidenceContentUnavailable'
+          $ref: '#/components/responses/LiveRetestStorageUnavailable'
   /issues/{issueId}/closure:
     parameters:
       - $ref: '#/components/parameters/IssueId'
@@ -2114,6 +2118,13 @@ components:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     NotFound:
       description: Resource does not exist or is not discoverable to caller
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    LiveRetestStorageUnavailable:
+      description: >-
+        LIVE_VERIFICATION_STORAGE_UNAVAILABLE. The re-run verification's snapshot
+        could not be written to evidence storage, so no retest was recorded and
+        the Issue's status is unchanged.
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Conflict:

@@ -497,7 +497,7 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
       <IssueTransitionActions key={selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} />
       <IssueCloseAction key={"close-" + selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} onRefresh={async () => { setRevision(value => value + 1); await selectIssue(selected.id); }} />
       <AssignmentEditor path={"/issues/" + selected.id} onChanged={() => { void selectIssue(selected.id); setRevision(value => value + 1); }} />
-      <RetestHistory issue={selected} revision={revision} onSaved={message => refreshSelected(selected.id, message)} />
+      <RetestHistory key={"retest-" + selected.id} issue={selected} revision={revision} onSaved={message => refreshSelected(selected.id, message)} />
       <p className="text-xs text-muted-foreground">예외 승인 전환은 별도 API 계약 후 제공합니다.</p>
     </section>}
   </div>;

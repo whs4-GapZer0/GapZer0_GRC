@@ -592,7 +592,9 @@ def materialize_for_retest(
     This is the same collection and immutable snapshot as an explicit save
     (:func:`materialize_control_now`), recorded with the ``retest`` trigger.
     It does not move the scheduled cycle.  The normalized observations are
-    returned with the receipt so the retest can state what was found.
+    returned with the receipt so the retest can state what was found.  The
+    receipt also carries ``storage_reference`` so a caller whose transaction
+    later rolls back can delete the stored object.
     """
 
     at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -615,7 +617,7 @@ def materialize_for_retest(
         collect=live.collect,
         collected=collected,
     )
-    return result, collected[0]
+    return {**result, "storage_reference": snapshot_object_key(control.id, result["evidence_version_id"])}, collected[0]
 
 
 def materialize_initial_snapshot_if_missing(
@@ -838,6 +840,12 @@ def _collect_observations(
     return observations, source_version_ids
 
 
+def snapshot_object_key(instance_control_id: str, evidence_version_id: str) -> str:
+    """Object-storage key of one snapshot's JSON."""
+
+    return f"evidence/{ids.TENANT}/live-verification/{instance_control_id}/{evidence_version_id}.json"
+
+
 def _write_snapshot(
     connection: Connection,
     control: ScheduledControl,
@@ -870,7 +878,7 @@ def _write_snapshot(
     revision_id = _ensure_definition(connection, control)
     asset_id, prior_version_no = _asset(connection, control)
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
-    object_key = f"evidence/{ids.TENANT}/live-verification/{control.id}/{version_id}.json"
+    object_key = snapshot_object_key(control.id, version_id)
     filename = f"live-verification-{control.control_key}-{collected_at:%Y%m%dT%H%M%SZ}.json"
 
     stored = False

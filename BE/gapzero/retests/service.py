@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
@@ -1028,16 +1029,67 @@ class LiveRetestSources:
 
     Drive source files are copied into evidence in their own committed
     transaction first (object storage is outside PostgreSQL), exactly as an
-    explicit verification save does.
+    explicit verification save does.  ``stored`` collects the snapshot object
+    written during the retest transaction, so the handler can delete it when
+    that transaction rolls back.
     """
 
-    collected_at: datetime
     source_evidence_versions: Mapping[tuple[str, str], Sequence[str]] = field(default_factory=dict)
     source_evidence_errors: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    stored: list[str] = field(default_factory=list)
+
+
+# The snapshot worker runs every due control in ONE transaction and keeps each
+# control's snapshot lock and the ID-allocation locks until it commits, then
+# locks Issues to complete queued retests.  A retest that waited for one of
+# those locks while holding another could deadlock it, and the deadlock may
+# abort the worker's whole run.  So a retest takes every lock it will need
+# without waiting, retrying briefly, and otherwise asks the user to try again.
+LIVE_RETEST_LOCK_ATTEMPTS = 20
+LIVE_RETEST_LOCK_RETRY_SECONDS = 0.25
+
+
+def _acquire_live_retest_locks(
+    connection: Connection,
+    instance_control_id: str,
+    common_control_id: str,
+) -> None:
+    attempts, retry_seconds = LIVE_RETEST_LOCK_ATTEMPTS, LIVE_RETEST_LOCK_RETRY_SECONDS
+    keys = [
+        f"live-verification-snapshot:{instance_control_id}",
+        f"live-verification-definition:{common_control_id}",
+        f"manual-verification:{instance_control_id}",
+        *(ids.lock_key(kind) for kind in (
+            ids.EVIDENCE_ASSET, ids.EVIDENCE_VERSION, ids.EVIDENCE_LINK,
+            ids.TEST_DEFINITION, ids.TEST_RUN, ids.RETEST,
+        )),
+    ]
+    for attempt in range(attempts):
+        # A rolled-back savepoint releases the locks it took, so a partial
+        # set is never held while waiting for the next attempt.
+        savepoint = connection.transaction()
+        try:
+            with savepoint:
+                for key in keys:
+                    if not connection.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS locked", (key,)).fetchone()["locked"]:
+                        raise _LocksBusy
+            return
+        except _LocksBusy:
+            if attempt + 1 < attempts:
+                time.sleep(retry_seconds)
+    raise ApiProblem(
+        409,
+        "LIVE_VERIFICATION_BUSY",
+        "정기 검증 작업이 진행 중이라 지금은 기존 검증을 다시 실행할 수 없습니다. 잠시 후 다시 시도하세요.",
+    )
+
+
+class _LocksBusy(Exception):
+    pass
 
 
 def _cancel_pending_automation(connection: Connection, issue_id: str, reason: str) -> None:
-    """A decided retest makes any queued worker request for the Issue moot."""
+    """The re-run verification supersedes any queued worker request for the Issue."""
 
     for pending in connection.execute(
         """
@@ -1051,6 +1103,16 @@ def _cancel_pending_automation(connection: Connection, issue_id: str, reason: st
             "UPDATE testing.test_runs SET status='blocked', finding_summary=%s WHERE id=%s",
             (reason, pending["test_run_id"]),
         )
+
+
+def _run_evidence(connection: Connection, test_run_id: str) -> list[str]:
+    return [
+        row["evidence_version_id"]
+        for row in connection.execute(
+            "SELECT evidence_version_id FROM testing.test_run_evidence WHERE test_run_id=%s ORDER BY evidence_version_id",
+            (test_run_id,),
+        ).fetchall()
+    ]
 
 
 def _live_retest(
@@ -1073,6 +1135,7 @@ def _live_retest(
     from gapzero.verification.snapshots import ScheduledControl, effective_collection_mode, materialize_for_retest
 
     selected = verification.control(connection, instance_control_id, None)
+    _acquire_live_retest_locks(connection, instance_control_id, selected["common_control_id"])
     snapshot, observations = materialize_for_retest(
         connection,
         ScheduledControl(
@@ -1084,11 +1147,14 @@ def _live_retest(
             frequency=selected["frequency"],
             created_at=selected["created_at"],
         ),
-        collected_at=sources.collected_at,
+        # Collected now, after the Issue moved to pending_retest and the locks
+        # were taken, so the timeline reads request → retest.
+        collected_at=datetime.now(timezone.utc),
         requested_by=caller.id,
         source_evidence_versions=sources.source_evidence_versions,
         source_evidence_errors=sources.source_evidence_errors,
     )
+    sources.stored.append(snapshot["storage_reference"])
     run = connection.execute(
         """
         SELECT run.id, run.test_definition_revision_id AS revision_id, run.completed_at,
@@ -1103,6 +1169,7 @@ def _live_retest(
     conclusion = "기존 검증 재실행 · " + _observation_summary(observations)
     executed_at = run["completed_at"]
     mode = effective_collection_mode(connection, instance_control_id, run["collection_mode"])
+    _cancel_pending_automation(connection, issue_id, "기존 검증을 다시 실행해 자동 검증 요청을 취소했습니다.")
 
     if mode == "hybrid_collection":
         component = _record_component(
@@ -1112,16 +1179,7 @@ def _live_retest(
         decided = _decide_hybrid(
             connection, issue_id, instance_control_id, run["test_definition_id"], run["revision_id"], caller.id,
         )
-        if decided is None:
-            evidence = [
-                row["evidence_version_id"]
-                for row in connection.execute(
-                    "SELECT evidence_version_id FROM testing.test_run_evidence WHERE test_run_id=%s ORDER BY evidence_version_id",
-                    (run["id"],),
-                ).fetchall()
-            ]
-            return _component_response(component, evidence)
-        return decided
+        return decided if decided is not None else _component_response(component, _run_evidence(connection, run["id"]))
 
     retest_id = ids.next_id(connection, ids.RETEST)
     row = connection.execute(
@@ -1133,7 +1191,6 @@ def _live_retest(
         """,
         (retest_id, issue_id, run["id"], run["test_definition_id"], outcome, executed_at, caller.id, conclusion, caller.id),
     ).fetchone()
-    _cancel_pending_automation(connection, issue_id, "기존 검증 재실행으로 재시험이 확정되어 자동 검증을 취소했습니다.")
     _clear_retest_due(connection, issue_id)
     if outcome != "passed":
         connection.execute(
@@ -1147,29 +1204,48 @@ def _live_retest(
         """,
         (f"retest-{retest_id}", instance_control_id, retest_id, f"재시험 {outcome}: {conclusion}", executed_at, caller.id),
     )
-    evidence = [
-        item["evidence_version_id"]
-        for item in connection.execute(
-            "SELECT evidence_version_id FROM testing.test_run_evidence WHERE test_run_id=%s ORDER BY evidence_version_id",
-            (run["id"],),
-        ).fetchall()
-    ]
-    return _response(row, evidence)
+    return _response(row, _run_evidence(connection, run["id"]))
 
 
-def _lock_control_for_live_retest(connection: Connection, issue_id: str) -> None:
-    """Take the control's snapshot lock before the Issue row lock.
+def live_retest_preconditions(
+    connection: Connection,
+    issue_id: str,
+    expected_status: str,
+    if_match: str | None = None,
+) -> str | None:
+    """The Issue's instance control when a live retest may start, otherwise None.
 
-    The snapshot worker holds this lock and then locks Issues while completing
-    queued retests, so a live retest takes them in the same order.
+    A read-only check run before Drive source files are copied, so a request
+    the write transaction will reject anyway does not store them.  Failing it
+    never decides the outcome: the write transaction re-checks everything and
+    reports the precise error.
     """
 
-    row = connection.execute("SELECT instance_control_id FROM workflow.issues WHERE id=%s", (issue_id,)).fetchone()
-    if row is not None:
-        connection.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            (f"live-verification-snapshot:{row['instance_control_id']}",),
-        )
+    issue = connection.execute(
+        """
+        SELECT issue.instance_control_id, issue.status, issue.workstream, issue.alert_id, issue.record_version,
+               EXISTS (SELECT 1 FROM workflow.exceptions AS exception
+                       WHERE exception.issue_id = issue.id AND exception.status IN ('pending_approval', 'active')) AS exception_open,
+               EXISTS (SELECT 1 FROM workflow.retests AS retest
+                       WHERE retest.issue_id = issue.id AND retest.outcome = 'passed') AS passed
+        FROM workflow.issues AS issue WHERE issue.id = %s
+        """,
+        (issue_id,),
+    ).fetchone()
+    if issue is None or issue["status"] != expected_status or issue["exception_open"] or issue["passed"]:
+        return None
+    if issue["workstream"] == "exception_review":
+        return None
+    if expected_status == "in_progress":
+        if issue["alert_id"] is None:
+            return None
+        try:
+            expected_version = _if_match_version(if_match)
+        except ApiProblem:
+            return None
+        if expected_version is not None and expected_version != issue["record_version"]:
+            return None
+    return issue["instance_control_id"]
 
 
 def run_live_retest(
@@ -1178,20 +1254,20 @@ def run_live_retest(
     principal: dict[str, object],
     issue_id: str,
     idempotency_key: str,
-    sources: LiveRetestSources,
+    sources: LiveRetestSources | None,
 ) -> tuple[dict[str, object], bool]:
     """Re-run the existing verification for an Issue already waiting for its retest.
 
     POST /issues/{issueId}/status-transitions to pending_retest already does
     this in the same request; this covers an Issue that reached
     pending_retest before that (or whose hybrid automated half is still open).
+    ``sources`` is None when the control has no live collector.
     """
 
     fingerprint = hashlib.sha256(
         json.dumps({"issue_id": issue_id}, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     require_issue_executor(connection, caller.id, issue_id)
-    _lock_control_for_live_retest(connection, issue_id)
     saved = connection.execute(
         "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='runLiveRetest' AND key=%s FOR UPDATE",
         (caller.id, idempotency_key),
@@ -1221,6 +1297,8 @@ def run_live_retest(
         raise ApiProblem(409, "PASSING_RETEST_ALREADY_RECORDED", "이 개선과제에는 이미 통과한 재시험이 기록되어 있습니다.")
     if _open_component_passed(connection, issue_id, "automated"):
         raise ApiProblem(409, "AUTOMATED_COMPONENT_ALREADY_PASSED", "자동 검증은 이미 통과했습니다. 수동 증적 검토 결과를 기록하세요.")
+    if sources is None:
+        raise ApiProblem(409, "LIVE_PROVIDER_NOT_CONFIGURED", "이 통제에는 다시 실행할 실시간 검증 연동이 없습니다. 재시험 결과를 직접 기록하세요.")
 
     result = _live_retest(connection, caller, issue_id, issue["instance_control_id"], sources)
     status = 202 if "component" in result else 201
@@ -1268,6 +1346,26 @@ def _issue_resource(connection: Connection, principal: dict[str, object], issue_
     return issue_json(session, session.one("SELECT * FROM grc_issues WHERE id=?", (issue_id,)), principal)
 
 
+def transition_request(body: dict[str, object]) -> tuple[str, str | None, datetime | None]:
+    """Validate a status-transition body: ``(to_status, note, retest_due_at)``."""
+
+    allowed = {"to_status", "retest_due_at", "note"}
+    unexpected = sorted(set(body) - allowed)
+    if unexpected:
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
+    to_status = body.get("to_status")
+    if to_status not in PUBLIC_TO_STORED_STATUS:
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "to_status는 in_progress 또는 pending_retest여야 합니다.")
+    note = body.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > 2000):
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "note는 2000자 이하 문자열이어야 합니다.")
+    requested_due = body.get("retest_due_at")
+    if requested_due is not None and to_status != "pending_retest":
+        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at는 pending_retest로 전환할 때만 지정할 수 있습니다.")
+    due_at = _transition_timestamp(requested_due) if requested_due is not None else None
+    return to_status, note, due_at
+
+
 def transition_status(
     connection: Connection,
     caller: Caller,
@@ -1291,27 +1389,12 @@ def transition_status(
     _clear_retest_due).
     """
 
-    allowed = {"to_status", "retest_due_at", "note"}
-    unexpected = sorted(set(body) - allowed)
-    if unexpected:
-        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", f"알 수 없는 요청 필드입니다: {', '.join(unexpected)}")
-    to_status = body.get("to_status")
-    if to_status not in PUBLIC_TO_STORED_STATUS:
-        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "to_status는 in_progress 또는 pending_retest여야 합니다.")
-    note = body.get("note")
-    if note is not None and (not isinstance(note, str) or len(note) > 2000):
-        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "note는 2000자 이하 문자열이어야 합니다.")
-    requested_due = body.get("retest_due_at")
-    if requested_due is not None and to_status != "pending_retest":
-        raise ApiProblem(422, "INVALID_ISSUE_TRANSITION_REQUEST", "retest_due_at는 pending_retest로 전환할 때만 지정할 수 있습니다.")
-    due_at = _transition_timestamp(requested_due) if requested_due is not None else None
+    to_status, note, due_at = transition_request(body)
 
     fingerprint = hashlib.sha256(
         json.dumps({"issue_id": issue_id, **body}, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     require_issue_executor(connection, caller.id, issue_id)
-    if live is not None and to_status == "pending_retest":
-        _lock_control_for_live_retest(connection, issue_id)
     saved = connection.execute(
         "SELECT fingerprint, response FROM workflow.idempotency WHERE actor_id=%s AND operation='transitionIssueStatus' AND key=%s FOR UPDATE",
         (caller.id, idempotency_key),
