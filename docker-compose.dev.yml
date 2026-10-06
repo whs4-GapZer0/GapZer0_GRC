@@ -12,7 +12,7 @@ services:
       POSTGRES_PASSWORD: gapzero-local
       POSTGRES_DB: gapzero
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U gapzero -d gapzero"]
       interval: 2s
@@ -26,7 +26,7 @@ services:
     environment:
       COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: gapzero-evidence-local
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
 volumes:
   gapzero-db:

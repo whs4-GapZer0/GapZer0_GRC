@@ -64,6 +64,7 @@
 | [PF 검증 기준](proof-finding-verification.md) | Proof/Finding 작성 템플릿·통제별 판정·회귀 검증 |
 | [TVM 자동 검증](tvm-hybrid-verification.md) | 현재 자동 원본 대조·표 계약. 파일명은 기존 링크 호환을 위해 유지 |
 | [Wazuh 운영 구성](wazuh-scf-iem-integration.md) | private Manager/Indexer·승인 package/FIM 기준선 |
+| [2026-10-06 보안 검토 개선 적용 절차](security-review-2026-10-06-remediation.md) | 과제별 반영 위치·배포 전 확인·계정 설정·결정 필요 항목·검증 기준 |
 
 `tvm-targets.example.json`, `instance-type-applicable-controls-draft.csv`는 참고 설정·초안 데이터다.
 Markdown 정리 대상과 별개로 원본을 유지했으며, 운영 설정이나 적용성 승인 결과로 간주하지 않는다.

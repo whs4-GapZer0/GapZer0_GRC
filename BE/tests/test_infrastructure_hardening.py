@@ -1,0 +1,191 @@
+"""Regression tests for the 2026-10-06 security review IaC remediation.
+
+These read the CloudFormation templates and workflows as data.  They pin the
+properties the review found missing, so a later edit cannot silently undo
+them.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+INFRA = ROOT / "infra" / "aws"
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+class _CloudFormationLoader(yaml.SafeLoader):
+    """SafeLoader that keeps intrinsic functions as {"!Tag": value}."""
+
+
+def _intrinsic(loader: yaml.SafeLoader, suffix: str, node: yaml.Node):
+    if isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    else:
+        value = loader.construct_mapping(node, deep=True)
+    return {f"!{suffix}": value}
+
+
+_CloudFormationLoader.add_multi_constructor("!", _intrinsic)
+
+
+def _template(name: str) -> dict:
+    return yaml.load((INFRA / name).read_text(encoding="utf-8"), Loader=_CloudFormationLoader)
+
+
+def _statements(role: dict) -> list[dict]:
+    return [
+        statement
+        for policy in role["Properties"].get("Policies", [])
+        for statement in policy["PolicyDocument"]["Statement"]
+        if isinstance(statement, dict)
+    ]
+
+
+def _actions(statement: dict) -> list[str]:
+    action = statement.get("Action", [])
+    return [action] if isinstance(action, str) else list(action)
+
+
+class BootstrapHardeningTest(unittest.TestCase):
+    def setUp(self):
+        self.resources = _template("bootstrap.yml")["Resources"]
+
+    def test_database_keeps_seven_days_of_backups_and_cannot_be_deleted(self):
+        database = self.resources["Database"]["Properties"]
+        self.assertGreaterEqual(database["BackupRetentionPeriod"], 7)
+        self.assertIs(database["DeletionProtection"], True)
+        self.assertIs(database["PubliclyAccessible"], False)
+
+    def test_database_is_in_an_aws_backup_plan(self):
+        selection = self.resources["DatabaseBackupSelection"]["Properties"]["BackupSelection"]
+        self.assertIn("db:${Database}", selection["Resources"][0]["!Sub"])
+        policy = self.resources["BackupVault"]["Properties"]["AccessPolicy"]["Statement"][0]
+        self.assertEqual(policy["Effect"], "Deny")
+        self.assertIn("backup:DeleteRecoveryPoint", policy["Action"])
+
+    def test_deploy_role_cannot_publish_reports_and_report_role_cannot_deploy(self):
+        deploy = _statements(self.resources["GitHubDeployRole"])
+        self.assertFalse(any(action.startswith("s3:") for statement in deploy for action in _actions(statement)))
+        report = _statements(self.resources["GitHubReportPublisherRole"])
+        actions = {action for statement in report for action in _actions(statement)}
+        self.assertEqual(actions, {
+            "ecr:GetAuthorizationToken", "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage",
+            "ecr:DescribeImages", "ecr:GetDownloadUrlForLayer", "s3:PutObject",
+        })
+        trust = self.resources["GitHubReportPublisherRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]
+        self.assertEqual(trust["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"], {"!Ref": "GitHubReportPublisherOidcSubject"})
+        parameters = _template("bootstrap.yml")["Parameters"]
+        self.assertIn(":environment:", parameters["GitHubReportPublisherOidcSubject"]["Default"])
+        self.assertIn(":ref:refs/heads/main", parameters["GitHubOidcSubject"]["Default"])
+
+    def test_every_evidence_prefix_is_bound_to_its_writer(self):
+        statements = {item["Sid"]: item for item in self.resources["EvidenceBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
+        for sid in (
+            "OnlyChibboExporterWritesTvmExports",
+            "OnlyChibboScannerWritesProwlerAndChibboTrivyExports",
+            "OnlyGreenboneExporterWritesGreenboneExports",
+            "OnlyReportPublisherWritesGrcTrivyReports",
+            "OnlyKnownSourcesWriteEvidenceObjects",
+            "OnlyKnownSourcesWriteExports",
+            "DenyPermanentEvidenceVersionDeletion",
+        ):
+            self.assertEqual(statements[sid]["Effect"], "Deny", sid)
+        self.assertEqual(statements["DenyPermanentEvidenceVersionDeletion"]["Action"], "s3:DeleteObjectVersion")
+
+    def test_evidence_bucket_access_is_logged(self):
+        logging = self.resources["EvidenceBucket"]["Properties"]["LoggingConfiguration"]
+        self.assertEqual(logging["DestinationBucketName"], {"!Ref": "AccessLogBucket"})
+
+
+class AccountBaselineTest(unittest.TestCase):
+    def setUp(self):
+        self.resources = _template("account-security-baseline.yml")["Resources"]
+
+    def test_trail_is_the_one_the_grc_check_requires(self):
+        trail = self.resources["ManagementTrail"]["Properties"]
+        self.assertIs(trail["IsMultiRegionTrail"], True)
+        self.assertIs(trail["IsLogging"], True)
+        self.assertIs(trail["EnableLogFileValidation"], True)
+        self.assertEqual(trail["EventSelectors"], [{"ReadWriteType": "All", "IncludeManagementEvents": True}])
+
+    def test_log_bucket_is_locked_versioned_and_written_only_by_cloudtrail(self):
+        bucket = self.resources["TrailLogBucket"]["Properties"]
+        self.assertIs(bucket["ObjectLockEnabled"], True)
+        self.assertEqual(bucket["VersioningConfiguration"]["Status"], "Enabled")
+        statements = {item["Sid"]: item for item in self.resources["TrailLogBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
+        self.assertEqual(statements["DenyEveryOtherWriter"]["Effect"], "Deny")
+        self.assertIn("aws:SourceArn", statements["CloudTrailWriteOnlyThisTrail"]["Condition"]["StringEquals"])
+
+
+class ScheduledAndLabStacksTest(unittest.TestCase):
+    def test_daily_schedule_runs_a_fixed_document_for_its_own_rule(self):
+        resources = _template("continuity-verification-schedule.yml")["Resources"]
+        role = resources["DailyLiveVerificationScheduleRole"]["Properties"]
+        condition = role["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]
+        self.assertIn("aws:SourceArn", condition)
+        self.assertIn("aws:SourceAccount", condition)
+        text = (INFRA / "continuity-verification-schedule.yml").read_text(encoding="utf-8")
+        self.assertNotIn("AWS-RunShellScript", text.replace("# AWS-RunShellScript would", ""))
+        target = resources["DailyLiveVerificationSchedule"]["Properties"]["Targets"][0]
+        self.assertNotIn("Input", target)
+
+    def test_greenbone_lab_reads_only_its_dedicated_secret(self):
+        text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
+        self.assertNotIn("secret:gapzero/security-connectors", text)
+        self.assertIn("CONNECTOR_SECRET_ID=${GreenboneSecretName}", text)
+
+
+class WorkflowSupplyChainTest(unittest.TestCase):
+    def test_every_action_is_pinned_to_a_commit(self):
+        for path in WORKFLOWS.glob("*.yml"):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                match = re.search(r"uses:\s*([^\s#]+)", line)
+                if match and not match.group(1).startswith("./"):
+                    with self.subTest(workflow=path.name, action=match.group(1)):
+                        self.assertRegex(match.group(1), r"@[0-9a-f]{40}$")
+
+    def test_report_workflows_never_assume_the_deployment_role(self):
+        for name in ("trivy-secret-report.yml", "trivy-eol-report.yml"):
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            with self.subTest(workflow=name):
+                self.assertNotIn("role/gapzero-github-deploy", text)
+                self.assertIn("role/gapzero-github-report-publisher", text)
+                self.assertIn("environment: gapzer0-report-publisher", text)
+
+
+class ProxyHardeningTest(unittest.TestCase):
+    def test_proxy_image_is_a_digest_pinned_supported_release(self):
+        text = (ROOT / "FE" / "nginx.Dockerfile").read_text(encoding="utf-8")
+        match = re.search(r"^FROM nginx:(\d+)\.(\d+)\.\d+-alpine@sha256:[0-9a-f]{64}$", text, re.M)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual((int(match.group(1)), int(match.group(2))), (1, 30))
+
+    def test_proxy_hides_version_rejects_unknown_hosts_and_sets_headers(self):
+        text = (ROOT / "FE" / "nginx.conf").read_text(encoding="utf-8")
+        self.assertIn("server_tokens off;", text)
+        self.assertIn("listen 80 default_server;", text)
+        self.assertIn("ssl_reject_handshake on;", text)
+        for header in ("Strict-Transport-Security", "X-Content-Type-Options", "X-Frame-Options", "Content-Security-Policy"):
+            self.assertRegex(text, rf'add_header {header} ".+" always;')
+
+
+class LocalDevelopmentPortsTest(unittest.TestCase):
+    def test_development_services_listen_on_loopback_only(self):
+        for path in ROOT.glob("docker-compose*.yml"):
+            compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for name, service in (compose.get("services") or {}).items():
+                for port in service.get("ports", []):
+                    with self.subTest(file=path.name, service=name, port=port):
+                        self.assertTrue(str(port).startswith("127.0.0.1:"))
+
+
+if __name__ == "__main__":
+    unittest.main()
