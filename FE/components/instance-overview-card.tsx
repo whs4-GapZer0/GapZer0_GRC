@@ -1,3 +1,4 @@
+import { AssignmentEditor } from "@/components/assignment-editor";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { StatusBadge } from "@/components/status-badge";
@@ -31,7 +32,8 @@ function Section({ title, axis, children }: { title: string; axis: string; child
 }
 
 /** Read-only Instance overview from `GET /instances/{instanceId}/overview`. */
-export function InstanceOverviewCard({ overview }: { overview: InstanceOverview }) {
+/** `assignmentPath` is the Instance whose assignee tile sits in the second row. */
+export function InstanceOverviewCard({ overview, assignmentPath }: { overview: InstanceOverview; assignmentPath: string }) {
   const card = buildOverviewCard(overview);
   const passRate = card.passRate.denominator > 0 ? `${compliancePercent(overview.compliance)}%` : "-";
   return <Card aria-labelledby="instance-overview-title" className="gap-4 p-5">
@@ -65,24 +67,7 @@ export function InstanceOverviewCard({ overview }: { overview: InstanceOverview 
         <p className={"text-xs" + (card.retestDue === 0 ? " text-muted-foreground" : "")}>재시험 필요 <strong aria-label={`재시험 필요 ${card.retestDue}개`}>{card.retestDue}</strong>개 (실패와 겹칠 수 있음)</p>
       </Section>
 
-      <Section title="증적 보유율" axis="사용 가능한(승인·유효기간 내) 증적이 있는 통제 비율">
-        {card.coverage ? <>
-          <strong aria-label={`증적 보유율 ${card.coverage.label}`} className="text-2xl font-semibold tabular-nums">{card.coverage.label}</strong>
-          <p className="text-xs text-muted-foreground">{card.coverage.numerator} / {card.coverage.denominator}개 통제{card.coverage.excludedCount > 0 ? ` · 자동 수집 ${card.coverage.excludedCount}개 제외` : ""}</p>
-          {card.coverage.denominator > 0 && <Progress className="h-2" value={(card.coverage.numerator / card.coverage.denominator) * 100} aria-label="증적 보유율" />}
-        </> : <strong aria-label="증적 보유율 정보 없음" className="text-2xl font-semibold">-</strong>}
-      </Section>
-
-      <Section title="증적 현황" axis="증적 요청과 사용 가능한 증적">
-        <Counts items={card.evidence} unit="건" label="증적 현황" />
-      </Section>
-
-      <Section title="Issue" axis="종결되지 않은 개선과제">
-        <dl aria-label="Issue 현황" className="grid grid-cols-2 gap-2">{card.issues.map(item => <div className="min-w-0" key={item.key}>
-          <dt className="text-xs text-muted-foreground">{item.label}</dt>
-          <dd><strong aria-label={`${item.label} ${item.value}건`} className={"text-xl font-semibold tabular-nums" + (item.value === 0 ? " text-muted-foreground" : "")}>{item.value}</strong><span aria-hidden="true" className="ml-0.5 text-xs text-muted-foreground">건</span></dd>
-        </div>)}</dl>
-      </Section>
+      <AssignmentEditor path={assignmentPath} layout="stacked" />
     </div>
     <p className="text-xs text-muted-foreground">시험 통과율은 최신 시험 결과 기준이며 법적 준수 판정이 아닙니다. 운영 상태는 증적·Issue·재시험 기한을 함께 반영한 현재 상태입니다.</p>
   </Card>;
