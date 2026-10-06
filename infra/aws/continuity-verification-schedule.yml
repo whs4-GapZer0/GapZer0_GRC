@@ -96,6 +96,9 @@ Resources:
         - Id: RunGapZer0SnapshotWorker
           Arn: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DailySnapshotWorkerDocument}'
           RoleArn: !GetAtt DailyLiveVerificationScheduleRole.Arn
+          # Without Input EventBridge forwards the whole event as document
+          # parameters, which a parameterless document rejects.
+          Input: '{}'
           RunCommandParameters:
             RunCommandTargets:
               - Key: InstanceIds

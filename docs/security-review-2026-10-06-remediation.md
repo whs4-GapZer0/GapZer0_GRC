@@ -41,17 +41,39 @@ aws rds describe-db-instances --db-instance-identifier gapzero-rds \
 ```
 
 다른 값이면 병합 전에 `modify-db-instance --ca-certificate-identifier rds-ca-rsa2048-g1`을 계획하거나,
-이 PR의 DB TLS 커밋을 분리한다.
+이 PR의 DB TLS 커밋을 분리한다. main push 배포는 컨테이너를 바꾸기 전에 `migrate`를 먼저 돌리므로,
+CA가 맞지 않으면 배포가 그 단계에서 멈추고 기존 컨테이너가 계속 서비스한다. 수동 배포는
+`database_action=none`이 아니라 `inspect`로 처음 한 번 확인한다.
 
-### 2.2 GitHub environment (H-5)
+### 2.2 GitHub environment (H-5) — 병합 전에 반드시
 
 저장소 Settings → Environments에 `gapzer0-report-publisher`를 만들고 Deployment branches를
-`main`만 허용한다. 보고서 job의 OIDC subject가
+`main`만 허용한다. environment subject에는 브랜치가 없으므로, 이 정책이 없으면 아무 브랜치의
+push나 `workflow_dispatch`가 보고서 역할을 맡아 `evidence/trivy/*/latest.json`을 덮어쓸 수 있다.
+GitHub는 없는 environment를 첫 사용 때 보호 없이 만들어 버리므로 병합 전에 만들어야 한다.
+
+```bash
+gh api repos/whs4-GapZer0/GapZer0_GRC/environments/gapzer0-report-publisher \
+  --jq '{name, deployment_branch_policy}'
+```
+
+보고서 job의 OIDC subject가
 `repo:whs4-GapZer0@331039235/GapZer0_GRC@1378313896:environment:gapzer0-report-publisher`가 되어,
 배포 역할(`…:ref:refs/heads/main`)을 맡을 수 없다. 첫 실행이 `AssumeRoleWithWebIdentity` 거부로
 실패하면 실제 subject를 확인해 스택 파라미터 `GitHubReportPublisherOidcSubject`를 맞춘다.
 
-### 2.3 쓰기 주체 이름 (M-9)
+### 2.3 이름 충돌 (M-7, H-5)
+
+새 고정 이름(`gapzero-backup-service`, `gapzero-github-report-publisher`, `gapzero-backup-vault`,
+`gapzero-access-logs-<account>-<region>`)이 이미 있으면 bootstrap 업데이트 전체가 롤백된다.
+
+```bash
+aws iam get-role --role-name gapzero-backup-service
+aws iam get-role --role-name gapzero-github-report-publisher
+aws backup describe-backup-vault --backup-vault-name gapzero-backup-vault
+```
+
+### 2.4 쓰기 주체 이름 (M-9)
 
 증적 버킷 정책은 prefix마다 쓰기 주체를 하나로 묶는다. 다음 역할 이름이 실제와 같은지 확인한다.
 
@@ -77,6 +99,12 @@ aws iam get-role --role-name chibbo-dev-tvm-exporter --query Role.Arn
      --stack-name gapzero-account-security-baseline \
      --template-file infra/aws/account-security-baseline.yml \
      --parameter-overrides EnableGuardDuty=true
+   ```
+   한 시간쯤 뒤 로그와 digest가 모두 전달되는지 본다. 버킷 정책은 CloudTrail 외 쓰기를 모두
+   거부하므로, 둘 중 하나라도 오류면 정책을 먼저 의심한다.
+   ```bash
+   aws cloudtrail get-trail-status --name gapzero-management-trail \
+     --query '{logging:IsLogging,delivered:LatestDeliveryTime,error:LatestDeliveryError,digest:LatestDigestDeliveryTime,digestError:LatestDigestDeliveryError}'
    ```
 3. 깨진 추적을 정리한다. 관리 이벤트 추적이 둘이면 두 번째 사본부터 과금된다.
    ```bash
@@ -130,10 +158,17 @@ GRC가 이 설정을 읽으려면 virtual_chibbo의 `GapZeroReadOnlyRole`에
      --change-set-name security-review-2026-10-06 --query 'Changes[].ResourceChange.[LogicalResourceId,Action,Replacement]'
    ```
    `Database`, `EvidenceBucket`, `WebInstance`의 `Replacement`가 `True`이면 적용하지 않는다.
-3. 그다음 이 PR을 병합한다. 스택 업데이트와 병합 사이에 돌던 보고서 워크플로는 실패할 수 있다
-   (배포 역할에서 보고서 권한을 뺐기 때문). 병합 후 `workflow_dispatch`로 두 워크플로를 다시 돌린다.
+3. 순서는 **(a) GitHub environment 생성(2.2) → (b) bootstrap 업데이트 → (c) 이 PR 병합**이다.
+   (b)와 (c) 사이에 main에 push되면 기존 보고서 워크플로가 배포 역할의 권한 제거로 실패하고,
+   (c)를 먼저 하면 보고서 역할이 아직 없어 실패한다. 앱은 멈추지 않지만 보고서가 오래되어
+   INF-C-01·AST-C-06이 평가 불가가 되므로, 병합 후 `workflow_dispatch`로 두 워크플로를 다시 돌린다.
 4. 확인: `scripts/check-iam-role-drift.sh`가 0으로 끝나고, INF-C-01·AST-C-06 보고서가 갱신되며,
-   `aws backup list-protected-resources`에 `gapzero-rds`가 나타난다(CON-C-07).
+   `aws backup list-protected-resources`에 `gapzero-rds`가 나타난다(CON-C-07). 일일 점검 스케줄
+   스택을 업데이트했다면 다음 날 `aws ssm list-commands --filters key=DocumentName,value=<문서 이름>`과
+   규칙의 `FailedInvocations` 지표로 실행을 확인한다.
+5. 참고: `evidence/` 아래에서는 누구도 `s3:DeleteObjectVersion`을 할 수 없으므로 delete marker도
+   지울 수 없다. 지워진 증적을 되살릴 때는 이전 버전을 런타임 역할로 복사한다. VersionId로 읽는
+   기존 Evidence Version은 영향이 없다.
 
 ### 3.5 이번 주: Greenbone 비밀 분리 (M-10)
 

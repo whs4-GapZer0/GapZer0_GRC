@@ -270,7 +270,7 @@ jobs:
           {
             echo '### GapZer0 deployed'
             echo
-            echo "- Current HTTP endpoint: http://${public_ip}"
+            echo "- Instance public IP: ${public_ip} (the proxy answers only the HTTPS domain below; bare-IP requests are dropped)"
             echo "- HTTPS endpoint: https://${PUBLIC_DOMAIN}"
             echo "- EC2 and RDS remain running after deployment. Stop them manually only when planned maintenance or cost control requires it."
           } >> "$GITHUB_STEP_SUMMARY"

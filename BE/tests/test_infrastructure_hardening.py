@@ -135,7 +135,8 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         text = (INFRA / "continuity-verification-schedule.yml").read_text(encoding="utf-8")
         self.assertNotIn("AWS-RunShellScript", text.replace("# AWS-RunShellScript would", ""))
         target = resources["DailyLiveVerificationSchedule"]["Properties"]["Targets"][0]
-        self.assertNotIn("Input", target)
+        # An empty Input keeps EventBridge from passing the event as parameters.
+        self.assertEqual(target["Input"], "{}")
 
     def test_greenbone_lab_reads_only_its_dedicated_secret(self):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")

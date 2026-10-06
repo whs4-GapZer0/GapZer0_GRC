@@ -9,7 +9,11 @@ workflow:
   bootstrap; normal API runtime access is an app-only secret. Deletion
   protection is on, automated backups are kept for 7 days, and the
   `gapzero-rds-daily` AWS Backup plan keeps a daily recovery point for 35 days
-  in `gapzero-backup-vault`, whose access policy denies manual deletion.
+  in `gapzero-backup-vault` (07:00 KST, outside the RDS automated backup
+  window). The vault's access policy denies manual deletion and a governance
+  vault lock keeps every point for at least 7 days; an administrator can
+  still remove both, so restrict `backup:DeleteBackupVaultLockConfiguration`
+  and `backup:PutBackupVaultAccessPolicy`.
   Application and migration connections verify the server certificate
   (`sslmode=verify-full`) against the bundled ap-northeast-2 RDS root CAs in
   `BE/certs/`.

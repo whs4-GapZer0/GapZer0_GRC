@@ -24,9 +24,9 @@ Parameters:
     MinValue: 90
     MaxValue: 3650
     Description: >-
-      Object Lock (GOVERNANCE) retention for every delivered log file. Governance
-      mode can be bypassed only by a principal holding
-      s3:BypassGovernanceRetention, which no GapZer0 role has.
+      Object Lock (GOVERNANCE) retention for every delivered log file. No
+      GapZer0 workload role can bypass it; an administrator holding
+      s3:BypassGovernanceRetention still can, so restrict that permission.
   EnableGuardDuty:
     Type: String
     Default: 'false'

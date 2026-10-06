@@ -733,6 +733,10 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       BackupVaultName: gapzero-backup-vault
+      # Governance-mode vault lock: a recovery point cannot be deleted before
+      # seven days even by an administrator, unless the lock itself is removed.
+      LockConfiguration:
+        MinRetentionDays: 7
       AccessPolicy:
         Version: '2012-10-17'
         Statement:
@@ -771,9 +775,12 @@ Resources:
       BackupPlan:
         BackupPlanName: gapzero-rds-daily
         BackupPlanRule:
-          - RuleName: daily-0300-kst
+          # 07:00 KST.  RDS picks its automated backup window inside
+          # 13:00-21:00 UTC in this Region; AWS Backup delays or fails an RDS
+          # job that starts in or near that window.
+          - RuleName: daily-0700-kst
             TargetBackupVault: !Ref BackupVault
-            ScheduleExpression: cron(0 18 * * ? *)
+            ScheduleExpression: cron(0 22 * * ? *)
             StartWindowMinutes: 60
             CompletionWindowMinutes: 180
             Lifecycle:
