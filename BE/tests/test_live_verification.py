@@ -85,6 +85,7 @@ def _github_routes(
         GITHUB_BASE: {"default_branch": "main"},
         f"{GITHUB_BASE}/commits/main": {"sha": GITHUB_SHA},
         f"{GITHUB_BASE}/branches/main/protection": {"required_status_checks": {"contexts": ["verify"]}} if protection is None else protection,
+        f"{GITHUB_BASE}/rules/branches/main": [],
         f"{GITHUB_BASE}/actions/runs?head_sha={GITHUB_SHA}&per_page=100": run_payload,
         f"{GITHUB_BASE}/actions/runs/42/artifacts?per_page=100": artifact_payload,
         f"{GITHUB_BASE}/pulls?state=open&per_page=100&page=1": [] if pull_requests is None else pull_requests,

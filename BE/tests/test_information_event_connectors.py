@@ -84,8 +84,8 @@ class InformationEventConnectorTest(unittest.TestCase):
     def test_trivy_reads_a_private_versioned_s3_report_without_storing_secret_text(self):
         import json
         uri = "s3://gapzero-evidence/evidence/trivy/secret/latest.json"
-        body = _S3Body(json.dumps({"Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]}).encode())
-        # Without GeneratedAt the object's LastModified dates the report.
+        body = _S3Body(json.dumps({"GeneratedAt": GENERATED_AT, "Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]}).encode())
+        # The report's own GeneratedAt dates it; a re-copied object's LastModified would not.
         client = _S3Client({"Body": body, "VersionId": "version-1", "LastModified": datetime.now(UTC)})
         result = collect_trivy_secret_report({"TRIVY_SECRET_REPORT_S3_URI": uri}, s3_client=client)
         self.assertEqual(client.request, {"Bucket": "gapzero-evidence", "Key": "evidence/trivy/secret/latest.json"})
@@ -218,7 +218,8 @@ class InformationEventConnectorTest(unittest.TestCase):
         result = collect_wazuh_endpoint_alerts(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         body = json.loads(transport.requests[0].body)
         self.assertEqual(body["post_filter"], {"range": {"rule.level": {"gte": 12}}})
-        self.assertEqual(body["aggs"]["below_min_level"]["filter"], {"range": {"rule.level": {"lt": 12}}})
+        self.assertEqual(body["aggs"]["below_min_level"]["filter"]["bool"]["filter"], [{"range": {"rule.level": {"lt": 12}}}])
+        self.assertEqual(body["aggs"]["below_min_level"]["filter"]["bool"]["must_not"], [{"term": {"agent.id": "000"}}])
         self.assertEqual([(item["target"], item["finding_id"]) for item in result], [("web", "web:100200"), ("db", "db:100201")])
         self.assertIn("2건 (rule 100200, L13): Custom high", result[0]["summary"])
         self.assertTrue(result[0]["reference"].endswith("#rule.id=100200"))
