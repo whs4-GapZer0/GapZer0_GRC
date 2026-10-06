@@ -27,8 +27,11 @@ export default async function InstancePage({ params }: { params: Promise<{ insta
   return <AppShell current="instances" title={instance.name}>
     <PageHeader eyebrow="INSTANCE CONTROL MANAGEMENT" title={instance.name} description={instanceTypeLabels[instance.type]} actions={<a className="no-underline transition-colors hover:text-accent-foreground" href="/instances">목록으로</a>} />
     <div className="space-y-4">
-      {overview ? <InstanceOverviewCard overview={overview} /> : instance.instance_summary && <InstanceSummaryLine summary={instance.instance_summary} />}
-      <AssignmentEditor path={"/instances/" + instanceId} />
+      {/* The overview carries the assignee tile; without it (501/503 fallback) the standalone card stays. */}
+      {overview ? <InstanceOverviewCard overview={overview} assignmentPath={"/instances/" + instanceId} /> : <>
+        {instance.instance_summary && <InstanceSummaryLine summary={instance.instance_summary} />}
+        <AssignmentEditor path={"/instances/" + instanceId} />
+      </>}
     </div>
     <InstanceControlRegister rows={rows} />
   </AppShell>;
