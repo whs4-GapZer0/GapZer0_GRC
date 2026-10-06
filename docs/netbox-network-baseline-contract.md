@@ -12,6 +12,7 @@
 - Security Group과 NACL은 각각 상태 저장·비상태 저장 방식으로 동작한다. 특히 NACL은 반환 트래픽 규칙도 필요하므로, NACL 한 줄만으로 실제 도달 가능성을 단정하지 않는다. 본 연동은 공개 허용 규칙을 기준선과 비교하고, SG·라우팅 결과를 별도 관측값으로 남긴다.
 - 인터넷 게이트웨이 기본 경로는 public subnet에 필요한 정상 구성이기도 하다. 따라서 `0.0.0.0/0 -> igw-*`만으로 실패시키지 않고, VPC별 `allow_internet_gateway` 승인값과 비교한다.
 - Flow Log는 VPC·서브넷·ENI 단위로 만들 수 있다. 이 계약은 감사 범위를 명확히 하기 위해 VPC 단위 `ALL` Traffic Flow Log를 요구한다. 면제가 필요하면 NetBox에 명시한다.
+- `DescribeFlowLogs`의 `FlowLogStatus`는 문서상 값이 `ACTIVE` 하나뿐이라 존재만 알려 준다. 기록이 실제로 쌓이는지는 `DeliverLogsStatus`(`SUCCESS`|`FAILED`)와 `DeliverLogsErrorMessage`로 판정한다.
 
 출처: [AWS Security Hub EC2 controls](https://docs.aws.amazon.com/securityhub/latest/userguide/ec2-controls.html), [AWS NACL 예시](https://docs.aws.amazon.com/vpc/latest/userguide/nacl-examples.html), [AWS subnet route tables](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html), [AWS Flow Logs basics](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-basics.html).
 
@@ -35,7 +36,7 @@ NetBox에서 활성화된 Config Context 하나를 만들고 `data`에 아래 �
 
 - `allow_internet_gateway`: 이 VPC에서 IPv4/IPv6 기본 경로가 인터넷 게이트웨이를 향해도 되는지.
 - `allowed_public_tcp_ports`, `allowed_public_udp_ports`: `0.0.0.0/0` 또는 `::/0`에 공개 가능한 포트의 정확한 목록. 범위 규칙은 목록의 모든 포트가 있어야 승인된다.
-- `require_vpc_flow_logs`: `true`이면 VPC 자체에 연결된 `ACTIVE` + `ALL` Flow Log가 반드시 있어야 한다. `false`는 승인된 예외이며, 근거와 만료일은 NetBox의 변경 기록으로 관리한다.
+- `require_vpc_flow_logs`: `true`이면 VPC 자체에 연결된 `ACTIVE` + `ALL` Flow Log 중 하나 이상의 전달 상태가 `SUCCESS`여야 한다. `false`는 승인된 예외이며, 근거와 만료일은 NetBox의 변경 기록으로 관리한다.
 
 ## 애플리케이션 설정
 
@@ -60,7 +61,7 @@ NetBox를 VPC 안에서만 운영한다면 외부 도메인이나 공개 수신 
 | Security Group | 공개 규칙의 모든 포트가 승인 목록에 있음 | 승인되지 않은 공개 포트 | VPC 기준 누락 |
 | Network ACL | 공개 inbound 허용 규칙이 승인 목록에 있음 | 승인되지 않은 공개 포트 | VPC 기준 누락 |
 | Route table | IGW 기본 경로가 승인됨 또는 경로 없음 | 기준선에서 IGW 미승인 | VPC 기준 누락 |
-| Flow Log | VPC 범위 `ACTIVE` + `ALL` | 기준선 요구 Flow Log 부재 | NetBox 기준선 미연결 또는 AWS 조회 실패 |
+| Flow Log | VPC 범위 `ACTIVE` + `ALL` + `DeliverLogsStatus=SUCCESS` | 기준선 요구 Flow Log 부재, 또는 Flow Log가 있으나 전달 실패(`FAILED`, 오류 종류를 근거로 기록) | NetBox 기준선 미연결, AWS 조회 실패, 또는 전달 상태가 응답에 없음 |
 
 ## 운영 절차
 

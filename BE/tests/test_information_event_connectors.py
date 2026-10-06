@@ -9,6 +9,7 @@ from unittest.mock import call, patch
 from gapzero.verification.connectors.information_event import HttpResponse, CollectorError, collect_event_source_freshness, collect_inf_e_02, collect_trivy_secret_report, collect_wazuh_endpoint_alerts, wazuh_alert_window
 
 
+FRESH_WAZUH = {"hits": {"total": {"value": 812, "relation": "eq"}, "hits": [{"_source": {"timestamp": "2025-12-31T23:55:00.000+0000"}}]}}
 CONFIG = {"TRIVY_SECRET_REPORT_URL": "https://reports.example/trivy.json", "ENTRA_TENANT_ID": "tenant", "ENTRA_CLIENT_ID": "id", "ENTRA_CLIENT_SECRET": "secret", "GRAPH_API_URL": "https://graph.example/v1.0", "WAZUH_API_URL": "https://wazuh.example", "WAZUH_API_USERNAME": "user", "WAZUH_API_PASSWORD": "pass", "WAZUH_INDEXER_URL": "https://wazuh-indexer.example", "WAZUH_INDEXER_USERNAME": "reader", "WAZUH_INDEXER_PASSWORD": "indexer-pass"}
 
 
@@ -177,29 +178,22 @@ class InformationEventConnectorTest(unittest.TestCase):
         transport = Transport([
             response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
             non_premium,
-            response({"value": [{"id": "audit-1"}]}, "https://graph.example/v1.0/auditLogs/directoryAudits"),
-            response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
+            response({"value": [{"id": "audit-1", "activityDateTime": "2025-12-31T21:10:00Z"}]}, "https://graph.example/v1.0/auditLogs/directoryAudits"),
+            response(FRESH_WAZUH, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
         ])
         result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(result[0]["judgment"], "passed")
-        self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z", transport.requests[2].url)
+        self.assertEqual([item["judgment"] for item in result], ["passed", "passed"])
+        self.assertEqual(result[0]["source"], "Microsoft Graph directory audits")
+        self.assertIn("/auditLogs/directoryAudits?$filter=activityDateTime%20ge%202025-12-31T00%3A00%3A00Z&$top=1", transport.requests[2].url)
         self.assertNotIn("tenant detail", str(result))
 
-    def test_alert_window_over_the_page_cap_is_still_a_failure_and_freshness_reads(self):
+    def test_alert_window_over_the_page_cap_is_still_a_failure(self):
         hits = [{"_source": {"id": f"a{index}", "agent": {"name": "host"}, "rule": {"id": "5712", "level": 12, "description": "sshd: brute force"}}} for index in range(500)]
         capped = {"hits": {"total": {"value": 731, "relation": "eq"}, "hits": hits}, "aggregations": {"below_min_level": {"doc_count": 40}}}
         result = collect_wazuh_endpoint_alerts(CONFIG, transport=Transport([response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search")]), now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual([item["judgment"] for item in result], ["failed", "failed"])
         self.assertIn("총 731건", result[0]["summary"])
         self.assertIn("500건 (rule 5712, L12): sshd: brute force", result[1]["summary"])
-
-        transport = Transport([
-            response({"access_token": "token"}, "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"),
-            response({"value": []}, "https://graph.example/v1.0/auditLogs/signIns"),
-            response(capped, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
-        ])
-        fresh = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(fresh[0]["judgment"], "passed")
 
     def test_iem_c06_judges_only_high_risk_alerts_grouped_by_agent_and_rule(self):
         import json
@@ -248,7 +242,8 @@ class InformationEventConnectorTest(unittest.TestCase):
             response({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search"),
         ])
         result = collect_event_source_freshness(CONFIG, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
-        self.assertEqual(result[0]["judgment"], "passed")
+        # Two APIs that answer with nothing are not evidence of log generation.
+        self.assertEqual([item["judgment"] for item in result], ["inconclusive", "failed"])
         form = parse_qs(transport.requests[0].body.decode())
         self.assertEqual(form["scope"], ["https://graph.example/.default"])
 

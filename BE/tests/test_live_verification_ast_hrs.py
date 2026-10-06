@@ -69,7 +69,7 @@ class _NetworkEc2Client:
                 {"RuleNumber": 100, "Egress": False, "Protocol": "-1", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0"},
             ]},
         ]}],
-        "describe_flow_logs": [{"FlowLogs": [{"ResourceId": "vpc-a", "FlowLogStatus": "ACTIVE"}]}],
+        "describe_flow_logs": [{"FlowLogs": [{"FlowLogId": "fl-a", "ResourceId": "vpc-a", "FlowLogStatus": "ACTIVE", "TrafficType": "ALL", "DeliverLogsStatus": "SUCCESS"}]}],
         "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-a"}, {"VpcId": "vpc-b", "Tags": [{"Key": "Name", "Value": "batch"}]}]}],
         "describe_instances": [{"Reservations": [{"Instances": [
             {"InstanceId": "i-db", "VpcId": "vpc-a", "State": {"Name": "running"}, "SecurityGroups": [{"GroupId": "sg-db"}],
