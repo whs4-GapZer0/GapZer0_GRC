@@ -317,6 +317,31 @@ APP-E-01 snapshot과 Test Run은 `failed`로 집계된다.
   Evidence Version과 Test Run으로 기록하는 별도 collection job을 사용한다. 상세
   탭의 즉시 조회는 운영 상태 확인용이며, 재시험 종결 근거를 자동으로 만들지 않는다.
 
+### 존재·응답만으로 통과하지 않는 규칙 (2026-10-06 전수점검)
+
+2026-10-06 인프라 보안 검토에서 Flow Log 전달 실패와 CloudTrail 공백을 통과로 보고한 뒤,
+모든 수집기의 `passed` 분기를 점검했다. 아래는 그 결과 바뀐 판정이다. 각 사례는
+`BE/tests/test_false_pass_regressions.py`에 결함을 심은 픽스처로 고정되어 있다.
+
+| 통제 | 이전 통과 조건 | 바뀐 판정 |
+| --- | --- | --- |
+| SUP-C-02 · SUP-E-04 · TVM-C-01 (Dependency-Track) | 최상위 `severity`(존재하지 않는 필드)를 읽어 항상 통과 | `vulnerability.severity`가 High·Critical이면 개선 필요. suppressed는 제외. severity를 못 읽으면 평가 불가. 한 페이지가 가득 찼는데 고위험이 없으면 `/api/v1/metrics/project/{uuid}/current`의 critical·high로 판정하고, 그것도 못 읽으면 평가 불가 |
+| CON-C-01 | 복구 job을 `State`·`ResourceArn`(백업 job 필드)로 읽어 실패 복구를 놓침. Azure는 없는 `lastRecoveryPointTime` 대신 마지막 시도 시각 사용 | 복구 job은 `Status`·`SourceResourceArn`. PARTIAL 백업은 실패. recovery point는 `COMPLETED`·`AVAILABLE`만 RPO에 인정. Azure는 `lastRecoveryPoint`, `lastBackupStatus`, `protectionState`를 본다 |
+| APP-E-01 | PR 리뷰만 있거나 검사 목록이 빈 보호도 통과. 같은 커밋의 아무 워크플로나 최신 성공이면 통과 | 클래식 보호 또는 저장소 룰셋(`/rules/branches/{branch}`)에 필수 상태 검사가 하나 이상 있어야 통과. 워크플로별 최신 실행 중 실패가 있으면 개선 필요, 성공한 워크플로가 하나도 없으면 통과 아님. Semgrep `errors`(level=error)나 검사 파일 0건은 평가 불가. 구성요소가 빈 SBOM은 유효하지 않음 |
+| TVM-C-01 (Greenbone) | 완료 report면 시점·결과 수와 무관하게 통과 | `GREENBONE_REPORT_MAX_AGE_DAYS`(기본 30일) 초과, 결과 0건, `scan_run_status`가 Done이 아니면 평가 불가 |
+| INF-C-01 (Trivy secret) | 보고서 시점 미확인 | 보고서의 `GeneratedAt`·`CreatedAt`이 `TRIVY_SECRET_REPORT_MAX_AGE_HOURS`(기본 192시간) 안이어야 한다(다시 복사된 객체의 S3 `LastModified`는 쓰지 않는다). Trivy는 finding이 있는 대상만 나열하므로 빈 `Results`는 그대로 깨끗한 결과다 |
+| IAM-C-02 | root 행은 `password_enabled=not_supported`라 건너뜀. CA 정책의 제외·OR 조건 무시 | root MFA를 별도 판정(Organizations 중앙 root 관리로 root 자격증명이 전혀 없으면 통과). CA는 `IAM_C02_CA_APPROVED_EXCLUSIONS`(break-glass 계정 등 객체 ID JSON 배열)에 없는 사용자·그룹·역할 제외, 게스트·앱 제외, 위치·플랫폼·클라이언트·위험·인증 흐름·기기·앱 필터 범위 제한, MFA 외 다른 통제와의 `OR`가 있으면 전역 MFA로 인정하지 않음. MFA 인증 강도(기본 제공 ID)는 MFA로 인정 |
+| IAM-E-02 | `web.redirectUris`만 확인 | `spa`·`publicClient` Redirect URI도 HTTPS여야 한다. 단 public client의 loopback(`localhost`·`127.0.0.1`·`::1`)은 RFC 8252에 따라 허용한다. 애플리케이션 0건은 평가 불가 |
+| IAM-L-01 · SCF-C-02 (Wazuh agents) | manager(agent 000)만 있어도 통과, 500개 초과 시 잘림 | manager만 있으면 개선 필요, `total_affected_items`가 읽은 수보다 많으면 평가 불가 |
+| IEM-C-06 | 고위험 alert 0건이면 통과 | 시간창에 manager(agent 000) 외 endpoint alert가 하나도 없으면 평가 불가. IEM-C-07 Wazuh 최신성도 manager 자체 alert를 제외한다 |
+| SNS-C-01 | NetBox가 승인하면 공개 SSH·RDP·DB 포트도 통과 | 22·3389·1433·1521·3306·5432·6379·27017의 인터넷 전체 공개는 승인과 무관하게 개선 필요. NACL은 규칙 순서대로 평가하며, 반환 트래픽용 1024-65535 규칙만으로는 이 사유로 보지 않는다 |
+| AST-E-01 (NACL) | IPv4·IPv6 규칙을 한 체인으로 평가 | 주소 체계별 first-match 체인을 따로 평가 |
+| SCF-C-01 | 버킷이 0개여도 통과, 필수 수집원 Prowler 기준선 미수집 | 계정 수준 S3 퍼블릭 액세스 차단(`s3:GetAccountPublicAccessBlock`)을 판정하고, 자체 차단 설정이 없는 버킷은 계정 수준 차단이 완전할 때만 차단으로 본다. 버킷 0개는 평가 불가. Prowler 기준선 수집 경로가 생기기 전까지 평가 불가 행을 남긴다 |
+| SUP-C-06 · SUP-E-04 (Scorecard) | 점수와 무관하게 통과(요약에는 "검토 필요") | `SCORECARD_MIN_SCORE`(기본 5.0) 미만이면 개선 필요 |
+
+SCF-C-01 계정 수준 판정에는 대상 읽기 역할(`GapZeroReadOnlyRole`)에
+`s3:GetAccountPublicAccessBlock`이 필요하다. 권한이 없으면 그 행은 평가 불가로 남는다.
+
 ## 5. 화면 수용 기준
 
 1. 네 대상 도메인의 자동 통제는 고정된 예제 행 대신 API 응답을 표시한다.

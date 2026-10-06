@@ -50,7 +50,7 @@ def _app_e01_bundle(
     reports = {
         "trivy": ("trivy.json", {"Results": []} if trivy is None else trivy),
         "semgrep": ("semgrep.json", {"version": "fixture", "results": []} if semgrep is None else semgrep),
-        "sbom": ("sbom.spdx.json", {"spdxVersion": "SPDX-2.3", "packages": []} if sbom is None else sbom),
+        "sbom": ("sbom.spdx.json", {"spdxVersion": "SPDX-2.3", "packages": [{"SPDXID": "SPDXRef-flask", "name": "flask", "versionInfo": "3.1.3"}]} if sbom is None else sbom),
     }
     files = {path: json.dumps(value, sort_keys=True).encode() for path, value in reports.values()}
     manifest = {
@@ -85,6 +85,7 @@ def _github_routes(
         GITHUB_BASE: {"default_branch": "main"},
         f"{GITHUB_BASE}/commits/main": {"sha": GITHUB_SHA},
         f"{GITHUB_BASE}/branches/main/protection": {"required_status_checks": {"contexts": ["verify"]}} if protection is None else protection,
+        f"{GITHUB_BASE}/rules/branches/main": [],
         f"{GITHUB_BASE}/actions/runs?head_sha={GITHUB_SHA}&per_page=100": run_payload,
         f"{GITHUB_BASE}/actions/runs/42/artifacts?per_page=100": artifact_payload,
         f"{GITHUB_BASE}/pulls?state=open&per_page=100&page=1": [] if pull_requests is None else pull_requests,
@@ -130,6 +131,11 @@ def _access_denied(operation: str) -> ClientError:
 
 
 class _S3Client:
+    """S3, S3 Control and STS double: GetPublicAccessBlock exists on both S3 APIs."""
+
+    def get_caller_identity(self):
+        return {"Account": "111122223333"}
+
     def list_buckets(self):
         return {"Buckets": [{"Name": "private-records"}]}
 
@@ -265,16 +271,18 @@ class LiveVerificationCollectorTest(unittest.TestCase):
     def test_s3_baseline_reports_a_real_passed_observation(self, _client):
         observations = live.aws_s3_baseline()
 
-        self.assertEqual(observations[0]["source"], "AWS S3 API")
-        self.assertEqual(observations[0]["target"], "private-records")
-        self.assertEqual(observations[0]["judgment"], "passed")
+        self.assertEqual([item["target"] for item in observations], ["AWS account", "private-records"])
+        self.assertEqual({item["source"] for item in observations}, {"AWS S3 API"})
+        self.assertEqual([item["judgment"] for item in observations], ["passed", "passed"])
+        self.assertIn("계정 수준", observations[0]["summary"])
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
     @patch("gapzero.verification.live.boto3.client", return_value=_UnencryptedS3Client())
     def test_s3_baseline_reports_missing_encryption_as_failed(self, _client):
         observations = live.aws_s3_baseline()
 
-        self.assertEqual(observations[0]["judgment"], "failed")
+        self.assertEqual(observations[1]["target"], "private-records")
+        self.assertEqual(observations[1]["judgment"], "failed")
 
     @patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2"}, clear=True)
     @patch("gapzero.verification.live.boto3.client", return_value=_Ec2Client([_public_admin_group()]))
@@ -1101,7 +1109,7 @@ class LiveVerificationFailureRegressionTest(unittest.TestCase):
 
     def test_real_provider_collectors_are_registered_for_target_controls(self) -> None:
         expected = {
-            "SCF-C-01": (live.aws_s3_baseline,),
+            "SCF-C-01": (live.aws_s3_baseline, live.scf_c_01_prowler_baseline),
             "SCF-C-02": (live.wazuh_agents, live.wazuh_scf_c_02_inventory),
             "SNS-C-01": (live.aws_network_baseline,),
             "IAM-C-01": (live.iam_c_01_identity_join,),

@@ -9,7 +9,7 @@ credentials or opens a GMP/HTTPS listener.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 import re
@@ -32,6 +32,9 @@ REPORT_MAX_BYTES = 5 * 1024 * 1024
 MAX_RESULTS = 10_000
 GMP_XML_REPORT_FORMAT = "a994b278-1f62-11e1-96ac-406186ea4fc5"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# A completed report proves the state of the hosts only when it was taken.
+# GREENBONE_REPORT_MAX_AGE_DAYS (1-365) bounds how old it may be.
+DEFAULT_REPORT_MAX_AGE_DAYS = 30
 AWS_CONFIG = Config(
     retries={"total_max_attempts": 2, "mode": "standard"},
     connect_timeout=5,
@@ -181,6 +184,12 @@ def _completed_report_result_count(payload: bytes) -> tuple[int, int]:
     if not containers:
         raise CollectorError("Greenbone GMP report에 결과 상세(results)가 없습니다. details=1로 다시 내보내야 합니다.")
 
+    # The exporter refuses unfinished scans; a hand-written manifest must not
+    # bypass that.  Older exports may omit the element.
+    statuses = {(element.text or "").strip() for element in root.iter() if _local_name(element.tag) == "scan_run_status"}
+    if statuses and statuses != {"Done"}:
+        raise CollectorError("Greenbone report의 scan_run_status가 Done이 아닙니다.")
+
     result_count = 0
     high_or_critical = 0
     for container in containers:
@@ -202,6 +211,19 @@ def _completed_report_result_count(payload: bytes) -> tuple[int, int]:
             if severity is not None and severity >= 7.0:
                 high_or_critical += 1
     return result_count, high_or_critical
+
+
+def _max_age_days(settings: Mapping[str, str]) -> int:
+    raw = (settings.get("GREENBONE_REPORT_MAX_AGE_DAYS", "") or "").strip()
+    if not raw:
+        return DEFAULT_REPORT_MAX_AGE_DAYS
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise CollectorError("GREENBONE_REPORT_MAX_AGE_DAYS에 1~365 범위의 정수를 설정해야 합니다.") from error
+    if not 1 <= value <= 365:
+        raise CollectorError("GREENBONE_REPORT_MAX_AGE_DAYS에 1~365 범위의 정수를 설정해야 합니다.")
+    return value
 
 
 def _inconclusive(message: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -247,6 +269,14 @@ def collect_completed_report(
         if sha256(report).hexdigest() != manifest["sha256"]:
             raise CollectorError("Greenbone report SHA-256이 manifest와 일치하지 않습니다.")
         result_count, high_or_critical = _completed_report_result_count(report)
+        max_age = timedelta(days=_max_age_days(settings))
+        completed = datetime.fromisoformat(manifest["completed_at"].replace("Z", "+00:00"))
+        if _now(now) - completed > max_age:
+            raise CollectorError(f"Greenbone report가 최신성 기준 {max_age.days}일보다 오래되어 현재 취약점 상태를 판정할 수 없습니다.")
+        if result_count == 0:
+            # The export keeps Log-level results, so a scanned host always
+            # yields at least one.  Zero means nothing was actually scanned.
+            raise CollectorError("Greenbone report에 결과가 하나도 없어 실제로 검사된 호스트를 확인하지 못했습니다.")
         reference = f"s3://{bucket}/{manifest['object_key']}#sha256={quote(manifest['sha256'], safe='')}"
         judgment = "failed" if high_or_critical else "passed"
         return normalize_observations([{
