@@ -11,6 +11,7 @@ passing (M-1 VPC Flow Log delivery, H-1 missing CloudTrail trail).
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -487,6 +488,358 @@ class EventSourceFreshnessRegressionTest(unittest.TestCase):
         observations, _ = self.run_check([], config={**GRAPH_CONFIG, "IEM_C07_MAX_EVENT_AGE_HOURS": "0"})
 
         self.assertEqual(judgment_for(observations), "inconclusive")
+
+
+
+# --- Connector audit: other "exists, answered, or missing data" passes -------
+
+from gapzero.verification.connectors import continuity_physical, greenbone as greenbone_connector, vulnerability_supplier
+from gapzero.verification.connectors.information_event import collect_wazuh_endpoint_alerts
+
+
+def _dt_finding(severity, *, suppressed=False):
+    return {
+        "component": {"name": "lib", "version": "1.0"},
+        "vulnerability": {"vulnId": "CVE-2026-0001", "severity": severity},
+        "analysis": {"isSuppressed": suppressed},
+    }
+
+
+class DependencyTrackSeverityRegressionTest(unittest.TestCase):
+    """Severity is nested under ``vulnerability``; the top-level key never existed."""
+
+    def judge(self, findings, page_size="100"):
+        with patch.dict(os.environ, {"DEPENDENCY_TRACK_FINDING_LIMIT": page_size}, clear=False), \
+                patch.object(vulnerability_supplier, "_dependency_track_components", return_value=[{"name": "lib", "version": "1.0", "purl": "pkg:pypi/lib@1.0", "uuid": "u"}]), \
+                patch.object(vulnerability_supplier, "_configured", return_value=("https://dt.example", "key", "project")), \
+                patch.object(vulnerability_supplier, "_dependency_track_get_json", return_value=findings):
+            return vulnerability_supplier.dependency_track()
+
+    def test_seeded_critical_finding_fails(self):
+        self.assertEqual(judgment_for(self.judge([_dt_finding("LOW"), _dt_finding("CRITICAL")])), "failed")
+
+    def test_suppressed_finding_does_not_fail(self):
+        self.assertEqual(judgment_for(self.judge([_dt_finding("HIGH", suppressed=True)])), "passed")
+
+    def test_unreadable_severity_is_inconclusive(self):
+        self.assertEqual(judgment_for(self.judge([{"component": {}, "vulnerability": {}}])), "inconclusive")
+
+    def test_full_page_without_severe_findings_is_inconclusive(self):
+        self.assertEqual(judgment_for(self.judge([_dt_finding("LOW"), _dt_finding("MEDIUM")], page_size="2")), "inconclusive")
+
+
+ASSET = "arn:aws:ec2:ap-northeast-2:111122223333:volume/vol-1"
+
+
+class _Backup:
+    def __init__(self, *, backup_state="COMPLETED", restore=(), point_status="COMPLETED"):
+        self.backup_state, self.restore, self.point_status = backup_state, list(restore), point_status
+
+    def list_protected_resources(self, **_):
+        return {"Results": [{"ResourceArn": ASSET}]}
+
+    def list_backup_jobs(self, **_):
+        return {"BackupJobs": [{"ResourceArn": ASSET, "State": self.backup_state}]}
+
+    def list_restore_jobs(self, **_):
+        return {"RestoreJobs": self.restore}
+
+    def list_recovery_points_by_resource(self, **_):
+        return {"RecoveryPoints": [{"CreationDate": NOW - timedelta(hours=1), "Status": self.point_status}]}
+
+
+class ContinuityRegressionTest(unittest.TestCase):
+    """CON-C-01 read restore jobs and Azure items through fields that do not exist."""
+
+    def setUp(self):
+        patcher = patch.dict(os.environ, {
+            "AWS_REGION": "ap-northeast-2", "CONTINUITY_EXPECTED_ASSETS": json.dumps([ASSET]), "CONTINUITY_RPO_HOURS": "24",
+            "AZURE_BACKUP_ACCESS_TOKEN": "token", "CONTINUITY_EXPECTED_AZURE_ASSETS": '["vm-1"]',
+            "AZURE_BACKUP_VAULT_RESOURCE_ID": "/subscriptions/s/resourceGroups/r/providers/Microsoft.RecoveryServices/vaults/v",
+        }, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def aws(self, client):
+        results = continuity_physical.collect_con_c_01(aws_client_factory=lambda *_a, **_k: client, azure_get=self.azure({"lastRecoveryPoint": "2026-10-05T23:00:00Z", "lastBackupStatus": "Completed", "protectionState": "Protected"}), now=lambda: NOW)
+        return [item for item in results if item["source"] == "AWS Backup"]
+
+    @staticmethod
+    def azure(properties):
+        def get(url, _headers):
+            if "backupProtectedItems" in url:
+                return {"value": [{"name": "vm-1", "properties": properties}]}
+            return {"value": []}
+        return get
+
+    def azure_rows(self, properties):
+        results = continuity_physical.collect_con_c_01(aws_client_factory=lambda *_a, **_k: _Backup(), azure_get=self.azure(properties), now=lambda: NOW)
+        return [item for item in results if item["source"] == "Azure Backup"]
+
+    def test_seeded_failed_restore_job_fails(self):
+        rows = self.aws(_Backup(restore=[{"SourceResourceArn": ASSET, "Status": "FAILED"}]))
+        self.assertEqual([item["judgment"] for item in rows], ["failed"])
+
+    def test_partial_backup_job_fails(self):
+        self.assertEqual(self.aws(_Backup(backup_state="PARTIAL"))[0]["judgment"], "failed")
+
+    def test_partial_recovery_point_does_not_meet_rpo(self):
+        self.assertEqual(self.aws(_Backup(point_status="PARTIAL"))[0]["judgment"], "failed")
+
+    def test_healthy_aws_backup_passes(self):
+        self.assertEqual(self.aws(_Backup())[0]["judgment"], "passed")
+
+    def test_seeded_failed_azure_backup_with_recent_attempt_fails(self):
+        rows = self.azure_rows({"lastBackupTime": "2026-10-05T23:00:00Z", "lastBackupStatus": "Failed"})
+        self.assertEqual(rows[0]["judgment"], "failed")
+
+    def test_stopped_azure_protection_fails(self):
+        rows = self.azure_rows({"lastRecoveryPoint": "2026-10-05T23:00:00Z", "lastBackupStatus": "Completed", "protectionState": "ProtectionStopped"})
+        self.assertEqual(rows[0]["judgment"], "failed")
+
+    def test_azure_last_recovery_point_is_read(self):
+        rows = self.azure_rows({"lastRecoveryPoint": "2026-10-05T23:00:00Z", "lastBackupStatus": "Completed", "protectionState": "Protected"})
+        self.assertEqual(rows[0]["judgment"], "passed")
+
+
+def _routes(routes):
+    def request(url, **_):
+        value = routes[url]
+        if isinstance(value, Exception):
+            raise value
+        return value
+    return request
+
+
+class GitHubGateRegressionTest(unittest.TestCase):
+    """APP-E-01 accepted reviews-only protection and any green workflow."""
+
+    BASE = "https://api.github.com/repos/o/r"
+
+    def protection(self, protection):
+        routes = {
+            self.BASE: {"default_branch": "main"},
+            f"{self.BASE}/commits/main": {"sha": "a" * 40},
+            f"{self.BASE}/branches/main/protection": protection,
+        }
+        with patch.object(live, "_configured", return_value=("o", "r", "token")), \
+                patch.object(live, "_json_request", side_effect=_routes(routes)), \
+                patch.object(live, "_github_branch_ci_observations", return_value=[]), \
+                patch.object(live, "_github_open_pull_request_heads", return_value=()), \
+                patch.object(live, "_github_security_alert_observation", return_value=live.observation("GitHub", "o/r", "x", "passed", "fixture")):
+            return live.github_release_gate()[0]
+
+    def test_reviews_only_protection_fails(self):
+        result = self.protection({"required_pull_request_reviews": {"required_approving_review_count": 1}})
+        self.assertEqual(result["judgment"], "failed")
+        self.assertIn("필수 상태 검사", result["summary"])
+
+    def test_empty_required_checks_fail(self):
+        self.assertEqual(self.protection({"required_status_checks": {"strict": True, "contexts": [], "checks": []}})["judgment"], "failed")
+
+    def test_required_checks_pass(self):
+        self.assertEqual(self.protection({"required_status_checks": {"contexts": ["verify"], "checks": [{"context": "verify"}]}})["judgment"], "passed")
+
+    def test_green_docs_run_does_not_hide_a_failed_security_workflow(self):
+        sha = "b" * 40
+        runs = {"workflow_runs": [
+            {"id": 1, "workflow_id": 10, "name": "security", "head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "failure", "created_at": "2026-10-05T00:00:00Z"},
+            {"id": 2, "workflow_id": 20, "name": "docs", "head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "success", "created_at": "2026-10-05T00:05:00Z"},
+        ]}
+        self.assertEqual(live._github_failing_workflows(runs, branch="main", commit_sha=sha), ["security"])
+        rerun = {"workflow_runs": runs["workflow_runs"] + [
+            {"id": 3, "workflow_id": 10, "name": "security", "head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "success", "created_at": "2026-10-05T00:10:00Z"},
+        ]}
+        self.assertEqual(live._github_failing_workflows(rerun, branch="main", commit_sha=sha), [])
+
+    def test_semgrep_errors_and_empty_sbom_are_not_clean_results(self):
+        with self.assertRaises(live.ConnectorError):
+            live._semgrep_findings({"version": "1.0", "results": [], "errors": [{"level": "error", "type": "RuleParseError"}]})
+        self.assertFalse(live._valid_sbom({"bomFormat": "CycloneDX", "components": []}))
+        self.assertTrue(live._valid_sbom({"bomFormat": "CycloneDX", "components": [{"name": "flask"}]}))
+
+
+def _gmp(results, status="Done"):
+    body = "".join(f"<result><severity>{severity}</severity><threat>{threat}</threat></result>" for severity, threat in results)
+    return f'<get_reports_response status="200"><report id="r"><report id="r"><scan_run_status>{status}</scan_run_status><results>{body}</results></report></report></get_reports_response>'.encode()
+
+
+class _GreenboneS3:
+    def __init__(self, report, completed_at):
+        import hashlib
+        self.objects = {
+            "exports/greenbone/latest.json": json.dumps({
+                "schema_version": greenbone_connector.MANIFEST_SCHEMA_VERSION, "source": "greenbone-gmp", "report_id": "r",
+                "completed_at": completed_at, "object_key": "exports/greenbone/reports/r.xml",
+                "sha256": hashlib.sha256(report).hexdigest(), "report_format_id": greenbone_connector.GMP_XML_REPORT_FORMAT,
+                "gmp_response_status": "200", "bytes": len(report),
+            }).encode(),
+            "exports/greenbone/reports/r.xml": report,
+        }
+
+    def get_object(self, Bucket, Key, **_):
+        import io
+        return {"Body": io.BytesIO(self.objects[Key]), "VersionId": "v1"}
+
+
+class GreenboneRegressionTest(unittest.TestCase):
+    """A clean report proves nothing when it is old or scanned no host."""
+
+    def judge(self, report, completed_at="2026-10-05T12:00:00Z"):
+        return greenbone_connector.collect_completed_report({"EVIDENCE_BUCKET": "evidence"}, s3_client=_GreenboneS3(report, completed_at), now=NOW)
+
+    def test_seeded_stale_clean_report_is_inconclusive(self):
+        self.assertEqual(judgment_for(self.judge(_gmp([("0.0", "Log")]), completed_at="2026-07-01T00:00:00Z")), "inconclusive")
+
+    def test_report_without_any_result_is_inconclusive(self):
+        self.assertEqual(judgment_for(self.judge(_gmp([]))), "inconclusive")
+
+    def test_unfinished_scan_status_is_inconclusive(self):
+        self.assertEqual(judgment_for(self.judge(_gmp([("0.0", "Log")], status="Stopped"))), "inconclusive")
+
+    def test_recent_clean_report_passes_and_high_result_fails(self):
+        self.assertEqual(judgment_for(self.judge(_gmp([("0.0", "Log")]))), "passed")
+        self.assertEqual(judgment_for(self.judge(_gmp([("9.8", "High")]))), "failed")
+
+
+class _Iam:
+    def __init__(self, report):
+        self.report = report
+
+    def generate_credential_report(self):
+        return {"State": "COMPLETE"}
+
+    def get_credential_report(self):
+        return {"Content": self.report.encode()}
+
+
+class IdentityRegressionTest(unittest.TestCase):
+    def iam(self, rows):
+        report = "user,arn,password_enabled,mfa_active\n" + "\n".join(rows) + "\n"
+        with patch.object(live, "_aws_client", return_value=_Iam(report)):
+            return live.aws_iam_mfa()
+
+    def test_seeded_root_without_mfa_fails_even_with_no_console_users(self):
+        observations = self.iam(["<root_account>,arn:aws:iam::1:root,not_supported,false"])
+        self.assertEqual(judgment_for(observations), "failed")
+        self.assertEqual(observations[0]["target"], "root account")
+
+    def test_console_user_without_mfa_fails(self):
+        observations = self.iam(["<root_account>,arn:aws:iam::1:root,not_supported,true", "gapzero-platform,arn:aws:iam::1:user/gapzero-platform,true,false"])
+        self.assertEqual(judgment_for(observations), "failed")
+
+    def test_root_and_console_users_with_mfa_pass(self):
+        self.assertEqual(judgment_for(self.iam(["<root_account>,arn:aws:iam::1:root,not_supported,true", "alice,arn:aws:iam::1:user/alice,true,true"])), "passed")
+
+    def test_conditional_access_exclusions_and_or_grants_are_not_global(self):
+        base = {
+            "state": "enabled",
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+            "conditions": {"users": {"includeUsers": ["All"]}, "applications": {"includeApplications": ["All"]}, "clientAppTypes": ["all"]},
+        }
+        self.assertTrue(live._conditional_access_covers_all_users(base))
+        for change in (
+            {"grantControls": {"operator": "OR", "builtInControls": ["mfa", "compliantDevice"]}},
+            {"conditions": {**base["conditions"], "users": {"includeUsers": ["All"], "excludeGroups": ["group-1"]}}},
+            {"conditions": {**base["conditions"], "locations": {"includeLocations": ["All"], "excludeLocations": ["AllTrusted"]}}},
+            {"conditions": {**base["conditions"], "applications": {"includeApplications": ["All"], "excludeApplications": ["app-1"]}}},
+            {"conditions": {**base["conditions"], "clientAppTypes": ["browser"]}},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(live._conditional_access_covers_all_users({**base, **change}))
+
+    def test_http_spa_redirect_uri_fails(self):
+        app = {"id": "1", "displayName": "portal", "web": {"redirectUris": ["https://ok.example/cb"]}, "spa": {"redirectUris": ["http://insecure.example/cb"]}, "passwordCredentials": [], "keyCredentials": []}
+        with patch.object(live, "_graph_token", return_value=("token", "https://graph.example/v1.0")), \
+                patch.object(live, "_graph_items", return_value=[app]) as items:
+            observations = live.graph_applications()
+        self.assertEqual(judgment_for(observations), "failed")
+        self.assertIn("spa", items.call_args.args[0])
+
+
+class WazuhRegressionTest(unittest.TestCase):
+    def agents(self, data):
+        with patch.object(live, "_wazuh_session", return_value=("https://wazuh.example", {}, None)), \
+                patch.object(live, "_json_request", return_value={"data": data}):
+            return live.wazuh_agents()
+
+    def test_seeded_manager_only_agent_list_fails(self):
+        observations = self.agents({"affected_items": [{"id": "000", "name": "wazuh-manager", "status": "active"}], "total_affected_items": 1})
+        self.assertEqual(judgment_for(observations), "failed")
+
+    def test_truncated_agent_list_is_inconclusive(self):
+        observations = self.agents({"affected_items": [{"id": "001", "name": "web", "status": "active"}], "total_affected_items": 640})
+        self.assertEqual(judgment_for(observations), "inconclusive")
+
+    def test_seeded_silent_alert_window_is_not_a_clean_iem_c_06(self):
+        empty = _http({"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "aggregations": {"below_min_level": {"doc_count": 0}}}, "https://wazuh-indexer.example/wazuh-alerts-*/_search")
+        observations = collect_wazuh_endpoint_alerts(GRAPH_CONFIG, transport=_Transport([empty]), now=NOW)
+        self.assertEqual(judgment_for(observations), "inconclusive")
+
+
+class NetworkExposureRegressionTest(unittest.TestCase):
+    def test_ipv6_deny_does_not_shadow_an_ipv4_allow(self):
+        entries = [
+            {"RuleNumber": 90, "Egress": False, "Protocol": "-1", "RuleAction": "deny", "Ipv6CidrBlock": "::/0"},
+            {"RuleNumber": 100, "Egress": False, "Protocol": "-1", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0"},
+        ]
+        self.assertTrue(live._nacl_first_match_allows(entries, 22))
+
+    def test_baseline_cannot_approve_public_ssh(self):
+        group = {"GroupId": "sg-1", "GroupName": "bastion", "VpcId": "vpc-a", "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+        ]}
+        baseline = {"vpc-a": {**_baseline()["vpc-a"], "allowed_public_tcp_ports": frozenset({22, 443})}}
+        ec2 = _Ec2([])
+        ec2.pages["describe_security_groups"] = {"SecurityGroups": [group]}
+        observations = live._security_group_observations(ec2, baseline)
+        self.assertEqual([item["judgment"] for item in observations], ["failed"])
+        self.assertIn("SSH", observations[0]["summary"])
+
+
+class SupplierAndStorageRegressionTest(unittest.TestCase):
+    def test_low_scorecard_fails_and_threshold_is_configurable(self):
+        with patch.object(vulnerability_supplier, "_allowed_repositories", return_value=["o/r"]), \
+                patch.object(vulnerability_supplier, "_get_json", return_value={"score": 2.0}), \
+                patch.object(vulnerability_supplier, "_optional_configured", return_value=""):
+            self.assertEqual(judgment_for(vulnerability_supplier.scorecard()), "failed")
+        with patch.object(vulnerability_supplier, "_allowed_repositories", return_value=["o/r"]), \
+                patch.object(vulnerability_supplier, "_get_json", return_value={"score": 2.0}), \
+                patch.object(vulnerability_supplier, "_optional_configured", return_value="1.5"):
+            self.assertEqual(judgment_for(vulnerability_supplier.scorecard()), "passed")
+
+    def s3(self, *, account_block=None, buckets=("records",)):
+        class Client:
+            def get_caller_identity(self):
+                return {"Account": "111122223333"}
+
+            def list_buckets(self):
+                return {"Buckets": [{"Name": name} for name in buckets]}
+
+            def get_public_access_block(self, **kwargs):
+                if "AccountId" in kwargs and account_block is None:
+                    raise _client_error("NoSuchPublicAccessBlockConfiguration", "GetPublicAccessBlock")
+                block = account_block if "AccountId" in kwargs else {field: True for field in live.S3_PUBLIC_ACCESS_BLOCK_FIELDS}
+                return {"PublicAccessBlockConfiguration": block}
+
+            def get_bucket_encryption(self, **_):
+                return {}
+
+        with patch.object(live, "_aws_client", return_value=Client()):
+            return live.collect("SCF-C-01")
+
+    def test_seeded_missing_account_public_access_block_fails(self):
+        self.assertEqual(judgment_for(self.s3()), "failed")
+
+    def test_scf_c_01_is_never_passed_without_the_prowler_baseline(self):
+        observations = self.s3(account_block={field: True for field in live.S3_PUBLIC_ACCESS_BLOCK_FIELDS})
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("Prowler", [item["source"] for item in observations if item["judgment"] == "inconclusive"][0])
+
+    def test_empty_bucket_listing_is_not_a_pass(self):
+        observations = self.s3(account_block={field: True for field in live.S3_PUBLIC_ACCESS_BLOCK_FIELDS}, buckets=())
+        bucket_rows = [item for item in observations if item["source"] == "AWS S3 API" and item["reference"] == "s3:ListBuckets"]
+        self.assertEqual([item["judgment"] for item in bucket_rows], ["inconclusive"])
 
 
 if __name__ == "__main__":

@@ -285,7 +285,16 @@ def _aws_backup_observations(settings: Mapping[str, str], *, aws_client_factory:
         failed_jobs, complete_jobs = _aws_pages(client, "list_backup_jobs", "BackupJobs")
         restore_jobs, complete_restores = _aws_pages(client, "list_restore_jobs", "RestoreJobs")
         incomplete = not all((complete_protected, complete_jobs, complete_restores))
-        failed_by_resource = {str(job.get("ResourceArn")) for job in failed_jobs + restore_jobs if str(job.get("State", "")).upper() in {"FAILED", "ABORTED", "EXPIRED"}}
+        # Backup jobs report ``State``/``ResourceArn``; restore jobs report
+        # ``Status``/``SourceResourceArn``.  A PARTIAL backup did not protect
+        # the whole resource and is a failure too.
+        failed_by_resource = {
+            str(job.get("ResourceArn")) for job in failed_jobs
+            if str(job.get("State", "")).upper() in {"FAILED", "ABORTED", "EXPIRED", "PARTIAL"}
+        } | {
+            str(job.get("SourceResourceArn")) for job in restore_jobs
+            if str(job.get("Status", "")).upper() in {"FAILED", "ABORTED"}
+        }
         results: list[dict[str, Any]] = []
         for arn in expected:
             reference = f"aws-backup:{arn}"
@@ -293,7 +302,12 @@ def _aws_backup_observations(settings: Mapping[str, str], *, aws_client_factory:
                 results.append(_observation("AWS Backup", arn, reference, "failed", "예상 자산이 AWS Backup 보호 리소스에 없습니다."))
                 continue
             points, complete_points = _aws_pages(client, "list_recovery_points_by_resource", "RecoveryPoints", ResourceArn=arn)
-            latest = max((_dt(point.get("CreationDate")) for point in points), default=None)
+            # Only a finished recovery point can restore the resource; PARTIAL,
+            # CREATING, EXPIRED or DELETING points do not satisfy the RPO.
+            latest = max(
+                (created for point in points if str(point.get("Status", "")).upper() in {"COMPLETED", "AVAILABLE"} and (created := _dt(point.get("CreationDate")))),
+                default=None,
+            )
             if arn in failed_by_resource:
                 results.append(_observation("AWS Backup", arn, reference, "failed", "이 자산에 실패한 Backup 또는 Restore job이 있습니다."))
             elif not complete_points or incomplete:
@@ -391,9 +405,22 @@ def _azure_backup_observations(
                 results.append(_observation("Azure Backup", asset, asset_reference, "failed", "예상 Azure protected asset을 찾지 못했습니다."))
                 continue
             properties = item.get("properties") or {}
-            latest = _dt(properties.get("lastRecoveryPointTime")) or _dt(properties.get("lastBackupTime"))
+            # ARM names the restorable point ``lastRecoveryPoint``.  The time of
+            # the last backup attempt counts only when that attempt completed.
+            last_status = str(properties.get("lastBackupStatus") or "").strip()
+            completed = last_status.lower() in {"completed", "completedwithwarnings", "healthy"}
+            latest = (
+                _dt(properties.get("lastRecoveryPoint"))
+                or _dt(properties.get("lastRecoveryPointTime"))
+                or (_dt(properties.get("lastBackupTime")) if completed else None)
+            )
+            protection_state = str(properties.get("protectionState") or "").strip()
             if asset in failed_names or str(item.get("name")) in failed_names or str(properties.get("friendlyName")) in failed_names:
                 results.append(_observation("Azure Backup", asset, asset_reference, "failed", "이 Azure protected asset에 실패 또는 취소된 backup job이 있습니다."))
+            elif last_status and not completed and last_status.lower() != "inprogress":
+                results.append(_observation("Azure Backup", asset, asset_reference, "failed", f"마지막 backup 상태가 {last_status[:40]}입니다."))
+            elif protection_state and protection_state != "Protected":
+                results.append(_observation("Azure Backup", asset, asset_reference, "failed", f"보호 상태가 {protection_state[:40]}로 정상 보호 중이 아닙니다."))
             elif latest is None:
                 results.append(_observation("Azure Backup", asset, asset_reference, "failed", "최근 backup 또는 recovery point 시각이 없어 RPO를 충족하는지 확인할 수 없습니다."))
             elif now().astimezone(timezone.utc) - latest > timedelta(hours=rpo_hours):

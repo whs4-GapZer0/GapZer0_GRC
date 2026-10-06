@@ -9,6 +9,7 @@ from unittest.mock import call, patch
 from gapzero.verification.connectors.information_event import HttpResponse, CollectorError, collect_event_source_freshness, collect_inf_e_02, collect_trivy_secret_report, collect_wazuh_endpoint_alerts, wazuh_alert_window
 
 
+GENERATED_AT = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 FRESH_WAZUH = {"hits": {"total": {"value": 812, "relation": "eq"}, "hits": [{"_source": {"timestamp": "2025-12-31T23:55:00.000+0000"}}]}}
 CONFIG = {"TRIVY_SECRET_REPORT_URL": "https://reports.example/trivy.json", "ENTRA_TENANT_ID": "tenant", "ENTRA_CLIENT_ID": "id", "ENTRA_CLIENT_SECRET": "secret", "GRAPH_API_URL": "https://graph.example/v1.0", "WAZUH_API_URL": "https://wazuh.example", "WAZUH_API_USERNAME": "user", "WAZUH_API_PASSWORD": "pass", "WAZUH_INDEXER_URL": "https://wazuh-indexer.example", "WAZUH_INDEXER_USERNAME": "reader", "WAZUH_INDEXER_PASSWORD": "indexer-pass"}
 
@@ -39,7 +40,7 @@ def response(payload, url="https://reports.example/trivy.json", status=200):
 
 class InformationEventConnectorTest(unittest.TestCase):
     def test_trivy_secret_finding_is_failed_and_does_not_leak_value(self):
-        transport = Transport([response({"Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]})])
+        transport = Transport([response({"GeneratedAt": GENERATED_AT, "Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]})])
         result = collect_trivy_secret_report(CONFIG, transport=transport)
         self.assertEqual(result[0]["judgment"], "failed")
         self.assertNotIn("AKIA-SECRET", str(result)); self.assertEqual(transport.requests[0].method, "GET")
@@ -53,7 +54,7 @@ class InformationEventConnectorTest(unittest.TestCase):
         secret = {"TRIVY_SECRET_REPORT_URL": CONFIG["TRIVY_SECRET_REPORT_URL"]}
         with patch.dict(os.environ, {"AWS_REGION": "ap-northeast-2", "SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors"}, clear=True), \
              patch("gapzero.verification.connectors.runtime_settings._secret_values", return_value=secret):
-            result = collect_trivy_secret_report(transport=Transport([response({"Results": []})]))
+            result = collect_trivy_secret_report(transport=Transport([response({"GeneratedAt": GENERATED_AT, "Results": []})]))
         self.assertEqual(result[0]["judgment"], "passed")
 
     def test_wazuh_reads_only_wazuh_fields_from_its_dedicated_secret(self):
@@ -68,7 +69,7 @@ class InformationEventConnectorTest(unittest.TestCase):
         ) as secret_values:
             result = collect_wazuh_endpoint_alerts(
                 transport=Transport([response(
-                    {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}},
+                    {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "aggregations": {"below_min_level": {"doc_count": 3}}},
                     "https://wazuh-indexer.example/wazuh-alerts-*/_search",
                 )]),
                 now=datetime(2026, 1, 1, tzinfo=UTC),
@@ -84,13 +85,24 @@ class InformationEventConnectorTest(unittest.TestCase):
         import json
         uri = "s3://gapzero-evidence/evidence/trivy/secret/latest.json"
         body = _S3Body(json.dumps({"Results": [{"Target": "app.py", "Secrets": [{"RuleID": "aws-access-key", "Severity": "HIGH", "Match": "AKIA-SECRET"}]}]}).encode())
-        client = _S3Client({"Body": body, "VersionId": "version-1"})
+        # Without GeneratedAt the object's LastModified dates the report.
+        client = _S3Client({"Body": body, "VersionId": "version-1", "LastModified": datetime.now(UTC)})
         result = collect_trivy_secret_report({"TRIVY_SECRET_REPORT_S3_URI": uri}, s3_client=client)
         self.assertEqual(client.request, {"Bucket": "gapzero-evidence", "Key": "evidence/trivy/secret/latest.json"})
         self.assertTrue(body.closed)
         self.assertEqual(result[0]["judgment"], "failed")
         self.assertIn("?versionId=version-1#app.py/aws-access-key", result[0]["reference"])
         self.assertNotIn("AKIA-SECRET", str(result))
+
+    def test_trivy_stale_or_undated_clean_report_is_not_a_pass(self):
+        stale = response({"GeneratedAt": "2026-01-01T00:00:00Z", "Results": []})
+        result = collect_trivy_secret_report(CONFIG, transport=Transport([stale]), now=datetime(2026, 1, 10, tzinfo=UTC))
+        self.assertEqual(result[0]["judgment"], "inconclusive")
+        self.assertIn("192시간", result[0]["summary"])
+        undated = collect_trivy_secret_report(CONFIG, transport=Transport([response({"Results": []})]))
+        self.assertEqual(undated[0]["judgment"], "inconclusive")
+        tightened = collect_trivy_secret_report(CONFIG | {"TRIVY_SECRET_REPORT_MAX_AGE_HOURS": "24"}, transport=Transport([stale]), now=datetime(2026, 1, 2, 1, tzinfo=UTC))
+        self.assertEqual(tightened[0]["judgment"], "inconclusive")
 
     def test_trivy_s3_source_rejects_invalid_or_unavailable_locations(self):
         invalid = collect_trivy_secret_report({"TRIVY_SECRET_REPORT_S3_URI": "https://reports.example/trivy.json"}, s3_client=_S3Client())
@@ -220,7 +232,7 @@ class InformationEventConnectorTest(unittest.TestCase):
 
     def test_iem_c06_threshold_is_configurable_and_validated(self):
         import json
-        empty = {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}
+        empty = {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}, "aggregations": {"below_min_level": {"doc_count": 12}}}
         transport = Transport([response(empty, "https://wazuh-indexer.example/wazuh-alerts-*/_search")])
         result = collect_wazuh_endpoint_alerts({**CONFIG, "IEM_C06_MIN_RULE_LEVEL": "7"}, transport=transport, now=datetime(2026, 1, 1, tzinfo=UTC))
         self.assertEqual(result[0]["judgment"], "passed")
