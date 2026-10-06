@@ -35,10 +35,17 @@ _TABLES = {
 }
 
 
+def lock_key(kind: str) -> str:
+    """The advisory-lock key next_id holds for ``kind`` until the transaction ends."""
+
+    schema, table = _TABLES[kind]
+    return f"id:{schema}.{table}:{kind + TENANT}"
+
+
 def next_id(connection: psycopg.Connection[dict[str, Any]], kind: str) -> str:
     schema, table = _TABLES[kind]
     prefix = kind + TENANT
-    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"id:{schema}.{table}:{prefix}",))
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (lock_key(kind),))
     row = connection.execute(
         sql.SQL("SELECT max(substr(id, 7)::int) AS last FROM {}.{} WHERE id LIKE %s").format(
             sql.Identifier(schema), sql.Identifier(table)

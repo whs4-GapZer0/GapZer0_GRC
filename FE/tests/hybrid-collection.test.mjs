@@ -94,13 +94,15 @@ test("AST-C-06 화면은 수동 수명주기 증적과 자동 Trivy 대조를 �
   assert.match(markup, /제출 증적 검토/);
 });
 
-test("재시험 입력은 hybrid_collection에 수동 결과와 자동 요청을 모두 제공한다", async () => {
+test("재시험 입력은 hybrid_collection에 수동 결과와 기존 검증 재실행을 모두 제공한다", async () => {
   const panel = await readFile(path.join(frontendRoot, "components/control-workflow-panels.tsx"), "utf8");
 
   assert.match(panel, /collection_mode === "hybrid_collection"/);
   assert.match(panel, /allowsManualResult/);
-  assert.match(panel, /allowsAutomatedRequest/);
-  assert.match(panel, /자동 검증 요청/);
+  assert.match(panel, /allowsLiveRetest/);
+  assert.match(panel, /runLiveRetest/);
+  // The worker-queued request is no longer offered; a retest re-runs the existing verification now.
+  assert.doesNotMatch(panel, /requestAutomation|post<AutomatedRetestRequest>/);
 });
 
 test("hybrid 통제의 증적별 시험 결과는 저장된 불변 시험 결과만 표시한다", () => {

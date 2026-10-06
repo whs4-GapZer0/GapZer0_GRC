@@ -19,9 +19,9 @@ import { useAssignment } from "@/lib/business-permissions";
 import { ReferenceLink } from "@/components/reference-link";
 import { AssignmentEditor } from "@/components/assignment-editor";
 import type { InstanceControlRegisterRow } from "@/lib/api-types";
-import { endOfLocalDay } from "@/lib/evidence-display";
+import { ApiProblem } from "@/lib/api-problem";
 import { CLOSURE_NOTE_MAX, closureErrorNotice, closureRequest, closureViewFor, retestAlreadyPassed } from "@/lib/issue-closure-model";
-import { allPages, type ControlIdentity, api, post, postForm, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
+import { allPages, type ControlIdentity, api, post, postForm, runLiveRetest, transitionIssueStatus, type AutomatedRetestRequest, type ExceptionRecord, type IssueRecord, type RetestComponent, type RetestContext, type RetestRecord, type TimelineEvent, type VerificationAlert } from "@/lib/grc-api";
 
 const statusLabels: Record<string, string> = { open: "등록", in_progress: "진행 중", pending_retest: "재시험 대기", closed: "종결", active: "승인된 예외", expired: "만료" };
 type ActionTarget = { alert: VerificationAlert; kind: "issue" | "exception"; existingIssue?: IssueRecord };
@@ -171,6 +171,23 @@ function RetestEvidenceUploadDialog({ context, open, onOpenChange, onUploaded }:
   </Dialog>;
 }
 
+/**
+ * Which retest inputs the card offers on a pending_retest Issue. A control with a live
+ * collector is retested by re-running its existing verification; a hand-recorded result
+ * remains only for a control without one, or for the manual half of a hybrid control.
+ */
+export function retestInputsFor(
+  context: Pick<RetestContext, "test_template" | "hybrid_progress" | "live_verification"> | null,
+  manualFallback = false,
+) {
+  const mode = context?.test_template?.collection_mode;
+  const hybrid = mode === "hybrid_collection" ? context?.hybrid_progress ?? null : null;
+  if (context?.live_verification && !manualFallback) {
+    return { allowsLiveRetest: !hybrid?.automated_passed, allowsManualResult: mode === "hybrid_collection" && !hybrid?.manual_passed };
+  }
+  return { allowsLiveRetest: false, allowsManualResult: mode !== "automated_collection" && !hybrid?.manual_passed };
+}
+
 /** Why the retest form is not offered. A passing retest already decided the Issue, so another one is refused. */
 export function retestNotice(issue: Pick<IssueRecord, "status" | "closure_eligibility">, context: Pick<RetestContext, "permissions"> | null) {
   if (issue.status === "closed") return "종결된 개선과제에는 재시험을 기록할 수 없습니다.";
@@ -194,9 +211,11 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
   const [uploadOpen, setUploadOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [automationBusy, setAutomationBusy] = useState(false);
+  const [liveBusy, setLiveBusy] = useState(false);
+  // The server re-checks the collectors; when none is configured after all, fall back to recording by hand.
+  const [manualFallback, setManualFallback] = useState(false);
   const retry = useRef({ body: "", key: "" });
-  const automationRetry = useRef({ body: "", key: "" });
+  const liveRetry = useRef("");
   const contextKey = issue.id + ":" + revision + ":" + contextRevision;
   const context = contextState.key === contextKey ? contextState.data : null;
   const contextError = contextState.key === contextKey ? contextState.error : "";
@@ -208,8 +227,9 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
   const isHybrid = testTemplate?.collection_mode === "hybrid_collection";
   // A hybrid retest completes only when both halves pass, so each half is offered until it has passed.
   const hybridProgress = isHybrid ? context?.hybrid_progress ?? null : null;
-  const allowsManualResult = !isAutomated && !hybridProgress?.manual_passed;
-  const allowsAutomatedRequest = isAutomated || (isHybrid && !hybridProgress?.automated_passed);
+  const { allowsLiveRetest, allowsManualResult } = retestInputsFor(context, manualFallback);
+  // An automated (or hybrid automated) half needs a collector to run.
+  const liveUnavailable = !allowsLiveRetest && (isAutomated || (isHybrid && !hybridProgress?.automated_passed));
 
   useEffect(() => {
     let cancelled = false;
@@ -241,19 +261,21 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
     } finally { setBusy(false); }
   }
 
-  async function requestAutomation() {
+  async function rerunVerification() {
     setError("");
-    if (!testDefinitionId) { setError("이 통제에 활성 시험 템플릿이 없습니다."); return; }
-    const body = { test_definition_id: testDefinitionId };
-    const fingerprint = JSON.stringify(body);
-    if (automationRetry.current.body !== fingerprint) automationRetry.current = { body: fingerprint, key: crypto.randomUUID() };
-    setAutomationBusy(true);
+    if (!liveRetry.current) liveRetry.current = crypto.randomUUID();
+    setLiveBusy(true);
     try {
-      await post<AutomatedRetestRequest>("/issues/" + encodeURIComponent(issue.id) + "/automated-retests", body, automationRetry.current.key);
-      await onSaved("자동 검증을 요청했습니다. 수집기 결과가 도착하면 재시험 결과로 기록됩니다.");
+      const saved = await runLiveRetest(issue.id, liveRetry.current);
+      // A finished run must not be replayed by the next click.
+      liveRetry.current = "";
+      setContextRevision(value => value + 1);
+      await onSaved(retestResultNotice(saved));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "자동 검증을 요청하지 못했습니다.");
-    } finally { setAutomationBusy(false); }
+      if (cause instanceof ApiProblem) liveRetry.current = "";
+      if (cause instanceof ApiProblem && cause.code === "LIVE_PROVIDER_NOT_CONFIGURED") setManualFallback(true);
+      setError(cause instanceof Error ? cause.message : "기존 검증을 다시 실행하지 못했습니다.");
+    } finally { setLiveBusy(false); }
   }
 
   return <Card aria-label="재시험 결과">
@@ -272,10 +294,11 @@ function RetestHistory({ issue, revision, onSaved }: { issue: IssueRecord; revis
       {automatedRequests.error && <p role="alert" className="text-sm text-destructive">{automatedRequests.error}</p>}
       {!!automatedRequests.data.length && <section aria-label="자동 검증 대기" className="space-y-2"><p className="text-sm font-medium">자동 검증 대기</p><ol className="space-y-2">{automatedRequests.data.map(item => <li key={item.id}><Card className="gap-3 py-4"><CardContent className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><Badge variant={item.status === "failed" ? "destructive" : "secondary"}>{item.status === "failed" ? "자동 검증 요청 실패" : item.status === "dispatched" ? "자동 검증 진행 중" : "자동 검증 대기"}</Badge><time className="text-sm text-muted-foreground">{new Date(item.requested_at).toLocaleString("ko-KR")}</time></div><p className="text-sm">{item.test_definition_title}</p><p className="text-xs text-muted-foreground">외부 수집 연동 대기 · 요청자 {item.requested_by}</p></CardContent></Card></li>)}</ol></section>}
       {issue.status === "pending_retest" && !retestAlreadyPassed(issue) && context?.permissions.can_execute ? <form onSubmit={submit} className="grid min-w-0 gap-4 border-t pt-4 sm:grid-cols-2">
-        <div className="grid gap-1.5 sm:col-span-2"><Label>시험 템플릿</Label>{testTemplate ? <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{testTemplate.title} · rev.{testTemplate.revision_no}</p><Badge variant="outline">{isHybrid ? "수동 증적 + 자동 수집" : isAutomated ? "자동 수집" : "수동 업로드"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{testTemplate.method} · {testTemplate.pass_criteria}</p></div> : <p className="text-sm text-destructive">이 통제에 활성 시험 템플릿이 없습니다. 템플릿 설정을 먼저 완료하세요.</p>}</div>
+        {testTemplate || !allowsLiveRetest ? <div className="grid gap-1.5 sm:col-span-2"><Label>시험 템플릿</Label>{testTemplate ? <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{testTemplate.title} · rev.{testTemplate.revision_no}</p><Badge variant="outline">{isHybrid ? "수동 증적 + 자동 수집" : isAutomated ? "자동 수집" : "수동 업로드"}</Badge></div><p className="mt-1 text-xs text-muted-foreground">{testTemplate.method} · {testTemplate.pass_criteria}</p></div> : <p className="text-sm text-destructive">이 통제에 활성 시험 템플릿이 없습니다. 템플릿 설정을 먼저 완료하세요.</p>}</div> : null}
         {hybridProgress ? <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2"><span className="text-muted-foreground">완료 조건: 두 검증 모두 통과</span><Badge variant={hybridProgress.manual_passed ? "secondary" : "outline"}>수동 증적 검토 {hybridProgress.manual_passed ? "통과" : "대기"}</Badge><Badge variant={hybridProgress.automated_passed ? "secondary" : "outline"}>자동 검증 {hybridProgress.automated_passed ? "통과" : "대기"}</Badge></div> : null}
+        {allowsLiveRetest ? <div className="rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2"><p className="font-medium">기존 검증을 다시 실행해 재시험합니다.</p><p className="mt-1 text-muted-foreground">{isHybrid ? "자동 검증 부분을 바로 다시 실행합니다. 수동 증적 검토는 아래에서 따로 기록하세요." : "통제 상세의 실시간 검증을 바로 한 번 더 실행하고, 그 판정을 재시험 결과로 기록합니다."}</p><Button className="mt-3" disabled={liveBusy} onClick={rerunVerification} type="button">{liveBusy ? "검증 실행 중…" : "재시험"}</Button></div> : null}
+        {liveUnavailable ? <p className="text-sm text-muted-foreground sm:col-span-2">{isHybrid ? "자동 검증 부분은" : "이 통제는 자동 수집 방식이지만"} 다시 실행할 수집기가 연결되어 있지 않아 실행할 수 없습니다. 수집기를 연결한 뒤 다시 확인하세요.</p> : null}
         {testDefinitionId && allowsManualResult ? <><div className="grid gap-1.5"><Label htmlFor="retest-outcome">결과</Label><Select value={outcome} onValueChange={value => setOutcome(value as RetestRecord["outcome"])}><SelectTrigger id="retest-outcome" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="passed">Pass</SelectItem><SelectItem value="failed">Fail</SelectItem><SelectItem value="inconclusive">판정 불가</SelectItem></SelectContent></Select></div><div className="grid gap-1.5"><Label htmlFor="retest-executed-at">실행 시각</Label><Input id="retest-executed-at" required type="datetime-local" max={dateTimeLocalValue()} value={executedAt} onChange={event => setExecutedAt(event.target.value)} /></div></> : null}
-        {allowsAutomatedRequest ? <div className="rounded-md border bg-muted/30 p-3 text-sm sm:col-span-2"><div className="flex flex-wrap items-center gap-2"><Badge variant="secondary">자동 검증 대기</Badge><p className="font-medium">{isHybrid ? "수동 증적과 별도로 외부 수집 검증을 요청합니다." : "이 템플릿은 외부 연동에서 증적을 수집합니다."}</p></div><p className="mt-1 text-muted-foreground">수집기·판정기가 원천 관측을 남길 때만 자동 결과가 재시험 이력에 기록됩니다.</p><Button className="mt-3" disabled={automationBusy || !testDefinitionId} onClick={requestAutomation} type="button">{automationBusy ? "요청 중…" : "자동 검증 요청"}</Button></div> : null}
         {allowsManualResult ? <div className="grid gap-2 sm:col-span-2"><div className="flex flex-wrap items-center justify-between gap-2"><Label>재시험 근거 증적</Label><Button type="button" variant="outline" size="sm" onClick={() => setUploadOpen(true)}>증적 업로드</Button></div>{context.evidence_versions.length ? <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border p-3">{context.evidence_versions.map(version => { const id = "retest-evidence-" + version.id; return <div className="flex items-start gap-2" key={version.id}><Checkbox id={id} checked={evidenceVersionIds.includes(version.id)} onCheckedChange={checked => setEvidenceVersionIds(previous => checked ? [...new Set([...previous, version.id])] : previous.filter(item => item !== version.id))} /><div className="grid gap-1"><Label htmlFor={id}>{version.title} · v{version.version_no}</Label><p className="text-xs text-muted-foreground">{version.validity_status === "expiring" ? "7일 이내 만료" : version.validity_status === "no_expiry" ? "유효기한 없음" : "유효"} · {new Date(version.submitted_at).toLocaleDateString("ko-KR")}</p></div></div>; })}</div> : <p className="text-sm text-muted-foreground">확인 완료된 유효 증적이 없습니다. 파일을 업로드한 뒤 확인이 끝나면 여기에서 선택할 수 있습니다.</p>}</div> : null}
         {testDefinitionId && allowsManualResult ? <div className="sm:col-span-2 grid gap-1.5"><Label htmlFor="retest-conclusion">결론</Label><Textarea id="retest-conclusion" required maxLength={10000} value={conclusion} onChange={event => setConclusion(event.target.value)} /></div> : null}
         {error && <p role="alert" className="sm:col-span-2 text-sm text-destructive">{error}</p>}
@@ -296,13 +319,16 @@ export function issueTransitionFor(issue: Pick<IssueRecord, "status" | "workstre
   return null;
 }
 
-function seoulToday() {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
+/** What re-running the control's existing verification decided, shown after a retest request. */
+export function retestResultNotice(retest: RetestRecord | RetestComponent | null | undefined) {
+  if (!retest) return "재시험을 요청했습니다. 이 통제는 다시 실행할 자동 검증이 없어서, 재시험 대기 상태에서 결과를 직접 기록하세요.";
+  if ("component" in retest) return "기존 검증을 다시 실행해 통과했습니다. 수동 증적 검토도 통과해야 재시험이 끝납니다.";
+  if (retest.outcome === "passed") return "기존 검증을 다시 실행해 통과했습니다. 이제 개선과제를 종결할 수 있습니다.";
+  return `기존 검증을 다시 실행한 결과 ${retest.outcome === "failed" ? "실패" : "판정 불가"}입니다. 개선과제가 조치 진행 상태로 돌아갔습니다.`;
 }
 
 export function IssueTransitionActions({ issue, onTransitioned }: { issue: IssueRecord; onTransitioned: (notice: string) => Promise<void> }) {
   const transition = issueTransitionFor(issue);
-  const [due, setDue] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const retry = useRef({ body: "", key: "" });
@@ -312,19 +338,15 @@ export function IssueTransitionActions({ issue, onTransitioned }: { issue: Issue
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
-    // An empty due date lets the server apply its default (7 days after the request).
-    const body = target === "pending_retest" && due
-      ? { to_status: target, retest_due_at: endOfLocalDay(due) }
-      : { to_status: target };
+    const body = { to_status: target };
     const fingerprint = JSON.stringify({ issue: issue.id, ...body });
     if (retry.current.body !== fingerprint) retry.current = { body: fingerprint, key: crypto.randomUUID() };
     setBusy(true);
     try {
-      await post<IssueRecord>("/issues/" + encodeURIComponent(issue.id) + "/status-transitions", body, retry.current.key);
+      const result = await transitionIssueStatus(issue.id, body, retry.current.key);
       // A completed transition must not be replayed by a later request with the same body.
       retry.current = { body: "", key: "" };
-      setDue("");
-      await onTransitioned(target === "in_progress" ? "개선 조치를 시작했습니다." : "재시험을 요청했습니다. 재시험 대기 상태에서 결과를 기록하세요.");
+      await onTransitioned(target === "in_progress" ? "개선 조치를 시작했습니다." : retestResultNotice(result.retest));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "개선과제 상태를 전환하지 못했습니다.");
     } finally { setBusy(false); }
@@ -332,13 +354,9 @@ export function IssueTransitionActions({ issue, onTransitioned }: { issue: Issue
 
   return <form aria-label="개선과제 상태 전환" onSubmit={submit} className="grid min-w-0 gap-2 rounded-md border p-3">
     <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-end gap-3">
-      {target === "pending_retest" ? <div className="grid gap-1.5">
-        <Label htmlFor={"issue-retest-due-" + issue.id}>재시험 기한 (선택)</Label>
-        <Input id={"issue-retest-due-" + issue.id} type="date" min={seoulToday()} value={due} onChange={event => setDue(event.target.value)} />
-      </div> : null}
-      <Button type="submit">{busy ? "처리 중…" : target === "in_progress" ? "조치 시작" : "재시험 요청"}</Button>
+      <Button type="submit">{busy ? (target === "in_progress" ? "처리 중…" : "검증 실행 중…") : target === "in_progress" ? "조치 시작" : "재시험 요청"}</Button>
     </fieldset>
-    {target === "pending_retest" ? <p className="text-xs text-muted-foreground">기한을 비워 두면 요청일로부터 7일 뒤로 설정됩니다. 기한은 선택한 날의 한국 시간 23:59:59입니다.</p> : null}
+    {target === "pending_retest" ? <p className="text-xs text-muted-foreground">누르면 이 통제의 기존 검증을 바로 한 번 더 실행하고, 그 판정을 재시험 결과로 기록합니다. 통과하면 종결할 수 있고, 실패하거나 판정할 수 없으면 조치 진행으로 돌아갑니다. 자동 검증이 없는 통제는 재시험 대기로 넘어가며 결과를 직접 기록합니다.</p> : null}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </form>;
 }
@@ -479,7 +497,7 @@ export function ControlIssuesPanel({ controlId }: { controlId?: string }) {
       <IssueTransitionActions key={selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} />
       <IssueCloseAction key={"close-" + selected.id} issue={selected} onTransitioned={message => refreshSelected(selected.id, message)} onRefresh={async () => { setRevision(value => value + 1); await selectIssue(selected.id); }} />
       <AssignmentEditor path={"/issues/" + selected.id} onChanged={() => { void selectIssue(selected.id); setRevision(value => value + 1); }} />
-      <RetestHistory issue={selected} revision={revision} onSaved={message => refreshSelected(selected.id, message)} />
+      <RetestHistory key={"retest-" + selected.id} issue={selected} revision={revision} onSaved={message => refreshSelected(selected.id, message)} />
       <p className="text-xs text-muted-foreground">예외 승인 전환은 별도 API 계약 후 제공합니다.</p>
     </section>}
   </div>;

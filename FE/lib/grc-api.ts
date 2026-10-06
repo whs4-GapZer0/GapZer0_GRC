@@ -54,6 +54,8 @@ export type RetestContext = {
   }>;
   /** hybrid_collection only: which half of the open retest already passed. */
   hybrid_progress?: { manual_passed: boolean; automated_passed: boolean } | null;
+  /** The retest re-runs this control's existing live verification instead of a hand-recorded result. */
+  live_verification?: boolean;
 };
 /** 202 response of createRetest for hybrid_collection: one passed half, awaiting the other. */
 export type RetestComponent = {
@@ -62,6 +64,12 @@ export type RetestComponent = {
   executed_at: string; executed_by: string; conclusion: string;
   evidence_version_ids: string[]; awaiting: "manual" | "automated";
 };
+/**
+ * POST /issues/{issueId}/status-transitions. On a move to pending_retest, `retest` is what
+ * re-running the control's existing verification produced; null when the control has no
+ * live collector and its retest is recorded by hand.
+ */
+export type IssueTransitionResult = IssueRecord & { retest?: RetestRecord | RetestComponent | null };
 export type AutomatedRetestRequest = {
   id: string; issue_id: string; test_definition_id: string; test_definition_title: string;
   status: "pending_automation" | "dispatched" | "failed" | "completed" | "cancelled";
@@ -128,6 +136,33 @@ export async function allPages<T>(path: string, signal?: AbortSignal, init: Requ
 /** JSON POST with an Idempotency-Key; `headers` adds request-specific ones such as If-Match. */
 export function post<T>(path: string, body: unknown, key: string, headers: Record<string, string> = {}) {
   return api<T>(path, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(body) });
+}
+
+// A retest re-runs the control's live verification, which contacts its
+// providers; allow up to the server's own request timeout (120s).
+const LIVE_RETEST_TIMEOUT_MS = 110_000;
+
+/** Moving to pending_retest also re-runs the control's existing verification when it has a live collector. */
+export function transitionIssueStatus(
+  issueId: string,
+  body: { to_status: "in_progress" | "pending_retest"; note?: string },
+  idempotencyKey: string,
+) {
+  return api<IssueTransitionResult>(`/issues/${encodeURIComponent(issueId)}/status-transitions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(LIVE_RETEST_TIMEOUT_MS),
+  });
+}
+
+/** Re-run the existing verification for an Issue that is already pending_retest. */
+export function runLiveRetest(issueId: string, idempotencyKey: string) {
+  return api<RetestRecord | RetestComponent>(`/issues/${encodeURIComponent(issueId)}/verification-retests`, {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    signal: AbortSignal.timeout(LIVE_RETEST_TIMEOUT_MS),
+  });
 }
 
 export function getInstanceControlVerification(instanceControlId: InstanceControlId, signal?: AbortSignal) {

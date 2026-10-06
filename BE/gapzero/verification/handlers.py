@@ -98,6 +98,26 @@ def _scheduled_control(selected: dict[str, Any]) -> snapshots.ScheduledControl:
     )
 
 
+def sync_control_sources(
+    connection: Any,
+    selected: dict[str, Any],
+    collected_at: datetime,
+) -> tuple[sheet_documents.SourceEvidenceVersions, sheet_documents.SourceEvidenceErrors]:
+    """Copy one control's Drive source files into evidence before a user-requested collection.
+
+    Only this control's files are synced: an interactive save or retest must
+    answer within the UI's request timeout.
+    """
+
+    documents = sheet_documents.sync_documents(
+        connection,
+        collected_at=collected_at,
+        instance_id=selected["instance_id"],
+        control_key=selected["control_key"],
+    )
+    return sheet_documents.source_evidence_context(documents)
+
+
 def get_instance_control_verification(instanceControlId: str) -> Response:  # noqa: N803
     with db.transaction() as connection:
         value = service.response(connection, instanceControlId, _allowed_instances())
@@ -134,24 +154,11 @@ def materialize_live_verification_snapshot(instanceControlId: str) -> tuple[Resp
             if previous is not None:
                 return jsonify(previous.response), previous.status
             selected = service.control(connection, instanceControlId, allowed_instances)
-            has_instance_collector = live.has_instance_collector(selected["control_key"], selected["instance_id"])
-            if (
-                selected["control_key"] in live.all_active_instance_collector_controls()
-                and selected.get("lifecycle_status", "active") != "active"
-            ):
-                has_instance_collector = False
-            if selected["control_key"] not in live.COLLECTORS and not has_instance_collector:
+            available, has_instance_collector = service.live_collector(selected)
+            if not available:
                 raise ApiProblem(409, "LIVE_PROVIDER_NOT_CONFIGURED", "이 통제에는 저장 가능한 실시간 제공자 연동이 설정되어 있지 않습니다.")
             if has_instance_collector:
-                documents = sheet_documents.sync_documents(
-                    connection,
-                    collected_at=collected_at,
-                    instance_id=selected["instance_id"],
-                    # Only this control's files: a manual save must answer
-                    # within the UI's request timeout.
-                    control_key=selected["control_key"],
-                )
-                source_versions, source_errors = sheet_documents.source_evidence_context(documents)
+                source_versions, source_errors = sync_control_sources(connection, selected, collected_at)
 
         # Re-check idempotency under a fresh transaction lock before creating
         # the Test Run.  A concurrent duplicate may have completed while the

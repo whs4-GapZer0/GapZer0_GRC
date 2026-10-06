@@ -49,6 +49,9 @@ OBSERVATION_FIELDS = ("source", "target", "reference", "observed_at", "judgment"
 # transaction stays short.
 SETUP_RETRY_CONNECTION_STATE = "unconnected"
 SETUP_RETRY_TRIGGER = "setup_retry"
+# An Issue's retest re-runs the existing verification on request; like a
+# manual save it is not a scheduled cycle and does not move the next test date.
+RETEST_TRIGGER = "retest"
 MAX_SETUP_RETRIES_PER_RUN = 20
 SETUP_RETRY_TIME_BUDGET_SECONDS = 120.0
 UNCONNECTED_COUNT_METADATA_KEY = "unconnected_observation_count"
@@ -575,6 +578,48 @@ def materialize_control_now(
     )
 
 
+def materialize_for_retest(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime | None = None,
+    requested_by: str,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run the control's existing live verification once more for an Issue retest.
+
+    This is the same collection and immutable snapshot as an explicit save
+    (:func:`materialize_control_now`), recorded with the ``retest`` trigger.
+    It does not move the scheduled cycle.  The normalized observations are
+    returned with the receipt so the retest can state what was found.  The
+    receipt also carries ``storage_reference`` so a caller whose transaction
+    later rolls back can delete the stored object.
+    """
+
+    at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-snapshot:{control.id}",))
+    collected = _collect_observations(
+        connection,
+        control,
+        collected_at=at,
+        collect=live.collect,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
+    )
+    result = _materialize(
+        connection,
+        control,
+        collected_at=at,
+        scheduled_for=at,
+        trigger=RETEST_TRIGGER,
+        requested_by=requested_by,
+        collect=live.collect,
+        collected=collected,
+    )
+    return {**result, "storage_reference": snapshot_object_key(control.id, result["evidence_version_id"])}, collected[0]
+
+
 def materialize_initial_snapshot_if_missing(
     connection: Connection,
     control: ScheduledControl,
@@ -795,6 +840,12 @@ def _collect_observations(
     return observations, source_version_ids
 
 
+def snapshot_object_key(instance_control_id: str, evidence_version_id: str) -> str:
+    """Object-storage key of one snapshot's JSON."""
+
+    return f"evidence/{ids.TENANT}/live-verification/{instance_control_id}/{evidence_version_id}.json"
+
+
 def _write_snapshot(
     connection: Connection,
     control: ScheduledControl,
@@ -827,7 +878,7 @@ def _write_snapshot(
     revision_id = _ensure_definition(connection, control)
     asset_id, prior_version_no = _asset(connection, control)
     version_id = ids.next_id(connection, ids.EVIDENCE_VERSION)
-    object_key = f"evidence/{ids.TENANT}/live-verification/{control.id}/{version_id}.json"
+    object_key = snapshot_object_key(control.id, version_id)
     filename = f"live-verification-{control.control_key}-{collected_at:%Y%m%dT%H%M%SZ}.json"
 
     stored = False
@@ -866,7 +917,7 @@ def _write_snapshot(
         )
         _ensure_rolling_link(connection, control, asset_id)
         test_run_id = ids.next_id(connection, ids.TEST_RUN)
-        trigger_label = "수동 저장" if trigger == "manual" else "자동 수집"
+        trigger_label = {"manual": "수동 저장", RETEST_TRIGGER: "재시험"}.get(trigger, "자동 수집")
         summary = f"{trigger_label} Test & Review 스냅샷: {len(observations)}건 ({judgment})"
         connection.execute(
             """

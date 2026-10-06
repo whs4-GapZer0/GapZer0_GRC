@@ -355,11 +355,12 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 | --- | --- | --- |
 | GET/POST | /issues | 개선과제 목록/등록 |
 | GET | /issues/{issueId} | 개선과제 상세 |
-| POST | /issues/{issueId}/retests | 수동 재시험 결과 기록 |
+| POST | /issues/{issueId}/retests | 수동 재시험 결과 기록(수집기가 없는 통제, 하이브리드의 수동 절반) |
 | GET | /issues/{issueId}/retest-context | 단일 템플릿·사용 가능 증적·권한 |
 | GET | /issues/{issueId}/retests | 완료된 재시험 결과 이력 |
-| GET/POST | /issues/{issueId}/automated-retests | 자동 요청 조회/생성 |
-| POST | /issues/{issueId}/status-transitions | open → in_progress → pending_retest |
+| GET/POST | /issues/{issueId}/automated-retests | 워커 처리 자동 요청 조회/생성(화면은 더 이상 생성하지 않음) |
+| POST | /issues/{issueId}/verification-retests | 이미 재시험 대기인 과제에서 기존 검증을 다시 실행해 재시험으로 기록 |
+| POST | /issues/{issueId}/status-transitions | open → in_progress → pending_retest. pending_retest 전환 시 수집기가 있는 통제는 기존 검증을 다시 실행해 재시험으로 기록 |
 | POST | /issues/{issueId}/closure | 개선과제 종결(통과한 재시험 필요, 재오픈 없음) |
 | GET/POST | /exceptions | 예외 관리 전역 목록/등록 |
 
@@ -391,7 +392,7 @@ Instance Control 상세의 기본 탭은 Overview다. 인스턴스 상세의 등
 1. 증적 검증 또는 시험 결과가 실패하면 원본 결과와 Instance Control 아래의 검증 경고만 기록한다. 서버는 Issue를 자동 생성하지 않는다.
 2. 사용자가 개선과제 등록을 선택하면 `POST /issues`가 alert·Instance Control을 검증해 Issue를 만든다.
 3. 사용자가 예외 처리를 선택하면 `POST /exceptions`가 같은 alert에서 연결 Issue와 Exception을 함께 만든다.
-4. 개선과제 화면의 재시험 요청은 `POST /issues/{issueId}/retests`를 호출한다.
+4. 개선과제 화면의 **재시험 요청**은 `POST /issues/{issueId}/status-transitions`(`to_status: pending_retest`)를 호출한다. 통제에 실시간 수집기가 있으면 같은 요청이 그 통제의 기존 검증을 한 번 더 실행해 판정을 재시험으로 기록한다(통과: 재시험 대기 유지·종결 가능, 실패·판정 불가: 조치 진행 복귀). 수집기가 없는 통제는 재시험 대기로만 넘어가고 `POST /issues/{issueId}/retests`로 결과를 직접 기록한다.
 
 ## 9. 비기능·보안 출시 목표
 

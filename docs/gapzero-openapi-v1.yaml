@@ -1417,12 +1417,25 @@ paths:
     post:
       tags: [Issues]
       operationId: transitionIssueStatus
-      summary: Move an Issue open → in_progress → pending_retest, recording the retest due date on its verification alert
+      summary: Move an Issue open → in_progress → pending_retest; the retest re-runs the control's existing verification
       description: >-
         Only the transitions open → in_progress and in_progress → pending_retest
         are allowed; closing is closeIssue (POST /issues/{issueId}/closure). Moving to pending_retest
         records retest_due_at on the Issue's verification alert (default: 7 days
         after the transition). A decided retest clears that due date.
+        When the Issue's control has a live collector, moving to pending_retest
+        also re-runs that control's existing verification in the same request
+        (the same immutable snapshot and Test Run as
+        POST /instance-controls/{instanceControlId}/verification-snapshots) and
+        records its judgment as the retest: passed keeps pending_retest so the
+        Issue can be closed, failed or inconclusive moves it back to
+        in_progress. For a hybrid_collection control the run is the automated
+        half and the manual half is recorded with createRetest. A control
+        without a live collector only changes state; its retest is recorded
+        with createRetest. If the snapshot cannot be stored the transition is
+        rolled back and the Issue stays in_progress (503). While the scheduled
+        snapshot worker holds this control's locks the request is refused
+        with LIVE_VERIFICATION_BUSY (409) instead of waiting; retry shortly.
       x-authorization-policy: saml-member-read-or-business-assignee-execute
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1431,7 +1444,12 @@ paths:
         $ref: '#/components/requestBodies/TransitionIssueStatus'
       responses:
         '200':
-          $ref: '#/components/responses/Issue'
+          description: The Issue after the transition (and, for pending_retest, after its retest)
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IssueStatusTransitionResult' }
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -1444,6 +1462,59 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/LiveRetestStorageUnavailable'
+  /issues/{issueId}/verification-retests:
+    parameters:
+      - $ref: '#/components/parameters/IssueId'
+    post:
+      tags: [Issues, Tests]
+      operationId: runLiveRetest
+      summary: Re-run the control's existing verification as the retest of an Issue already in pending_retest
+      description: >-
+        For an Issue that reached pending_retest without a decided retest (for
+        example before transitionIssueStatus ran the verification itself, or a
+        hybrid retest whose automated half is still open). Runs the same live
+        verification and records its judgment exactly as transitionIssueStatus
+        does. LIVE_PROVIDER_NOT_CONFIGURED (409) means the control has no live
+        collector; record its retest with createRetest. LIVE_VERIFICATION_BUSY
+        (409) means the scheduled snapshot worker is running; retry shortly.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Replay of the same Idempotency-Key; the saved Retest or RetestComponent
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Retest'
+                  - $ref: '#/components/schemas/RetestComponent'
+        '201':
+          description: Immutable retest result from the re-run verification
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Retest'
+        '202':
+          description: >-
+            hybrid_collection only. The automated half passed and is recorded;
+            the retest is not terminal until the manual half also passes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetestComponent'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/LiveRetestStorageUnavailable'
   /issues/{issueId}/closure:
     parameters:
       - $ref: '#/components/parameters/IssueId'
@@ -2047,6 +2118,13 @@ components:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     NotFound:
       description: Resource does not exist or is not discoverable to caller
+      content:
+        application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+    LiveRetestStorageUnavailable:
+      description: >-
+        LIVE_VERIFICATION_STORAGE_UNAVAILABLE. The re-run verification's snapshot
+        could not be written to evidence storage, so no retest was recorded and
+        the Issue's status is unchanged.
       content:
         application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
     Conflict:
@@ -3410,6 +3488,12 @@ components:
       properties:
         permissions: { $ref: '#/components/schemas/ExecutionPermissions' }
         issue_id: { $ref: '#/components/schemas/Id' }
+        live_verification:
+          type: boolean
+          description: >-
+            The retest re-runs the control's existing live verification
+            (runLiveRetest) instead of a hand-recorded result. Read from the
+            database only; runLiveRetest re-checks the configured collectors.
         control:
           type: object
           required: [id, control_key, title, instance]
@@ -3457,6 +3541,21 @@ components:
                 automated_passed: { type: boolean }
             - type: 'null'
           description: For a hybrid_collection template, which half of the open retest already passed; null otherwise.
+    IssueStatusTransitionResult:
+      allOf:
+        - $ref: '#/components/schemas/Issue'
+        - type: object
+          properties:
+            retest:
+              description: >-
+                Present on a transition to pending_retest. The Retest (or, for a
+                hybrid_collection control, the automated RetestComponent) produced by
+                re-running the control's existing verification; null when the control
+                has no live collector and its retest is recorded with createRetest.
+              oneOf:
+                - $ref: '#/components/schemas/Retest'
+                - $ref: '#/components/schemas/RetestComponent'
+                - type: 'null'
     RetestComponent:
       type: object
       additionalProperties: false

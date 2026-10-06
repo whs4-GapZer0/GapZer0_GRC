@@ -93,6 +93,23 @@ def control(connection: Connection, control_id: str, allowed_instances: set[str]
     return row
 
 
+def live_collector(selected: dict[str, Any]) -> tuple[bool, bool]:
+    """Return ``(available, instance_scoped)`` for re-running a control's live verification.
+
+    Control-keyed collectors apply to every instance.  Drive collectors apply
+    to the instance their rule names, or to every *active* instance.  This may
+    read the connector settings, so callers use it on a write, not on a GET.
+    """
+
+    instance_scoped = live.has_instance_collector(selected["control_key"], selected["instance_id"])
+    if (
+        selected["control_key"] in live.all_active_instance_collector_controls()
+        and selected.get("lifecycle_status", "active") != "active"
+    ):
+        instance_scoped = False
+    return selected["control_key"] in live.COLLECTORS or instance_scoped, instance_scoped
+
+
 def evidence_results(connection: Connection, control_id: str) -> list[dict[str, Any]]:
     rows = connection.execute(
         """SELECT version.id AS evidence_version_id,
