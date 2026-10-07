@@ -78,3 +78,39 @@ class ControlHistoryTest(unittest.TestCase):
             self.assertEqual(self.client.get('/api/v1/instance-controls/'+self.control+'/timeline'+query).status_code,422)
         self.assertEqual(self.app.test_client().get('/api/v1/instance-controls/'+self.control+'/timeline').status_code,401)
         self.assertEqual(self.client.get('/api/v1/instance-controls/099999999999/timeline').status_code,404)
+
+    def test_non_test_instance_snapshot_links_and_parent_assignment(self):
+        # A separate, ordinarily named instance must work without any test ID/name rule.
+        other_scope=self.instance()
+        with self.factory() as db:
+            db.row_factory=dict_row
+            other=db.execute('SELECT id FROM grc.instance_controls WHERE instance_id=%s ORDER BY id LIMIT 1',
+                             (other_scope['id'],)).fetchone()['id']
+            link=service.link_evidence(db,Caller(ACTOR,'Admin'),other,
+                                      {'evidence_asset_id':'110000000000','link_mode':'rolling','purpose':'supporting'})
+            record_event(db,self.scope['id'],None,'verification.snapshot_collected','test_run','200000000001',
+                         {'judgment':'failed','storage_reference':'SECRET'})
+        other_rows=self.history(other)['data']
+        linked=next(r for r in other_rows if r['type']=='evidence.linked')
+        self.assertEqual(linked['href'],'/evidence?evidence=110000000000')
+        self.assertFalse(any(r['type']=='evidence.linked' for r in self.history()['data']))
+        self.assertFalse(any(r['type']=='verification.snapshot_collected' for r in other_rows))
+        snapshot=next(r for r in self.history()['data'] if r['type']=='verification.snapshot_collected')
+        self.assertIsNone(snapshot['actor'])
+        self.assertEqual(snapshot['href'],'/control-items/'+self.control+'?tab=test')
+        self.assertNotIn('SECRET',str(snapshot))
+        with self.factory() as db:
+            db.row_factory=dict_row
+            link_id=db.execute('SELECT id FROM evidence.control_evidence_links WHERE instance_control_id=%s',
+                               (other,)).fetchone()['id']
+            service.unlink_evidence(db,Caller(ACTOR,'Admin'),link_id)
+        response=self.post('/instances/'+other_scope['id']+'/assignment',{'assignee_id':REVIEWER})
+        self.assertEqual(response.status_code,200,response.json)
+        rows=self.history(other)['data']
+        self.assertTrue({'evidence.linked','evidence.unlinked','assignment.changed'}<={r['type'] for r in rows})
+        parent=next(r for r in rows if r['subject_type']=='instance')
+        self.assertEqual(parent['summary'],'인스턴스 담당자 변경')
+        self.assertEqual(parent['href'],'/instances/'+other_scope['id'])
+        self.assertFalse(any(r['subject_type']=='instance' for r in self.history()['data']))
+        self.assertEqual(rows,self.history(other)['data'])
+        self.assertEqual(len(rows),len({r['id'] for r in rows}))
