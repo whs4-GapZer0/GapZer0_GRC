@@ -2,21 +2,17 @@ import { AppShell } from "@/components/app-shell";
 import { EvidenceManagementPage } from "@/components/evidence/evidence-management-page";
 import type { Notice } from "@/components/evidence/evidence-shared";
 import { ApiProblem } from "@/lib/api-problem";
-import type { EvidenceDetail, EvidenceLibraryItem, EvidenceRequest, EvidenceSummary } from "@/lib/api-types";
-import { EVIDENCE_API_MODE, getEvidence, getEvidenceSummary, listEvidence, listEvidenceRequests } from "@/lib/api-evidence-service";
+import type { EvidenceDetail, EvidenceLibraryItem } from "@/lib/api-types";
+import { EVIDENCE_API_MODE, getEvidence, listEvidence } from "@/lib/api-evidence-service";
 import { apiInstances } from "@/lib/grc-mock-data";
 
 export default async function EvidencePage() {
   let items: EvidenceLibraryItem[] = [];
-  let summary: EvidenceSummary = { as_of: new Date().toISOString(), pending_review: 0, expiring_within_7_days: 0, overdue_requests: 0, due_requests: 0, approved_evidence: 0 };
-  let overdue: EvidenceRequest[] = [];
   let initialDetail: EvidenceDetail | null = null;
   let initialNotice: Notice = null;
   try {
-    const [page, nextSummary, overduePage] = await Promise.all([listEvidence({}), getEvidenceSummary(), listEvidenceRequests({ due_state: "overdue" })]);
-    items = page.data;
-    summary = nextSummary;
-    overdue = overduePage.data;
+    // Evidence is collected automatically; manually uploaded items are no longer part of this screen.
+    items = (await listEvidence({ source_type: "connector" })).data;
     // Judgement snapshots are hidden in the list by default, so open the first document instead of one of them.
     const first = items.find((item) => !item.asset_key.startsWith("LIVE-VERIFICATION-")) ?? items[0];
     initialDetail = first ? (await getEvidence(first.id)) ?? null : null;
@@ -29,6 +25,6 @@ export default async function EvidencePage() {
     ? [...new Map(items.flatMap((item) => item.owner_instance ? [[item.owner_instance.id, item.owner_instance.name] as const] : [])).entries()].map(([id, name]) => ({ id, name }))
     : apiInstances.map(({ id, name }) => ({ id, name }));
   return <AppShell current="evidence" title="증적 관리">
-    <EvidenceManagementPage initialDetail={initialDetail} initialItems={items} initialNotice={initialNotice} initialOverdue={overdue} initialSummary={summary} instances={instances} />
+    <EvidenceManagementPage initialDetail={initialDetail} initialItems={items} initialNotice={initialNotice} instances={instances} />
   </AppShell>;
 }

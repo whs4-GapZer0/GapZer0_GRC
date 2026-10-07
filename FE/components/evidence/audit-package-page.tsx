@@ -147,7 +147,7 @@ export function AuditPackagePage({ instances }: { instances: Array<{ id: string;
         <ol className="grid gap-2 text-sm leading-6 text-muted-foreground md:grid-cols-2">
           <li>1. 기준 시점에 조직 범위의 적용 대상이던 통제</li>
           <li>2. 기준 시점에 그 통제와 연결되어 있던 증적 (연결·해제 시각 기준)</li>
-          <li>3. 기준 시점까지 제출과 확인이 끝난 버전 (이후 확인된 버전 제외)</li>
+          <li>3. 기준 시점까지 수집된 버전 (이후 수집된 버전 제외)</li>
           <li>4. 기준 시점에 유효기간이 지나지 않은 버전</li>
           <li>5. 원본이 저장소에 보관된 버전 (URL만 있으면 누락 처리)</li>
           <li>6. 조건을 만족하는 버전이 여럿이면 가장 높은 버전</li>
