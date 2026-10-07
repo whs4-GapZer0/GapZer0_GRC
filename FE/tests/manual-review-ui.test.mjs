@@ -33,24 +33,23 @@ test("자동 수집 통제는 수동 증적 변경을 숨기고 Evidence Version
   ]);
 
   assert.match(detail, /automatedCollection=\{verificationProfile\.mode === "automatic"\}/);
-  assert.match(evidence, /!automatedCollection \? <div className="flex flex-wrap gap-2">/);
   assert.match(evidence, /Evidence Version 보기/);
-  assert.match(evidence, /automatedCollection \? "자동 수집된 Evidence Version과 원본 정보를 확인합니다\."/);
-  assert.match(evidence, /!automatedCollection && !collected \? <Button[^>]*aria-label=\{`\$\{item\.evidence_asset\.title\} 연결 해제`\}/);
+  assert.match(evidence, /자동 수집된 Evidence Version과 원본 정보를 확인합니다\./);
+  // Evidence is collected automatically everywhere now: the tab has no upload, link, review or unlink action.
+  assert.doesNotMatch(evidence, /uploadEvidence|linkEvidence|unlinkEvidence|reviewEvidenceVersion|submitEvidenceRequest/);
 });
 
-test("증적 등록은 라이브 사용자 디렉터리를 사용하고 미지정 확인자를 구분한다", async () => {
-  const [controlEvidence, management, shared] = await Promise.all([
-    source("components/evidence/control-evidence-tab.tsx"),
+test("증적 관리 화면은 자동 수집 증적만 보여 주고 수동 등록·확인 동작이 없다", async () => {
+  const [management, page, shared] = await Promise.all([
     source("components/evidence/evidence-management-page.tsx"),
+    source("app/evidence/page.tsx"),
     source("lib/business-permissions.ts"),
   ]);
 
-  for (const file of [controlEvidence, management]) {
-    assert.match(file, /useAssignableActors\(/);
-    assert.doesNotMatch(file, /import.*assignableActors.*from/);
-  }
-  assert.match(management, /reviewer\?\.display_name \?\? "미지정"/);
+  assert.match(management, /source_type: "connector"/);
+  assert.match(page, /source_type: "connector"/);
+  assert.doesNotMatch(management, /uploadEvidence|createEvidenceVersion|reviewEvidenceVersion|createEvidenceRequest|archiveEvidence/);
+  assert.match(management, /판정 보기/);
   assert.match(shared, /process\.env\.NEXT_PUBLIC_EVIDENCE_API === "live"/);
   assert.match(shared, /live \? \[\] : assignableActors/);
 });
