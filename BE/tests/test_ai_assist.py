@@ -89,6 +89,81 @@ class AIServiceTest(unittest.TestCase):
         for secret in ("Ignore", "secret", CONTROL, INSTANCE, "title"):
             self.assertNotIn(secret, sent)
 
+    def test_named_details_use_full_state_counts_and_have_their_own_citations(self):
+        data = snapshot()
+        evidence = data["sources"]["evidence"]
+        evidence["records"][0].update(title="소프트웨어 현황 보고서", usable=True)
+        evidence.update(count=27, truncated=True, group_counts={"usable": 7, "needs_review": 20})
+        evidence["records"].append({**evidence["records"][0], "id": "140000000002", "title": "패치 승인 기록", "usable": False})
+        test = data["sources"]["verification"]["records"][0]
+        test.update(title="소프트웨어 패치 적용 점검", status="passed", source_groups=[
+            {"title": "Trivy 취약점 검사", "status": "passed", "count": 7},
+            {"title": "보안 업데이트 점검", "status": "inconclusive", "count": 2},
+        ])
+        data["sources"]["issues"]["records"][0].update(title="보안 패치 보완", status="pending_retest")
+        data["sources"]["history"]["records"][0]["title"] = "소프트웨어 패치 적용 점검"
+        result = self.call(data)
+        texts = {key: " ".join(line["text"] for line in section["details"]) for key, section in result["sections"].items()}
+        self.assertIn("‘소프트웨어 현황 보고서’ 외 6건", texts["evidence"])
+        self.assertIn("‘패치 승인 기록’ 외 19건", texts["evidence"])
+        self.assertIn("최신 완료 시험 ‘소프트웨어 패치 적용 점검’: 통과", texts["verification"])
+        self.assertIn("‘Trivy 취약점 검사’ 외 6개 소스: 통과", texts["verification"])
+        self.assertIn("‘보안 업데이트 점검’ 외 1개 소스: 평가 불가", texts["verification"])
+        self.assertIn("‘보안 패치 보완’: 재시험 대기", texts["improvement"])
+        self.assertIn("시험 완료 ‘소프트웨어 패치 적용 점검’", texts["history"])
+        for section in result["sections"].values():
+            for line in section["details"]:
+                self.assertTrue(line["reference_ids"])
+                for ref in line["reference_ids"]:
+                    self.assertIn(ref, result["references"])
+        self.assertEqual(len(self.provider.calls), 1)
+        sent = json.dumps(self.provider.calls, ensure_ascii=False)
+        for private in ("소프트웨어", "패치", "Trivy", "source_groups", "group_counts"):
+            self.assertNotIn(private, sent)
+
+    def test_detail_names_are_bounded_redacted_and_empty_sources_do_not_claim_success(self):
+        data = snapshot()
+        data["sources"]["evidence"]["records"][0]["title"] = "증적 secret@example.test API_KEY=private-value https://private.example/file " + "긴" * 200
+        data["unavailable_sources"] = ["issues"]
+        del data["sources"]["issues"]
+        result = self.call(data)
+        for section in result["sections"].values():
+            for line in section["details"]:
+                self.assertLessEqual(len(line["text"]), 240)
+        serialized = json.dumps(result, ensure_ascii=False)
+        for private in ("secret@example.test", "private-value", "https://private.example/file"):
+            self.assertNotIn(private, serialized)
+        self.assertEqual(result["sections"]["improvement"]["details"], [])
+        self.assertIn("조회할 수 없어", result["sections"]["improvement"]["summary"])
+        empty = self.call(snapshot(empty=True))
+        self.assertTrue(all(not section["details"] for section in empty["sections"].values()))
+
+    def test_request_names_and_exception_related_tasks_keep_separate_counts_and_states(self):
+        data = snapshot()
+        for source, title, status, count in (("requests", "패치 현황 자료 제출", "in_review", 7),
+                                             ("exceptions", "보안 패치 보완", "pending_approval", 2)):
+            data["sources"][source].update(count=count, group_counts={status: count}, records=[{
+                "id": "410000000001", "control_id": CONTROL, "title": title, "status": status,
+                "at": AS_OF.isoformat(),
+            }])
+        result = self.call(data)
+        evidence = " ".join(line["text"] for line in result["sections"]["evidence"]["details"])
+        improvement = " ".join(line["text"] for line in result["sections"]["improvement"]["details"])
+        self.assertIn("증적 요청 ‘패치 현황 자료 제출’ 외 6건: 검토 중", evidence)
+        self.assertIn("‘보안 패치 보완’ 관련 예외 외 1건: 승인 대기", improvement)
+        self.assertNotIn("패치", json.dumps(self.provider.calls, ensure_ascii=False))
+
+    def test_details_are_bounded_and_do_not_change_instance_briefing(self):
+        data = snapshot()
+        rows = data["sources"]["history"]["records"]
+        for index in range(10):
+            rows.append({**rows[0], "id": str(index), "status": "custom_event_" + str(index)})
+        result = self.call(data)
+        self.assertEqual(len(result["sections"]["history"]["details"]), 8)
+        self.assertTrue(result["sections"]["history"]["details_truncated"])
+        briefing = self.call(snapshot("instance"))
+        self.assertTrue(all("details" not in section for section in briefing["sections"].values()))
+
     def test_pending_retest_state_survives_in_improvement_and_briefing_metadata(self):
         for kind, destination in (("control", "improvement"), ("instance", "attention")):
             data = snapshot(kind)
@@ -139,6 +214,7 @@ class AIServiceTest(unittest.TestCase):
         self.assertEqual(result["facts"]["history"]["count"], 1000)
         self.assertTrue(result["facts"]["history"]["truncated"])
         self.assertLess(len(self.provider.calls[0]["history"]["records"]), 20)
+        self.assertTrue(result["sections"]["history"]["details"][0]["text"].startswith("확인한 근거 중 "))
 
     def test_config_disabled_and_rates_must_be_explicit(self):
         for config in ({}, {**CONFIG, "AI_DATA_POLICY_APPROVED": False}, {**CONFIG, "AI_INPUT_USD_PER_MILLION": "NaN"}, {**CONFIG, "AI_DAILY_BUDGET_USD": "0"}):

@@ -30,6 +30,9 @@ try {
     for (const [title, key] of cards) {
       const text = await page.getByRole('button', { name: `${title} 작업 열기`, exact: true }).textContent();
       assert.ok(text.includes(generated.sections[key].summary), `${title} must display the generated summary even when verification is loaded`);
+      for (const detail of generated.sections[key].details ?? []) {
+        assert.ok(text.includes(detail.text), `${title} must display its named DB description`);
+      }
     }
     const improvement = await page.getByRole('button', { name: '개선 작업 열기', exact: true }).textContent();
     assert.ok(improvement.includes(`미완료 과제 ${generated.facts.issues.count}건`));
@@ -37,6 +40,8 @@ try {
     assert.ok(history.includes(`변경 이력 ${generated.facts.history.count}건`));
   };
   await assertGeneratedCards();
+  assert.match(await page.getByRole('button', { name: '증적 작업 열기', exact: true }).textContent(), /재시험 증적/);
+  assert.match(await page.getByRole('button', { name: '검증 작업 열기', exact: true }).textContent(), /최신 완료 시험 ‘Test’: 실패/);
   // A separate browser session must not inherit another session's AI result.
   const otherContext = await browser.newContext();
   try {

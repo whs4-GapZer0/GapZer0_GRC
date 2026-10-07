@@ -9,6 +9,8 @@ export type TaskCard = {
   aiGenerated?: boolean;
   detail: string;
   compactSummary: string;
+  recordDetails?: string[];
+  detailsTruncated?: boolean;
 };
 
 const taskCards: TaskCard[] = [
@@ -33,6 +35,7 @@ export function buildControlTaskCards(result: AiResult | null, formatStamp: (sta
     const count = unavailable ? null : sources.reduce((sum, source) => sum + result.facts[source].count, 0);
     const latest = sources.flatMap(source => result.facts[source]?.latest_at ? [result.facts[source].latest_at!] : []).sort().at(-1);
     return { ...card, count, aiGenerated: result.status !== "insufficient_data", compactSummary: section.summary,
+      recordDetails: section.details?.map(detail => detail.text), detailsTruncated: section.details_truncated,
       detail: sources.map(source => `${cardSourceLabels[source]} ${result.facts[source] ? `${result.facts[source].count}건` : "조회 불가"}`).join(" · ") + (latest ? ` · 최근 ${formatStamp(latest)}` : "") + (sources.some(source => result.facts[source]?.truncated) ? " · 일부 근거만 요약" : "") };
   });
 }

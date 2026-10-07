@@ -5,6 +5,7 @@ import re
 
 from gapzero.errors import ApiProblem
 from .provider import OpenAIResponsesProvider
+from .details import control_details, display_name
 from .usage import KST
 
 CONTROL_KEYS = ("evidence", "verification", "improvement", "history")
@@ -27,13 +28,13 @@ def prepare(snapshot):
     sections = {key: {"facts": {}, "records": []} for key in keys}
     references, facts = {}, {}
     for source, data in snapshot["sources"].items():
-        facts[source] = {k: v for k, v in data.items() if k != "records"}
+        facts[source] = {k: v for k, v in data.items() if k not in {"records", "group_counts"}}
         for record in data["records"]:
             reference_id = "r" + str(len(references) + 1)
             tab = "evidence" if source in {"evidence", "requests"} else "test" if source == "verification" else "issue" if source in {"issues", "exceptions"} else "history" if source in {"history", "audit"} else "overview"
             references[reference_id] = {
                 "record_type": source, "record_id": str(record["id"]), "control_id": record["control_id"],
-                "label": SOURCE_LABELS[source] + " · " + str(record["id"]),
+                "label": SOURCE_LABELS[source] + " · " + (display_name(record.get("title")) or str(record["id"])),
                 "href": "/control-items/" + record["control_id"] + "?tab=" + tab,
                 "recorded_at": record.get("at"), "state": record.get("status") if record.get("status") in STATUS_VALUES else "record_changed",
                 "due_at": record.get("due_at") or record.get("valid_until"),
@@ -136,7 +137,11 @@ def generate(snapshot, settings, provider, usage, actor_id, key):
                 # retry the model or leak result content into logs.
                 pass
         status = "partial" if snapshot["unavailable_sources"] else "complete"
+    if snapshot["kind"] == "control":
+        for name, details in control_details(snapshot, references).items():
+            output[name].update(details)
     used = {ref for section in output.values() for ref in section["reference_ids"]}
+    used.update(ref for section in output.values() for detail in section.get("details", []) for ref in detail["reference_ids"])
     section_sources = ({"evidence": {"evidence", "requests"}, "verification": {"verification"},
                         "improvement": {"issues", "exceptions"}, "history": {"history", "audit"}}
                        if snapshot["kind"] == "control" else

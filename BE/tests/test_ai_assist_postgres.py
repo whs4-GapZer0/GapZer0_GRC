@@ -111,6 +111,114 @@ class AIPostgresTest(unittest.TestCase):
             self.assertEqual(response.json["unavailable_sources"], [])
         self.assertEqual(before, self.business_rows())
         self.assertEqual(len(self.provider.calls), 2)
+
+    def test_named_latest_test_and_indexed_sources_do_not_read_raw_evidence(self):
+        with self.fixture.factory() as db:
+            db.execute("UPDATE testing.test_definitions SET title='소프트웨어 패치 검증' WHERE id='100000000001'")
+            db.execute("""INSERT INTO testing.live_verification_snapshots
+                (test_run_id,instance_control_id,evidence_version_id,scheduled_for,collected_at,snapshot_sha256)
+                VALUES ('200000000001',%s,'120000000000',now(),now(),%s)""", (self.control, "sha256:" + "0" * 64))
+            db.execute("INSERT INTO testing.live_verification_snapshot_source_scans(test_run_id,status) VALUES ('200000000001','indexed')")
+            for index in range(7):
+                db.execute("""INSERT INTO testing.live_verification_snapshot_sources
+                    (test_run_id,source,judgment,observation_count)
+                    VALUES ('200000000001',%s,'passed',4)""", ("패치 검사 " + str(index),))
+            db.execute("""INSERT INTO testing.live_verification_snapshot_sources
+                (test_run_id,source,judgment,observation_count)
+                VALUES ('200000000001','보안 업데이트 검사','failed',3)""")
+        before = self.business_rows()
+        with patch("gapzero.storage.get_bytes", side_effect=AssertionError("Raw objects must not be read")):
+            response = self.post("/instance-controls/" + self.control + "/ai-summary")
+        self.assertEqual(response.status_code, 200, response.json)
+        pg.validate_schema(response.json, "AIAssistResult")
+        sections = response.json["sections"]
+        verification = " ".join(line["text"] for line in sections["verification"]["details"])
+        self.assertIn("최신 완료 시험 ‘소프트웨어 패치 검증’: 실패", verification)
+        self.assertIn("검증 소스 ‘패치 검사 0’ 외 6개 소스: 통과", verification)
+        self.assertIn("검증 소스 ‘보안 업데이트 검사’: 실패", verification)
+        self.assertNotIn("외 27", verification)  # observation_count is not source_count
+        self.assertIn("재시험 증적", sections["evidence"]["details"][0]["text"])
+        self.assertEqual(before, self.business_rows())
+        self.assertNotIn("패치", str(self.provider.calls))
+
+    def test_state_representatives_and_full_counts_survive_the_twenty_record_cap(self):
+        with self.fixture.factory() as db:
+            for index in range(25):
+                asset, link = f"11999999{index:04}", f"14999999{index:04}"
+                db.execute("""INSERT INTO evidence.evidence_assets
+                    (id,asset_key,owner_instance_id,title,source_type,classification)
+                    VALUES (%s,%s,%s,%s,'manual_upload','internal')""", (asset, asset, self.instance["id"], "검토 대기 자료 " + str(index)))
+                db.execute("""INSERT INTO evidence.control_evidence_links
+                    (id,instance_control_id,evidence_asset_id,link_mode,linked_by)
+                    VALUES (%s,%s,%s,'rolling',%s)""", (link, self.control, asset, pg.ACTOR))
+        data = self.reader.read("control", self.control, self.principal)
+        self.assertEqual(data["unavailable_sources"], [])
+        evidence = data["sources"]["evidence"]
+        self.assertEqual(evidence["count"], 26)
+        self.assertEqual(evidence["group_counts"], {"needs_review": 25, "usable": 1})
+        self.assertEqual(len(evidence["records"]), 20)
+        self.assertTrue(any(row["usable"] for row in evidence["records"]))
+        response = self.post("/instance-controls/" + self.control + "/ai-summary")
+        self.assertEqual(response.status_code, 200, response.json)
+        text = " ".join(line["text"] for line in response.json["sections"]["evidence"]["details"])
+        self.assertIn("외 24건", text)
+        self.assertIn("‘재시험 증적’: 검토 승인", text)
+        self.assertEqual(response.json["facts"]["evidence"]["count"], 26)
+        self.assertNotIn("group_counts", str(self.provider.calls))
+
+    def test_named_latest_test_and_indexed_sources_do_not_read_raw_evidence(self):
+        with self.fixture.factory() as db:
+            db.execute("UPDATE testing.test_definitions SET title='소프트웨어 패치 검증' WHERE id='100000000001'")
+            db.execute("""INSERT INTO testing.live_verification_snapshots
+                (test_run_id,instance_control_id,evidence_version_id,scheduled_for,collected_at,snapshot_sha256)
+                VALUES ('200000000001',%s,'120000000000',now(),now(),%s)""", (self.control, "sha256:" + "0" * 64))
+            db.execute("INSERT INTO testing.live_verification_snapshot_source_scans(test_run_id,status) VALUES ('200000000001','indexed')")
+            for index in range(7):
+                db.execute("""INSERT INTO testing.live_verification_snapshot_sources
+                    (test_run_id,source,judgment,observation_count)
+                    VALUES ('200000000001',%s,'passed',4)""", ("패치 검사 " + str(index),))
+            db.execute("""INSERT INTO testing.live_verification_snapshot_sources
+                (test_run_id,source,judgment,observation_count)
+                VALUES ('200000000001','보안 업데이트 검사','failed',3)""")
+        before = self.business_rows()
+        with patch("gapzero.storage.get_bytes", side_effect=AssertionError("Raw objects must not be read")):
+            response = self.post("/instance-controls/" + self.control + "/ai-summary")
+        self.assertEqual(response.status_code, 200, response.json)
+        pg.validate_schema(response.json, "AIAssistResult")
+        sections = response.json["sections"]
+        verification = " ".join(line["text"] for line in sections["verification"]["details"])
+        self.assertIn("최신 완료 시험 ‘소프트웨어 패치 검증’: 실패", verification)
+        self.assertIn("검증 소스 ‘패치 검사 0’ 외 6개 소스: 통과", verification)
+        self.assertIn("검증 소스 ‘보안 업데이트 검사’: 실패", verification)
+        self.assertNotIn("외 27", verification)  # observation_count is not source_count
+        self.assertIn("재시험 증적", sections["evidence"]["details"][0]["text"])
+        self.assertEqual(before, self.business_rows())
+        self.assertNotIn("패치", str(self.provider.calls))
+
+    def test_state_representatives_and_full_counts_survive_the_twenty_record_cap(self):
+        with self.fixture.factory() as db:
+            for index in range(25):
+                asset, link = f"11999999{index:04}", f"14999999{index:04}"
+                db.execute("""INSERT INTO evidence.evidence_assets
+                    (id,asset_key,owner_instance_id,title,source_type,classification)
+                    VALUES (%s,%s,%s,%s,'manual_upload','internal')""", (asset, asset, self.instance["id"], "검토 대기 자료 " + str(index)))
+                db.execute("""INSERT INTO evidence.control_evidence_links
+                    (id,instance_control_id,evidence_asset_id,link_mode,linked_by)
+                    VALUES (%s,%s,%s,'rolling',%s)""", (link, self.control, asset, pg.ACTOR))
+        data = self.reader.read("control", self.control, self.principal)
+        self.assertEqual(data["unavailable_sources"], [])
+        evidence = data["sources"]["evidence"]
+        self.assertEqual(evidence["count"], 26)
+        self.assertEqual(evidence["group_counts"], {"needs_review": 25, "usable": 1})
+        self.assertEqual(len(evidence["records"]), 20)
+        self.assertTrue(any(row["usable"] for row in evidence["records"]))
+        response = self.post("/instance-controls/" + self.control + "/ai-summary")
+        self.assertEqual(response.status_code, 200, response.json)
+        text = " ".join(line["text"] for line in response.json["sections"]["evidence"]["details"])
+        self.assertIn("외 24건", text)
+        self.assertIn("‘재시험 증적’: 검토 승인", text)
+        self.assertEqual(response.json["facts"]["evidence"]["count"], 26)
+        self.assertNotIn("group_counts", str(self.provider.calls))
     def test_scope_not_found_and_empty_instance_without_model(self):
         empty = self.fixture.instance()
         response = self.post("/instances/" + empty["id"] + "/ai-briefing")
@@ -137,6 +245,18 @@ class AIPostgresTest(unittest.TestCase):
         data = self.reader.read("control", self.control, self.principal)
         row = data["sources"]["evidence"]["records"][0]
         self.assertEqual(row["version_id"], "120000000000"); self.assertFalse(row["usable"])
+
+    def test_shared_evidence_name_follows_the_scoped_link_without_importing_other_assets(self):
+        other = self.fixture.instance()
+        with self.fixture.factory() as db:
+            db.execute("UPDATE evidence.evidence_assets SET owner_instance_id=%s WHERE id='110000000000'", (other["id"],))
+            db.execute("""INSERT INTO evidence.evidence_assets
+                (id,asset_key,owner_instance_id,title,source_type,classification)
+                VALUES ('110000000099','UNRELATED',%s,'다른 인스턴스 전용 자료','manual_upload','internal')""", (other["id"],))
+        data = self.reader.read("control", self.control, self.principal)
+        self.assertEqual(data["unavailable_sources"], [])
+        rows = data["sources"]["evidence"]["records"]
+        self.assertEqual([row["title"] for row in rows], ["재시험 증적"])
 
     def pending_issue(self, retest_due_at):
         issue_id = "400000000001"

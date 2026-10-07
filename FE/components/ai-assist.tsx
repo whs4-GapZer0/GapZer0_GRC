@@ -28,7 +28,8 @@ export function AiAssistToolbar({ assist, briefing = false }: { assist: Assist; 
 }
 
 export function AiReferences({ result, section }: { result: AiResult; section: AiSection }) {
-  return <ul className="mt-2 space-y-1 text-xs">{section.reference_ids.map(id => {
+  const referenceIds = [...new Set([...section.reference_ids, ...(section.details ?? []).flatMap(detail => detail.reference_ids)])];
+  return <ul className="mt-2 space-y-1 text-xs">{referenceIds.map(id => {
     const ref = result.references[id];
     const evidenceDemo = ["evidence", "requests"].includes(ref.record_type) && process.env.NEXT_PUBLIC_EVIDENCE_API !== "live";
     return <li key={id}><details className="rounded-md border px-2 py-1">

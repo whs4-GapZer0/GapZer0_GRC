@@ -44,6 +44,17 @@ test('partial or missing sources remain unknown without replacing the generated 
   assert.equal(buildControlTaskCards(partial, value => value)[0].count, null);
 });
 
+test('each card displays only its own server descriptions without deriving counts from them', () => {
+  const named = structuredClone(result);
+  named.sections.verification.details = [{ text: '최신 완료 시험 ‘패치 적용 점검’: 통과 상태입니다.', reference_ids: ['r1'] }];
+  named.sections.verification.details_truncated = true;
+  const cards = buildControlTaskCards(named, value => value);
+  assert.deepEqual(cards[1].recordDetails, ['최신 완료 시험 ‘패치 적용 점검’: 통과 상태입니다.']);
+  assert.equal(cards[1].detailsTruncated, true);
+  assert.equal(cards[1].count, 1);
+  assert.equal(cards[0].recordDetails, undefined);
+});
+
 test('before generation counts are unknown and empty results do not claim AI generation', () => {
   const before = buildControlTaskCards(null, value => value);
   assert.ok(before.every(card => card.count === null && !card.aiGenerated));

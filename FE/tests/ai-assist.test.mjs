@@ -36,6 +36,21 @@ test('invalid targets do not request and errors preserve status without provider
   }
 });
 
+test('accepts server-named descriptions with exact counts and validates every detail citation', async () => {
+  const named = structuredClone(result);
+  named.sections.evidence.details = [{ text: '증적 ‘패치 현황 보고서’ 외 6건: 사용 가능 조건을 충족했습니다.', reference_ids: ['r2'] }];
+  named.sections.evidence.details_truncated = false;
+  named.references.r2 = { ...named.references.r1, record_id: '110001000002', label: '증적 연결 · 패치 현황 보고서' };
+  globalThis.fetch = async () => json(named);
+  assert.deepEqual(await generateAi('control', id, crypto.randomUUID()), named);
+  for (const refs of [['r999'], ['r2', 'r2'], []]) {
+    const bad = structuredClone(named);
+    bad.sections.evidence.details[0].reference_ids = refs;
+    globalThis.fetch = async () => json(bad);
+    await assert.rejects(generateAi('control', id, crypto.randomUUID()), error => error.status === 502);
+  }
+});
+
 test('rejects mismatched targets, missing citations, wrong section sets, and unsafe URLs', async () => {
   for (const bad of [{ ...result, target_id: '090001999999' }, { ...result, references: {} },
     { ...result, references: { r1: { ...result.references.r1, href: 'https://evil.test' } } },

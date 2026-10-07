@@ -5,7 +5,12 @@ export const controlSectionKeys = ["evidence", "verification", "improvement", "h
 export const instanceSectionKeys = ["attention", "recent_changes", "upcoming_actions", "priority_controls"] as const;
 const id = z.string().regex(/^\d{12}$/);
 const stamp = z.string().datetime({ offset: true });
-const section = z.object({ summary: z.string().max(400), reference_ids: z.array(z.string().regex(/^r\d+$/)).max(6) }).strict();
+const referenceIds = z.array(z.string().regex(/^r\d+$/)).max(6);
+const section = z.object({
+  summary: z.string().max(400), reference_ids: referenceIds,
+  details: z.array(z.object({ text: z.string().min(1).max(240), reference_ids: referenceIds.min(1) }).strict()).max(8).optional(),
+  details_truncated: z.boolean().optional(),
+}).strict();
 const reference = z.object({
   record_type: z.enum(["evidence", "requests", "verification", "issues", "exceptions", "history", "audit", "priority_controls"]),
   record_id: z.string(), control_id: id, label: z.string(),
@@ -75,7 +80,9 @@ export async function generateAi(target: AiTarget, targetId: string, requestKey:
   const keys = target === "control" ? controlSectionKeys : instanceSectionKeys;
   if (keys.some(key => !(key in result.sections))) throw new AiRequestError(502);
   for (const value of Object.values(result.sections)) {
-    if (new Set(value.reference_ids).size !== value.reference_ids.length || value.reference_ids.some(ref => !result.references[ref])) throw new AiRequestError(502);
+    for (const refs of [value.reference_ids, ...(value.details ?? []).map(detail => detail.reference_ids)]) {
+      if (new Set(refs).size !== refs.length || refs.some(ref => !result.references[ref])) throw new AiRequestError(502);
+    }
   }
   for (const ref of Object.values(result.references)) {
     if (!ref.href.startsWith(`/control-items/${ref.control_id}?tab=`) || target === "control" && ref.control_id !== targetId) throw new AiRequestError(502);

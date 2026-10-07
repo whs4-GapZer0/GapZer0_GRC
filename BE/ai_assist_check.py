@@ -10,8 +10,9 @@ from gapzero.ai_assist.usage import reservation
 from gapzero.errors import ApiProblem
 
 TABLES = ("grc.instances", "grc.instance_controls", "evidence.control_evidence_links",
-          "evidence.evidence_versions", "evidence.evidence_version_reviews", "evidence.evidence_requests",
-          "testing.test_runs", "workflow.issues", "workflow.exceptions", "workflow.control_events",
+          "evidence.evidence_assets", "evidence.evidence_versions", "evidence.evidence_version_reviews", "evidence.evidence_requests",
+          "testing.test_runs", "testing.test_definitions", "testing.test_definition_revisions",
+          "testing.live_verification_snapshot_sources", "workflow.issues", "workflow.exceptions", "workflow.control_events",
           "audit.audit_events", "audit.audit_streams", "ai_assist.requests")
 
 
