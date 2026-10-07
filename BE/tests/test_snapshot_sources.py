@@ -98,7 +98,10 @@ class SnapshotSourceRepositoryTest(unittest.TestCase):
             id=control_id, instance_id=instance_id, common_control_id=self.keys[control_id]["id"],
             control_key=self.keys[control_id]["control_key"], title="fixture", frequency="daily", created_at=NOW,
         )
-        with patch.object(snapshots.storage, "put_bytes", side_effect=self.put):
+        # Indexing fixtures, not judgments: the declared-source contract is
+        # covered by test_source_contract.
+        with patch.object(snapshots.storage, "put_bytes", side_effect=self.put), \
+                patch.object(snapshots.live, "source_contract_gaps", return_value=[]):
             return snapshots._materialize(
                 db, control, collected_at=at, scheduled_for=at, trigger="initial", requested_by=ACTOR,
                 collect=lambda _key: observations, instance_collect=lambda _key, _instance: [],

@@ -2039,6 +2039,15 @@ class SnapshotIntegrationTest(unittest.TestCase):
         self.assertEqual(live.collect_for_instance("GOV-C-06", "030001000001"), [])
 
 
+def _drive_row(instance: str) -> dict[str, str]:
+    """A contract-shaped Drive rule row; retests normalize rows like snapshots."""
+
+    return {
+        "source": "Google Drive", "target": f"ledger-{instance}", "reference": "fixture",
+        "observed_at": "2026-10-07T00:00:00Z", "judgment": "passed", "summary": "fixture",
+    }
+
+
 class RetestIntegrationTest(unittest.TestCase):
     def test_pending_retest_uses_instance_rules_only_for_their_instance(self):
         def answer(text, params):
@@ -2051,9 +2060,9 @@ class RetestIntegrationTest(unittest.TestCase):
         with patch.object(live, "instance_collector_targets", return_value={("GOV-C-06", COMPANY)}), \
              patch.object(retests, "complete_automated", side_effect=lambda conn, run, observations, at: seen.append((run, observations)) or {"test_run_id": run}):
             results = retests.run_pending_automated_retests(ScriptedConnection(answer), collect=lambda key: [],
-                                                            instance_collect=lambda key, instance: [{"judgment": "passed", "instance": instance}])
+                                                            instance_collect=lambda key, instance: [_drive_row(instance)])
         self.assertEqual(results, [{"test_run_id": "160001000001"}])
-        self.assertEqual(seen, [("160001000001", [{"judgment": "passed", "instance": COMPANY}])])
+        self.assertEqual(seen, [("160001000001", [_drive_row(COMPANY)])])
 
     def test_pending_policy_retest_recollects_only_the_chibbo_drive_presence_target(self):
         def answer(text, params):
@@ -2091,13 +2100,13 @@ class RetestIntegrationTest(unittest.TestCase):
             results = retests.run_pending_automated_retests(
                 ScriptedConnection(answer),
                 collect=lambda key: [],
-                instance_collect=lambda key, instance: [{"judgment": "passed", "instance": instance}],
+                instance_collect=lambda key, instance: [_drive_row(instance)],
             )
 
         self.assertEqual(results, [{"test_run_id": "160001000005"}, {"test_run_id": "160001000006"}])
         self.assertEqual(seen, [
-            ("160001000005", [{"judgment": "passed", "instance": COMPANY}]),
-            ("160001000006", [{"judgment": "passed", "instance": SERVICE}]),
+            ("160001000005", [_drive_row(COMPANY)]),
+            ("160001000006", [_drive_row(SERVICE)]),
         ])
 
 

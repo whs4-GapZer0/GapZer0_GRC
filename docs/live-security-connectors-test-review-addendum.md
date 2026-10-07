@@ -403,6 +403,30 @@ SBOM 업로드)는 Chibbo 저장소 작업이다. 그 전까지 Dependency-Track
 * `GET /instance-controls/{id}/verification`의 `live_observation_basis`는 `current`·`outdated`·
   `unknown`이다. `outdated`이면 화면은 결과 위에 "이전 기준의 판정"임을 표시한다.
 
+### 선언된 검증 원천 계약 (WS3, 2026-10-07)
+
+통제의 `pass_criteria`는 `required_sources`에 선언한 원천을 근거로 한다. 수집기가 그중 하나를
+아예 관측하지 않았는데(분기 누락, 정규화에서 버려진 행, 라벨 변경) 나머지 행이 모두 통과면
+통제가 근거 없이 통과한다.
+
+* `RequiredSource.observed_as`는 그 원천에 대해 수집기가 내보내는 관측 `source` 라벨이다(성공·오류
+  행 모두. 없으면 선언 이름). 예: IAM-L-01 `Wazuh Agents` → `Wazuh API`, IEM-C-07 `Microsoft Graph` →
+  `Microsoft Graph sign-ins`·`Microsoft Graph directory audits`·`Graph + Wazuh freshness`.
+  SCF-C-02에는 실제로 쓰던 `Wazuh Agents`(`/agents`)를 원천으로 추가했다.
+* 정기 스냅샷·수동 저장·재수집(`snapshots._collect_observations`)과 자동 재시험이 같은 규칙을 쓴다.
+  통제 단위 수집기가 있는 통제에서 모든 행이 통과인데 선언 원천의 라벨이 하나도 없으면,
+  그 원천마다 `kind=source_contract` 평가 불가 행을 덧붙인다. 이미 개선 필요·평가 불가인 결과는
+  바꾸지 않는다. 인스턴스별 대장 규칙만 쓰는 통제(TVM-C-06 등)는 대상이 아니다.
+* 계약 판정에는 통제 단위 수집기의 행만 쓴다. 인스턴스 대장 행(`Google Drive` 등)이 같은 라벨이어도
+  선언 원천을 대신하지 못한다. IAM-C-02의 두 `Microsoft Graph` 원천은 라벨이 같아 reference 경로로
+  구분한다(`match_reference`). 자동 재시험도 스냅샷과 같이 행을 정규화한 뒤 판정한다.
+* `BE/tests/test_source_contract.py`가 2026-10-07 전수 조사한 통제별 라벨 목록(`EMITTED_LABELS`)을
+  코드와 양방향으로 묶는다. 목록의 라벨이 수집기 코드에서 사라지면(이름 변경) 실패하고, 수집기
+  코드에 목록 밖 라벨 리터럴이 생기면 실패한다. 또 모든 라벨이 선언 원천에 속하는지, 모든 선언
+  원천을 내보내는 수집기가 있는지, 설정 없이 네트워크를 끊고 돌린 수집기가 목록 밖 라벨이나 통과를
+  내지 않는지 확인한다. 라벨을 바꾸면 목록과 `observed_as`를 함께 고친다.
+* 매핑은 통제 단위 수집기가 있는 통제의 판정 기준(`judgment_basis`)에 포함되므로 배포 후 그 통제들의 스냅샷은 재수집된다.
+
 ## 5. 화면 수용 기준
 
 1. 네 대상 도메인의 자동 통제는 고정된 예제 행 대신 API 응답을 표시한다.
