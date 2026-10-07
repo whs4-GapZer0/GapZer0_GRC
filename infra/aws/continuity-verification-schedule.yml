@@ -23,8 +23,8 @@ Resources:
       com.aws.cloudformation.Context:
         why: lets EventBridge start the existing daily verification worker without direct application, database, or secret access
         must:
-          - trust only events.amazonaws.com
-          - allow SendCommand only for the supplied web instance and AWS-RunShellScript document
+          - trust only this stack's EventBridge rule in this account
+          - allow SendCommand only for the supplied web instance and the fixed worker document
         mutable: review-required
     Properties:
       AssumeRolePolicyDocument:
@@ -34,16 +34,49 @@ Resources:
             Principal:
               Service: events.amazonaws.com
             Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                # Built from the rule's fixed name to avoid a circular reference.
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${AWS::StackName}-daily-live-verification'
       Policies:
         - PolicyName: RunOnlyGapZer0DailySnapshot
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              # AWS-RunShellScript would accept any command the rule input
+              # carried.  The fixed document has no parameters and starts only
+              # the existing worker unit.
               - Effect: Allow
                 Action: ssm:SendCommand
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstanceId}'
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DailySnapshotWorkerDocument}'
+
+  DailySnapshotWorkerDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      DocumentFormat: YAML
+      TargetType: /AWS::EC2::Instance
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Start the fixed GapZer0 snapshot worker once for the daily continuity verification.
+        mainSteps:
+          - action: aws:runShellScript
+            name: startSnapshotWorker
+            precondition:
+              StringEquals:
+                - platformType
+                - Linux
+            inputs:
+              timeoutSeconds: '600'
+              runCommand:
+                - systemctl start gapzero-snapshot-worker.service
+      Tags:
+        - Key: Project
+          Value: GapZer0
 
   DailyLiveVerificationSchedule:
     Type: AWS::Events::Rule
@@ -61,9 +94,11 @@ Resources:
       State: ENABLED
       Targets:
         - Id: RunGapZer0SnapshotWorker
-          Arn: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
+          Arn: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DailySnapshotWorkerDocument}'
           RoleArn: !GetAtt DailyLiveVerificationScheduleRole.Arn
-          Input: '{"commands":["systemctl start gapzero-snapshot-worker.service"]}'
+          # Without Input EventBridge forwards the whole event as document
+          # parameters, which a parameterless document rejects.
+          Input: '{}'
           RunCommandParameters:
             RunCommandTargets:
               - Key: InstanceIds

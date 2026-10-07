@@ -26,12 +26,16 @@ jobs:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Scan deployed-image OS lifecycle metadata
     runs-on: ubuntu-24.04
+    # The environment changes this job's OIDC subject, so it can assume only
+    # gapzero-github-report-publisher (ECR read + two report objects) and never
+    # the deployment role, even if a third-party action in this job is compromised.
+    environment: gapzer0-report-publisher
 
     steps:
       - name: Assume the scoped report-publisher role
-        uses: aws-actions/configure-aws-credentials@v5
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
-          role-to-assume: arn:aws:iam::992764023398:role/gapzero-github-deploy
+          role-to-assume: arn:aws:iam::992764023398:role/gapzero-github-report-publisher
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Resolve one complete latest image revision
@@ -63,7 +67,7 @@ jobs:
             | docker login --username AWS --password-stdin "${{ steps.image.outputs.registry }}"
 
       - name: Scan frontend image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.image.outputs.revision }}
@@ -73,7 +77,7 @@ jobs:
           exit-code: '0'
 
       - name: Scan API image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:api-${{ steps.image.outputs.revision }}
@@ -83,7 +87,7 @@ jobs:
           exit-code: '0'
 
       - name: Scan proxy image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:nginx-${{ steps.image.outputs.revision }}

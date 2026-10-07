@@ -39,6 +39,23 @@ Parameters:
     Default: chibbo-dev-tvm-exporter
     AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,64}$'
     Description: The only IAM role allowed to write Chibbo TVM workbooks under exports/tvm/chibbo/.
+  ChibboProwlerScannerRoleName:
+    Type: String
+    Default: chibbo-dev-prowler-scanner
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,64}$'
+    Description: The only IAM role allowed to write Prowler OCSF and Chibbo Trivy reports under exports/prowler/chibbo/ and exports/trivy/chibbo/.
+  GreenboneRuntimeRoleName:
+    Type: String
+    Default: gapzero-greenbone-practice-runtime
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,64}$'
+    Description: The only IAM role allowed to write completed Greenbone reports under exports/greenbone/.
+  GitHubReportPublisherOidcSubject:
+    Type: String
+    Default: repo:whs4-GapZer0@331039235/GapZer0_GRC@1378313896:environment:gapzer0-report-publisher
+    Description: >-
+      Immutable GitHub OIDC subject of the Trivy report jobs. They run in the
+      gapzer0-report-publisher environment, so their token cannot satisfy the
+      deployment role's branch subject and vice versa.
   WebInstanceAmiId:
     Type: AWS::EC2::Image::Id
     Default: ami-0870825cefcaafcc8
@@ -109,8 +126,72 @@ Resources:
         - Key: Project
           Value: GapZer0
 
+  AccessLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: S3 server access logs for the evidence bucket, so every write and delete of evidence is attributable.
+    Properties:
+      BucketName: !Sub 'gapzero-access-logs-${AWS::AccountId}-${AWS::Region}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAccessLogsAfterOneYear
+            Status: Enabled
+            ExpirationInDays: 365
+            NoncurrentVersionExpirationInDays: 30
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  AccessLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt AccessLogBucket.Arn
+              - !Sub '${AccessLogBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+          - Sid: S3ServerAccessLogsFromEvidenceBucketOnly
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${AccessLogBucket.Arn}/evidence-bucket/*'
+            Condition:
+              ArnLike:
+                # Built from the fixed name to avoid a circular reference.
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:s3:::gapzero-evidence-${AWS::AccountId}-${AWS::Region}'
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
   EvidenceBucket:
     Type: AWS::S3::Bucket
+    DependsOn: AccessLogBucketPolicy
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Metadata:
@@ -129,6 +210,9 @@ Resources:
             Status: Enabled
             ExpirationInDays: 1
             NoncurrentVersionExpirationInDays: 1
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogBucket
+        LogFilePrefix: evidence-bucket/
       OwnershipControls:
         Rules:
           - ObjectOwnership: BucketOwnerEnforced
@@ -147,7 +231,10 @@ Resources:
     Type: AWS::S3::BucketPolicy
     Metadata:
       com.aws.cloudformation.Context:
-        Description: Denies any request that does not use HTTPS, and TVM export writes by anyone but the Chibbo exporter role.
+        Description: >-
+          Denies non-HTTPS requests and binds every evidence prefix to the one
+          source that produces it, so a compromised or misconfigured principal
+          cannot plant evidence for another source or erase evidence history.
     Properties:
       Bucket: !Ref EvidenceBucket
       PolicyDocument:
@@ -173,6 +260,64 @@ Resources:
             Condition:
               ArnNotEquals:
                 aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ChibboTvmExporterRoleName}'
+          - Sid: OnlyChibboScannerWritesProwlerAndChibboTrivyExports
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource:
+              - !Sub '${EvidenceBucket.Arn}/exports/prowler/chibbo/*'
+              - !Sub '${EvidenceBucket.Arn}/exports/trivy/chibbo/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ChibboProwlerScannerRoleName}'
+          - Sid: OnlyGreenboneExporterWritesGreenboneExports
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${EvidenceBucket.Arn}/exports/greenbone/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${GreenboneRuntimeRoleName}'
+          - Sid: OnlyReportPublisherWritesGrcTrivyReports
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !GetAtt GitHubReportPublisherRole.Arn
+          - Sid: OnlyKnownSourcesWriteEvidenceObjects
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - s3:PutObject
+              - s3:DeleteObject
+            Resource: !Sub '${EvidenceBucket.Arn}/evidence/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !GetAtt WebRuntimeRole.Arn
+                  - !GetAtt GitHubReportPublisherRole.Arn
+          - Sid: OnlyKnownSourcesWriteExports
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${EvidenceBucket.Arn}/exports/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !GetAtt WebRuntimeRole.Arn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ChibboTvmExporterRoleName}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ChibboProwlerScannerRoleName}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${GreenboneRuntimeRoleName}'
+          - Sid: DenyPermanentEvidenceVersionDeletion
+            # Evidence Versions record the S3 VersionId they point to.  A
+            # delete marker keeps that version; only DeleteObjectVersion would
+            # destroy it, and no GapZer0 workflow needs that.
+            Effect: Deny
+            Principal: '*'
+            Action: s3:DeleteObjectVersion
+            Resource: !Sub '${EvidenceBucket.Arn}/evidence/*'
 
   ApplicationDatabaseSecret:
     Type: AWS::SecretsManager::Secret
@@ -570,13 +715,136 @@ Resources:
         - !GetAtt DatabaseSecurityGroup.GroupId
       PubliclyAccessible: false
       MultiAZ: false
-      BackupRetentionPeriod: 1
+      # Seven days of point-in-time recovery; AWS Backup below keeps a
+      # separate daily recovery point for 35 days.
+      BackupRetentionPeriod: 7
       AutoMinorVersionUpgrade: true
-      DeletionProtection: false
+      DeletionProtection: true
       CopyTagsToSnapshot: true
       Tags:
         - Key: Name
           Value: gapzero-rds
+        - Key: Project
+          Value: GapZer0
+
+  BackupVault:
+    Type: AWS::Backup::BackupVault
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BackupVaultName: gapzero-backup-vault
+      # Governance-mode vault lock: a recovery point cannot be deleted before
+      # seven days even by an administrator, unless the lock itself is removed.
+      LockConfiguration:
+        MinRetentionDays: 7
+      AccessPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyManualRecoveryPointDeletion
+            # Recovery points expire through the plan's lifecycle only.
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - backup:DeleteRecoveryPoint
+              - backup:UpdateRecoveryPointLifecycle
+            Resource: '*'
+      BackupVaultTags:
+        Project: GapZer0
+
+  BackupServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: gapzero-backup-service
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores'
+
+  DatabaseBackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: gapzero-rds-daily
+        BackupPlanRule:
+          # 07:00 KST.  RDS picks its automated backup window inside
+          # 13:00-21:00 UTC in this Region; AWS Backup delays or fails an RDS
+          # job that starts in or near that window.
+          - RuleName: daily-0700-kst
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(0 22 * * ? *)
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 180
+            Lifecycle:
+              DeleteAfterDays: 35
+            RecoveryPointTags:
+              Project: GapZer0
+      BackupPlanTags:
+        Project: GapZer0
+
+  DatabaseBackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref DatabaseBackupPlan
+      BackupSelection:
+        SelectionName: gapzero-rds
+        IamRoleArn: !GetAtt BackupServiceRole.Arn
+        Resources:
+          - !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:${Database}'
+
+  GitHubReportPublisherRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          Used only by the Trivy secret and EOL report workflows. It can read
+          the GapZer0 images and write two report objects; it cannot deploy,
+          start compute, run commands or write deployment configuration.
+    Properties:
+      RoleName: gapzero-github-report-publisher
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubActionsOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubReportPublisherOidcSubject
+      Policies:
+        - PolicyName: PublishTrivyReportsOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AuthenticateToEcr
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: ReadOnlyGapZer0ImageForTrivy
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:DescribeImages
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !GetAtt EcrRepository.Arn
+              - Sid: PublishOnlyTrivyReports
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${EvidenceBucket.Arn}/evidence/trivy/secret/latest.json'
+                  - !Sub '${EvidenceBucket.Arn}/evidence/trivy/eol/latest.json'
+      Tags:
         - Key: Project
           Value: GapZer0
 
@@ -616,22 +884,7 @@ Resources:
                   - ecr:PutImage
                   - ecr:UploadLayerPart
                 Resource: !GetAtt EcrRepository.Arn
-              - Sid: ReadOnlyGapZer0ImageForTrivy
-                Effect: Allow
-                Action:
-                  - ecr:BatchCheckLayerAvailability
-                  - ecr:BatchGetImage
-                  - ecr:DescribeImages
-                  - ecr:GetDownloadUrlForLayer
-                Resource: !GetAtt EcrRepository.Arn
-              - Sid: PublishOnlyTrivySecretReport
-                Effect: Allow
-                Action: s3:PutObject
-                Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/secret/latest.json'
-              - Sid: PublishOnlyTrivyEolReport
-                Effect: Allow
-                Action: s3:PutObject
-                Resource: !Sub '${EvidenceBucket.Arn}/evidence/trivy/eol/latest.json'
+              # Trivy reports are published by gapzero-github-report-publisher.
               - Sid: StartAndInspectOnlyGapZer0Compute
                 Effect: Allow
                 Action:
@@ -692,3 +945,12 @@ Outputs:
   ApplicationDatabaseSecretArn:
     Description: App-only database secret the EC2 runtime role is allowed to read.
     Value: !Ref ApplicationDatabaseSecret
+  GitHubReportPublisherRoleArn:
+    Description: Role assumed only by the Trivy report workflows.
+    Value: !GetAtt GitHubReportPublisherRole.Arn
+  AccessLogBucketName:
+    Description: Server access logs of the evidence bucket.
+    Value: !Ref AccessLogBucket
+  BackupVaultName:
+    Description: AWS Backup vault holding daily RDS recovery points (CON-C-01/CON-C-07 source).
+    Value: !Ref BackupVault

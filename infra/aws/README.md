@@ -6,11 +6,25 @@ workflow:
 - `gapzero-web`: Amazon Linux 2023 `t3.micro`, HTTP only, no SSH ingress.
 - `gapzero-rds`: private, single-AZ PostgreSQL `db.t3.micro`, 20 GiB gp3.
   Its RDS-managed administrator secret is used only for a one-time database
-  bootstrap; normal API runtime access is an app-only secret.
+  bootstrap; normal API runtime access is an app-only secret. Deletion
+  protection is on, automated backups are kept for 7 days, and the
+  `gapzero-rds-daily` AWS Backup plan keeps a daily recovery point for 35 days
+  in `gapzero-backup-vault` (07:00 KST, outside the RDS automated backup
+  window). The vault's access policy denies manual deletion and a governance
+  vault lock keeps every point for at least 7 days; an administrator can
+  still remove both, so restrict `backup:DeleteBackupVaultLockConfiguration`
+  and `backup:PutBackupVaultAccessPolicy`.
+  Application and migration connections verify the server certificate
+  (`sslmode=verify-full`) against the bundled ap-northeast-2 RDS root CAs in
+  `BE/certs/`.
 - `gapzero-evidence-<account>-<region>`: private, versioned SSE-S3 storage.
   Public access is blocked and a bucket policy denies non-TLS access. Objects
   belong under `evidence/` or `exports/`; both current and non-current
-  `exports/` versions expire after one day.
+  `exports/` versions expire after one day. The bucket policy binds each
+  prefix to its single writer (runtime role, report publisher, Chibbo TVM
+  exporter, Chibbo Prowler scanner, Greenbone lab) and denies
+  `s3:DeleteObjectVersion` under `evidence/`. Server access logs go to
+  `gapzero-access-logs-<account>-<region>/evidence-bucket/`.
 - `gapzero/application-db`: a generated `gapzero_app` login secret. The EC2
   runtime role can read this secret but cannot read the RDS master secret.
 - `gapzero/runtime-deployment-configuration`: TLS, SAML metadata, and
@@ -38,7 +52,32 @@ configuration to Secrets Manager before invoking the document.
 - `/opt/gapzero/auth/session-secret`: a 64-character Flask session-signing
   secret generated on the EC2 host at first application deployment. It is not
   stored in GitHub, the image, or an AWS secret store.
-- two narrowly scoped roles for the EC2 runtime and GitHub OIDC deployment.
+- narrowly scoped roles for the EC2 runtime, GitHub OIDC deployment
+  (`gapzero-github-deploy`, main-branch subject) and Trivy report publishing
+  (`gapzero-github-report-publisher`, `gapzer0-report-publisher` environment
+  subject). The report workflows cannot assume the deployment role, and the
+  deployment role cannot write report objects. Every workflow action is pinned
+  to a commit SHA.
+
+## Account security baseline
+
+`account-security-baseline.yml` is a separate stack for account-level audit
+controls that IEM-C-07 and SCF-C-01 judge:
+
+- `gapzero-management-trail`: multi-Region, read and write management events,
+  log file validation, delivered to `gapzero-cloudtrail-<account>-<region>`.
+  That bucket is created with Object Lock (GOVERNANCE, `LogRetentionDays`,
+  default 365), versioning and a policy that lets only this trail write.
+- `EnableGuardDuty=true` creates a GuardDuty detector. Check
+  `aws guardduty list-detectors` first; an existing detector must be enabled
+  with `update-detector` instead.
+- `EnableConfigRules=true` adds managed rules for the multi-Region trail,
+  account-level S3 Block Public Access, closed default security groups and
+  VPC Flow Logs. They use the Chibbo-owned configuration recorder, so agree
+  its scope with the owner first.
+
+Account-level S3 Block Public Access has no CloudFormation resource; turn it
+on with `aws s3control put-public-access-block` (see the remediation runbook).
 
 `snapshot-scheduler.yml` moves the periodic live-verification trigger out of
 the EC2 host. It creates one EventBridge Scheduler schedule that calls a fixed
@@ -85,7 +124,10 @@ package/FIM baseline are in `docs/wazuh-scf-iem-integration.md`.
 
 `continuity-verification-schedule.yml` is deliberately a separate, small
 CloudFormation stack. It invokes only the existing `gapzero-snapshot-worker`
-systemd service through SSM once per day at 09:00 KST (00:00 UTC). Keeping it
+systemd service through SSM once per day at 09:00 KST (00:00 UTC), using its
+own parameterless SSM document; the EventBridge role trusts only this stack's
+rule (`aws:SourceArn`, `aws:SourceAccount`) and cannot run arbitrary shell
+commands. Keeping it
 separate prevents the live-verification schedule from inheriting unrelated
 bootstrap-stack drift. Deploy it only after the application release containing
 the CON-C-07 collector and its database migration is live. Its sole parameter

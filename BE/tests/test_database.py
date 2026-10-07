@@ -1,3 +1,4 @@
+import hashlib
 import os
 import unittest
 from unittest.mock import patch
@@ -6,6 +7,7 @@ from botocore.exceptions import ClientError
 
 from database import (
     MIGRATIONS_DIRECTORY,
+    RDS_CA_BUNDLE,
     connect,
     database_settings,
     inspect_database,
@@ -157,7 +159,7 @@ class DatabaseConfigurationTest(unittest.TestCase):
         self.assertNotIn("sensitive detail", str(error.exception))
 
     @patch("database.psycopg.connect")
-    def test_connect_requires_tls(self, connection_factory) -> None:
+    def test_connect_verifies_the_rds_certificate_and_host(self, connection_factory) -> None:
         settings = {
             "AWS_REGION": "ap-northeast-2",
             "DB_HOST": "database.example.internal",
@@ -165,7 +167,8 @@ class DatabaseConfigurationTest(unittest.TestCase):
             "DB_SECRET_ARN": "application-secret",
         }
 
-        connect(settings, {"username": "gapzero_app", "password": "not-logged"}, "gapzero")
+        with patch.dict(os.environ, {}, clear=True):
+            connect(settings, {"username": "gapzero_app", "password": "not-logged"}, "gapzero")
 
         connection_factory.assert_called_once_with(
             host="database.example.internal",
@@ -173,8 +176,14 @@ class DatabaseConfigurationTest(unittest.TestCase):
             user="gapzero_app",
             password="not-logged",
             connect_timeout=10,
-            sslmode="require",
+            sslmode="verify-full",
+            sslrootcert=str(RDS_CA_BUNDLE),
         )
+
+    def test_bundled_rds_ca_holds_the_ap_northeast_2_roots(self) -> None:
+        bundle = RDS_CA_BUNDLE.read_text(encoding="ascii")
+        self.assertEqual(bundle.count("-----BEGIN CERTIFICATE-----"), 3)
+        self.assertEqual(hashlib.sha256(RDS_CA_BUNDLE.read_bytes()).hexdigest(), "913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229")
 
     def test_role_password_statement_escapes_password_as_a_literal(self) -> None:
         statement = role_password_statement("CREATE", "gapzero_app", "pass'word")

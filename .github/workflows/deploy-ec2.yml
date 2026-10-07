@@ -43,10 +43,10 @@ jobs:
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Assume the GitHub OIDC deployment role
-        uses: aws-actions/configure-aws-credentials@v5
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
           # This role is created by infra/aws/bootstrap.yml. The account ID is
           # an identifier, not a credential; no long-lived AWS secret is kept
@@ -270,7 +270,7 @@ jobs:
           {
             echo '### GapZer0 deployed'
             echo
-            echo "- Current HTTP endpoint: http://${public_ip}"
+            echo "- Instance public IP: ${public_ip} (the proxy answers only the HTTPS domain below; bare-IP requests are dropped)"
             echo "- HTTPS endpoint: https://${PUBLIC_DOMAIN}"
             echo "- EC2 and RDS remain running after deployment. Stop them manually only when planned maintenance or cost control requires it."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -40,6 +40,16 @@ Parameters:
     ConstraintDescription: Must be the existing private GapZer0 evidence bucket name.
     Description: Existing private evidence bucket that receives completed Greenbone GMP XML reports.
 
+  GreenboneSecretName:
+    Type: String
+    Default: gapzero/greenbone-practice
+    AllowedPattern: '^[A-Za-z0-9/_+=.@-]{1,256}$'
+    Description: >-
+      Dedicated secret holding only GREENBONE_GMP_USERNAME, GREENBONE_GMP_PASSWORD
+      and GREENBONE_TASK_ID (or GREENBONE_REPORT_ID). The lab host must never
+      read the shared gapzero/security-connectors secret, which holds every
+      other provider's credentials.
+
 Resources:
   GreenboneSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -88,12 +98,12 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: ReadOnlyGreenboneConnectorSecret
+              - Sid: ReadOnlyDedicatedGreenboneSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                # The secret is independently managed by the GapZer0 runtime;
-                # this temporary practice stack must never create or rotate it.
-                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+                # Operator-managed; this temporary stack never creates or
+                # rotates it.  Secrets Manager appends a 6-character suffix.
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GreenboneSecretName}-??????'
               - Sid: WriteOnlyGreenboneEvidenceExports
                 Effect: Allow
                 Action:
@@ -190,7 +200,7 @@ Resources:
           StateDirectory=greenbone-export
           Environment=AWS_REGION=${AWS::Region}
           Environment=EVIDENCE_BUCKET=${EvidenceBucketName}
-          Environment=CONNECTOR_SECRET_ID=gapzero/security-connectors
+          Environment=CONNECTOR_SECRET_ID=${GreenboneSecretName}
           Environment=GREENBONE_COMPOSE_FILE=/opt/greenbone/compose.yaml
           Environment=STATE_DIRECTORY=/var/lib/greenbone-export
           ExecStart=/opt/greenbone/export-completed-report.sh

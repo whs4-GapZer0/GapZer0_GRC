@@ -1,0 +1,223 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Account-level audit baseline owned by GapZer0: a multi-Region management
+  event CloudTrail trail with a dedicated, versioned, Object Lock protected log
+  bucket and log file validation, plus optional GuardDuty and AWS Config rules
+  that detect regression of the 2026-10-06 security review findings.
+
+Metadata:
+  com.aws.cloudformation.Context:
+    ref:
+      - at: infra/aws/README.md
+        has: account security baseline deployment order
+        scope: stack
+
+Parameters:
+  TrailName:
+    Type: String
+    Default: gapzero-management-trail
+    AllowedPattern: '^[A-Za-z0-9._-]{3,128}$'
+    Description: Name of the multi-Region management event trail.
+  LogRetentionDays:
+    Type: Number
+    Default: 365
+    MinValue: 90
+    MaxValue: 3650
+    Description: >-
+      Object Lock (GOVERNANCE) retention for every delivered log file. No
+      GapZer0 workload role can bypass it; an administrator holding
+      s3:BypassGovernanceRetention still can, so restrict that permission.
+  EnableGuardDuty:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Create a GuardDuty detector in this Region. Set true only after
+      `aws guardduty list-detectors` returns no detector; an existing detector
+      makes stack creation fail and must be enabled with update-detector.
+  EnableConfigRules:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Create AWS Config managed rules. Requires the account's existing
+      configuration recorder (owned by the Chibbo foundation) to be recording.
+      Agree the recorder scope with its owner before enabling.
+
+Conditions:
+  CreateGuardDuty: !Equals [!Ref EnableGuardDuty, 'true']
+  CreateConfigRules: !Equals [!Ref EnableConfigRules, 'true']
+
+Resources:
+  TrailLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'gapzero-cloudtrail-${AWS::AccountId}-${AWS::Region}'
+      # Object Lock can only be enabled cleanly when the bucket is created.
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: !Ref LogRetentionDays
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          # Locked versions cannot be removed early; these rules only clean up
+          # after the retention period has passed.
+          - Id: ExpireAfterRetention
+            Status: Enabled
+            ExpirationInDays: !Ref LogRetentionDays
+            NoncurrentVersionExpirationInDays: 30
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: ManagementEventAuditTrail
+
+  TrailLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TrailLogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt TrailLogBucket.Arn
+              - !Sub '${TrailLogBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+          - Sid: CloudTrailAclCheck
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt TrailLogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${TrailName}'
+          - Sid: CloudTrailWriteOnlyThisTrail
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${TrailLogBucket.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${TrailName}'
+          - Sid: DenyEveryOtherWriter
+            # Only CloudTrail delivers log files; nobody may add or replace one.
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${TrailLogBucket.Arn}/*'
+            Condition:
+              StringNotEquals:
+                aws:PrincipalServiceName: cloudtrail.amazonaws.com
+
+  ManagementTrail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: TrailLogBucketPolicy
+    Properties:
+      TrailName: !Ref TrailName
+      S3BucketName: !Ref TrailLogBucket
+      IsLogging: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+      EventSelectors:
+        - ReadWriteType: All
+          IncludeManagementEvents: true
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  GuardDutyDetector:
+    Type: AWS::GuardDuty::Detector
+    Condition: CreateGuardDuty
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: ONE_HOUR
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  MultiRegionTrailRule:
+    Type: AWS::Config::ConfigRule
+    Condition: CreateConfigRules
+    Properties:
+      ConfigRuleName: gapzero-multi-region-cloudtrail-enabled
+      Description: At least one multi-Region trail records read and write management events.
+      Source:
+        Owner: AWS
+        SourceIdentifier: MULTI_REGION_CLOUD_TRAIL_ENABLED
+      InputParameters:
+        readWriteType: ALL
+      MaximumExecutionFrequency: TwentyFour_Hours
+
+  AccountPublicAccessBlockRule:
+    Type: AWS::Config::ConfigRule
+    Condition: CreateConfigRules
+    Properties:
+      ConfigRuleName: gapzero-s3-account-public-access-blocks
+      Description: All four account-level S3 Block Public Access settings are on.
+      Source:
+        Owner: AWS
+        SourceIdentifier: S3_ACCOUNT_LEVEL_PUBLIC_ACCESS_BLOCKS_PERIODIC
+      MaximumExecutionFrequency: TwentyFour_Hours
+
+  DefaultSecurityGroupClosedRule:
+    Type: AWS::Config::ConfigRule
+    Condition: CreateConfigRules
+    Properties:
+      ConfigRuleName: gapzero-vpc-default-security-group-closed
+      Description: Default security groups allow no inbound or outbound traffic.
+      Scope:
+        ComplianceResourceTypes:
+          - AWS::EC2::SecurityGroup
+      Source:
+        Owner: AWS
+        SourceIdentifier: VPC_DEFAULT_SECURITY_GROUP_CLOSED
+
+  VpcFlowLogsEnabledRule:
+    Type: AWS::Config::ConfigRule
+    Condition: CreateConfigRules
+    Properties:
+      ConfigRuleName: gapzero-vpc-flow-logs-enabled
+      Description: Every VPC has an ALL-traffic flow log.
+      Source:
+        Owner: AWS
+        SourceIdentifier: VPC_FLOW_LOGS_ENABLED
+      InputParameters:
+        trafficType: ALL
+      MaximumExecutionFrequency: TwentyFour_Hours
+
+Outputs:
+  TrailArn:
+    Description: Multi-Region management event trail judged by IEM-C-07.
+    Value: !GetAtt ManagementTrail.Arn
+  TrailLogBucketName:
+    Description: Object Lock protected log bucket that only CloudTrail writes to.
+    Value: !Ref TrailLogBucket

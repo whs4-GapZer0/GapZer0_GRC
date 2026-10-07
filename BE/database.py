@@ -25,6 +25,12 @@ from psycopg import sql
 # and non-API contributors can work on the database without editing BE code.
 MIGRATIONS_DIRECTORY = Path(__file__).resolve().parents[1] / "database" / "migrations"
 REQUIRED_ENVIRONMENT = ("AWS_REGION", "DB_HOST", "DB_NAME", "DB_SECRET_ARN")
+# Amazon RDS root CAs for ap-northeast-2 (RSA2048/RSA4096/ECC384 G1), from
+# https://truststore.pki.rds.amazonaws.com/ap-northeast-2/ap-northeast-2-bundle.pem
+# SHA-256 913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229.
+# "require" encrypts but accepts any certificate; verify-full also checks
+# that the server is the RDS endpoint named in DB_HOST.
+RDS_CA_BUNDLE = Path(__file__).resolve().parent / "certs" / "rds-ap-northeast-2-bundle.pem"
 APPLICATION_SCHEMA = "gapzero"
 
 
@@ -64,6 +70,20 @@ def load_secret(secret_id: str, region: str) -> dict[str, str]:
     return {"username": username, "password": password}
 
 
+def tls_settings() -> dict[str, str]:
+    """TLS options for a deployed RDS connection.
+
+    DB_SSLMODE / DB_SSLROOTCERT override the defaults only for an explicit,
+    reviewed exception (for example a non-RDS test endpoint).
+    """
+
+    mode = os.environ.get("DB_SSLMODE", "").strip() or "verify-full"
+    settings = {"sslmode": mode}
+    if mode in {"verify-ca", "verify-full"}:
+        settings["sslrootcert"] = os.environ.get("DB_SSLROOTCERT", "").strip() or str(RDS_CA_BUNDLE)
+    return settings
+
+
 def connect(settings: dict[str, str], credentials: dict[str, str], database: str) -> psycopg.Connection[Any]:
     """Connect without emitting credentials in logs or exception messages."""
 
@@ -73,7 +93,7 @@ def connect(settings: dict[str, str], credentials: dict[str, str], database: str
         user=credentials["username"],
         password=credentials["password"],
         connect_timeout=10,
-        sslmode="require",
+        **tls_settings(),
     )
 
 
