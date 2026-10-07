@@ -934,9 +934,13 @@ def _collect_observations(
     source_version_ids = tuple(sorted({value for value in (source_evidence_versions or {}).get(source_key, ()) if isinstance(value, str) and value}))
     if control.control_key in live.tvm.ROLES and instance_collect is None and source_version_ids:
         by_instance = lambda key, instance: live.tvm.collect_saved(connection, key, instance, source_version_ids, collected_at)
-    observations = _safe_observations([*collect(control.control_key), *by_instance(control.control_key, control.instance_id)])
+    control_rows = _safe_observations(collect(control.control_key))
+    observations = _safe_observations([*control_rows, *by_instance(control.control_key, control.instance_id)])
     # A declared source that produced no row cannot leave the control passed.
-    observations = _safe_observations([*observations, *live.source_contract_gaps(control.control_key, observations, observed_at=collected_at)])
+    observations = _safe_observations([
+        *observations,
+        *live.source_contract_gaps(control.control_key, observations, control_observations=control_rows, observed_at=collected_at),
+    ])
     if source_error := (source_evidence_errors or {}).get(source_key):
         observations = _safe_observations([
             *observations,

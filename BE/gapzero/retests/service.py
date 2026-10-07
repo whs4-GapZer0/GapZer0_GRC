@@ -16,6 +16,7 @@ from gapzero import ids, issue_closure
 from gapzero.auth import Caller
 from gapzero.authorization import can_read, capabilities, issue_assignee, require_issue_executor
 from gapzero.errors import ApiProblem
+from gapzero.verification.connector_contract import normalize_observations
 
 Connection = psycopg.Connection[dict[str, Any]]
 
@@ -1016,9 +1017,11 @@ def run_pending_automated_retests(
         scoped = bool(instance_id) and live.has_instance_collector(control_key, instance_id, targets)
         if control_key not in live.COLLECTORS and not scoped:
             continue
-        observations = [*collect(control_key), *(instance_collect(control_key, instance_id) if scoped else [])]
-        # The same declared-source contract as a scheduled snapshot.
-        observations += live.source_contract_gaps(control_key, observations, observed_at=completed_at)
+        # Normalized and held to the declared-source contract exactly as a
+        # scheduled snapshot of the same collection would be.
+        control_rows = normalize_observations(collect(control_key))
+        observations = normalize_observations([*control_rows, *(instance_collect(control_key, instance_id) if scoped else [])])
+        observations += live.source_contract_gaps(control_key, observations, control_observations=control_rows, observed_at=completed_at)
         result = complete_automated(connection, item["test_run_id"], observations, completed_at)
         if result is not None:
             results.append(result)

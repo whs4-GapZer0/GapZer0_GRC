@@ -20,7 +20,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
@@ -116,16 +116,28 @@ class RequiredSource:
     ``observed_as`` lists the observation ``source`` labels the collectors
     emit for this declared source (success and error rows); by default the
     declared name itself.  :func:`source_contract_gaps` treats the source as
-    observed when any of them appears.
+    observed when any of them appears.  With ``match_reference`` a row
+    carrying the declared name itself counts only when its reference starts
+    with the declared reference: IAM-C-02's two Microsoft Graph sources share
+    that label.
     """
 
     source: str
     reference: str
     observed_as: tuple[str, ...] = ()
+    match_reference: bool = False
 
     @property
     def labels(self) -> tuple[str, ...]:
         return self.observed_as or (self.source,)
+
+    def observed_by(self, row: Mapping[str, Any]) -> bool:
+        label = row.get("source")
+        if label not in self.labels:
+            return False
+        if self.match_reference and label == self.source:
+            return str(row.get("reference") or "").startswith(self.reference)
+        return True
 
 
 @dataclass(frozen=True)
@@ -171,8 +183,8 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         pass_criteria="root 계정과 모든 특권·원격접속 계정에 MFA가 등록되고, 제외 대상 없이 모든 사용자·애플리케이션에 MFA를 요구하는 Conditional Access 정책(또는 보안 기본값)이 활성화되어야 합니다.",
         required_sources=(
             RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
-            RequiredSource("Microsoft Graph", "/reports/authenticationMethods/userRegistrationDetails", observed_as=("Microsoft Graph", "Microsoft Graph authentication methods")),
-            RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies", observed_as=("Microsoft Graph", "Microsoft Graph security defaults")),
+            RequiredSource("Microsoft Graph", "/reports/authenticationMethods/userRegistrationDetails", observed_as=("Microsoft Graph", "Microsoft Graph authentication methods"), match_reference=True),
+            RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies", observed_as=("Microsoft Graph", "Microsoft Graph security defaults"), match_reference=True),
         ),
     ),
     "IAM-C-03": ControlProfile(
@@ -477,9 +489,14 @@ def judgment_basis(control_key: str) -> str | None:
         "method": profile.method,
         "sample": profile.sample,
         "pass_criteria": profile.pass_criteria,
-        "required_sources": [[item.source, item.reference, list(item.labels)] for item in profile.required_sources],
+        "required_sources": [
+            # The declared-source contract applies only to control-keyed
+            # collectors, so only their bases carry its mapping.
+            [item.source, item.reference, list(item.labels), item.match_reference] if control_key in COLLECTORS else [item.source, item.reference]
+            for item in profile.required_sources
+        ],
         "revision": profile.revision,
-        "source_contract": SOURCE_CONTRACT_VERSION,
+        **({"source_contract": SOURCE_CONTRACT_VERSION} if control_key in COLLECTORS else {}),
         "collectors": [_collector_identity(item) for item in COLLECTORS.get(control_key, ())],
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return "sha256:" + sha256(canonical.encode("utf-8")).hexdigest()
@@ -493,6 +510,7 @@ def source_contract_gaps(
     control_key: str,
     observations: list[dict[str, Any]],
     *,
+    control_observations: list[dict[str, Any]] | None = None,
     observed_at: datetime | None = None,
 ) -> list[dict[str, str]]:
     """Inconclusive rows for declared sources a would-be pass never observed.
@@ -505,7 +523,9 @@ def source_contract_gaps(
     Only results that would otherwise pass are completed; a failure or an
     inconclusive row already keeps the control from passing.  Controls judged
     only by instance-scoped ledger rules declare descriptive sources and are
-    not checked.
+    not checked.  ``control_observations`` are the control-keyed collectors'
+    rows: only they can show a declared source, so an instance ledger row
+    that happens to share a label (``Google Drive``) cannot stand in for one.
     """
 
     profile = CONTROL_PROFILES.get(control_key)
@@ -513,12 +533,12 @@ def source_contract_gaps(
         return []
     if {item.get("judgment") for item in observations} != {"passed"}:
         return []
-    seen = {item.get("source") for item in observations}
+    evidence = observations if control_observations is None else control_observations
     at = (observed_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     gaps: list[dict[str, str]] = []
     reported: set[tuple[str, str]] = set()
     for required in profile.required_sources:
-        if not seen.isdisjoint(required.labels) or (required.source, required.reference) in reported:
+        if any(required.observed_by(row) for row in evidence) or (required.source, required.reference) in reported:
             continue
         reported.add((required.source, required.reference))
         gaps.append({
