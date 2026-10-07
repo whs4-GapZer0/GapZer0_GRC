@@ -11,7 +11,7 @@ API 계약은 [운영 GRC API 명세 7.2](./gapzero-production-api-spec-v1.md#72
 | `/controls` | `GET /api/v1/frameworks`로 조회한 서버의 `latest_release_id`를 사용해 최신 release 화면으로 이동 |
 | `/framework-releases/{releaseId}` | 해당 release의 메타데이터·분류·통제 목록 조회 |
 | 추적성 보기 | 프레임워크별 release 버전·상태·발행일·시행일 및 최신/현재 표시. 선택한 release의 카탈로그로 이동 |
-| 통제 요약 Sheet | 카탈로그 응답의 통제명·운영 문장·도메인·담당 역할·매핑·생성 통제 수 표시 |
+| 통제 상세 Sheet | 목록 요약을 즉시 표시하고 상세 API로 통제 목적·적용 조건·운영·평가 기준·매핑 보완 설명 조회 |
 
 프레임워크 선택은 `framework_key`가 `gapzero` 또는 `gapzero-framework`인 후보가 하나면 이를 우선하며, 전체 후보가 하나인 경우에도 자동 선택한다. 여러 후보가 모호하면 선택 화면을 제공한다. 최신 ID가 없거나 발행본 목록과 일치하지 않으면 버전 문자열이나 배열 순서로 대체 추정하지 않는다.
 
@@ -35,7 +35,11 @@ API 계약은 [운영 GRC API 명세 7.2](./gapzero-production-api-spec-v1.md#72
 
 표의 Control ID·통제명·운영 문장은 긴 문자열을 줄바꿈하고, 필터·검색 영역은 컨테이너 너비에 따라 재배치한다. 표는 독립 가로 스크롤을 사용한다. 처리 경로가 없는 목업 `변경 제안` 버튼은 제공하지 않는다.
 
-현재 FE의 통제 선택은 **release 응답 안의 요약 정보로 Sheet를 여는 방식**이다. 아래의 상세 전용 API와 생성된 instance control 목록 API는 BE에 구현되어 있으나 이 Sheet에서는 아직 호출하지 않는다. 따라서 세부 운영·평가 기준이나 실제 관계 목록을 표시하는 기능과 구분한다. `/control-items/{itemId}`는 운영 통제 인스턴스 상세 경로이며 Framework Release의 Common Control 상세 API와 다른 리소스다.
+통제를 선택하면 목록 응답의 요약으로 Sheet를 열고 `GET /api/v1/framework-releases/{releaseId}/{controlId}`를 조회한다. 표시용 코드 대신 현재 release와 Common Control의 숫자 ID를 사용하며, 응답의 두 ID가 요청과 일치하는지 검사한다. 패널을 닫거나 선택 통제가 바뀌면 이전 요청을 취소하고 이전 상세 내용을 표시하지 않는다.
+
+상세 패널은 v0.1의 16개 속성을 표시한다. 통제 ID·명칭·분류·도메인·목적·요구사항·적용 조건·담당 역할·협업 역할·ISMS-P/CSF 매핑을 확인할 수 있다. 운영·평가 기준은 `Implementation Guide`, `Assessment Questions`, `Evidence` 세 항목을 기본적으로 펼쳐 제공하고 각각 접을 수 있다. `ISMS-P Limitation`, `CSF Coverage`는 별도의 매핑 보완 설명에서 펼쳐 확인한다. 원문의 줄바꿈과 전체 문장을 유지하며, 상세 API에 없는 선택 항목이나 빈 문자열은 `미등록`으로 표시한다. 정적 목업 카탈로그로 내용을 대체하지 않는다.
+
+상세 조회 로딩·오류 상태는 목록 요약과 구분한다. 오류 시 요약만 표시된 상태임을 안내하고 재시도를 제공하며, 인증 오류에는 기존 로그인 경로를 제공한다. 생성 통제 수는 상세 응답의 값이 있으면 사용하고 없으면 목록 응답 값을 유지한다. 생성된 instance control **목록** API는 아직 이 패널에 연결하지 않는다. `/control-items/{itemId}`는 운영 통제 인스턴스 상세 경로이며 Framework Release의 Common Control 상세 API와 다른 리소스다.
 
 ## 3. 조회 API
 
@@ -87,14 +91,15 @@ BE 오류는 `application/problem+json`, 조회 응답은 `private, no-store` �
 | FE 진입·release 페이지 | [controls/page.tsx](../FE/app/controls/page.tsx), [framework-release-page.tsx](../FE/components/framework-release-page.tsx) |
 | 최신 release·이력 탐색 | [framework-navigation.tsx](../FE/components/framework-navigation.tsx) |
 | 카탈로그 필터·표·요약 | [common-control-list-page.tsx](../FE/components/common-control-list-page.tsx) |
+| 통제 상세 조회·운영 및 평가 기준 | [common-control-detail.tsx](../FE/components/common-control-detail.tsx) |
 | FE 요청·응답 검증 | [api-framework-service.ts](../FE/lib/api-framework-service.ts) |
 | HTTP·접근 컨텍스트·페이지 처리 | [framework_api.py](../BE/framework_api.py) |
 | PostgreSQL 조회 | [framework_repository.py](../BE/framework_repository.py) |
 
 ## 7. 검증과 화면 연결 경계
 
-FE 디렉터리에서 `npm run test:framework`를 실행한다. [탐색 테스트](../FE/tests/framework-navigation.test.mjs)는 서버 최신 ID 선택, 기존 링크 필터, 전체 페이지 조회, 반복 커서, 빈 응답, HTTP 오류와 잘못된 응답을 확인한다.
+FE 디렉터리에서 `npm run test:framework`를 실행한다. [탐색 테스트](../FE/tests/framework-navigation.test.mjs)는 서버 최신 ID 선택, 기존 링크 필터, 전체 페이지 조회, 반복 커서, 빈 응답, HTTP 오류와 잘못된 응답을 확인한다. 상세 조회는 원문 필드 유지, 세션·취소 신호, release/control ID 불일치, 잘못된 필드와 선택 항목 미등록을 검증한다.
 
 BE 검증은 [API 테스트](../BE/tests/test_framework_api.py)와 [DB reader 테스트](../BE/tests/test_framework_repository.py)를 사용한다. 로컬 PostgreSQL 테스트 DB 설정과 실행 방법은 [BE 안내](../BE/README.md#schema-compatibility-and-integration-tests)에 있다. PostgreSQL 통합 테스트는 DSN을 설정하지 않으면 건너뛰므로 HTTP 테스트만 통과한 결과와 구분한다.
 
-상세 기준·생성 통제 목록을 FE에 표시하려면 이미 구현된 API 두 개의 응답을 별도로 연결해야 한다. 운영 배포에서는 마이그레이션 적용, RDS 연결, SAML 세션과 DB 권한 범위를 확인한다. 자동 release 동기화, 버전 간 비교, 검색·알림·AI 구현은 이 조회 기능과 별도 기능이다.
+상세 기준 조회 API는 FE에 연결되어 있다. 생성 통제 목록을 표시하려면 이미 구현된 관계 API의 응답을 별도로 연결해야 한다. 운영 배포에서는 마이그레이션 적용, RDS 연결, SAML 세션과 DB 권한 범위를 확인한다. 자동 release 동기화, 버전 간 비교, 검색·알림·AI 구현은 이 조회 기능과 별도 기능이다.

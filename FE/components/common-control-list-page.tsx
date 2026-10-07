@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { FrameworkReleaseBadge, ReleaseHistory } from "@/components/framework-navigation";
+import { CommonControlDetail } from "@/components/common-control-detail";
 import type { FrameworkRelease } from "@/lib/api-framework-service";
 import { sortFrameworkControls } from "@/lib/framework-order";
 
@@ -95,12 +96,9 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
       </TableBody></Table>
     </Card>
     {requested && !active && <p role="status">선택한 통제는 이 release에 없습니다.</p>}
-    <Sheet open={Boolean(active)} onOpenChange={open => { if (!open) closeDetail(); }}><SheetContent className="w-full overflow-y-auto sm:max-w-xl">
-      <SheetHeader><SheetTitle>{active?.title ?? "통제 정보"}</SheetTitle><SheetDescription>v{release.version} 카탈로그에 포함된 통제 정보</SheetDescription></SheetHeader>
-      {active && <div className="space-y-4 px-4 pb-6"><Badge variant="secondary">{classes[active.control_class]}</Badge><p className="font-mono text-sm">{active.control_key}</p><h2 className="font-semibold">Control Statement</h2><p className="whitespace-pre-line text-sm leading-6">{active.statement}</p>
-        <dl className="space-y-3 text-sm">{[["도메인", active.domain], ["담당 역할", active.responsible_role], ["ISMS-P", active.mapped_isms_p_items.join(", ") || "매핑 없음"], ["NIST CSF", active.mapped_csf_items.join(", ") || "매핑 없음"], ["조회 권한이 있는 생성된 통제 항목 수", `${active.instance_control_count}개`]].map(([label, value]) => <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="mt-1 break-words">{value}</dd></div>)}</dl>
-        <p className="text-xs text-muted-foreground">세부 운영·평가 기준과 생성된 통제 항목 목록은 상세 API 연동 후 제공됩니다.</p><Button variant="outline" onClick={closeDetail}>목록에서 계속 탐색</Button>
-      </div>}
+    <Sheet open={Boolean(active)} onOpenChange={open => { if (!open) closeDetail(); }}><SheetContent className="w-full overflow-y-auto sm:max-w-2xl">
+      <SheetHeader><SheetTitle className="pr-8">{active?.title ?? "통제 정보"}</SheetTitle><SheetDescription>v{release.version} 카탈로그에 포함된 통제 정보</SheetDescription></SheetHeader>
+      {active && <div className="space-y-6 px-4 pb-6"><CommonControlDetail key={`${release.id}:${active.id}`} releaseId={release.id} summary={active} /><Button variant="outline" onClick={closeDetail}>목록에서 계속 탐색</Button></div>}
     </SheetContent></Sheet>
   </div>;
 }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const releaseId = z.string().regex(/^05\d{10}$/);
+const controlId = z.string().regex(/^08\d{10}$/);
 const releaseSummary = z.object({
   id: releaseId, version: z.string(), status: z.enum(["published", "superseded", "archived"]),
   source_published_at: z.string().nullable(), effective_at: z.string().nullable(),
@@ -20,9 +21,18 @@ const catalogSchema = releaseSummary.extend({
   framework_id: z.string(), common_control_count: z.number().int().nonnegative(), common_controls: z.array(controlSchema),
   change_summary: z.string().optional(),
 });
+const controlDetailSchema = controlSchema.omit({ instance_control_count: true }).extend({
+  id: controlId, framework_release_id: releaseId, version: z.string(),
+  objective: z.string(), scope_statement: z.string().optional(), stakeholders: z.string().optional(),
+  implementation_guidance: z.string().optional(), assessment_question: z.string(), evidence_requirements: z.string().optional(),
+  isms_p_limitation: z.string().optional(), csf_coverage: z.string().optional(),
+  status: z.enum(["draft", "approved", "published", "retired"]),
+  instance_control_count: z.number().int().nonnegative().optional(),
+});
 export type Framework = z.infer<typeof frameworkSchema>;
 export type FrameworkRelease = z.infer<typeof catalogSchema>;
 export type CatalogControl = z.infer<typeof controlSchema>;
+export type FrameworkControlDetail = z.infer<typeof controlDetailSchema>;
 
 export class FrameworkApiError extends Error {
   status: number;
@@ -65,6 +75,16 @@ export async function getFrameworkRelease(id: string, signal?: AbortSignal): Pro
     throw new FrameworkApiError(502, "카탈로그 식별자 또는 통제 건수가 일치하지 않습니다.");
   }
   return release;
+}
+export async function getFrameworkControl(release: string, control: string, signal?: AbortSignal): Promise<FrameworkControlDetail> {
+  if (!releaseId.safeParse(release).success || !controlId.safeParse(control).success) {
+    throw new FrameworkApiError(400, "release ID 또는 control ID 형식이 올바르지 않습니다.");
+  }
+  const detail = await read(`/framework-releases/${release}/${control}`, controlDetailSchema, signal);
+  if (detail.id !== control || detail.framework_release_id !== release) {
+    throw new FrameworkApiError(502, "통제 상세의 식별자 또는 release가 일치하지 않습니다.");
+  }
+  return detail;
 }
 export function defaultFramework(items: Framework[]): Framework | undefined {
   const gapzero = items.filter(item => ["gapzero", "gapzero-framework"].includes(item.framework_key.toLowerCase()));
