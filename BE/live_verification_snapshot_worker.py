@@ -77,7 +77,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             bom_sync = dependency_track_bom.sync()
         except Exception as error:  # noqa: BLE001 - reported; snapshots still run
-            bom_sync = {"source": dependency_track_bom.NAME, "status": "unavailable", "error": f"{type(error).__name__}: {str(error)[:200]}"}
+            # Only the type: an unexpected message may carry a request header.
+            bom_sync = {"source": dependency_track_bom.NAME, "status": "unavailable", "error": type(error).__name__}
         if bom_sync.get("status") == "unavailable":
             connector_errors.append({"source": "dependency_track_bom", "error": bom_sync.get("error", "unavailable")})
     source_versions, source_errors = source_evidence_context(documents)

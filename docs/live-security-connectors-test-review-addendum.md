@@ -373,7 +373,8 @@ TVM-C-01 통과로 남았다. Dependency-Track project에는 배포 패키지 21
   모두 있어야 한다(SUP-C-02·SUP-E-04에는 Trivy 행이 없으므로). 구성요소는
   `/api/v1/component/project/{uuid}`를 100개씩 페이지로 읽고, 서버가 페이지 요청을 무시하면 평가
   불가다. scoped npm 패키지는 `group/name`으로 맞춘다. 구성요소 수만 비교하지 않으므로 OS 패키지나
-  이전 릴리스 버전으로는 범위를 채울 수 없다. 기준 보고서를 읽지 못하면 평가 불가다.
+  이전 릴리스 버전으로는 범위를 채울 수 없다. 이름은 대소문자를 구분하지 않는다(Trivy SBOM의 npm
+  이름은 소문자 purl에서 온다). 기준 보고서를 읽지 못하면 평가 불가다.
 
 **배포 이미지 SBOM의 Dependency-Track 등록(WS2).** Chibbo scanner는 같은 실행에서 Trivy 보고서를
 `trivy convert`로 CycloneDX SBOM으로 바꿔 `exports/trivy/chibbo/sbom-latest.cdx.json`에 보고서보다
@@ -381,14 +382,20 @@ TVM-C-01 통과로 남았다. Dependency-Track project에는 배포 패키지 21
 런타임 보안 그룹에서만 접근할 수 있으므로 업로드는 GapZer0 수집 워커가 한다
 (`connectors/dependency_track_bom.py`).
 
-* 워커는 매 실행 처음에 SBOM 객체를 HEAD로 확인하고, project의 `lastBomImport`보다 새 객체일 때만
-  읽어 `PUT /api/v1/bom`으로 올린다. SBOM의 대상(`metadata.component.name`)이 TVM-C-01이 판정하는
-  Trivy 보고서의 `ArtifactName`(digest)과 같아야 하고, 구성요소가 있는 CycloneDX여야 한다.
-* API 키는 `DEPENDENCY_TRACK_BOM_UPLOAD_API_KEY`(BOM_UPLOAD 권한)가 있으면 그것을, 없으면
-  `DEPENDENCY_TRACK_API_KEY`를 쓴다. 권한이 없으면 워커 오류(`dependency_track_bom`)로 보고한다.
-  SBOM 위치는 `DEPENDENCY_TRACK_SBOM_S3_URI`로 바꿀 수 있다.
-* Trivy 0.75는 CycloneDX 1.7을 쓴다. Dependency-Track이 400으로 거부하면 1.7 전용 필드가 없으므로
-  `specVersion` 1.6으로 한 번 다시 올린다.
+* 워커는 매 실행 처음에 project를 읽고 SBOM 객체를 HEAD로 확인해, project의 `lastBomImport`보다
+  새 객체일 때만 읽어 `POST /api/v1/bom`(multipart, 저장된 바이트 그대로)으로 올린다. SBOM의 대상
+  (`metadata.component.name`)이 TVM-C-01이 판정하는 Trivy 보고서의 `ArtifactName`(digest)과 같아야
+  하고, 구성요소가 있는 CycloneDX여야 한다(20 MiB 이하).
+* project 조회는 `DEPENDENCY_TRACK_API_KEY`(VIEW_PORTFOLIO)로, 업로드는
+  `DEPENDENCY_TRACK_BOM_UPLOAD_API_KEY`(BOM_UPLOAD)가 있으면 그것으로 한다. 없으면 조회 키로
+  올리므로 그 키에 BOM_UPLOAD가 있어야 한다. 권한이 없으면 워커 오류(`dependency_track_bom`)로
+  보고한다. SBOM 위치는 `DEPENDENCY_TRACK_SBOM_S3_URI`로 바꿀 수 있다.
+* 업로드한 SBOM 객체 버전은 `exports/dependency-track/chibbo/upload-state.json`에 기록한다.
+  Dependency-Track이 가져오지 못하면(처리 실패 시 `lastBomImport`가 바뀌지 않음) 1시간 동안은
+  `processing`, 그 뒤에는 오류로 보고하고 같은 버전은 다시 올리지 않는다. 다음 스캔의 SBOM은
+  새 버전이므로 다시 올린다.
+* Dependency-Track 5.1은 Trivy 0.75가 쓰는 CycloneDX 1.7을 받는다. 거부 사유(problem+json의
+  title·detail)는 오류에 함께 남긴다.
 * 업로드 뒤 분석은 비동기다. 분석이 import 이후에 끝나야 Dependency-Track 행이 통과·개선 필요로
   판정되고, 그 전에는 평가 불가다.
 * 업로드가 실패해도 스냅샷은 계속 수집하고, Dependency-Track 행은 범위 미달로 평가 불가로 남는다.

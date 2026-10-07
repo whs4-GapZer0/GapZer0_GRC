@@ -125,7 +125,7 @@ class SnapshotWorkerTests(unittest.TestCase):
     def test_an_sbom_sync_failure_is_reported_and_snapshots_still_run(self):
         for bom, detail in (
             ({"return_value": {"source": "Dependency-Track BOM", "status": "unavailable", "error": "BOM_UPLOAD 권한"}}, "BOM_UPLOAD 권한"),
-            ({"side_effect": RuntimeError("boom")}, "RuntimeError: boom"),
+            ({"side_effect": RuntimeError("boom")}, "RuntimeError"),
         ):
             with self.subTest(detail=detail):
                 status, result, run_due, _sync, _retests = self.run_worker([], bom=bom)
