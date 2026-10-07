@@ -1654,8 +1654,9 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
         statement = connection.executed[-1][0]
         self.assertIn("FROM testing.live_verification_snapshots", statement)
         self.assertNotIn("FROM testing.test_runs", statement)
-        self.assertIn("collection_trigger' IN ('initial', 'scheduled', 'setup_retry')", statement)
+        self.assertIn("collection_trigger' IN ('initial', 'scheduled', 'setup_retry', 'criteria_change')", statement)
         self.assertIn(f"'{snapshots.SETUP_RETRY_TRIGGER}'", statement)
+        self.assertIn(f"'{snapshots.CRITERIA_CHANGE_TRIGGER}'", statement)
 
     def test_later_manual_snapshot_does_not_move_monthly_schedule_baseline(self) -> None:
         automatic = datetime(2026, 9, 29, 0, 0, tzinfo=timezone.utc)
@@ -1961,10 +1962,12 @@ class LiveVerificationHttpContractTest(unittest.TestCase):
         }
         with patch.object(service, "control", return_value=selected), \
              patch.object(service, "evidence_results", return_value=[]), \
-             patch.object(service, "latest_live_observations", return_value=([legacy, current], "available")):
+             patch.object(service, "latest_live_observations", return_value=([legacy, current], "available")), \
+             patch.object(service.snapshots, "live_observation_basis", return_value="current"):
             result = service.response(object(), INSTANCE_CONTROL_ID)
 
         self.assertEqual(result["live_observations"], [current])
+        self.assertEqual(result["live_observation_basis"], "current")
 
     def test_worker_collects_a_missing_initial_snapshot_before_waiting_for_the_next_cycle(self) -> None:
         controls = [
@@ -2372,12 +2375,15 @@ class SetupRetrySnapshotTest(unittest.TestCase):
              patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
              patch.object(snapshots, "materialize_control_if_due", side_effect=[scheduled, None]), \
              patch.object(snapshots, "pending_setup_observations", return_value=None) as pending, \
+             patch.object(snapshots, "latest_judgment_basis", return_value=(True, live.judgment_basis("CON-C-01"))), \
+             patch.object(snapshots, "materialize_criteria_change") as recollect, \
              patch.object(snapshots, "materialize_setup_retry") as retry:
             actual = snapshots.run_due_snapshots(object(), collected_at=self.at)
 
         self.assertEqual(actual, [scheduled])
         pending.assert_called_once()
         retry.assert_not_called()
+        recollect.assert_not_called()
 
     def test_canary_never_retries_control_keyed_providers(self) -> None:
         with patch.object(snapshots, "due_controls", return_value=[self.control]), \
@@ -2436,7 +2442,8 @@ class SetupRetrySnapshotTest(unittest.TestCase):
 
     def test_unchanged_setup_result_writes_nothing(self) -> None:
         still_missing = [{**item, "observed_at": "2026-10-03T21:00:00Z"} for item in self.stored()]
-        with patch.object(snapshots, "_materialize") as write:
+        with patch.object(snapshots, "_materialize") as write, \
+             patch.object(snapshots, "latest_judgment_basis", return_value=(True, live.judgment_basis("CON-C-01"))):
             actual = snapshots.materialize_setup_retry(
                 object(), self.control, self.stored(), collected_at=self.at,
                 collect=lambda _key: still_missing, instance_collect=lambda _key, _instance: [],
@@ -2566,6 +2573,182 @@ class SetupRetrySnapshotTest(unittest.TestCase):
         connection, body = self.pending_connection("inconclusive", self.stored())
         with patch.object(snapshots.storage, "get_bytes", return_value=body + b"tampered"):
             self.assertIsNone(snapshots.pending_setup_observations(connection, self.control))
+
+
+class CriteriaChangeSnapshotTest(unittest.TestCase):
+    """A stored result answers the criteria it was judged under.  The
+    2026-10-06 evaluation read an IEM-C-07 "passed" collected before the
+    CloudTrail check was deployed; the worker now re-judges such snapshots."""
+
+    at = datetime(2026, 10, 6, 0, 0, tzinfo=timezone.utc)
+
+    def controls(self, count: int, key: str = "IEM-C-07") -> list[snapshots.ScheduledControl]:
+        return [
+            snapshots.ScheduledControl(
+                id=f"09000100000{number}", instance_id="030001000001", common_control_id="080001000001",
+                control_key=key, title="events", frequency="monthly",
+                created_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+            )
+            for number in range(1, count + 1)
+        ]
+
+    def run_worker(self, controls, *, bases, clock=None, started=None):
+        receipts = iter(range(1000))
+        recollect = Mock(side_effect=lambda _connection, control, **_kw: {"instance_control_id": control.id, "n": next(receipts)})
+        with patch.object(snapshots, "due_controls", return_value=controls), \
+             patch.object(snapshots, "latest_judgment_basis", side_effect=lambda _connection, control_id: bases[control_id]), \
+             patch.object(snapshots, "materialize_criteria_change", recollect):
+            options = {"clock": clock} if clock else {}
+            created = snapshots.run_criteria_recollections(object(), collected_at=self.at, started=started, **options)
+        return created, [item.args[1].id for item in recollect.call_args_list]
+
+    def test_basis_tracks_the_published_criteria_and_the_collectors(self) -> None:
+        basis = live.judgment_basis("IEM-C-07")
+        self.assertRegex(basis, r"^sha256:[0-9a-f]{64}$")
+        self.assertEqual(basis, live.judgment_basis("IEM-C-07"))
+        self.assertNotEqual(basis, live.judgment_basis("IEM-C-06"))
+        self.assertIsNone(live.judgment_basis("XXX-C-99"))
+
+        profile = live.CONTROL_PROFILES["IEM-C-07"]
+        for change in (
+            {"pass_criteria": profile.pass_criteria + " "},
+            {"revision": "2026-10-07"},
+            {"required_sources": profile.required_sources[:-1]},
+        ):
+            with patch.dict(live.CONTROL_PROFILES, {"IEM-C-07": live.ControlProfile(**{**profile.__dict__, **change})}):
+                self.assertNotEqual(live.judgment_basis("IEM-C-07"), basis, change)
+        with patch.dict(live.COLLECTORS, {"IEM-C-07": live.COLLECTORS["IEM-C-07"][:1]}):
+            self.assertNotEqual(live.judgment_basis("IEM-C-07"), basis)
+        supplier = live.judgment_basis("SUP-C-02")
+        with patch.dict(live.COLLECTORS, {"SUP-C-02": (live.partial(live.vulnerability_supplier.collect, "SUP-C-06"),)}):
+            self.assertNotEqual(live.judgment_basis("SUP-C-02"), supplier)
+
+    def test_written_snapshots_record_the_basis(self) -> None:
+        connection = _SnapshotConnection(None)
+        control = self.controls(1)[0]
+        with patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: "160001000901"), \
+             patch.object(snapshots.storage, "put_bytes", return_value="fixture-s3-version") as put_bytes:
+            snapshots._materialize(
+                connection, control, collected_at=self.at, scheduled_for=self.at,
+                trigger=snapshots.CRITERIA_CHANGE_TRIGGER, requested_by=snapshots.SYSTEM_ACTOR_ID,
+                collect=lambda _key: [_continuity_observation("AWS Backup", "failed", "fixture", "connected")],
+                instance_collect=lambda _key, _instance: [], instance_mode=lambda _key, _instance: None,
+            )
+
+        payload = json.loads(put_bytes.call_args.args[1])
+        self.assertEqual(payload["judgment_basis"], live.judgment_basis("IEM-C-07"))
+        self.assertEqual(payload["collection_trigger"], "criteria_change")
+        version = next(params for statement, params in connection.executed if "INSERT INTO evidence.evidence_versions" in statement)
+        self.assertEqual(json.loads(version[-1])["judgment_basis"], live.judgment_basis("IEM-C-07"))
+        run = next(params for statement, params in connection.executed if "INSERT INTO testing.test_runs" in statement)
+        self.assertIn("판정 기준 변경 후 재수집 Test & Review 스냅샷: 1건 (failed)", run)
+
+    def test_only_outdated_or_unrecorded_bases_are_re_collected(self) -> None:
+        current = live.judgment_basis("IEM-C-07")
+        controls = self.controls(4)
+        bases = {
+            controls[0].id: (True, current),
+            controls[1].id: (True, None),             # written before the basis was recorded
+            controls[2].id: (True, "sha256:" + "0" * 64),
+            controls[3].id: (False, None),            # no snapshot: the initial path owns it
+        }
+        created, recollected = self.run_worker(controls, bases=bases)
+
+        self.assertEqual(sorted(recollected), [controls[1].id, controls[2].id])
+        self.assertEqual(len(created), 2)
+
+    def test_re_collections_per_run_are_bounded_and_rotate(self) -> None:
+        controls = self.controls(3)
+        bases = {control.id: (True, None) for control in controls}
+        with patch.object(snapshots, "MAX_CRITERIA_RECOLLECTIONS_PER_RUN", 2):
+            _created, recollected = self.run_worker(controls, bases=bases)
+        expected = [control.id for control in snapshots.setup_retry_order(controls, self.at)][:2]
+        self.assertEqual(recollected, expected)
+
+    def test_re_collection_stops_at_the_worker_deadline(self) -> None:
+        controls = self.controls(3)
+        bases = {control.id: (True, None) for control in controls}
+        ticks = iter([1.0])
+        _created, recollected = self.run_worker(
+            controls, bases=bases, started=0.0,
+            clock=lambda: next(ticks, snapshots.CRITERIA_RECOLLECTION_DEADLINE_SECONDS),
+        )
+        self.assertEqual(len(recollected), 1)
+
+        # A worker that already spent its time collects nothing.
+        _created, recollected = self.run_worker(
+            controls, bases=bases, started=0.0, clock=lambda: snapshots.CRITERIA_RECOLLECTION_DEADLINE_SECONDS,
+        )
+        self.assertEqual(recollected, [])
+
+    def test_regular_runs_leave_criteria_to_their_own_phase(self) -> None:
+        control = self.controls(1)[0]
+        with patch.object(snapshots, "due_controls", return_value=[control]), \
+             patch.object(snapshots, "materialize_initial_snapshot_if_missing", return_value=None), \
+             patch.object(snapshots, "materialize_control_if_due", return_value=None), \
+             patch.object(snapshots, "pending_setup_observations", return_value=None), \
+             patch.object(snapshots, "materialize_criteria_change") as recollect:
+            self.assertEqual(snapshots.run_due_snapshots(object(), collected_at=self.at), [])
+        recollect.assert_not_called()
+
+    def test_canary_snapshots_do_not_record_the_basis_of_skipped_providers(self) -> None:
+        control = self.controls(1)[0]
+        for collect, recorded in ((snapshots._skip_control_keyed_collectors, False), (lambda _key: [], True)):
+            with patch.object(snapshots, "_write_snapshot", return_value=sentinel.receipt) as write:
+                snapshots._materialize(
+                    object(), control, collected_at=self.at, scheduled_for=self.at, trigger="initial",
+                    requested_by=snapshots.SYSTEM_ACTOR_ID, collect=collect,
+                    instance_collect=lambda _key, _instance: [], instance_mode=lambda _key, _instance: None,
+                )
+            self.assertEqual(write.call_args.kwargs["record_basis"], recorded)
+        # A Drive-only control loses nothing in a canary run.
+        drive = snapshots.ScheduledControl(**{**control.__dict__, "control_key": "GOV-C-02"})
+        with patch.object(snapshots, "_write_snapshot", return_value=sentinel.receipt) as write:
+            snapshots._materialize(
+                object(), drive, collected_at=self.at, scheduled_for=self.at, trigger="initial",
+                requested_by=snapshots.SYSTEM_ACTOR_ID, collect=snapshots._skip_control_keyed_collectors,
+                instance_collect=lambda _key, _instance: [], instance_mode=lambda _key, _instance: None,
+            )
+        self.assertTrue(write.call_args.kwargs["record_basis"])
+
+    def test_an_unchanged_setup_retry_still_records_new_criteria(self) -> None:
+        control = self.controls(1, "CON-C-01")[0]
+        stored = normalize_observations([
+            _continuity_observation("AWS Backup", "inconclusive", "CONTINUITY_EXPECTED_ASSETS 설정이 없습니다.", "unconnected"),
+        ])
+        with patch.object(snapshots, "_materialize", return_value=sentinel.receipt) as write, \
+             patch.object(snapshots, "latest_judgment_basis", return_value=(True, None)):
+            actual = snapshots.materialize_setup_retry(
+                object(), control, stored, collected_at=self.at,
+                collect=lambda _key: stored, instance_collect=lambda _key, _instance: [],
+            )
+
+        self.assertIs(actual, sentinel.receipt)
+        self.assertEqual(write.call_args.kwargs["trigger"], snapshots.CRITERIA_CHANGE_TRIGGER)
+
+    def test_criteria_change_re_checks_under_the_control_lock(self) -> None:
+        control = self.controls(1)[0]
+        current = live.judgment_basis("IEM-C-07")
+        for stored, newer, writes in (
+            ((True, current), None, False), ((False, None), None, False),
+            ((True, None), None, True), ((True, None), {"?column?": 1}, False),
+        ):
+            with patch.object(snapshots, "_materialize", return_value=sentinel.receipt) as write, \
+                 patch.object(snapshots, "latest_judgment_basis", return_value=stored):
+                connection = Mock()
+                connection.execute.return_value.fetchone.return_value = newer
+                actual = snapshots.materialize_criteria_change(connection, control, collected_at=self.at)
+            self.assertIn("pg_advisory_xact_lock", connection.execute.call_args_list[0].args[0])
+            self.assertEqual(actual is sentinel.receipt, writes, stored)
+            if writes:
+                self.assertEqual(write.call_args.kwargs["trigger"], snapshots.CRITERIA_CHANGE_TRIGGER)
+
+    def test_screen_basis_states(self) -> None:
+        current = live.judgment_basis("IEM-C-07")
+        for stored, expected in (((True, current), "current"), ((True, None), "outdated"), ((False, None), "unknown")):
+            with patch.object(snapshots, "latest_judgment_basis", return_value=stored):
+                self.assertEqual(snapshots.live_observation_basis(object(), "090001000001", "IEM-C-07"), expected)
+        self.assertEqual(snapshots.live_observation_basis(object(), "090001000001", "XXX-C-99"), "unknown")
 
 
 if __name__ == "__main__":  # pragma: no cover

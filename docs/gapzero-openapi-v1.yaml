@@ -2708,6 +2708,15 @@ components:
           description: Availability of the newest immutable provider snapshot for non-manual controls.
           type: string
           enum: [available, pending, unavailable, not_applicable]
+        live_observation_basis:
+          description: >-
+            Whether the newest snapshot was judged under the currently published criteria
+            (method, sample, pass criteria, required sources, logic revision and collectors).
+            `outdated` means the criteria changed after collection: the snapshot worker re-collects
+            scheduled controls, and an ad hoc or event-driven control is updated by its next manual
+            save; `unknown` means there is no snapshot or no published live criteria.
+          type: string
+          enum: [current, outdated, unknown]
     IdentityJoinPolicy:
       type: object
       additionalProperties: false

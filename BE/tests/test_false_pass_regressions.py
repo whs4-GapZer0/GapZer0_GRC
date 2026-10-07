@@ -505,15 +505,54 @@ def _dt_finding(severity, *, suppressed=False):
     }
 
 
+def _packages(count, prefix="pkg", version="1.0.0"):
+    return frozenset((f"{prefix}{number}", version) for number in range(count))
+
+
+def _components(packages):
+    return [{"name": name, "version": version} for name, version in sorted(packages)]
+
+
+DEPLOYED = _packages(200)
+
+
+def _dt_routes(findings, *, metrics=None, project=None, inventory=None):
+    """Route Dependency-Track GETs by path: findings, project, metrics and paged components."""
+
+    from urllib.parse import parse_qs, urlparse
+
+    fresh = int(NOW.timestamp() * 1000) - 3_600_000
+    project = {"uuid": "project", "lastBomImport": fresh, "lastVulnerabilityAnalysis": fresh} if project is None else project
+    metrics = {"critical": 0, "high": 0, "unassigned": 0} if metrics is None else metrics
+    inventory = _components(DEPLOYED) if inventory is None else inventory
+
+    def get(url, headers, **_):
+        parsed = urlparse(url)
+        if "/api/v1/finding/project/" in url:
+            return findings
+        if "/api/v1/metrics/project/" in url:
+            return metrics
+        if "/api/v1/component/project/" in url:
+            query = parse_qs(parsed.query)
+            page, size = int(query["pageNumber"][0]), int(query["pageSize"][0])
+            return inventory[(page - 1) * size: page * size]
+        if "/api/v1/project/" in url:
+            return project
+        raise AssertionError(url)
+
+    return get
+
+
 class DependencyTrackSeverityRegressionTest(unittest.TestCase):
     """Severity is nested under ``vulnerability``; the top-level key never existed."""
 
-    def judge(self, findings, page_size="100"):
+    def judge(self, findings, page_size="100", *, metrics=None, project=None, inventory=None, expected=DEPLOYED, flagged=frozenset()):
         with patch.dict(os.environ, {"DEPENDENCY_TRACK_FINDING_LIMIT": page_size}, clear=False), \
                 patch.object(vulnerability_supplier, "_dependency_track_components", return_value=[{"name": "lib", "version": "1.0", "purl": "pkg:pypi/lib@1.0", "uuid": "u"}]), \
                 patch.object(vulnerability_supplier, "_configured", return_value=("https://dt.example", "key", "project")), \
-                patch.object(vulnerability_supplier, "_dependency_track_get_json", return_value=findings):
-            return vulnerability_supplier.dependency_track()
+                patch.object(vulnerability_supplier, "_optional_configured", return_value=""), \
+                patch.object(vulnerability_supplier, "_dependency_track_get_json", side_effect=_dt_routes(findings, metrics=metrics, project=project, inventory=inventory)):
+            return vulnerability_supplier.dependency_track(expected_inventory=lambda: (expected, flagged), now=NOW)
 
     def test_seeded_critical_finding_fails(self):
         self.assertEqual(judgment_for(self.judge([_dt_finding("LOW"), _dt_finding("CRITICAL")])), "failed")
@@ -521,20 +560,122 @@ class DependencyTrackSeverityRegressionTest(unittest.TestCase):
     def test_suppressed_finding_does_not_fail(self):
         self.assertEqual(judgment_for(self.judge([_dt_finding("HIGH", suppressed=True)])), "passed")
 
-    def test_unreadable_severity_is_inconclusive(self):
-        self.assertEqual(judgment_for(self.judge([{"component": {}, "vulnerability": {}}])), "inconclusive")
+    def test_unreadable_or_unassigned_severity_is_inconclusive(self):
+        for finding in ({"component": {}, "vulnerability": {}}, _dt_finding("UNASSIGNED")):
+            with self.subTest(finding=finding):
+                self.assertEqual(judgment_for(self.judge([finding])), "inconclusive")
+        # A rated High or Critical finding is real whatever else is unrated.
+        self.assertEqual(judgment_for(self.judge([_dt_finding("UNASSIGNED"), _dt_finding("HIGH")])), "failed")
 
     def test_full_page_without_severe_findings_is_inconclusive(self):
-        self.assertEqual(judgment_for(self.judge([_dt_finding("LOW"), _dt_finding("MEDIUM")], page_size="2")), "inconclusive")
+        self.assertEqual(judgment_for(self.judge([_dt_finding("LOW"), _dt_finding("MEDIUM")], page_size="2", metrics={})), "inconclusive")
 
     def test_full_page_is_settled_by_project_metrics(self):
         page = [_dt_finding("LOW"), _dt_finding("MEDIUM")]
-        for metrics, expected in (({"critical": 1, "high": 0}, "failed"), ({"critical": 0, "high": 0}, "passed")):
-            with self.subTest(metrics=metrics), patch.dict(os.environ, {"DEPENDENCY_TRACK_FINDING_LIMIT": "2"}, clear=False), \
-                    patch.object(vulnerability_supplier, "_dependency_track_components", return_value=[{"name": "lib", "version": "1.0", "purl": "pkg:pypi/lib@1.0", "uuid": "u"}]), \
-                    patch.object(vulnerability_supplier, "_configured", return_value=("https://dt.example", "key", "project")), \
-                    patch.object(vulnerability_supplier, "_dependency_track_get_json", side_effect=[page, metrics]):
-                self.assertEqual(judgment_for(vulnerability_supplier.dependency_track()), expected)
+        for metrics, expected in (
+            ({"critical": 1, "high": 0, "unassigned": 0}, "failed"),
+            ({"critical": 0, "high": 0, "unassigned": 2}, "inconclusive"),
+            ({"critical": 0, "high": 0}, "inconclusive"),
+            ({"critical": 0, "high": 0, "unassigned": 0}, "passed"),
+        ):
+            with self.subTest(metrics=metrics):
+                self.assertEqual(judgment_for(self.judge(page, page_size="2", metrics=metrics)), expected)
+
+
+class DependencyTrackCoverageRegressionTest(unittest.TestCase):
+    """G1 (2026-10-06 evaluation): 8 of 213 deployed packages tracked, 0 findings, passed."""
+
+    judge = DependencyTrackSeverityRegressionTest.judge
+    deployed = _packages(213)
+
+    def test_seeded_eight_package_inventory_is_not_a_pass(self):
+        observations = self.judge([], inventory=_components(_packages(8)), expected=self.deployed)
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("213개 중 8개(4%)", observations[0]["summary"])
+
+    def test_os_packages_or_an_older_release_do_not_count_as_coverage(self):
+        os_packages = _components(_packages(300, prefix="libdeb"))
+        older = _components(_packages(213, version="0.9.0"))
+        for inventory in (_components(_packages(8)) + os_packages, older):
+            with self.subTest(size=len(inventory)):
+                self.assertEqual(judgment_for(self.judge([], inventory=inventory, expected=self.deployed)), "inconclusive")
+
+    def test_full_inventory_across_pages_passes(self):
+        inventory = _components(self.deployed) + _components(_packages(40, prefix="libdeb"))
+        observations = self.judge([], inventory=inventory, expected=self.deployed)
+
+        self.assertEqual(judgment_for(observations), "passed")
+        self.assertIn("213개 중 213개(100%)", observations[0]["summary"])
+
+    def test_scoped_npm_packages_match_dependency_track_groups(self):
+        expected = frozenset({("@next/env", "16.0.0"), ("next", "16.0.0")})
+        inventory = [{"group": "@next", "name": "env", "version": "16.0.0"}, {"name": "next", "version": "16.0.0"}]
+        self.assertEqual(judgment_for(self.judge([], inventory=inventory, expected=expected)), "passed")
+
+    def test_an_untracked_vulnerable_package_is_not_hidden_by_the_ratio(self):
+        vulnerable = ("next", "16.0.0")
+        deployed = _packages(212) | {vulnerable}
+        observations = self.judge([], inventory=_components(_packages(212)), expected=deployed, flagged=frozenset({vulnerable}))
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("next@16.0.0", observations[0]["summary"])
+
+    def test_a_bom_not_yet_analysed_is_not_a_pass(self):
+        now = int(NOW.timestamp() * 1000)
+        project = {"lastBomImport": now - 3_600_000, "lastVulnerabilityAnalysis": now - 3 * 86_400_000}
+        observations = self.judge([], project=project)
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("분석하지 않아", observations[0]["summary"])
+
+    def test_a_server_that_ignores_paging_is_not_read_forever(self):
+        calls = []
+        everything = _components(_packages(250))
+
+        def get(url, headers, **_):
+            calls.append(url)
+            return everything if "/api/v1/component/project/" in url else _dt_routes([])(url, headers)
+
+        with patch.dict(os.environ, {"DEPENDENCY_TRACK_FINDING_LIMIT": "100"}, clear=False), \
+                patch.object(vulnerability_supplier, "_dependency_track_components", return_value=[{"name": "lib", "version": "1.0", "purl": "pkg:pypi/lib@1.0", "uuid": "u"}]), \
+                patch.object(vulnerability_supplier, "_configured", return_value=("https://dt.example", "key", "project")), \
+                patch.object(vulnerability_supplier, "_optional_configured", return_value=""), \
+                patch.object(vulnerability_supplier, "_dependency_track_get_json", side_effect=get):
+            observations = vulnerability_supplier.dependency_track(expected_inventory=lambda: (DEPLOYED, frozenset()), now=NOW)
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertEqual(len([url for url in calls if "/component/project/" in url]), 1)
+
+    def test_findings_still_fail_a_partial_inventory(self):
+        observations = self.judge([_dt_finding("CRITICAL")], inventory=_components(_packages(8)), expected=self.deployed)
+
+        self.assertEqual(judgment_for(observations), "failed")
+
+    def test_stale_bom_or_analysis_is_not_a_pass(self):
+        old = int((NOW - timedelta(days=60)).timestamp() * 1000)
+        fresh = int(NOW.timestamp() * 1000)
+        for project in ({"lastBomImport": old, "lastVulnerabilityAnalysis": fresh}, {"lastBomImport": fresh, "lastVulnerabilityAnalysis": old}, {}):
+            with self.subTest(project=project):
+                self.assertEqual(judgment_for(self.judge([], project=project)), "inconclusive")
+
+    def test_unknown_expected_inventory_is_not_a_pass(self):
+        def unavailable():
+            raise vulnerability_supplier.ConnectorError("보고서 없음")
+
+        with patch.dict(os.environ, {"DEPENDENCY_TRACK_FINDING_LIMIT": "100"}, clear=False), \
+                patch.object(vulnerability_supplier, "_dependency_track_components", return_value=[{"name": "lib", "version": "1.0", "purl": "pkg:pypi/lib@1.0", "uuid": "u"}]), \
+                patch.object(vulnerability_supplier, "_configured", return_value=("https://dt.example", "key", "project")), \
+                patch.object(vulnerability_supplier, "_optional_configured", return_value=""), \
+                patch.object(vulnerability_supplier, "_dependency_track_get_json", side_effect=_dt_routes([])):
+            observations = vulnerability_supplier.dependency_track(expected_inventory=unavailable, now=NOW)
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("커버리지 기준", observations[0]["summary"])
+
+    def test_sup_controls_use_the_same_coverage_gate(self):
+        for key in ("SUP-C-02", "SUP-E-04"):
+            with self.subTest(key=key):
+                self.assertIn("95%", live.CONTROL_PROFILES[key].pass_criteria)
+                self.assertIn("/api/v1/component/project/{uuid}", live.CONTROL_PROFILES[key].required_sources[0].reference)
 
 
 ASSET = "arn:aws:ec2:ap-northeast-2:111122223333:volume/vol-1"
@@ -911,6 +1052,185 @@ class SupplierAndStorageRegressionTest(unittest.TestCase):
         observations = self.s3(account_block={field: True for field in live.S3_PUBLIC_ACCESS_BLOCK_FIELDS}, buckets=())
         bucket_rows = [item for item in observations if item["source"] == "AWS S3 API" and item["reference"] == "s3:ListBuckets"]
         self.assertEqual([item["judgment"] for item in bucket_rows], ["inconclusive"])
+
+
+
+# --- TVM-C-01: the deployed image's own Trivy report -------------------------
+
+from gapzero.verification.connectors import image_vulnerability
+from pathlib import Path as _Path
+
+TRIVY_FIXTURE = _Path(__file__).with_name("fixtures") / "trivy_image_next_16_0_0.json"
+TRIVY_NOW = datetime(2026, 10, 7, 1, 0, tzinfo=UTC)
+
+
+class _ReportS3:
+    def __init__(self, payload):
+        self.payload = payload
+        self.requests = []
+
+    def get_object(self, **request):
+        import io
+        self.requests.append(request)
+        return {"Body": io.BytesIO(json.dumps(self.payload).encode()), "VersionId": "v-7"}
+
+
+def _trivy_report(**overrides):
+    payload = json.loads(TRIVY_FIXTURE.read_text(encoding="utf-8"))
+    payload.update(overrides)
+    return payload
+
+
+class DeployedImageRegressionTest(unittest.TestCase):
+    """G1 (2026-10-06 evaluation): Next.js 16.0.0 RCE in the running image passed TVM-C-01.
+
+    The fixture is a trimmed report from Trivy 0.75 (the scanner's pinned
+    version) for ``next@16.0.0``; it carries CVE-2025-55182, the advisory the
+    evaluation tracked as CVE-2025-66478.
+    """
+
+    def collect(self, payload, **config):
+        client = _ReportS3(payload)
+        observations = image_vulnerability.collect_tvm_c_01({"EVIDENCE_BUCKET": "evidence", **config}, s3_client=client, now=TRIVY_NOW)
+        return observations, client
+
+    def test_seeded_next_16_0_0_rce_fails_tvm_c_01(self):
+        observations, client = self.collect(_trivy_report())
+
+        self.assertEqual(judgment_for(observations), "failed")
+        self.assertEqual(client.requests, [{"Bucket": "evidence", "Key": "exports/trivy/chibbo/latest.json"}])
+        next_row = next(item for item in observations if item["target"] == "next@16.0.0")
+        self.assertEqual(next_row["severity"], "critical")
+        self.assertIn("CVE-2025-55182", next_row["summary"])
+        self.assertIn("16.0.7", next_row["summary"])
+        self.assertIn("?versionId=v-7#next", next_row["reference"])
+
+    def test_patched_image_passes(self):
+        payload = _trivy_report()
+        payload["Results"][1]["Vulnerabilities"] = [item for item in payload["Results"][1]["Vulnerabilities"] if item["Severity"] not in {"CRITICAL", "HIGH"}]
+
+        observations, _ = self.collect(payload)
+
+        self.assertEqual(judgment_for(observations), "passed")
+        self.assertIn("애플리케이션 패키지 5개", observations[0]["summary"])
+
+    def test_os_only_scan_is_not_a_pass(self):
+        payload = _trivy_report()
+        payload["Results"] = payload["Results"][:1]
+
+        observations, _ = self.collect(payload)
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("애플리케이션 의존성", observations[0]["summary"])
+
+    def test_a_critical_without_a_package_list_still_fails(self):
+        payload = _trivy_report()
+        for result in payload["Results"]:
+            result.pop("Packages", None)
+
+        observations, _ = self.collect(payload)
+
+        self.assertEqual(judgment_for(observations), "failed")
+        self.assertIn("next@16.0.0", [item["target"] for item in observations])
+
+    def test_unrated_severity_is_not_a_pass(self):
+        payload = _trivy_report()
+        for vulnerability in payload["Results"][1]["Vulnerabilities"]:
+            vulnerability["Severity"] = "UNKNOWN"
+        observations, _ = self.collect(payload)
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("심각도", observations[0]["summary"])
+
+        for vulnerability in payload["Results"][1]["Vulnerabilities"]:
+            vulnerability.pop("Severity")
+        self.assertEqual(judgment_for(self.collect(payload)[0]), "inconclusive")
+
+    def test_vendor_or_cvss_rating_settles_an_unknown_severity(self):
+        for rating in ({"VendorSeverity": {"nvd": 4}}, {"CVSS": {"nvd": {"V3Score": 9.8}}}, {"CVSS": {"ghsa": {"V40Score": 7.5}}}):
+            payload = _trivy_report()
+            for vulnerability in payload["Results"][1]["Vulnerabilities"]:
+                vulnerability["Severity"] = "UNKNOWN"
+            payload["Results"][1]["Vulnerabilities"][0].update(rating)
+            payload["Results"][1]["Vulnerabilities"] = payload["Results"][1]["Vulnerabilities"][:1]
+            with self.subTest(rating=rating):
+                self.assertEqual(judgment_for(self.collect(payload)[0]), "failed")
+
+    def test_os_package_vulnerabilities_fail_too(self):
+        payload = _trivy_report()
+        payload["Results"][1]["Vulnerabilities"] = []
+        payload["Results"][0]["Vulnerabilities"] = [{
+            "VulnerabilityID": "CVE-2026-0002", "PkgName": "libc6", "InstalledVersion": "2.36-9",
+            "Severity": "HIGH", "Status": "will_not_fix",
+        }]
+
+        observations, _ = self.collect(payload)
+
+        self.assertEqual(judgment_for(observations), "failed")
+        self.assertIn("OS 패키지", observations[0]["summary"])
+        self.assertIn("수정 버전이 아직 없습니다", observations[0]["summary"])
+
+    def test_stale_report_is_not_a_pass(self):
+        payload = _trivy_report(CreatedAt="2026-10-01T00:00:00Z")
+        payload["Results"][1]["Vulnerabilities"] = []
+
+        observations, _ = self.collect(payload)
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("48시간", observations[0]["summary"])
+
+    def test_stale_report_still_says_what_it_found(self):
+        observations, _ = self.collect(_trivy_report(CreatedAt="2026-10-01T00:00:00Z"))
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("패키지가 1개 있었습니다", observations[0]["summary"])
+
+    def test_a_future_report_is_not_fresh(self):
+        payload = _trivy_report(CreatedAt="2099-01-01T00:00:00Z")
+        payload["Results"][1]["Vulnerabilities"] = []
+
+        observations, _ = self.collect(payload)
+
+        self.assertEqual(judgment_for(observations), "inconclusive")
+        self.assertIn("미래", observations[0]["summary"])
+
+    def test_report_must_name_the_image_by_digest(self):
+        payload = _trivy_report(ArtifactName="chibbo-platform-dev:latest")
+        payload["Results"][1]["Vulnerabilities"] = []
+        self.assertEqual(judgment_for(self.collect(payload)[0]), "inconclusive")
+
+        clean = _trivy_report()
+        clean["Results"][1]["Vulnerabilities"] = []
+        expected = clean["ArtifactName"].split("@", 1)[0]
+        self.assertEqual(judgment_for(self.collect(clean, TVM_C01_TRIVY_EXPECTED_REPOSITORY=expected)[0]), "passed")
+        self.assertEqual(judgment_for(self.collect(clean, TVM_C01_TRIVY_EXPECTED_REPOSITORY="other/repo")[0]), "inconclusive")
+
+    def test_undated_or_foreign_schema_is_inconclusive(self):
+        for payload in (_trivy_report(CreatedAt=None), _trivy_report(SchemaVersion=1), ["not", "a", "report"]):
+            with self.subTest(payload=str(payload)[:40]):
+                self.assertEqual(judgment_for(self.collect(payload)[0]), "inconclusive")
+
+    def test_missing_location_is_setup_but_a_read_failure_is_not(self):
+        observations = image_vulnerability.collect_tvm_c_01({}, s3_client=_ReportS3({}), now=TRIVY_NOW)
+        self.assertEqual(observations[0]["connection_state"], "unconnected")
+
+        class Broken:
+            def get_object(self, **_):
+                raise ValueError("Invalid endpoint: 설정")
+
+        observations = image_vulnerability.collect_tvm_c_01({"EVIDENCE_BUCKET": "evidence"}, s3_client=Broken(), now=TRIVY_NOW)
+        self.assertEqual((observations[0]["judgment"], observations[0]["connection_state"]), ("inconclusive", "unavailable"))
+
+    def test_deployed_packages_are_the_dependency_track_coverage_basis(self):
+        client = _ReportS3(_trivy_report())
+        with patch.object(image_vulnerability, "_settings", return_value={"EVIDENCE_BUCKET": "evidence"}), \
+                patch.object(image_vulnerability, "_s3_client", return_value=client), \
+                patch.object(image_vulnerability, "_now", return_value=TRIVY_NOW):
+            packages, flagged = vulnerability_supplier._deployed_application_packages()
+        self.assertEqual(len(packages), 5)
+        self.assertEqual(flagged, frozenset({("next", "16.0.0")}))
+
+    def test_tvm_c_01_runs_the_image_check(self):
+        self.assertIn(image_vulnerability.collect_tvm_c_01, live.COLLECTORS["TVM-C-01"])
 
 
 if __name__ == "__main__":

@@ -132,6 +132,14 @@ export type InstanceControlVerification = {
   live_observations?: LiveVerificationObservation[];
   /** Latest saved connector snapshot state; opening the screen never re-runs providers. */
   live_observation_state?: "available" | "pending" | "unavailable" | "not_applicable";
+  /**
+   * Whether the saved snapshot was judged under the currently published
+   * criteria. `outdated`: the criteria or collectors changed after it was
+   * collected (the worker re-collects scheduled controls; others wait for a
+   * manual save); until then it must not be read as a judgment under the
+   * current criteria.
+   */
+  live_observation_basis?: "current" | "outdated" | "unknown";
 };
 
 /** IAM-C-01 comparison policy (`gapzero.iam-c-01/v1`), stored as append-only versions. */

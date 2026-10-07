@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { InstanceControlVerification, LiveVerificationJudgment, LiveVerificationObservation, ManualVerificationChecklistItem } from "@/lib/api-types";
-import { ManualEvidenceChecklist } from "@/components/live-test-review";
+import { ManualEvidenceChecklist, OUTDATED_BASIS_NOTICE } from "@/components/live-test-review";
 import { ReferenceLink, isExternalReference } from "@/components/reference-link";
 import type { ReactNode } from "react";
 
@@ -39,7 +39,7 @@ const automaticControlProfiles: Record<string, Omit<ControlVerificationProfile, 
   "IEM-C-05": { schedule: "일일", sources: "Microsoft Graph Directory Audits · Directory Roles", cadence: "daily" },
   "IEM-C-06": { schedule: "일일", sources: "Wazuh API · Wazuh Indexer", cadence: "daily" },
   "IEM-C-07": { schedule: "일일", sources: "AWS CloudTrail 추적 · Microsoft Graph · Wazuh", cadence: "daily" },
-  "TVM-C-01": { schedule: "CI/이미지 빌드마다 + Prowler 일일 + Greenbone 주간", sources: "Trivy · Prowler · Greenbone · Dependency-Track", cadence: "daily" },
+  "TVM-C-01": { schedule: "배포 이미지 Trivy 일일 + Prowler 일일 + Greenbone 주간", sources: "Trivy · Prowler · Greenbone · Dependency-Track", cadence: "daily" },
   "HRS-C-01": { schedule: "월 1회 + 인사 이벤트 발생 시", sources: "Google Sheets 관리대장 · Drive 문서", cadence: "monthly" },
   "HRS-C-02": { schedule: "연 1회 + 신규 입사 시", sources: "Google Sheets 관리대장 · Drive 문서", cadence: "annual" },
   "CON-C-01": { schedule: "일 1회 + 월 1회 정책 준수 점검", sources: "AWS Backup · Azure Backup", cadence: "daily" },
@@ -253,6 +253,8 @@ export type LiveBoardData = {
   connectionState?: "connected" | "unconnected" | "unavailable";
   /** Published test definition from GET /verification (same fields LiveTestReview shows). */
   definition?: LiveDefinitionData;
+  /** The saved snapshot was judged under criteria that have since changed. */
+  basisOutdated?: boolean;
 };
 
 export type LiveDefinitionData = {
@@ -314,7 +316,10 @@ function LiveObservationMatrix({ finding, live, problem, title }: { finding: str
               : "이 통제에는 연결된 실시간 제공자가 없거나, 수집 결과가 아직 없습니다.";
     return <section className="space-y-3"><p className="text-base font-semibold">{title}</p><p className="rounded-lg border px-4 py-6 text-sm text-muted-foreground">{message}</p></section>;
   }
-  return <EvidenceMatrix columns={[finding, "수집 원천"]} issuesFirst problem={problem} rows={observationRows(observations)} title={title} />;
+  const matrix = <EvidenceMatrix columns={[finding, "수집 원천"]} issuesFirst problem={problem} rows={observationRows(observations)} title={title} />;
+  return live?.basisOutdated
+    ? <div className="space-y-3"><p className="rounded-lg border border-judgment-pending-border bg-judgment-pending-background px-4 py-3 text-sm text-judgment-pending-foreground" role="status">{OUTDATED_BASIS_NOTICE}</p>{matrix}</div>
+    : matrix;
 }
 
 function AssetEolScanBoard({ live }: { live?: LiveBoardData }) {
@@ -336,7 +341,7 @@ function DomainContent({ controlId, domain, live, collectionMode }: { controlId:
       "INF-C-01": { finding: "비밀정보 노출 검사 결과", title: "비밀정보 보호 검증 매트릭스", rule: "Trivy secret finding과 S3 공개 차단·기본 암호화·HTTPS 강제 Prowler check", expected: "secret finding 없음 및 Prowler 실패 finding 없음", source: "Trivy secret scan · Prowler S3 정기 스캔" },
       "INF-E-01": { finding: "전송 구간 보호 검사 결과", title: "전송 구간 암호화 검증 매트릭스", rule: "외부 통신 구간의 TLS 최소 버전", expected: "TLS 1.2 이상", source: "Prowler TLS 검사 결과" },
       "PHY-C-01": { finding: "물리 접근 경보 결과", title: "물리 접근 이상 경보 검증 매트릭스", rule: "비인가·반복 실패 출입의 경보·조치", expected: "경보 생성 후 담당자 확인·해결 기록", source: "ThingsBoard · NetBox · 출입 이벤트 시뮬레이터" },
-      "TVM-C-01": { finding: "취약점 우선순위 결과", title: "취약점 우선순위 매트릭스", rule: "중요 자산의 High·Critical 취약점", expected: "조치 또는 승인된 위험 수용", source: "Prowler S3 정기 스캔 · Greenbone · Dependency-Track" },
+      "TVM-C-01": { finding: "취약점 우선순위 결과", title: "취약점 우선순위 매트릭스", rule: "중요 자산의 High·Critical 취약점", expected: "조치 또는 승인된 위험 수용", source: "배포 이미지 Trivy 일일 스캔 · Prowler S3 정기 스캔 · Greenbone · Dependency-Track" },
       "SUP-C-02": { finding: "공급망 구성요소 검사 결과", title: "공급망 구성요소 검증 매트릭스", rule: "공급자 구성요소의 알려진 취약점 검토", expected: "확인된 위험의 조치 또는 승인된 예외", source: "Dependency-Track" },
       "SUP-C-06": { finding: "공급자 저장소 보안 검사 결과", title: "공급자 저장소 보안 검증 매트릭스", rule: "공개 공급자 저장소와 package 악성 징후 검토", expected: "Scorecard 검토 및 명시적 OSM 악성 match 없음", source: "OpenSSF Scorecard · OpenSourceMalware" },
       "SUP-E-04": { finding: "공급자 위험 관측 결과", title: "공급자 위험 검증 매트릭스", rule: "공급자 위험의 추적 및 조치", expected: "Dependency-Track·Scorecard 검토 및 명시적 OSM 악성 match 없음", source: "Dependency-Track · OpenSSF Scorecard · OpenSourceMalware" },

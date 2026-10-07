@@ -103,7 +103,8 @@ class EunsuHybridContractTest(unittest.TestCase):
         with patch.object(service, "control", return_value=selected), \
              patch.object(service, "evidence_results", return_value=[]), \
              patch.object(service, "manual_evidence_versions", return_value=candidates), \
-             patch.object(service, "latest_live_observations", return_value=(live_result, "available")) as latest:
+             patch.object(service, "latest_live_observations", return_value=(live_result, "available")) as latest, \
+             patch.object(service.snapshots, "live_observation_basis", return_value="current"):
             response = service.response(sentinel.connection, CONTROL_ID)
 
         latest.assert_called_once_with(sentinel.connection, CONTROL_ID)
