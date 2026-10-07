@@ -307,4 +307,11 @@ def response(connection: Connection, control_id: str, allowed_instances: set[str
         # never calls external providers.
         "live_observations": live_observations,
         "live_observation_state": live_observation_state,
+        # ``outdated``: the published criteria changed after this snapshot (the
+        # worker re-collects scheduled controls; others wait for a manual
+        # save), so the screen must not present it as a current judgment.
+        "live_observation_basis": (
+            snapshots.live_observation_basis(connection, control_id, selected["control_key"])
+            if live_observation_state == "available" else "unknown"
+        ),
     }

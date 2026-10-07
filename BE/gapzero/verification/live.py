@@ -34,6 +34,7 @@ from gapzero.verification.connectors import (
     continuity_physical,
     greenbone,
     google_sheets,
+    image_vulnerability,
     information_event,
     prowler,
     vulnerability_supplier,
@@ -119,12 +120,17 @@ class RequiredSource:
 
 @dataclass(frozen=True)
 class ControlProfile:
-    """Published, item-level Test & Review settings from the verification plan."""
+    """Published, item-level Test & Review settings from the verification plan.
+
+    ``revision`` changes when the judgment logic changes without a change in
+    the published wording, so earlier snapshots are re-judged as well.
+    """
 
     method: str
     sample: str
     pass_criteria: str
     required_sources: tuple[RequiredSource, ...]
+    revision: str = ""
 
 
 @dataclass(frozen=True)
@@ -361,12 +367,13 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         ),
     ),
     "TVM-C-01": ControlProfile(
-        method="Greenbone CLI 완료 report·Dependency-Track 읽기 + private S3 Prowler OCSF report",
-        sample="구성된 Greenbone completed report와 Dependency-Track project",
-        pass_criteria="30일(GREENBONE_REPORT_MAX_AGE_DAYS) 이내에 완료되어 결과가 있는 Greenbone report와 Dependency-Track·Prowler에 High·Critical 취약점이 없거나 모두 승인된 처리·재시험과 연결되어야 합니다.",
+        method="Greenbone CLI 완료 report·Dependency-Track·배포 이미지 Trivy report 읽기 + private S3 Prowler OCSF report",
+        sample="구성된 Greenbone completed report, Dependency-Track project, 운영 중인 애플리케이션 이미지의 일일 Trivy report",
+        pass_criteria="30일(GREENBONE_REPORT_MAX_AGE_DAYS) 이내에 완료되어 결과가 있는 Greenbone report, 48시간 이내에 배포 이미지를 digest로 검사한 Trivy report(애플리케이션·OS 패키지), Dependency-Track·Prowler에 High·Critical 취약점이 없거나 모두 승인된 처리·재시험과 연결되어야 합니다. 심각도가 정해지지 않은 취약점은 통과로 보지 않으며, Dependency-Track은 30일 이내 BOM과 7일 이내 분석이 배포 이미지 애플리케이션 패키지의 95% 이상을 같은 이름·버전으로 포함할 때만 통과로 인정합니다.",
         required_sources=(
             RequiredSource("Greenbone", "GREENBONE_REPORT_MANIFEST_S3_URI 또는 EVIDENCE_BUCKET/exports/greenbone/latest.json"),
-            RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
+            RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}, /api/v1/project/{uuid}, /api/v1/component/project/{uuid} (배포 이미지 Trivy report의 애플리케이션 패키지와 대조)"),
+            RequiredSource("Trivy image scan", "TVM_C01_TRIVY_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/trivy/chibbo/latest.json"),
             RequiredSource("Prowler OSS", "PROWLER_REPORT_S3_URI 또는 EVIDENCE_BUCKET/exports/prowler/chibbo/"),
         ),
     ),
@@ -402,8 +409,8 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     "SUP-C-02": ControlProfile(
         method="Dependency-Track 구성요소·취약점 현황 읽기 + 공급망 검토 증적",
         sample="구성된 Dependency-Track project",
-        pass_criteria="고위험 공급망 finding이 없거나 소유자·조치기한·승인된 예외가 있어야 합니다.",
-        required_sources=(RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),),
+        pass_criteria="고위험 공급망 finding이 없거나 소유자·조치기한·승인된 예외가 있어야 합니다. finding이 없다는 결과는 30일 이내 BOM과 7일 이내 분석이 배포 이미지 애플리케이션 패키지의 95% 이상을 같은 이름·버전으로 포함할 때만 통과로 인정합니다.",
+        required_sources=(RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}, /api/v1/project/{uuid}, /api/v1/component/project/{uuid} (배포 이미지 Trivy report의 애플리케이션 패키지와 대조)"),),
     ),
     "SUP-C-06": ControlProfile(
         method="OpenSSF Scorecard와 필수 OpenSourceMalware package 조회",
@@ -417,9 +424,9 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
     "SUP-E-04": ControlProfile(
         method="Dependency-Track·OpenSSF Scorecard·필수 OpenSourceMalware 공급망 검토",
         sample="구성된 Dependency-Track project와 SCORECARD_REPOSITORIES allowlist",
-        pass_criteria="고위험 Dependency-Track finding과 명시적 OpenSourceMalware malicious match가 없고 Scorecard 점수가 승인 기준(SCORECARD_MIN_SCORE, 기본 5.0) 이상이어야 합니다.",
+        pass_criteria="고위험 Dependency-Track finding과 명시적 OpenSourceMalware malicious match가 없고 Scorecard 점수가 승인 기준(SCORECARD_MIN_SCORE, 기본 5.0) 이상이어야 합니다. Dependency-Track은 30일 이내 BOM과 7일 이내 분석이 배포 이미지 애플리케이션 패키지의 95% 이상을 같은 이름·버전으로 포함할 때만 통과로 인정합니다.",
         required_sources=(
-            RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}"),
+            RequiredSource("Dependency-Track", "/api/v1/finding/project/{uuid}, /api/v1/project/{uuid}, /api/v1/component/project/{uuid} (배포 이미지 Trivy report의 애플리케이션 패키지와 대조)"),
             RequiredSource("OpenSSF Scorecard", "api.securityscorecards.dev/projects/github.com/{owner}/{repo}"),
             RequiredSource("OpenSourceMalware", "api.opensourcemalware.com/functions/v1/check-malicious"),
         ),
@@ -431,6 +438,40 @@ def control_profile(control_key: str) -> ControlProfile | None:
     """Return the published profile when this control belongs to the live scope."""
 
     return CONTROL_PROFILES.get(control_key)
+
+
+def judgment_basis(control_key: str) -> str | None:
+    """Identify the criteria a snapshot was judged under.
+
+    A snapshot keeps its judgment until the next cycle, which is a day to a
+    year away.  When the published method, sample, pass criteria, required
+    sources or logic revision change, a stored result no longer answers the
+    current question: the 2026-10-06 evaluation read an IEM-C-07 "passed"
+    taken before the CloudTrail check was deployed.  The worker compares this
+    value with the latest snapshot's and re-collects a changed control.
+    Adding or removing a collector changes the value too; a change inside a
+    collector that keeps the wording needs a new ``revision``.
+    """
+
+    profile = CONTROL_PROFILES.get(control_key)
+    if profile is None:
+        return None
+    canonical = json.dumps({
+        "method": profile.method,
+        "sample": profile.sample,
+        "pass_criteria": profile.pass_criteria,
+        "required_sources": [[item.source, item.reference] for item in profile.required_sources],
+        "revision": profile.revision,
+        "collectors": [_collector_identity(item) for item in COLLECTORS.get(control_key, ())],
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _collector_identity(collector: Callable[..., Any]) -> str:
+    if isinstance(collector, partial):
+        arguments = ",".join(repr(item) for item in collector.args)
+        return f"{_collector_identity(collector.func)}({arguments})"
+    return f"{getattr(collector, '__module__', '')}.{getattr(collector, '__qualname__', type(collector).__name__)}"
 
 
 class ConnectorError(Exception):
@@ -4024,7 +4065,12 @@ COLLECTORS: dict[str, tuple[Callable[[], list[dict[str, Any]]], ...]] = {
     "IEM-C-06": (information_event.collect_wazuh_endpoint_alerts,),
     "IEM-C-07": (aws_cloudtrail_trail_coverage, information_event.collect_event_source_freshness),
     "PHY-C-01": (continuity_physical.collect_phy_c_01,),
-    "TVM-C-01": (greenbone.collect_completed_report, vulnerability_supplier.dependency_track, prowler.collect_tvm_c_01),
+    "TVM-C-01": (
+        greenbone.collect_completed_report,
+        vulnerability_supplier.dependency_track,
+        image_vulnerability.collect_tvm_c_01,
+        prowler.collect_tvm_c_01,
+    ),
     "SUP-C-02": (partial(vulnerability_supplier.collect, "SUP-C-02"),),
     "SUP-C-06": (partial(vulnerability_supplier.collect, "SUP-C-06"),),
     "SUP-E-04": (partial(vulnerability_supplier.collect, "SUP-E-04"),),

@@ -16,10 +16,11 @@ class SnapshotWorkerTests(unittest.TestCase):
     instance_id = "030001000001"
     other_instance_id = "030001000002"
 
-    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None):
+    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None, recollect=None):
         stream = io.StringIO()
         index = index or {"return_value": {"indexed": 0, "unavailable": 0, "deferred": 0}}
         connector = connector or {"return_value": {"source": "AWS IAM Credential Report", "status": "no_targets", "versions": {}, "controls": [], "new_links": 0}}
+        recollect = recollect or {"return_value": []}
         with patch.object(worker.db, "is_configured", return_value=True), \
              patch.object(worker.db, "transaction", side_effect=lambda: nullcontext(object())), \
              patch.object(worker, "run_due_snapshots", return_value=snapshots or []) as run_due, \
@@ -27,9 +28,11 @@ class SnapshotWorkerTests(unittest.TestCase):
              patch.object(worker, "run_pending_automated_retests", return_value=[]) as retests, \
              patch.object(worker, "index_missing_snapshot_sources", **index) as indexed, \
              patch.object(worker.connector_evidence, "sync_credential_report", **connector) as connector_sync, \
+             patch.object(worker, "run_criteria_recollections", **recollect) as recollections, \
              redirect_stdout(stream):
             status = worker.main(argv)
         self.indexed = indexed
+        self.recollections = recollections
         self.connector_sync = connector_sync
         return status, json.loads(stream.getvalue()), run_due, sync, retests
 
@@ -85,11 +88,34 @@ class SnapshotWorkerTests(unittest.TestCase):
         run_due.assert_called_once()
         self.assertIn({"source": "connector_sources", "status": "unavailable", "error": "AWS IAM 권한이 없습니다."}, result["errors"])
 
+    def test_criteria_recollection_runs_after_the_regular_snapshots_are_committed(self):
+        receipt = {"instance_control_id": "090001000001", "judgment": "failed"}
+        status, result, run_due, _sync, _retests = self.run_worker([], recollect={"return_value": [receipt]})
+
+        self.assertEqual(status, 0)
+        run_due.assert_called_once()
+        self.recollections.assert_called_once()
+        kwargs = self.recollections.call_args.kwargs
+        self.assertIsInstance(kwargs["started"], float)
+        self.assertEqual(kwargs["source_evidence_versions"], run_due.call_args.kwargs["source_evidence_versions"])
+        self.assertIn(receipt, result["created"])
+
+    def test_criteria_recollection_failure_is_reported_without_failing_the_run(self):
+        status, result, _run_due, _sync, _retests = self.run_worker(
+            [], snapshots=[{"instance_control_id": "090001000002", "judgment": "passed"}],
+            recollect={"side_effect": RuntimeError("timeout")},
+        )
+
+        self.assertEqual(status, 0)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["errors"], [{"error": "RuntimeError", "detail": "timeout", "source": "criteria_recollection"}])
+
     def test_canary_does_not_touch_the_source_index(self):
         _status, result, _run_due, _sync, _retests = self.run_worker(["--only-instance-rules", "--instance-id", self.instance_id])
 
         self.indexed.assert_not_called()
         self.connector_sync.assert_not_called()
+        self.recollections.assert_not_called()
         self.assertIsNone(result["source_index"])
         self.assertEqual(result["connector_sources"], [])
 

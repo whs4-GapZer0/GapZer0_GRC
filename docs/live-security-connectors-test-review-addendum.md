@@ -342,6 +342,67 @@ APP-E-01 snapshot과 Test Run은 `failed`로 집계된다.
 SCF-C-01 계정 수준 판정에는 대상 읽기 역할(`GapZeroReadOnlyRole`)에
 `s3:GetAccountPublicAccessBlock`이 필요하다. 권한이 없으면 그 행은 평가 불가로 남는다.
 
+### TVM-C-01 배포 이미지 취약점과 Dependency-Track 범위 (2026-10-07)
+
+2026-10-06 탐지 평가에서 운영 이미지에 심은 `next@16.0.0`(CVE-2025-55182, Critical)이
+TVM-C-01 통과로 남았다. Dependency-Track project에는 배포 패키지 213개 중 8개만 등록되어
+있었고, 등록되지 않은 패키지는 "고위험 없음"으로 읽혔다. 다음 규칙으로 막는다.
+
+* **배포 이미지 Trivy report.** Chibbo scanner(`chibbo-trivy-platform.timer`, 매일 03:30 KST)는
+  실행 중인 ECS service의 image digest를 Trivy 0.75로 검사해 `exports/trivy/chibbo/latest.json`에
+  쓴다. scanner가 AST-C-06(OS 지원 상태)용으로 만드는 이 보고서를 TVM-C-01도 읽는다.
+  * High·Critical 취약점이 있는 패키지마다 개선 필요 행을 남긴다(대상 `패키지@버전`,
+    애플리케이션/OS 패키지 구분, CVE와 수정 버전, 판정에 쓴 S3 `versionId`). OS 패키지도
+    배포 이미지의 취약점이므로 판정한다. 수정 버전이 없는 취약점은 예외 승인 흐름으로 처리한다.
+  * 심각도는 `Severity`, `VendorSeverity`, CVSS v3/v4 점수 중 가장 높은 값이다. 어느 것도 없는
+    취약점(`UNKNOWN`)이 있으면 평가 불가 행을 남긴다. 고위험 finding이 있으면 그대로 개선 필요다.
+  * 보고서가 `TVM_C01_TRIVY_MAX_AGE_HOURS`(기본 48시간)보다 오래됐거나, `CreatedAt`이 없거나
+    현재보다 미래이거나, 검사 대상이 `저장소@sha256:digest` 형식이 아니면 평가 불가다(오래된
+    보고서의 고위험 패키지 수는 요약에 남긴다). `TVM_C01_TRIVY_EXPECTED_REPOSITORY`를 설정하면
+    검사 대상 저장소도 그 값과 같아야 한다.
+  * 애플리케이션 패키지를 하나도 찾지 못한 보고서는 의존성을 보지 않은 것이므로 통과가 아니다.
+  * 경로는 `TVM_C01_TRIVY_REPORT_S3_URI`로 바꿀 수 있고, 없으면 `EVIDENCE_BUCKET`의 기본 key를
+    쓴다. 런타임 역할은 이미 `exports/*` 읽기 권한이 있다.
+* **Dependency-Track 범위(TVM-C-01·SUP-C-02·SUP-E-04).** 고위험 finding은 범위와 무관하게
+  개선 필요다. `UNASSIGNED`이거나 읽을 수 없는 심각도의 finding이 있으면(첫 페이지가 가득 찼다면
+  metrics의 `unassigned`까지) 평가 불가다. finding이 없을 때 통과하려면 마지막 BOM import가
+  30일(`DEPENDENCY_TRACK_MAX_BOM_AGE_DAYS`), 마지막 분석이 7일(`DEPENDENCY_TRACK_MAX_ANALYSIS_AGE_DAYS`)
+  이내이면서 마지막 import 이후여야 하고, 위 Trivy report의 애플리케이션 패키지 중
+  95%(`DEPENDENCY_TRACK_MIN_COVERAGE`) 이상이 같은 이름·버전으로 project 구성요소에 있어야 한다.
+  Trivy가 High·Critical 또는 심각도 미확정 취약점을 보고한 애플리케이션 패키지는 비율과 무관하게
+  모두 있어야 한다(SUP-C-02·SUP-E-04에는 Trivy 행이 없으므로). 구성요소는
+  `/api/v1/component/project/{uuid}`를 100개씩 페이지로 읽고, 서버가 페이지 요청을 무시하면 평가
+  불가다. scoped npm 패키지는 `group/name`으로 맞춘다. 구성요소 수만 비교하지 않으므로 OS 패키지나
+  이전 릴리스 버전으로는 범위를 채울 수 없다. 기준 보고서를 읽지 못하면 평가 불가다.
+
+Dependency-Track에 전체 SBOM을 올리는 경로(Chibbo scanner에서 같은 image digest의 CycloneDX
+SBOM 업로드)는 Chibbo 저장소 작업이다. 그 전까지 Dependency-Track 행은 평가 불가로 남고,
+배포 이미지의 취약점은 Trivy 행이 판정한다.
+
+### 판정 기준이 바뀐 스냅샷의 재수집 (2026-10-07)
+
+스냅샷은 다음 주기(일~연)까지 판정을 유지한다. 2026-10-06 평가에서 IEM-C-07이 통과로
+읽힌 것은 CloudTrail 판정이 배포되기 전에 수집된 월간 스냅샷이었기 때문이다.
+
+* 스냅샷 payload와 Evidence Version metadata에 `judgment_basis`를 기록한다. 통제의 발행된
+  method·sample·pass_criteria·required_sources, `ControlProfile.revision`, 수집기 목록으로 만든
+  `sha256:` 값이다. 문구는 그대로 두고 수집기 내부 판정만 바꾸는 변경은 해당 통제의
+  `revision`을 올려야 한다. canary 실행(`--only-instance-rules`)은 통제 단위 수집기를 건너뛰므로,
+  그런 수집기가 있는 통제의 canary 스냅샷에는 기록하지 않는다.
+* 수집 워커는 정기 주기·설정 재시도·재시험을 커밋한 뒤 **별도 트랜잭션**에서, 최신 스냅샷의
+  `judgment_basis`가 현재 값과 다르거나 없는 정기 수집 통제를 `collection_trigger=criteria_change`로
+  다시 수집한다. 실행당 10개, 워커 시작부터 300초가 지나면 새 수집을 시작하지 않는다(systemd
+  제한 10분). 이 단계가 실패해도 앞 단계 결과는 남는다. 실행 시각보다 새 스냅샷이 이미 있으면
+  건너뛴다. 결과가 같아도 새 스냅샷을 쓰고, 정기 주기처럼 다음 시험일을 다시 잡는다. 설정 재시도가
+  같은 결과를 얻은 통제도 기준이 바뀌었으면 `criteria_change`로 기록한다.
+* ad hoc·event driven 통제처럼 워커가 정기 수집하지 않는 통제는 자동 재수집하지 않는다.
+  다음 수동 저장 때 현재 기준으로 기록된다.
+* 이 변경이 배포된 직후에는 기준 값이 없는 기존 스냅샷이 모두 대상이므로 몇 차례 실행에 걸쳐
+  한 번씩 재수집되고, 그 통제들의 다음 시험일이 재수집 시각 기준으로 다시 잡힌다. 이미 실패 중인
+  통제는 정기 주기와 마찬가지로 새 실패 Test Run과 검증 경고가 하나씩 생긴다.
+* `GET /instance-controls/{id}/verification`의 `live_observation_basis`는 `current`·`outdated`·
+  `unknown`이다. `outdated`이면 화면은 결과 위에 "이전 기준의 판정"임을 표시한다.
+
 ## 5. 화면 수용 기준
 
 1. 네 대상 도메인의 자동 통제는 고정된 예제 행 대신 API 응답을 표시한다.

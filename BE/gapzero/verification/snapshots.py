@@ -52,6 +52,19 @@ SETUP_RETRY_TRIGGER = "setup_retry"
 # An Issue's retest re-runs the existing verification on request; like a
 # manual save it is not a scheduled cycle and does not move the next test date.
 RETEST_TRIGGER = "retest"
+# A deployment that changes a control's published criteria (or its logic
+# revision) leaves the stored result answering the old question until the
+# next cycle, which can be a month away.  After the regular work is committed,
+# the worker re-collects such controls under the current criteria in a
+# separate transaction, within a count and a deadline measured from the
+# worker's start (the systemd unit stops it after 10 minutes), so a release
+# that touches many controls is spread over several runs.  Like a setup
+# retry, the new snapshot starts the next regular cycle.  Snapshots written
+# before the basis was recorded count as changed.
+CRITERIA_CHANGE_TRIGGER = "criteria_change"
+JUDGMENT_BASIS_METADATA_KEY = "judgment_basis"
+MAX_CRITERIA_RECOLLECTIONS_PER_RUN = 10
+CRITERIA_RECOLLECTION_DEADLINE_SECONDS = 300.0
 MAX_SETUP_RETRIES_PER_RUN = 20
 SETUP_RETRY_TIME_BUDGET_SECONDS = 120.0
 UNCONNECTED_COUNT_METADATA_KEY = "unconnected_observation_count"
@@ -323,7 +336,7 @@ def _latest_completed_at(connection: Connection, control_id: str) -> datetime | 
         JOIN evidence.evidence_versions AS evidence
           ON evidence.id = snapshot.evidence_version_id
         WHERE snapshot.instance_control_id = %s
-          AND evidence.metadata ->> 'collection_trigger' IN ('initial', 'scheduled', 'setup_retry')
+          AND evidence.metadata ->> 'collection_trigger' IN ('initial', 'scheduled', 'setup_retry', 'criteria_change')
         ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
         LIMIT 1
         """,
@@ -724,7 +737,10 @@ def materialize_setup_retry(
     The new snapshot is written only when the outcome differs from ``stored``
     (for example the setting now exists and the backup check passed).  It is
     recorded as ``setup_retry`` and, like a scheduled run, starts the next
-    regular cycle, so the screen's next test date matches the worker.
+    regular cycle, so the screen's next test date matches the worker.  An
+    unchanged outcome is still written, as ``criteria_change``, when the
+    stored snapshot predates the current criteria: the worker skips the
+    criteria re-collection for a control it retried in the same run.
     """
 
     at = collected_at.astimezone(timezone.utc)
@@ -737,19 +753,110 @@ def materialize_setup_retry(
         source_evidence_versions=source_evidence_versions,
         source_evidence_errors=source_evidence_errors,
     )
+    trigger = SETUP_RETRY_TRIGGER
     if _outcome_signature(collected[0]) == _outcome_signature(stored):
+        current = live.judgment_basis(control.control_key)
+        if current is None or latest_judgment_basis(connection, control.id) == (True, current):
+            return None
+        trigger = CRITERIA_CHANGE_TRIGGER
+    return _materialize(
+        connection,
+        control,
+        collected_at=at,
+        scheduled_for=at,
+        trigger=trigger,
+        requested_by=SYSTEM_ACTOR_ID,
+        collect=collect,
+        instance_collect=instance_collect,
+        instance_mode=instance_mode,
+        collected=collected,
+    )
+
+
+def latest_judgment_basis(connection: Connection, control_id: str) -> tuple[bool, str | None]:
+    """``(has_snapshot, basis)`` of the newest snapshot, whatever triggered it."""
+
+    row = connection.execute(
+        """
+        SELECT version.metadata->>'judgment_basis' AS judgment_basis
+        FROM testing.live_verification_snapshots AS snapshot
+        JOIN evidence.evidence_versions AS version ON version.id = snapshot.evidence_version_id
+        WHERE snapshot.instance_control_id = %s
+        ORDER BY snapshot.collected_at DESC, snapshot.test_run_id DESC
+        LIMIT 1
+        """,
+        (control_id,),
+    ).fetchone()
+    if row is None:
+        return False, None
+    basis = row.get("judgment_basis")
+    return True, basis if isinstance(basis, str) and basis else None
+
+
+def live_observation_basis(connection: Connection, control_id: str, control_key: str) -> str:
+    """Whether the latest snapshot was judged under the current criteria.
+
+    ``current``, ``outdated`` (the criteria changed after it was taken; the
+    worker re-collects a scheduled control, others wait for a manual save) or
+    ``unknown`` (no snapshot, or the control has no published live criteria).
+    """
+
+    current = live.judgment_basis(control_key)
+    if current is None:
+        return "unknown"
+    exists, stored = latest_judgment_basis(connection, control_id)
+    if not exists:
+        return "unknown"
+    return "current" if stored == current else "outdated"
+
+
+def materialize_criteria_change(
+    connection: Connection,
+    control: ScheduledControl,
+    *,
+    collected_at: datetime,
+    collect: Callable[[str], list[dict[str, Any]]] = live.collect,
+    instance_collect: InstanceCollect | None = None,
+    instance_mode: InstanceMode | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
+) -> dict[str, Any] | None:
+    """Re-collect a control whose latest snapshot predates its current criteria.
+
+    The snapshot is written even when the outcome is unchanged: the stored
+    one answered a different question, and the new one records the basis so
+    the control is not re-collected again.
+    """
+
+    at = collected_at.astimezone(timezone.utc)
+    current = live.judgment_basis(control.control_key)
+    if current is None:
+        return None
+    connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"live-verification-snapshot:{control.id}",))
+    exists, stored = latest_judgment_basis(connection, control.id)
+    if not exists or stored == current:
+        return None
+    newer = connection.execute(
+        "SELECT 1 FROM testing.live_verification_snapshots WHERE instance_control_id = %s AND collected_at > %s LIMIT 1",
+        (control.id, at),
+    ).fetchone()
+    if newer is not None:
+        # A snapshot dated after this run (a manual save during the run, or a
+        # backfill with --at) is the one the screen shows; one written now
+        # would sort behind it and leave the control outdated.
         return None
     return _materialize(
         connection,
         control,
         collected_at=at,
         scheduled_for=at,
-        trigger=SETUP_RETRY_TRIGGER,
+        trigger=CRITERIA_CHANGE_TRIGGER,
         requested_by=SYSTEM_ACTOR_ID,
         collect=collect,
         instance_collect=instance_collect,
         instance_mode=instance_mode,
-        collected=collected,
+        source_evidence_versions=source_evidence_versions,
+        source_evidence_errors=source_evidence_errors,
     )
 
 
@@ -800,6 +907,9 @@ def _materialize(
         observations=observations,
         source_version_ids=source_version_ids,
         collection_mode=collection_mode,
+        # A canary run skips the control-keyed providers, so its snapshot
+        # does not show the control judged under the current criteria.
+        record_basis=collect is not _skip_control_keyed_collectors or not live.COLLECTORS.get(control.control_key),
     )
 
 
@@ -857,8 +967,10 @@ def _write_snapshot(
     observations: list[dict[str, Any]],
     source_version_ids: tuple[str, ...],
     collection_mode: str | None,
+    record_basis: bool = True,
 ) -> dict[str, Any]:
     judgment = judgment_for(observations)
+    basis = live.judgment_basis(control.control_key) if record_basis else None
     payload = {
         "schema_version": SNAPSHOT_SCHEMA,
         "instance_control_id": control.id,
@@ -869,6 +981,8 @@ def _write_snapshot(
         "judgment": judgment,
         "live_observations": observations,
     }
+    if basis:
+        payload[JUDGMENT_BASIS_METADATA_KEY] = basis
     if source_version_ids:
         payload["source_evidence_version_ids"] = list(source_version_ids)
     if collection_mode:
@@ -905,6 +1019,8 @@ def _write_snapshot(
         }
         if collection_mode:
             metadata["instance_collection_mode"] = collection_mode
+        if basis:
+            metadata[JUDGMENT_BASIS_METADATA_KEY] = basis
         connection.execute(
             """
             INSERT INTO evidence.evidence_versions
@@ -917,7 +1033,7 @@ def _write_snapshot(
         )
         _ensure_rolling_link(connection, control, asset_id)
         test_run_id = ids.next_id(connection, ids.TEST_RUN)
-        trigger_label = {"manual": "수동 저장", RETEST_TRIGGER: "재시험"}.get(trigger, "자동 수집")
+        trigger_label = {"manual": "수동 저장", RETEST_TRIGGER: "재시험", CRITERIA_CHANGE_TRIGGER: "판정 기준 변경 후 재수집"}.get(trigger, "자동 수집")
         summary = f"{trigger_label} Test & Review 스냅샷: {len(observations)}건 ({judgment})"
         connection.execute(
             """
@@ -1082,6 +1198,8 @@ def run_due_snapshots(
     Afterwards, controls that were not due but whose latest snapshot reported
     missing connector settings are re-collected (see
     :func:`materialize_setup_retry`), within a count and time budget.
+    Controls judged under earlier criteria are handled afterwards, in the
+    worker's next transaction, by :func:`run_criteria_recollections`.
 
     Each control runs in its own savepoint: one failing control is reported
     (``error``) without rolling back the snapshots of every other control.
@@ -1119,7 +1237,7 @@ def run_due_snapshots(
     if source_evidence_errors is not None:
         options["source_evidence_errors"] = source_evidence_errors
     if canary:
-        options["collect"] = lambda key: []
+        options["collect"] = _skip_control_keyed_collectors
     not_due: list[ScheduledControl] = []
     for control in controls:
         savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
@@ -1154,7 +1272,64 @@ def run_due_snapshots(
                     created.append(retried)
         except Exception as error:  # noqa: BLE001 - reported per control, never hides other controls
             created.append(_control_error(control, error))
+
     return created
+
+
+def run_criteria_recollections(
+    connection: Connection,
+    *,
+    collected_at: datetime | None = None,
+    started: float | None = None,
+    source_evidence_versions: SourceEvidenceVersions | None = None,
+    source_evidence_errors: SourceEvidenceErrors | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[dict[str, Any]]:
+    """Re-collect scheduled controls whose latest snapshot predates the current criteria.
+
+    The worker calls this in its own transaction after the regular cycles are
+    committed, so a slow provider here can neither roll those back nor hold
+    their per-control locks.  ``started`` is the worker's own start on
+    ``clock``; no new collection starts after
+    :data:`CRITERIA_RECOLLECTION_DEADLINE_SECONDS` from it, and at most
+    :data:`MAX_CRITERIA_RECOLLECTIONS_PER_RUN` controls are collected, in the
+    rotating setup-retry order so none is starved.  Controls the worker does
+    not schedule (ad hoc or event driven) are left to their next manual save.
+    """
+
+    begin = clock() if started is None else started
+    at = (collected_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    options: dict[str, Any] = {}
+    if source_evidence_versions is not None:
+        options["source_evidence_versions"] = source_evidence_versions
+    if source_evidence_errors is not None:
+        options["source_evidence_errors"] = source_evidence_errors
+    created: list[dict[str, Any]] = []
+    recollections = 0
+    for control in setup_retry_order(due_controls(connection), at):
+        if recollections >= MAX_CRITERIA_RECOLLECTIONS_PER_RUN or clock() - begin >= CRITERIA_RECOLLECTION_DEADLINE_SECONDS:
+            break
+        current = live.judgment_basis(control.control_key)
+        if current is None:
+            continue
+        savepoint = connection.transaction() if hasattr(connection, "transaction") else nullcontext()
+        try:
+            with savepoint:
+                exists, stored = latest_judgment_basis(connection, control.id)
+                if not exists or stored == current:
+                    continue
+                recollections += 1
+                if (recollected := materialize_criteria_change(connection, control, collected_at=at, **options)) is not None:
+                    created.append(recollected)
+        except Exception as error:  # noqa: BLE001 - reported per control, never hides other controls
+            created.append(_control_error(control, error))
+    return created
+
+
+def _skip_control_keyed_collectors(_control_key: str) -> list[dict[str, Any]]:
+    """A canary run's stand-in for the control-keyed providers it never contacts."""
+
+    return []
 
 
 def _control_error(control: ScheduledControl, error: Exception) -> dict[str, Any]:

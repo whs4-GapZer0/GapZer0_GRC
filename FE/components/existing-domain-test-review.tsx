@@ -55,6 +55,7 @@ export function ExistingDomainTestReview({ control, verification = null, verific
       loading: verificationLoading,
       error: verificationError,
       snapshotState: verification?.live_observation_state,
+      basisOutdated: verification?.live_observation_basis === "outdated",
       definition: verification ? {
         requiredSources: verification.definition.required_sources ?? [],
         method: verification.definition.method,

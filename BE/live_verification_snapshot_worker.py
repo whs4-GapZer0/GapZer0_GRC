@@ -10,12 +10,13 @@ import argparse
 from datetime import datetime, timezone
 import json
 import sys
+import time
 
 from gapzero import db
 from gapzero.retests.service import run_pending_automated_retests
 from gapzero.verification import connector_evidence
 from gapzero.verification.sheet_documents import source_evidence_context, sync_documents
-from gapzero.verification.snapshots import index_missing_snapshot_sources, run_due_snapshots
+from gapzero.verification.snapshots import index_missing_snapshot_sources, run_criteria_recollections, run_due_snapshots
 
 
 def parse_time(value: str | None) -> datetime | None:
@@ -36,6 +37,7 @@ def merge_source_versions(*contexts: dict[tuple[str, str], tuple[str, ...]]) -> 
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = time.monotonic()
     parser = argparse.ArgumentParser(description="Materialize due live Test & Review evidence snapshots.")
     parser.add_argument("--at", help="UTC RFC 3339 time for a deterministic local run")
     parser.add_argument(
@@ -80,6 +82,22 @@ def main(argv: list[str] | None = None) -> int:
             source_evidence_errors=source_errors,
         )
         retests = [] if args.only_instance_rules else run_pending_automated_retests(connection, completed_at=at)
+    if not args.only_instance_rules:
+        # Snapshots judged under earlier criteria, in their own transaction so
+        # a slow provider cannot roll back the cycles committed above.
+        try:
+            with db.transaction() as connection:
+                recollected = run_criteria_recollections(
+                    connection,
+                    collected_at=at,
+                    started=started,
+                    source_evidence_versions=source_versions,
+                    source_evidence_errors=source_errors,
+                )
+            # Reported only once committed.
+            created.extend(recollected)
+        except Exception as error:  # noqa: BLE001 - reported; the snapshots above are already committed
+            created.append({"error": type(error).__name__, "detail": str(error)[:300], "source": "criteria_recollection"})
     source_index: dict[str, int] | None = None
     index_errors: list[dict[str, str]] = []
     if not args.only_instance_rules:
