@@ -15,6 +15,7 @@ import time
 from gapzero import db
 from gapzero.retests.service import run_pending_automated_retests
 from gapzero.verification import connector_evidence
+from gapzero.verification.connectors import dependency_track_bom
 from gapzero.verification.sheet_documents import source_evidence_context, sync_documents
 from gapzero.verification.snapshots import index_missing_snapshot_sources, run_criteria_recollections, run_due_snapshots
 
@@ -62,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         documents = sync_documents(connection, collected_at=at, instance_id=args.instance_id)
     connector_results: list[dict] = []
     connector_errors: list[dict[str, str]] = []
+    bom_sync: dict | None = None
     if not args.only_instance_rules:
         # Provider source data kept as evidence (AWS IAM Credential Report); a
         # failure here never blocks the snapshots below.
@@ -70,6 +72,15 @@ def main(argv: list[str] | None = None) -> int:
                 connector_results = [connector_evidence.sync_credential_report(connection, collected_at=at)]
         except Exception as error:  # noqa: BLE001 - reported; snapshots still run
             connector_errors.append({"source": "connector_sources", "error": type(error).__name__, "detail": str(error)[:300]})
+        # The deployed image's SBOM into Dependency-Track before TVM-C-01 and
+        # SUP-* read the project (WS2); it never blocks the snapshots.
+        try:
+            bom_sync = dependency_track_bom.sync()
+        except Exception as error:  # noqa: BLE001 - reported; snapshots still run
+            # Only the type: an unexpected message may carry a request header.
+            bom_sync = {"source": dependency_track_bom.NAME, "status": "unavailable", "error": type(error).__name__}
+        if bom_sync.get("status") == "unavailable":
+            connector_errors.append({"source": "dependency_track_bom", "error": bom_sync.get("error", "unavailable")})
     source_versions, source_errors = source_evidence_context(documents)
     source_versions = merge_source_versions(source_versions, connector_evidence.source_evidence_context(connector_results))
     with db.transaction() as connection:
@@ -128,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({
         "created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests, "documents": documents,
         "source_index": source_index,
+        "dependency_track_bom": bom_sync,
         "connector_sources": [
             {"source": item["source"], "status": item["status"], "versions": len(item.get("versions") or {}),
              "controls": len(item.get("controls") or []), "new_links": item.get("new_links", 0)}
