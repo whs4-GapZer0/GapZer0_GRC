@@ -55,6 +55,10 @@ class LiveRetestTest(unittest.TestCase):
             patch.object(live, "all_active_instance_collector_controls", return_value=set()),
             patch.object(live, "collect_for_instance", return_value=[]),
             patch.object(live, "instance_collection_mode", side_effect=lambda *_: self.mode),
+            # The fixture control may have a published profile whose declared
+            # sources the stand-in collector does not emit; the contract has
+            # its own tests (test_source_contract).
+            patch.object(live, "source_contract_gaps", return_value=[]),
         ]
         for patcher in patches:
             patcher.start()

@@ -34,11 +34,20 @@ def _trail(judgment: str) -> list[dict[str, str]]:
         "passed": "organization-trail이 기록 중입니다.",
         "failed": "organization-trail이 Management events를 기록하지 않습니다.",
     }[judgment]
-    return [{
+    trail = {
         "source": "AWS CloudTrail", "target": "organization-trail", "reference": "cloudtrail:GetEventSelectors",
         "observed_at": "2026-10-06T00:00:00Z", "judgment": judgment, "summary": summary,
         "connection_state": "connected",
-    }]
+    }
+    # The freshness rows IEM-C-07 also declares (the source contract).
+    fresh = [
+        {**trail, "source": source, "target": target, "reference": reference, "judgment": "passed", "summary": "최근 기록이 있습니다."}
+        for source, target, reference in (
+            ("Microsoft Graph sign-ins", "Entra ID", "/auditLogs/signIns"),
+            ("Wazuh indexer alerts", "Wazuh", "wazuh-alerts-*/_search"),
+        )
+    ]
+    return [trail, *fresh]
 
 
 @unittest.skipUnless(ADMIN_DSN, "Set FRAMEWORK_TEST_ADMIN_DSN for disposable local PostgreSQL")
@@ -132,7 +141,8 @@ class CriteriaChangeRepositoryTest(unittest.TestCase):
         self.assertEqual(self.basis(), "current")
         with self.connection() as db:
             observations, state = service.latest_live_observations(db, CONTROL)
-            self.assertEqual((state, {item["judgment"] for item in observations}), ("available", {"failed"}))
+            self.assertEqual(state, "available")
+            self.assertEqual(snapshots.judgment_for(observations), "failed")
             self.assertEqual(snapshots._latest_completed_at(db, CONTROL), recollect_at)
 
         # Current criteria: later runs leave the control to its cycle.

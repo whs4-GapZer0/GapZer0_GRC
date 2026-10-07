@@ -1017,6 +1017,8 @@ def run_pending_automated_retests(
         if control_key not in live.COLLECTORS and not scoped:
             continue
         observations = [*collect(control_key), *(instance_collect(control_key, instance_id) if scoped else [])]
+        # The same declared-source contract as a scheduled snapshot.
+        observations += live.source_contract_gaps(control_key, observations, observed_at=completed_at)
         result = complete_automated(connection, item["test_run_id"], observations, completed_at)
         if result is not None:
             results.append(result)

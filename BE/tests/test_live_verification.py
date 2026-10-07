@@ -1828,6 +1828,7 @@ class LiveVerificationSnapshotTest(unittest.TestCase):
             with self.subTest(frequency=frequency), \
                  patch.object(snapshots.ids, "next_id", side_effect=lambda _connection, kind: allocated[kind]), \
                  patch.object(snapshots.storage, "put_bytes", return_value="fixture-s3-version"), \
+                 patch.object(snapshots.live, "source_contract_gaps", return_value=[]), \
                  patch.object(snapshots.storage, "delete") as delete:
                 created = snapshots.materialize_control_now(
                     connection, replace(self.control, frequency=frequency), collected_at=at, collect=lambda _key: passed,

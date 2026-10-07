@@ -112,10 +112,20 @@ class RequiredSource:
     This is configuration, not an observation or fixture.  It lets the UI show
     the complete test contract even while an optional provider adapter has not
     been deployed for a particular source yet.
+
+    ``observed_as`` lists the observation ``source`` labels the collectors
+    emit for this declared source (success and error rows); by default the
+    declared name itself.  :func:`source_contract_gaps` treats the source as
+    observed when any of them appears.
     """
 
     source: str
     reference: str
+    observed_as: tuple[str, ...] = ()
+
+    @property
+    def labels(self) -> tuple[str, ...]:
+        return self.observed_as or (self.source,)
 
 
 @dataclass(frozen=True)
@@ -161,8 +171,8 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         pass_criteria="root 계정과 모든 특권·원격접속 계정에 MFA가 등록되고, 제외 대상 없이 모든 사용자·애플리케이션에 MFA를 요구하는 Conditional Access 정책(또는 보안 기본값)이 활성화되어야 합니다.",
         required_sources=(
             RequiredSource("AWS IAM Credential Report", "iam:GetCredentialReport"),
-            RequiredSource("Microsoft Graph", "/reports/authenticationMethods/userRegistrationDetails"),
-            RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies"),
+            RequiredSource("Microsoft Graph", "/reports/authenticationMethods/userRegistrationDetails", observed_as=("Microsoft Graph", "Microsoft Graph authentication methods")),
+            RequiredSource("Microsoft Graph", "/identity/conditionalAccess/policies", observed_as=("Microsoft Graph", "Microsoft Graph security defaults")),
         ),
     ),
     "IAM-C-03": ControlProfile(
@@ -186,14 +196,14 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         method="Microsoft Graph 애플리케이션 자격증명 점검",
         sample="Entra 애플리케이션 전체",
         pass_criteria="web·SPA·public client의 모든 Redirect URI가 HTTPS이고 Secret·Certificate가 유효기간 안이어야 합니다.",
-        required_sources=(RequiredSource("Microsoft Graph Applications", "/applications"),),
+        required_sources=(RequiredSource("Microsoft Graph Applications", "/applications", observed_as=("Microsoft Graph",)),),
     ),
     "IAM-L-01": ControlProfile(
         method="Wazuh Agent·FIM·패키지 수집 상태 대조",
         sample="관리 범위 단말 전체",
         pass_criteria="모든 대상 단말의 Wazuh Agent가 활성이고 최근 FIM 검사와 패키지 수집이 성공해야 합니다.",
         required_sources=(
-            RequiredSource("Wazuh Agents", "/agents"),
+            RequiredSource("Wazuh Agents", "/agents", observed_as=("Wazuh API",)),
             RequiredSource("Wazuh Syscheck", "/syscheck/{agent_id}/last_scan"),
             RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages"),
         ),
@@ -212,7 +222,10 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="관리 단말 전체",
         pass_criteria="설치 패키지와 FIM 변경이 승인된 허용 목록과 일치해야 합니다.",
         required_sources=(
-            RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages"),
+            RequiredSource("Wazuh Agents", "/agents", observed_as=("Wazuh API",)),
+            # The approved baseline (WAZUH_SCF_C_02_POLICY_JSON) is judged in
+            # the package rows; its own rows only report a missing baseline.
+            RequiredSource("Wazuh Syscollector", "/syscollector/{agent_id}/packages", observed_as=("Wazuh Syscollector", "SCF-C-02 approved baseline")),
             RequiredSource("Wazuh Syscheck", "/syscheck/{agent_id}/last_scan"),
         ),
     ),
@@ -221,7 +234,8 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="NetBox 기준선에 등록된 AWS VPC의 보안그룹·NACL·경로·Flow Log 전체",
         pass_criteria="외부 공개 SSH/RDP·DB 관리 포트(NetBox 승인과 무관하게 금지)와 NetBox 기준선 밖 인바운드 규칙이 없고, 요구된 VPC의 ALL Traffic Flow Log가 ACTIVE이면서 전달 상태가 SUCCESS여야 합니다(존재만으로는 통과하지 않음).",
         required_sources=(
-            RequiredSource("NetBox Config Context", "/api/extras/config-contexts/{id}/"),
+            # The baseline comparison reports NetBox and the VPCs it names.
+            RequiredSource("NetBox Config Context", "/api/extras/config-contexts/{id}/", observed_as=("NetBox network baseline", "AWS VPC inventory")),
             RequiredSource("AWS EC2 Security Groups", "ec2:DescribeSecurityGroups"),
             RequiredSource("AWS VPC Network ACLs", "ec2:DescribeNetworkAcls"),
             RequiredSource("AWS VPC Route Tables", "ec2:DescribeRouteTables"),
@@ -233,10 +247,10 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="기본 브랜치와 현재 열린 같은 저장소 PR head 브랜치 전체",
         pass_criteria="브랜치 보호에 필수 상태 검사가 하나 이상 설정되고, 대상 커밋의 모든 워크플로가 성공했으며, 오류 없는 보안 검사와 구성요소가 있는 SBOM 결과가 있고 미해결 Critical 경보가 없어야 합니다.",
         required_sources=(
-            RequiredSource("GitHub REST API", "/repos/{owner}/{repo}"),
+            RequiredSource("GitHub REST API", "/repos/{owner}/{repo}", observed_as=("GitHub REST API", "GitHub Code Scanning", "GitHub Secret Scanning", "GitHub Dependabot")),
             RequiredSource("GitHub Pull Requests", "/repos/{owner}/{repo}/pulls?state=open"),
             RequiredSource("GitHub Actions", "/repos/{owner}/{repo}/actions/runs"),
-            RequiredSource("CI security artifacts", "github-actions:app-e-01-evidence"),
+            RequiredSource("CI security artifacts", "github-actions:app-e-01-evidence", observed_as=("GitHub Actions Trivy", "GitHub Actions Semgrep", "GitHub Actions SBOM")),
         ),
     ),
     "AST-C-06": ControlProfile(
@@ -252,8 +266,9 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="승인된 AWS 자산 범위의 NACL·VPC·EC2 인스턴스 전체",
         pass_criteria="자산대장 등록 구성과 실제 구성이 일치하고, NACL이 인터넷 전체의 SSH/RDP를 허용하지 않으며 각 VPC의 ALL Traffic Flow Log가 ACTIVE이면서 전달 상태가 SUCCESS여야 합니다.",
         required_sources=(
-            RequiredSource("AWS EC2 Network ACL", "ec2:DescribeNetworkAcls"),
-            RequiredSource("AWS VPC Flow Logs", "ec2:DescribeFlowLogs"),
+            # One "AWS EC2 Network" row reports a read failure for both.
+            RequiredSource("AWS EC2 Network ACL", "ec2:DescribeNetworkAcls", observed_as=("AWS EC2 Network ACL", "AWS EC2 Network")),
+            RequiredSource("AWS VPC Flow Logs", "ec2:DescribeFlowLogs", observed_as=("AWS VPC Flow Logs", "AWS EC2 Network")),
             RequiredSource("AWS EC2 · NetBox", "/api/virtualization/virtual-machines/"),
         ),
     ),
@@ -315,15 +330,16 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         method="Google Drive 개인정보 처리현황표·정책서 존재 여부 대조",
         sample="연결된 Google Drive 증적 범위의 활성 파일 전체",
         pass_criteria="개인정보_처리현황표와 정보보호및개인정보보호_정책서가 모두 존재해야 합니다.",
-        required_sources=(RequiredSource("Google Drive Files", "/drive/v3/files"),),
+        required_sources=(RequiredSource("Google Drive Files", "/drive/v3/files", observed_as=("Google Drive",)),),
     ),
     "IEM-C-01": ControlProfile(
         method="AWS CloudTrail 로그인 기록과 Wazuh alert의 IP·사용자 상관 분석",
         sample="최근 24시간의 AWS 콘솔·Identity Center 로그인 기록과 승인 레벨 이상의 Wazuh alert",
         pass_criteria="두 수집원을 시간창 전체에서 읽었고, AWS 로그인과 같은 IP 또는 같은 사용자의 Wazuh alert가 없어야 합니다.",
         required_sources=(
-            RequiredSource("AWS CloudTrail", "cloudtrail:LookupEvents"),
-            RequiredSource("Wazuh", "wazuh-alerts-*/_search"),
+            # One correlated row per finding covers both sources.
+            RequiredSource("AWS CloudTrail", "cloudtrail:LookupEvents", observed_as=("AWS CloudTrail + Wazuh",)),
+            RequiredSource("Wazuh", "wazuh-alerts-*/_search", observed_as=("AWS CloudTrail + Wazuh",)),
         ),
     ),
     "IEM-C-04": ControlProfile(
@@ -337,15 +353,15 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="최근 24시간의 Entra 디렉터리 감사 기록과 현재 관리자 역할 구성원",
         pass_criteria="시간창의 감사 기록을 모두 읽었고, 관리자 역할 부여·앱 비밀키 추가·앱 권한 동의·보안 정책 변경·사용자 삭제가 모두 관리자 역할 보유자에 의해 수행되어야 합니다.",
         required_sources=(
-            RequiredSource("Microsoft Graph", "/auditLogs/directoryAudits"),
-            RequiredSource("Microsoft Graph", "/directoryRoles"),
+            RequiredSource("Microsoft Graph", "/auditLogs/directoryAudits", observed_as=("Microsoft Graph directory audits",)),
+            RequiredSource("Microsoft Graph", "/directoryRoles", observed_as=("Microsoft Graph directory audits",)),
         ),
     ),
     "IEM-C-06": ControlProfile(
         method="Wazuh Indexer 고위험 endpoint alert 읽기(agent × rule 단위 집계)",
         sample="최근 24시간의 Wazuh endpoint alert 중 rule level 12 이상(IEM_C06_MIN_RULE_LEVEL로 조정)",
         pass_criteria="고위험 endpoint alert가 없거나 모두 기록된 대응·예외와 연결되어야 합니다. 시간창에 어떤 레벨의 alert도 없으면 수집 여부를 확인할 수 없어 평가 불가입니다.",
-        required_sources=(RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),),
+        required_sources=(RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search", observed_as=("Wazuh indexer alerts",)),),
     ),
     "IEM-C-07": ControlProfile(
         method="AWS CloudTrail 추적 동작 확인 + Microsoft Graph·Wazuh event source의 최신 기록 시각 대조",
@@ -353,8 +369,9 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         pass_criteria="멀티리전 관리 이벤트(읽기·쓰기) 추적이 하나 이상 로깅 중이고 전달 오류 없이 실재하는 S3 버킷으로 24시간 안에 로그를 전달했으며, Graph·Wazuh 두 source 모두 최신성 기준 안의 기록이 있어야 합니다. API 응답이나 추적 존재만으로는 통과하지 않습니다.",
         required_sources=(
             RequiredSource("AWS CloudTrail", "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus, cloudtrail:GetEventSelectors, s3:HeadBucket"),
-            RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)"),
-            RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search"),
+            # "Graph + Wazuh freshness" reports a settings error for both.
+            RequiredSource("Microsoft Graph", "/auditLogs/signIns (Entra ID Free: /auditLogs/directoryAudits)", observed_as=("Microsoft Graph sign-ins", "Microsoft Graph directory audits", "Graph + Wazuh freshness")),
+            RequiredSource("Wazuh Indexer", "wazuh-alerts-*/_search", observed_as=("Wazuh indexer alerts", "Graph + Wazuh freshness")),
         ),
     ),
     "PHY-C-01": ControlProfile(
@@ -362,8 +379,8 @@ CONTROL_PROFILES: dict[str, ControlProfile] = {
         sample="PHYSICAL_DOOR_BINDINGS_JSON에 등록된 도어 전체",
         pass_criteria="각 도어의 NetBox 위치·도어·ThingsBoard binding이 일치하고, 시뮬레이터가 최신 안전 상태이며 활성 alarm이 없어야 합니다.",
         required_sources=(
-            RequiredSource("NetBox", "/api/dcim/devices/{id}/"),
-            RequiredSource("ThingsBoard simulator", "/api/plugins/telemetry/DEVICE/{id}/values/timeseries"),
+            RequiredSource("NetBox", "/api/dcim/devices/{id}/", observed_as=("NetBox physical door binding",)),
+            RequiredSource("ThingsBoard simulator", "/api/plugins/telemetry/DEVICE/{id}/values/timeseries", observed_as=("ThingsBoard simulated door",)),
         ),
     ),
     "TVM-C-01": ControlProfile(
@@ -460,11 +477,61 @@ def judgment_basis(control_key: str) -> str | None:
         "method": profile.method,
         "sample": profile.sample,
         "pass_criteria": profile.pass_criteria,
-        "required_sources": [[item.source, item.reference] for item in profile.required_sources],
+        "required_sources": [[item.source, item.reference, list(item.labels)] for item in profile.required_sources],
         "revision": profile.revision,
+        "source_contract": SOURCE_CONTRACT_VERSION,
         "collectors": [_collector_identity(item) for item in COLLECTORS.get(control_key, ())],
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return "sha256:" + sha256(canonical.encode("utf-8")).hexdigest()
+
+
+# Bumped when the declared-source contract below changes how results are judged.
+SOURCE_CONTRACT_VERSION = "1"
+
+
+def source_contract_gaps(
+    control_key: str,
+    observations: list[dict[str, Any]],
+    *,
+    observed_at: datetime | None = None,
+) -> list[dict[str, str]]:
+    """Inconclusive rows for declared sources a would-be pass never observed.
+
+    A control's pass criteria name its required sources.  When a collector
+    returns nothing for one of them (a code path that skips it, a dropped
+    row, a label drift), the remaining rows can all pass and the control
+    passes without the evidence it declared: the 2026-10-06 evaluation's
+    IEM-C-07 pass did not show the CloudTrail signal its criteria require.
+    Only results that would otherwise pass are completed; a failure or an
+    inconclusive row already keeps the control from passing.  Controls judged
+    only by instance-scoped ledger rules declare descriptive sources and are
+    not checked.
+    """
+
+    profile = CONTROL_PROFILES.get(control_key)
+    if profile is None or control_key not in COLLECTORS:
+        return []
+    if {item.get("judgment") for item in observations} != {"passed"}:
+        return []
+    seen = {item.get("source") for item in observations}
+    at = (observed_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    gaps: list[dict[str, str]] = []
+    reported: set[tuple[str, str]] = set()
+    for required in profile.required_sources:
+        if not seen.isdisjoint(required.labels) or (required.source, required.reference) in reported:
+            continue
+        reported.add((required.source, required.reference))
+        gaps.append({
+            "source": required.source,
+            "target": "선언된 검증 원천",
+            "reference": required.reference,
+            "observed_at": at,
+            "judgment": "inconclusive",
+            "summary": f"이 통제가 판정 기준으로 선언한 검증 원천 '{required.source}'의 관측 결과가 없어 통과로 판정하지 않습니다.",
+            "connection_state": "unavailable",
+            "kind": "source_contract",
+        })
+    return gaps
 
 
 def _collector_identity(collector: Callable[..., Any]) -> str:
