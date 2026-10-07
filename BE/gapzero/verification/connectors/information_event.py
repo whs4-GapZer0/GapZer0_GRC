@@ -89,6 +89,9 @@ IEM_C06_MAX_RULE_GROUPS = 50
 # API answered.  The organization may tighten the default with
 # IEM_C07_MAX_EVENT_AGE_HOURS (1-168).
 IEM_C07_DEFAULT_MAX_EVENT_AGE_HOURS = 24
+# INF-C-01 judges the *latest* secret report.  The publisher runs on every
+# main push and weekly, so the default allows one missed day beyond a week.
+TRIVY_SECRET_REPORT_DEFAULT_MAX_AGE_HOURS = 192
 
 # Microsoft Graph returns this code for APIs that require Entra ID P1/P2.
 GRAPH_NON_PREMIUM_TENANT_ERROR = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
@@ -249,21 +252,38 @@ def _trivy_report_source(settings: Mapping[str, str], transport: Transport, s3_c
     return _trivy_s3_report(s3_uri, s3_client or _trivy_s3_client(settings))
 
 
+def _trivy_secret_report_max_age(settings: Mapping[str, str]) -> timedelta:
+    if not (settings.get("TRIVY_SECRET_REPORT_MAX_AGE_HOURS", "") or "").strip():
+        return timedelta(hours=TRIVY_SECRET_REPORT_DEFAULT_MAX_AGE_HOURS)
+    return timedelta(hours=_bounded_integer(settings, "TRIVY_SECRET_REPORT_MAX_AGE_HOURS", minimum=1, maximum=24 * 31))
+
+
 def collect_trivy_secret_report(
     config: Mapping[str, str] | None = None,
     *,
     transport: Transport = _default_transport,
     s3_client: Any | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """INF-C-01: parse only Trivy's JSON ``Results[].Secrets[]`` schema.
 
     Secret values and matched text are never copied into observations.
     """
     try:
-        payload, reference = _trivy_report_source(_settings(config), transport, s3_client)
+        settings = _settings(config)
+        max_age = _trivy_secret_report_max_age(settings)
+        payload, reference = _trivy_report_source(settings, transport, s3_client)
         results = payload.get("Results") if isinstance(payload, dict) else None
         if not isinstance(results, list) or len(results) > MAX_ITEMS:
             raise CollectorError("Trivy secret 보고서 형식 또는 항목 제한이 올바르지 않습니다.")
+        # Trivy lists only targets that have secret findings, so an empty
+        # Results array is the clean outcome.  It is still a pass only for a
+        # report recent enough to describe the current source.
+        generated = _graph_time(payload.get("GeneratedAt") or payload.get("CreatedAt"))
+        if generated is None:
+            raise CollectorError("Trivy secret 보고서에 생성 시각(GeneratedAt·CreatedAt)이 없어 최신 보고서인지 판정할 수 없습니다.")
+        if _now(now) - generated > max_age:
+            raise CollectorError(f"Trivy secret 보고서가 최신성 기준 {int(max_age.total_seconds() // 3600)}시간보다 오래되어 현재 소스를 판정할 수 없습니다.")
         observations: list[dict[str, str]] = []
         for result in results:
             if not isinstance(result, dict):
@@ -507,7 +527,12 @@ def _wazuh_alerts(config: Mapping[str, str] | None, transport: Transport, since:
         # post_filter narrows the returned hits and their total; the
         # aggregation still runs on the whole time window.
         query["post_filter"] = {"range": {"rule.level": {"gte": min_level}}}
-        query["aggs"] = {"below_min_level": {"filter": {"range": {"rule.level": {"lt": min_level}}}}}
+        # Endpoint liveness: the manager's own alerts (agent 000) do not show
+        # that any endpoint is reporting.
+        query["aggs"] = {"below_min_level": {"filter": {"bool": {
+            "filter": [{"range": {"rule.level": {"lt": min_level}}}],
+            "must_not": [{"term": {"agent.id": "000"}}],
+        }}}}
     body = json.dumps(query, separators=(",", ":")).encode()
     payload = _response(
         HttpRequest("POST", url, {"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, body, _wazuh_context(settings, "WAZUH_INDEXER_CA_BUNDLE")),
@@ -631,9 +656,12 @@ def collect_wazuh_endpoint_alerts(config: Mapping[str, str] | None = None, *, tr
                 f"시간창 내 고위험 endpoint alert {group['count']}건 (rule {rule_id}, {level}){detail}",
                 finding_id=f"{target}:{rule_id}", kind="endpoint_alert",
             ))
-        if not results:
-            excluded = f" 기준 미만 alert {below}건은 판정에서 제외했습니다." if below else ""
-            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", f"제한된 시간창에 고위험(L{min_level} 이상) endpoint alert가 없습니다.{excluded}", kind="endpoint_alert"))
+        if not results and not below:
+            # No alert of any level in 24 hours means the indexer received
+            # nothing, not that endpoints were quiet.
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "inconclusive", "제한된 시간창에 어떤 레벨의 alert도 없어 endpoint 이벤트가 수집되고 있는지 확인하지 못했습니다. 고위험 alert 부재를 통과로 보지 않습니다.", kind="endpoint_alert"))
+        elif not results:
+            results.append(_obs("Wazuh indexer alerts", "Wazuh indexer", url, "passed", f"제한된 시간창에 고위험(L{min_level} 이상) endpoint alert가 없습니다. 기준 미만 alert {below}건은 판정에서 제외했습니다.", kind="endpoint_alert"))
         return normalize_observations(results)
     except CollectorError as error:
         return _inconclusive("Wazuh indexer alerts", "WAZUH_INDEXER_URL", error)
@@ -724,7 +752,9 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
         "size": 1,
         "track_total_hits": False,
         "sort": [{"timestamp": {"order": "desc"}}],
-        "query": {"match_all": {}},
+        # The manager monitors itself (agent 000); only endpoint alerts show
+        # that the logs IEM-C-07 depends on are arriving.
+        "query": {"bool": {"must_not": [{"term": {"agent.id": "000"}}]}},
         "aggs": {"in_window": {"filter": {"range": {"timestamp": {"gte": since.isoformat().replace("+00:00", "Z")}}}}},
         "_source": ["timestamp"],
     }
@@ -742,7 +772,7 @@ def _wazuh_freshness(settings: Mapping[str, str], transport: Transport, since: d
         raise CollectorError("Wazuh indexer alert 응답 형식이 올바르지 않습니다.")
     hours = int(max_age.total_seconds() // 3600)
     if not items:
-        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", "Wazuh indexer에 alert가 하나도 없습니다. 수집이 동작하지 않으므로 통과로 볼 수 없습니다.", kind="freshness")
+        return _obs("Wazuh indexer alerts", "Wazuh indexer", url, "failed", "Wazuh indexer에 endpoint alert가 하나도 없습니다(manager 자체 alert 제외). 수집이 동작하지 않으므로 통과로 볼 수 없습니다.", kind="freshness")
     source = items[0].get("_source") if isinstance(items[0], dict) else None
     observed = _graph_time(source.get("timestamp")) if isinstance(source, dict) else None
     if observed is None or observed > now + timedelta(minutes=5):

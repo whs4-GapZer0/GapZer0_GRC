@@ -35,12 +35,12 @@ class BackupClient:
     def list_recovery_points_by_resource(self, **kwargs):
         self.calls.append("list_recovery_points_by_resource")
         created = NOW - timedelta(hours=48 if self.stale else 1)
-        return {"RecoveryPoints": [{"CreationDate": created}]}
+        return {"RecoveryPoints": [{"CreationDate": created, "Status": "COMPLETED"}]}
 
 
 def azure_ok(url, headers):
     if "backupProtectedItems" in url:
-        return {"value": [{"name": AZURE_ASSET, "properties": {"lastRecoveryPointTime": "2026-09-30T23:00:00Z"}}]}
+        return {"value": [{"name": AZURE_ASSET, "properties": {"lastRecoveryPoint": "2026-09-30T23:00:00Z", "lastBackupStatus": "Completed", "protectionState": "Protected"}}]}
     if "backupJobs" in url:
         return {"value": [{"properties": {"status": "Completed"}}]}
     raise AssertionError(url)
