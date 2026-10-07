@@ -16,11 +16,12 @@ class SnapshotWorkerTests(unittest.TestCase):
     instance_id = "030001000001"
     other_instance_id = "030001000002"
 
-    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None, recollect=None):
+    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None, recollect=None, bom=None):
         stream = io.StringIO()
         index = index or {"return_value": {"indexed": 0, "unavailable": 0, "deferred": 0}}
         connector = connector or {"return_value": {"source": "AWS IAM Credential Report", "status": "no_targets", "versions": {}, "controls": [], "new_links": 0}}
         recollect = recollect or {"return_value": []}
+        bom = bom or {"return_value": {"source": "Dependency-Track BOM", "status": "current"}}
         with patch.object(worker.db, "is_configured", return_value=True), \
              patch.object(worker.db, "transaction", side_effect=lambda: nullcontext(object())), \
              patch.object(worker, "run_due_snapshots", return_value=snapshots or []) as run_due, \
@@ -29,8 +30,10 @@ class SnapshotWorkerTests(unittest.TestCase):
              patch.object(worker, "index_missing_snapshot_sources", **index) as indexed, \
              patch.object(worker.connector_evidence, "sync_credential_report", **connector) as connector_sync, \
              patch.object(worker, "run_criteria_recollections", **recollect) as recollections, \
+             patch.object(worker.dependency_track_bom, "sync", **bom) as bom_sync, \
              redirect_stdout(stream):
             status = worker.main(argv)
+        self.bom_sync = bom_sync
         self.indexed = indexed
         self.recollections = recollections
         self.connector_sync = connector_sync
@@ -110,12 +113,33 @@ class SnapshotWorkerTests(unittest.TestCase):
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["errors"], [{"error": "RuntimeError", "detail": "timeout", "source": "criteria_recollection"}])
 
+    def test_the_image_sbom_is_synced_before_the_snapshots(self):
+        uploaded = {"source": "Dependency-Track BOM", "status": "uploaded", "components": 412}
+        status, result, run_due, _sync, _retests = self.run_worker([], bom={"return_value": uploaded})
+
+        self.assertEqual(status, 0)
+        self.bom_sync.assert_called_once_with()
+        self.assertEqual(result["dependency_track_bom"], uploaded)
+        self.assertEqual(result["errors"], [])
+
+    def test_an_sbom_sync_failure_is_reported_and_snapshots_still_run(self):
+        for bom, detail in (
+            ({"return_value": {"source": "Dependency-Track BOM", "status": "unavailable", "error": "BOM_UPLOAD 권한"}}, "BOM_UPLOAD 권한"),
+            ({"side_effect": RuntimeError("boom")}, "RuntimeError: boom"),
+        ):
+            with self.subTest(detail=detail):
+                status, result, run_due, _sync, _retests = self.run_worker([], bom=bom)
+                self.assertEqual(status, 0)
+                run_due.assert_called_once()
+                self.assertIn({"source": "dependency_track_bom", "error": detail}, result["errors"])
+
     def test_canary_does_not_touch_the_source_index(self):
         _status, result, _run_due, _sync, _retests = self.run_worker(["--only-instance-rules", "--instance-id", self.instance_id])
 
         self.indexed.assert_not_called()
         self.connector_sync.assert_not_called()
         self.recollections.assert_not_called()
+        self.bom_sync.assert_not_called()
         self.assertIsNone(result["source_index"])
         self.assertEqual(result["connector_sources"], [])
 
