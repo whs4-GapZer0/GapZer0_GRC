@@ -86,6 +86,16 @@ class BootstrapHardeningTest(unittest.TestCase):
         self.assertIn(":environment:", parameters["GitHubReportPublisherOidcSubject"]["Default"])
         self.assertIn(":ref:refs/heads/main", parameters["GitHubOidcSubject"]["Default"])
 
+    def test_deploy_role_can_stop_only_the_web_instance(self):
+        deploy = _statements(self.resources["GitHubDeployRole"])
+        stoppers = [statement for statement in deploy if "ec2:StopInstances" in _actions(statement)]
+        self.assertEqual(len(stoppers), 1)
+        self.assertEqual(_actions(stoppers[0]), ["ec2:StopInstances"])
+        self.assertEqual(
+            stoppers[0]["Resource"],
+            {"!Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}"},
+        )
+
     def test_every_evidence_prefix_is_bound_to_its_writer(self):
         statements = {item["Sid"]: item for item in self.resources["EvidenceBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
         for sid in (
@@ -138,6 +148,11 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         # An empty Input keeps EventBridge from passing the event as parameters.
         self.assertEqual(target["Input"], "{}")
 
+    def test_daily_schedule_runs_after_the_operating_hours_start(self):
+        rule = _template("continuity-verification-schedule.yml")["Resources"]["DailyLiveVerificationSchedule"]
+        # 00:15 UTC = 09:15 KST; gapzero-web starts at 09:00 KST.
+        self.assertEqual(rule["Properties"]["ScheduleExpression"], "cron(15 0 * * ? *)")
+
     def test_greenbone_lab_reads_only_its_dedicated_secret(self):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
         self.assertNotIn("secret:gapzero/security-connectors", text)
@@ -152,6 +167,23 @@ class WorkflowSupplyChainTest(unittest.TestCase):
                 if match and not match.group(1).startswith("./"):
                     with self.subTest(workflow=path.name, action=match.group(1)):
                         self.assertRegex(match.group(1), r"@[0-9a-f]{40}$")
+
+    def test_deploy_stops_web_only_when_it_started_it(self):
+        workflow = yaml.safe_load((WORKFLOWS / "deploy-ec2.yml").read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["deploy"]["steps"]
+        start = next(step for step in steps if step.get("id") == "start")
+        run = start["run"]
+        # The flag is written before the instance-running wait, so a failure
+        # after the start still reaches the stop step.
+        self.assertLess(
+            run.index('echo "started_instance=$started_instance" >> "$GITHUB_OUTPUT"'),
+            run.index("aws ec2 wait instance-running"),
+        )
+        stoppers = [step for step in steps if "aws ec2 stop-instances" in step.get("run", "")]
+        self.assertEqual(len(stoppers), 1)
+        self.assertEqual(stoppers[0]["if"], "always() && steps.start.outputs.started_instance == 'true'")
+        self.assertIs(steps[-1], stoppers[0])
+        self.assertEqual(workflow["env"]["OPERATING_HOURS_KST"], "9-13 21-24")
 
     def test_report_workflows_never_assume_the_deployment_role(self):
         for name in ("trivy-secret-report.yml", "trivy-eol-report.yml"):
