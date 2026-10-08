@@ -94,8 +94,43 @@ dead-letter queue.
 
 Create the stack in `ap-northeast-2` with the default repository and `main`
 branch parameters. The workflow starts the EC2 instance and RDS instance when
-needed, then leaves both running after deployment. Stop either resource only
-through a planned, explicit operational action.
+needed. RDS stays running after deployment; stop it only through a planned,
+explicit operational action.
+
+### Operating hours
+
+To control infrastructure cost, the GRC team runs `gapzero-web` and the lab
+instances only from 09:00 to 13:00 and from 21:00 to 24:00 KST (decided
+2026-10-06). Two EventBridge Scheduler schedules in the `gapzero-cost-saving`
+group enforce this. They were created with the AWS CLI and are not yet in a
+CloudFormation template (security review I-3):
+
+| Schedule | Expression (Asia/Seoul) | Action |
+| --- | --- | --- |
+| `gapzero-ec2-start-0900-2100-kst` | `cron(0 9,21 * * ? *)` | `ec2:StartInstances` |
+| `gapzero-ec2-stop-1300-0000-kst` | `cron(0 0,13 * * ? *)` | `ec2:StopInstances` |
+
+Both target `gapzero-web`, `gapzero-dtrack-practice`, `gapzero-greenbone-practice`,
+`gapzero-netbox-netbox`, `gapzero-wazuh` and `gapzero-thingsboard-practice`
+through the `gapzero-ec2-night-scheduler` role, which may only start and stop
+those six instances. `chibbo-dev-prowler-scanner` is excluded because its scans
+run from 03:15 to 04:04 KST.
+
+A deployment outside these hours starts `gapzero-web` as before, deploys, then
+stops it again (`OPERATING_HOURS_KST` in `deploy-ec2.yml`). The workflow stops
+the instance only when that same run started it, and does so even if the
+deployment fails; an instance someone left running on purpose is not touched.
+The deployment role may stop only `gapzero-web` (`StopOnlyGapZer0WebInstance`),
+so apply this bootstrap update before merging the workflow change. Without the
+permission the workflow leaves a warning and the instance runs until the next
+scheduled stop.
+
+Jobs that need `gapzero-web` are timed inside the windows: the daily
+continuity verification runs at 09:15 KST, and the monthly AST-E-01 fallback
+trigger (`gapzero-live-verification/gapzero-ast-e-01-monthly-snapshot-worker`,
+not in a template) runs on the 1st at 21:05 KST. The 15-minute snapshot
+worker finds no running target outside the windows, so no snapshots are taken
+then.
 
 The EC2 public address changes after every stop/start. Do not attach an Elastic
 IP. The runtime uses IMDSv2 with a hop limit of two so Docker containers can
@@ -124,7 +159,8 @@ package/FIM baseline are in `docs/wazuh-scf-iem-integration.md`.
 
 `continuity-verification-schedule.yml` is deliberately a separate, small
 CloudFormation stack. It invokes only the existing `gapzero-snapshot-worker`
-systemd service through SSM once per day at 09:00 KST (00:00 UTC), using its
+systemd service through SSM once per day at 09:15 KST (00:15 UTC), 15 minutes
+after the operating-hours start of `gapzero-web`, using its
 own parameterless SSM document; the EventBridge role trusts only this stack's
 rule (`aws:SourceArn`, `aws:SourceAccount`) and cannot run arbitrary shell
 commands. Keeping it
