@@ -6,6 +6,7 @@
     "02_통제운영대장": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "02_통제운영대장.xlsx"},
     "04_개인정보_처리현황표": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "04_개인정보_처리현황표.xlsx"},
     "05_인원·권한_관리대장": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "05_인원·권한_관리대장.xlsx"},
+    "15_계정_예외_대장": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "15_계정_예외_대장.xlsx"},
     "06_자산·공급자_관리대장": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "06_자산·공급자_관리대장.xlsx"},
     "07_변경·취약점_관리대장": {"drive_id": "", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "07_변경·취약점_관리대장.xlsx"},
     "01_정보보호및개인정보보호_정책서.docx": {"drive_id": "12isZXD46L8xgPXJnCThUfiRyHj_-Eb44", "drive_folder_id": "1rUwCNFcTfw7c9KPVfUveZ8eDyteRn2bm", "local_file": "01_정보보호및개인정보보호_정책서.docx"},
@@ -43,6 +44,9 @@
   "ledger_due_date_checks": [],
   "personnel_iam_lifecycle_checks": [
     {"control_key": "IAM-C-03", "scope": "all_active_instances", "file": "05_인원·권한_관리대장", "tab": "personnel", "employee_id_column": "사번", "termination_date_column": "퇴사일", "employee_id_tag": "EmployeeId", "account_type_tag": "AccountType", "human_account_value": "human", "service_account_value": "service", "offboarding_sla_days": 0}
+  ],
+  "identity_binding_checks": [
+    {"control_key": "IAM-E-01", "personnel_file": "05_인원·권한_관리대장", "personnel_tab": "personnel", "employee_id_column": "사번", "termination_date_column": "퇴사일", "exception_file": "15_계정_예외_대장", "exception_tab": "entra_exceptions", "exception_account_column": "계정(UPN)", "exception_reason_column": "사유", "exception_approver_column": "승인자", "exception_expiry_column": "만료일"}
   ],
   "global_supporting_documents": [
     {"file": "09_점검·훈련·복구시험_결과보고서.docx", "control_keys": ["CON-C-02", "CON-C-08", "CON-E-02"]},

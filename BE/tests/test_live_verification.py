@@ -1057,6 +1057,79 @@ class PersonnelIamLifecycleCollectorTest(unittest.TestCase):
         collector.assert_called_once_with(self.check)
 
 
+class IdentityBindingCollectorTest(unittest.TestCase):
+    """IAM-E-01 joins Entra accounts to the personnel and account-exception ledgers."""
+
+    today = datetime(2026, 10, 17).date()
+
+    def collect(self, users, *, personnel=None, exceptions=None, ledger_error=None):
+        check = sentinel.check
+        ledger = google_sheets.IdentityBindingLedger(
+            check, personnel or {}, exceptions or {}, ("link:personnel", "link:entra_exceptions"),
+        )
+        with patch.object(live, "_graph_token", return_value=("fixture-token", "https://graph.example/v1.0")), \
+                patch.object(live, "_graph_items", return_value=users), \
+                patch.object(live.google_sheets, "identity_binding_check", return_value=check), \
+                patch.object(live.google_sheets, "identity_binding_ledger",
+                             side_effect=ledger_error, return_value=ledger) as load:
+            observations = live.graph_identity_binding_accounts(today=self.today)
+        load.assert_called_once_with(check)
+        return observations
+
+    @staticmethod
+    def user(upn, employee_id=None, enabled=True):
+        return {"id": upn, "userPrincipalName": upn, "employeeId": employee_id, "accountEnabled": enabled}
+
+    def test_employee_and_approved_exception_accounts_pass_without_naming_anyone(self):
+        observations = self.collect(
+            [self.user("worker@tenant.example", "EMP-0001"), self.user("Admin@Tenant.Example"),
+             self.user("gone@tenant.example", "EMP-0002", enabled=False)],
+            personnel={"EMP-0001": None, "EMP-0002": datetime(2026, 8, 14).date()},
+            exceptions={"admin@tenant.example": datetime(2027, 1, 16).date()},
+        )
+        self.assertEqual([item["judgment"] for item in observations], ["passed"])
+        self.assertIn("사번 1건, 승인된 계정 예외 1건", observations[0]["summary"])
+        self.assertNotIn("tenant.example", json.dumps(observations, ensure_ascii=False).casefold())
+        self.assertNotIn("EMP-000", json.dumps(observations, ensure_ascii=False))
+
+    def test_unbound_departed_and_expired_accounts_fail(self):
+        observations = self.collect(
+            [self.user("stranger@tenant.example"), self.user("left@tenant.example", "EMP-0002"),
+             self.user("old@tenant.example"), self.user("unknown-id@tenant.example", "EMP-9999")],
+            personnel={"EMP-0002": datetime(2026, 8, 14).date()},
+            exceptions={"old@tenant.example": datetime(2026, 10, 16).date()},
+        )
+        self.assertEqual([item["judgment"] for item in observations], ["failed", "failed"])
+        self.assertIn("퇴사일이 지난", observations[0]["summary"])
+        self.assertIn("1건", observations[0]["summary"])
+        self.assertIn("연결되지 않은 활성 Entra 계정이 3건", observations[1]["summary"])
+        self.assertIn("예외 기간이 끝난 계정 1건", observations[1]["summary"])
+
+    def test_termination_day_and_exception_expiry_day_still_count_as_valid(self):
+        observations = self.collect(
+            [self.user("last-day@tenant.example", "EMP-0003"), self.user("expires@tenant.example")],
+            personnel={"EMP-0003": self.today},
+            exceptions={"expires@tenant.example": self.today},
+        )
+        self.assertEqual([item["judgment"] for item in observations], ["passed"])
+
+    def test_unreadable_ledgers_are_inconclusive_not_passed(self):
+        observations = self.collect(
+            [self.user("worker@tenant.example", "EMP-0001")],
+            ledger_error=google_sheets.SheetsError("fixture-only ledger failure"),
+        )
+        self.assertEqual([item["judgment"] for item in observations], ["inconclusive"])
+        self.assertIn("fixture-only ledger failure", observations[0]["summary"])
+
+    def test_missing_upn_still_fails_before_any_ledger_read(self):
+        with patch.object(live, "_graph_token", return_value=("fixture-token", "https://graph.example/v1.0")), \
+                patch.object(live, "_graph_items", return_value=[{"id": "x", "accountEnabled": True}]), \
+                patch.object(live.google_sheets, "identity_binding_ledger") as load:
+            observations = live.graph_identity_binding_accounts(today=self.today)
+        load.assert_not_called()
+        self.assertEqual([item["judgment"] for item in observations], ["failed"])
+
+
 class LiveVerificationFailureRegressionTest(unittest.TestCase):
     def assert_inconclusive(self, observations: list[dict[str, str]]) -> None:
         self.assertTrue(observations)

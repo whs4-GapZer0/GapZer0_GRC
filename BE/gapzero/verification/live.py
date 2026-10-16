@@ -18,7 +18,7 @@ import ssl
 import time
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
@@ -2680,32 +2680,83 @@ def _entra_directory_users() -> list[iam_c_01.EntraUser]:
         result.append(iam_c_01.EntraUser(identifier, upn, mail, enabled, display_name))
     return result
 
-def graph_identity_binding_accounts() -> list[dict[str, str]]:
-    """Check Entra account identifiers without relying on an HR-system connector."""
+IDENTITY_BINDING_CONTROL = "IAM-E-01"
+
+
+def graph_identity_binding_accounts(*, today: date | None = None) -> list[dict[str, str]]:
+    """Join every active Entra account to the personnel ledger or an approved exception.
+
+    An account is traceable when its ``employeeId`` is a personnel row whose
+    termination date has not passed, or when the account-exception ledger
+    names it with a reason, an approver and an unexpired date.  Only counts
+    are recorded; no account name or employee ID enters the observation.
+    """
 
     reference = "/users?$select=id,userPrincipalName,employeeId,accountEnabled"
     try:
         token, endpoint = _graph_token()
         users = _graph_items(endpoint + reference + "&$top=100", token)
-        active_users = [user for user in users if user.get("accountEnabled") is not False]
-        missing_upn = [user for user in active_users if not isinstance(user.get("userPrincipalName"), str) or not user["userPrincipalName"].strip()]
-        if missing_upn:
-            return [observation(
-                "Microsoft Graph Users",
-                "Entra tenant",
-                reference,
-                "failed",
-                f"활성 Entra 계정 {len(active_users)}건 중 고유 UPN이 없는 계정이 {len(missing_upn)}건입니다.",
-            )]
+    except ConnectorError as error:
+        return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
+    active_users = [user for user in users if user.get("accountEnabled") is not False]
+    missing_upn = [user for user in active_users if not isinstance(user.get("userPrincipalName"), str) or not user["userPrincipalName"].strip()]
+    if missing_upn:
+        return [observation(
+            "Microsoft Graph Users",
+            "Entra tenant",
+            reference,
+            "failed",
+            f"활성 Entra 계정 {len(active_users)}건 중 고유 UPN이 없는 계정이 {len(missing_upn)}건입니다.",
+        )]
+    try:
+        ledger = google_sheets.identity_binding_ledger(google_sheets.identity_binding_check(IDENTITY_BINDING_CONTROL))
+    except google_sheets.SheetsError as error:
         return [observation(
             "Microsoft Graph Users",
             "Entra tenant",
             reference,
             "inconclusive",
-            f"활성 Entra 계정 {len(active_users)}건의 UPN을 읽었습니다. 신원 확인·자격증명 연결은 승인된 대장 또는 예외 기록과 대조해야 최종 판정할 수 있습니다.",
+            f"활성 Entra 계정 {len(active_users)}건의 UPN을 읽었지만 인사 대장·계정 예외 대장을 읽지 못했습니다: {error}",
         )]
-    except ConnectorError as error:
-        return [observation("Microsoft Graph Users", "Entra tenant", reference, "inconclusive", str(error))]
+
+    day = today or datetime.now(timezone(timedelta(hours=9))).date()
+    bound = excepted = departed = unbound = expired = 0
+    for user in active_users:
+        employee_id = user.get("employeeId")
+        employee_id = employee_id.strip() if isinstance(employee_id, str) else ""
+        if employee_id and employee_id in ledger.personnel:
+            termination = ledger.personnel[employee_id]
+            if termination is not None and termination < day:
+                departed += 1
+            else:
+                bound += 1
+            continue
+        expiry = ledger.exceptions.get(user["userPrincipalName"].strip().casefold())
+        if expiry is None:
+            unbound += 1
+        elif expiry < day:
+            expired += 1
+        else:
+            excepted += 1
+
+    results: list[dict[str, str]] = []
+    if departed:
+        results.append(observation(
+            "Microsoft Graph Users", "Entra tenant", reference, "failed",
+            f"퇴사일이 지난 인사 대장 사번에 연결된 활성 Entra 계정이 {departed}건 있습니다.",
+        ))
+    if unbound or expired:
+        detail = f" (예외 기간이 끝난 계정 {expired}건 포함)" if expired else ""
+        results.append(observation(
+            "Microsoft Graph Users", "Entra tenant", reference, "failed",
+            f"인사 대장 사번이나 유효한 계정 예외로 연결되지 않은 활성 Entra 계정이 {unbound + expired}건 있습니다{detail}.",
+        ))
+    if results:
+        return results
+    return [observation(
+        "Microsoft Graph Users", "Entra tenant", reference, "passed",
+        f"활성 Entra 계정 {len(active_users)}건 모두 고유 UPN이 있고 인사 대장 사번 {bound}건, 승인된 계정 예외 {excepted}건으로 연결됩니다.",
+    )]
 
 
 def _graph_requires_premium(error: ConnectorError) -> bool:

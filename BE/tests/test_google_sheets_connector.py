@@ -1037,6 +1037,57 @@ class PersonnelIamLifecycleLedgerTest(unittest.TestCase):
                     )
 
 
+class IdentityBindingLedgerTest(unittest.TestCase):
+    personnel = ("05_인원·권한_관리대장", "personnel")
+    exceptions = ("15_계정_예외_대장", "entra_exceptions")
+    exception_headers = ("계정(UPN)", "사유", "승인자", "만료일")
+
+    def source(self, people=(), granted=(), *, exception_headers=None):
+        return FakeSource({
+            self.personnel: table("personnel", ("사번", "이름", "퇴사일"), *people),
+            self.exceptions: table("entra_exceptions", exception_headers or self.exception_headers, *granted),
+        })
+
+    def test_bundled_configuration_names_the_personnel_and_exception_ledgers(self):
+        check = sheets.identity_binding_check("IAM-E-01")
+        self.assertEqual((check.personnel_file, check.personnel_tab), self.personnel)
+        self.assertEqual((check.exception_file, check.exception_tab), self.exceptions)
+        with self.assertRaisesRegex(sheets.SheetsError, "identity_binding_checks"):
+            sheets.identity_binding_check("IAM-C-03")
+
+    def test_reads_people_and_case_folded_exceptions_even_when_an_override_omits_the_files(self):
+        ledger = sheets.identity_binding_ledger(
+            sheets.identity_binding_check("IAM-E-01"),
+            settings=settings(),  # the runtime override does not list either ledger file
+            source=self.source(
+                (("EMP-0001", "Fixture", ""), ("EMP-0002", "Fixture", date(2026, 8, 14))),
+                (("Admin@Tenant.Example", "fixture reason", "fixture approver", "2027-01-16"),),
+            ),
+        )
+        self.assertEqual(dict(ledger.personnel), {"EMP-0001": None, "EMP-0002": date(2026, 8, 14)})
+        self.assertEqual(dict(ledger.exceptions), {"admin@tenant.example": date(2027, 1, 16)})
+        self.assertEqual(ledger.references, ("link:personnel", "link:entra_exceptions"))
+
+    def test_incomplete_or_ambiguous_rows_make_the_join_untrustworthy(self):
+        person = ("EMP-0001", "Fixture", "")
+        valid = ("a@tenant.example", "reason", "approver", "2027-01-16")
+        cases = (
+            (self.source((("", "Fixture", ""),)), "사번이 비어"),
+            (self.source((person, person)), "사번이 중복"),
+            (self.source((("EMP-0001", "Fixture", "언젠가"),)), "퇴사일 형식"),
+            (self.source((person,), (("", "reason", "approver", "2027-01-16"),)), "계정이 비어"),
+            (self.source((person,), (valid, ("A@tenant.example", "reason", "approver", "2027-01-16"))), "계정이 중복"),
+            (self.source((person,), (("a@tenant.example", "", "approver", "2027-01-16"),)), "사유 또는 승인자"),
+            (self.source((person,), (("a@tenant.example", "reason", "", "2027-01-16"),)), "사유 또는 승인자"),
+            (self.source((person,), (("a@tenant.example", "reason", "approver", "곧"),)), "만료일 형식"),
+            (self.source((person,), (valid,), exception_headers=("계정", "사유", "승인자", "만료일")), "머리글"),
+        )
+        for source, detail in cases:
+            with self.subTest(detail=detail):
+                with self.assertRaisesRegex(sheets.SheetsError, detail):
+                    sheets.identity_binding_ledger(sheets.identity_binding_check("IAM-E-01"), settings=settings(), source=source)
+
+
 class GoogleDriveSourceTest(unittest.TestCase):
     def setUp(self):
         sheets.clear_cache()
