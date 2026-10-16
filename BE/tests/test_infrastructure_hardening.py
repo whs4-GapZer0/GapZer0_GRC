@@ -183,7 +183,9 @@ class WorkflowSupplyChainTest(unittest.TestCase):
         self.assertEqual(len(stoppers), 1)
         self.assertEqual(stoppers[0]["if"], "always() && steps.start.outputs.started_instance == 'true'")
         self.assertIs(steps[-1], stoppers[0])
-        self.assertEqual(workflow["env"]["OPERATING_HOURS_KST"], "9-13 21-24")
+        # No scheduled stop exists any more, so a deployment that started the
+        # instance must always stop it again (infra/aws/README.md).
+        self.assertEqual(workflow["env"]["OPERATING_HOURS_KST"], "")
 
     def test_report_workflows_never_assume_the_deployment_role(self):
         for name in ("trivy-secret-report.yml", "trivy-eol-report.yml"):

@@ -35,12 +35,13 @@ env:
   # credential.  Use the ARN rather than the friendly name so Secrets Manager
   # evaluates it against the GitHub deploy role's resource-scoped policy.
   RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ARN: arn:aws:secretsmanager:ap-northeast-2:992764023398:secret:gapzero/runtime-deployment-configuration-3p5BLf
-  # GRC team operating hours in KST, as space-separated [start, end) hour
-  # windows. The gapzero-cost-saving EventBridge Scheduler schedules start
-  # gapzero-web at 09:00 and 21:00 and stop it at 13:00 and 00:00 (see
-  # infra/aws/README.md). A deployment that has to start a stopped instance
-  # outside these windows stops it again when it finishes.
-  OPERATING_HOURS_KST: "9-13 21-24"
+  # KST hours in which a deployment may leave gapzero-web running, as
+  # space-separated [start, end) windows. Empty since 2026-10-17: the servers
+  # are no longer started on a schedule, only by hand (infra/aws/README.md), and
+  # no scheduled stop would catch an instance a deployment left on. A
+  # deployment that has to start a stopped instance therefore always stops it
+  # again when it finishes.
+  OPERATING_HOURS_KST: ""
 
 jobs:
   deploy:
@@ -289,7 +290,7 @@ jobs:
             echo
             echo "- Instance public IP: ${public_ip} (the proxy answers only the HTTPS domain below; bare-IP requests are dropped)"
             echo "- HTTPS endpoint: https://${PUBLIC_DOMAIN}"
-            echo "- EC2 follows the GRC operating hours (KST windows: ${OPERATING_HOURS_KST}). RDS remains running."
+            echo "- EC2 returns to the state it had before this deployment (KST windows that keep it running: ${OPERATING_HOURS_KST:-none}). RDS remains running."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Runs even when an earlier step failed or the run was cancelled, so a
@@ -318,6 +319,6 @@ jobs:
           else
             # The application deployment itself has already finished, so a
             # missing permission must not turn it into a failed deployment.
-            echo "::warning::Could not stop gapzero-web after deployment. Check that gapzero-github-deploy has ec2:StopInstances (infra/aws/bootstrap.yml). It stays running until the next scheduled stop."
-            echo "- WARNING: could not stop gapzero-web; it stays running until the next scheduled stop." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Could not stop gapzero-web after deployment. Check that gapzero-github-deploy has ec2:StopInstances (infra/aws/bootstrap.yml). It stays running until someone stops it."
+            echo "- WARNING: could not stop gapzero-web; it stays running until someone stops it." >> "$GITHUB_STEP_SUMMARY"
           fi
