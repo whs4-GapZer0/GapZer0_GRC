@@ -99,38 +99,57 @@ explicit operational action.
 
 ### Operating hours
 
-To control infrastructure cost, the GRC team runs `gapzero-web` and the lab
-instances only from 09:00 to 13:00 and from 21:00 to 24:00 KST (decided
-2026-10-06). Two EventBridge Scheduler schedules in the `gapzero-cost-saving`
-group enforce this. They were created with the AWS CLI and are not yet in a
-CloudFormation template (security review I-3):
+Since 2026-10-17 (after the final presentation) the servers are off and are
+started only by hand when needed. Nothing starts them on a schedule. From
+2026-10-06 to 2026-10-16 they ran on a schedule from 09:00 to 13:00 and from
+21:00 to 24:00 KST; those two schedules are kept but disabled.
 
-| Schedule | Expression (Asia/Seoul) | Action |
-| --- | --- | --- |
-| `gapzero-ec2-start-0900-2100-kst` | `cron(0 9,21 * * ? *)` | `ec2:StartInstances` |
-| `gapzero-ec2-stop-1300-0000-kst` | `cron(0 0,13 * * ? *)` | `ec2:StopInstances` |
+All schedules are in the `gapzero-cost-saving` EventBridge Scheduler group.
+They were created with the AWS CLI and are not in a CloudFormation template
+(security review I-3). They act through the `gapzero-ec2-night-scheduler` role,
+which may only start and stop the seven EC2 instances below, stop the three
+RDS instances below, and change the Chibbo application service's task count.
 
-Both target `gapzero-web`, `gapzero-dtrack-practice`, `gapzero-greenbone-practice`,
-`gapzero-netbox-netbox`, `gapzero-wazuh` and `gapzero-thingsboard-practice`
-through the `gapzero-ec2-night-scheduler` role, which may only start and stop
-those six instances. `chibbo-dev-prowler-scanner` is excluded because its scans
-run from 03:15 to 04:04 KST.
+| Schedule | Expression (Asia/Seoul) | Action | State |
+| --- | --- | --- | --- |
+| `gapzero-ec2-start-0900-2100-kst` | `cron(0 9,21 * * ? *)` | start 6 EC2 | disabled |
+| `gapzero-ec2-stop-1300-0000-kst` | `cron(0 0,13 * * ? *)` | stop 6 EC2 | disabled |
+| `gapzero-rds-keep-stopped-{grc,netbox,chibbo}-0400-kst` | `cron(0 4 * * ? *)` | `rds:StopDBInstance` | enabled |
 
-A deployment outside these hours starts `gapzero-web` as before, deploys, then
-stops it again (`OPERATING_HOURS_KST` in `deploy-ec2.yml`). The workflow stops
+The EC2 instances are `gapzero-web`, `gapzero-dtrack-practice`,
+`gapzero-greenbone-practice`, `gapzero-netbox-netbox`, `gapzero-wazuh`,
+`gapzero-thingsboard-practice` and `chibbo-dev-prowler-scanner`. The RDS
+instances are `gapzero-rds`, `gapzero-netbox-netbox-rds` and the Chibbo
+PostgreSQL instance.
+
+RDS starts a stopped instance by itself after seven days, so the daily 04:00
+KST schedules stop each one again; on a day the instance is already stopped
+the call fails harmlessly and is not retried. An RDS instance started by hand
+is therefore stopped at the next 04:00 KST. To keep one running longer,
+disable its schedule first.
+
+To bring everything up by hand, start the RDS instances first, then the EC2
+instances, then set the Chibbo application service's desired count to 1.
+
+A deployment that finds `gapzero-web` stopped starts it, deploys, then stops it
+again (`OPERATING_HOURS_KST` is empty in `deploy-ec2.yml`). The workflow stops
 the instance only when that same run started it, and does so even if the
-deployment fails; an instance someone left running on purpose is not touched.
-The deployment role may stop only `gapzero-web` (`StopOnlyGapZer0WebInstance`),
-so apply this bootstrap update before merging the workflow change. Without the
-permission the workflow leaves a warning and the instance runs until the next
-scheduled stop.
+deployment fails; an instance someone started on purpose is not touched. The
+deployment role may stop only `gapzero-web` (`StopOnlyGapZer0WebInstance`).
+Without that permission the workflow leaves a warning and the instance keeps
+running. The deployment also starts `gapzero-rds` if needed and leaves it
+running; the next 04:00 KST schedule stops it.
 
-Jobs that need `gapzero-web` are timed inside the windows: the daily
-continuity verification runs at 09:15 KST, and the monthly AST-E-01 fallback
+The daily continuity verification (09:15 KST), the monthly AST-E-01 fallback
 trigger (`gapzero-live-verification/gapzero-ast-e-01-monthly-snapshot-worker`,
-not in a template) runs on the 1st at 21:05 KST. The 15-minute snapshot
-worker finds no running target outside the windows, so no snapshots are taken
-then.
+not in a template, 21:05 KST on the 1st) and the 15-minute snapshot worker
+take snapshots only while `gapzero-web` is running.
+
+The NetBox RDS master password is managed by RDS in Secrets Manager and rotates
+every 7 days, but the NetBox host copies it into `/opt/netbox/runtime.env` only
+at first boot. After a rotation NetBox fails with "password authentication
+failed" until `DB_PASSWORD` in that file is refreshed from the secret and the
+`netbox` and `netbox-worker` containers are recreated (2026-10-17 incident).
 
 The EC2 public address changes after every stop/start. Do not attach an Elastic
 IP. The runtime uses IMDSv2 with a hop limit of two so Docker containers can
