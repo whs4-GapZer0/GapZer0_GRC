@@ -1,0 +1,2 @@
+google_wif_config_owner=root:gapzero mode=440
+{"created": [], "count": 0, "errors": [{"source": "documents", "status": "unavailable", "file": null, "instance_id": "031662278927", "error": "'00_인스턴스_및_증적목록'의 드라이브 ID가 설정되지 않았습니다."}], "retests": [], "documents": [{"status": "unavailable", "instance_id": "031662278927", "error": "'00_인스턴스_및_증적목록'의 드라이브 ID가 설정되지 않았습니다."}]}

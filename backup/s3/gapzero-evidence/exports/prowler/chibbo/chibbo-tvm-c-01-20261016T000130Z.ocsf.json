@@ -1,0 +1,4103 @@
+[{
+    "message": "EC2 Instance i-06f32ad38110f8a5d is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-06f32ad38110f8a5d is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-06f32ad38110f8a5d"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-06f32ad38110f8a5d",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06f32ad38110f8a5d",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.medium",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-41-153.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.41.153",
+                    "public_dns": "ec2-3-34-90-95.ap-northeast-2.compute.amazonaws.com",
+                    "public_ip": "3.34.90.95",
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-09235c72a4d16cf62"
+                    ],
+                    "subnet_id": "subnet-002f732f801e27a24",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-dtrack-practice-runtime",
+                        "Id": "AIPA6OJKY2JTCDAQ7FACP"
+                    },
+                    "network_interfaces": [
+                        "eni-01550b0a6920bb5ee"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-dependency-track-practice/6df83020-bd93-11f1-acd6-026f51d3cb39"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-dtrack-practice"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "ExpiresOn",
+                            "Value": "2026-10-17"
+                        },
+                        {
+                            "Key": "Purpose",
+                            "Value": "Temporary Dependency-Track and OpenSourceMalware practice integration"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "DependencyTrackInstance"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-dependency-track-practice"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-dependency-track-practice/6df83020-bd93-11f1-acd6-026f51d3cb39",
+                "Name:gapzero-dtrack-practice",
+                "Project:GapZer0",
+                "ExpiresOn:2026-10-17",
+                "Purpose:Temporary Dependency-Track and OpenSourceMalware practice integration",
+                "aws:cloudformation:logical-id:DependencyTrackInstance",
+                "aws:cloudformation:stack-name:gapzero-dependency-track-practice"
+            ],
+            "name": "i-06f32ad38110f8a5d",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06f32ad38110f8a5d"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-00674fd080d7db16d is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-00674fd080d7db16d is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-00674fd080d7db16d"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-00674fd080d7db16d",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-00674fd080d7db16d",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.large",
+                    "image_id": "ami-0d222b26b6fb4eeed",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-39-80.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.39.80",
+                    "public_dns": "ec2-54-180-108-165.ap-northeast-2.compute.amazonaws.com",
+                    "public_ip": "54.180.108.165",
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0ff29a94d09131c36"
+                    ],
+                    "subnet_id": "subnet-002f732f801e27a24",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-greenbone-practice-runtime",
+                        "Id": "AIPA6OJKY2JTPKX6BZOVI"
+                    },
+                    "network_interfaces": [
+                        "eni-0c4744f512e2011a6"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "Purpose",
+                            "Value": "Temporary Greenbone Community Edition read-only report lab"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-greenbone-practice/258143b0-be22-11f1-83cd-06571a330a03"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "GreenboneInstance"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-greenbone-practice"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "ExpiresOn",
+                            "Value": "2026-10-17"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-greenbone-practice"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "Purpose:Temporary Greenbone Community Edition read-only report lab",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-greenbone-practice/258143b0-be22-11f1-83cd-06571a330a03",
+                "aws:cloudformation:logical-id:GreenboneInstance",
+                "aws:cloudformation:stack-name:gapzero-greenbone-practice",
+                "Project:GapZer0",
+                "ExpiresOn:2026-10-17",
+                "Name:gapzero-greenbone-practice"
+            ],
+            "name": "i-00674fd080d7db16d",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-00674fd080d7db16d"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-06b0039078c447bb3 is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-06b0039078c447bb3 is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-06b0039078c447bb3"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-06b0039078c447bb3",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06b0039078c447bb3",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.small",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-42-131.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.42.131",
+                    "public_dns": "ec2-3-39-52-187.ap-northeast-2.compute.amazonaws.com",
+                    "public_ip": "3.39.52.187",
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0b270400bc250769b"
+                    ],
+                    "subnet_id": "subnet-002f732f801e27a24",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-ec2-runtime",
+                        "Id": "AIPA6OJKY2JTF24PQ2WZS"
+                    },
+                    "network_interfaces": [
+                        "eni-0b89ab76e4023c92c"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "GapZer0SnapshotScheduler",
+                            "Value": "true"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-mvp-bootstrap-2/f5966ee0-b805-11f1-b192-02310ee9d05b"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-mvp-bootstrap-2"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "WebInstance"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-web"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "GapZer0SnapshotScheduler:true",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-mvp-bootstrap-2/f5966ee0-b805-11f1-b192-02310ee9d05b",
+                "aws:cloudformation:stack-name:gapzero-mvp-bootstrap-2",
+                "aws:cloudformation:logical-id:WebInstance",
+                "Name:gapzero-web",
+                "Project:GapZer0"
+            ],
+            "name": "i-06b0039078c447bb3",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06b0039078c447bb3"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-07101b973a4e09de5 is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-07101b973a4e09de5 is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-07101b973a4e09de5"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-07101b973a4e09de5",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-07101b973a4e09de5",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.medium",
+                    "image_id": "ami-0d646dff0c3609377",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-71-88.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.71.88",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0a4456fc3376ce82f"
+                    ],
+                    "subnet_id": "subnet-0109177e20b44209d",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-netbox-netbox-runtime",
+                        "Id": "AIPA6OJKY2JTLGADAM55J"
+                    },
+                    "network_interfaces": [
+                        "eni-040811766033d9408"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "NetBoxInstance"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-netbox"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-netbox-netbox"
+                        },
+                        {
+                            "Key": "Service",
+                            "Value": "NetBox"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-netbox/06ef6c70-bc91-11f1-8638-0231d7244355"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "aws:cloudformation:logical-id:NetBoxInstance",
+                "Project:GapZer0",
+                "aws:cloudformation:stack-name:gapzero-netbox",
+                "Name:gapzero-netbox-netbox",
+                "Service:NetBox",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-netbox/06ef6c70-bc91-11f1-8638-0231d7244355"
+            ],
+            "name": "i-07101b973a4e09de5",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-07101b973a4e09de5"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-0ebfa1097de6f7fca is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-0ebfa1097de6f7fca is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-0ebfa1097de6f7fca"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-0ebfa1097de6f7fca",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0ebfa1097de6f7fca",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.xlarge",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-76-1.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.76.1",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0d02ba42a39104cf9"
+                    ],
+                    "subnet_id": "subnet-0109177e20b44209d",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-wazuh-runtime",
+                        "Id": "AIPA6OJKY2JTMY7VNS4ZY"
+                    },
+                    "network_interfaces": [
+                        "eni-0c27236f79f32f576"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-wazuh/76a9d470-bf01-11f1-b592-06ee0a6d55c5"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-wazuh"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "WazuhInstance"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-wazuh"
+                        },
+                        {
+                            "Key": "Purpose",
+                            "Value": "Private Wazuh central node for SCF-C-02 and IEM controls"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "Project:GapZer0",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-wazuh/76a9d470-bf01-11f1-b592-06ee0a6d55c5",
+                "Name:gapzero-wazuh",
+                "aws:cloudformation:logical-id:WazuhInstance",
+                "aws:cloudformation:stack-name:gapzero-wazuh",
+                "Purpose:Private Wazuh central node for SCF-C-02 and IEM controls"
+            ],
+            "name": "i-0ebfa1097de6f7fca",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0ebfa1097de6f7fca"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-0f7e9b02314d3eb05 is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-0f7e9b02314d3eb05 is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-0f7e9b02314d3eb05"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-0f7e9b02314d3eb05",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0f7e9b02314d3eb05",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.small",
+                    "image_id": "ami-06e9e3574a0459db2",
+                    "launch_time": "2026-10-16 00:00:34+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-10-84-2-75.ap-northeast-2.compute.internal",
+                    "private_ip": "10.84.2.75",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-043e2e52c545af40b"
+                    ],
+                    "subnet_id": "subnet-0cca306f89c3a93de",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/ChibboProwlerScannerDev-ProwlerScannerInstanceProfile59510BE4-4O9dImqgl46b",
+                        "Id": "AIPA6OJKY2JTGNOCGXCPY"
+                    },
+                    "network_interfaces": [
+                        "eni-00e0fad3524bbe584"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "CostCenter",
+                            "Value": "Chibbo"
+                        },
+                        {
+                            "Key": "Owner",
+                            "Value": "ChibboCompany"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboProwlerScannerDev/fd1a3a00-be33-11f1-ad5a-02f983f2fd99"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "ChibboProwlerScannerDev"
+                        },
+                        {
+                            "Key": "Environment",
+                            "Value": "dev"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "ProwlerScanner21988B8A1f24a346ee86b059"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "virtual-chibbo"
+                        },
+                        {
+                            "Key": "DataClass",
+                            "Value": "synthetic"
+                        },
+                        {
+                            "Key": "aws:ec2launchtemplate:version",
+                            "Value": "1"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "chibbo-dev-prowler-scanner"
+                        },
+                        {
+                            "Key": "aws:ec2launchtemplate:id",
+                            "Value": "lt-0d665f6a94be613df"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "CostCenter:Chibbo",
+                "Owner:ChibboCompany",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboProwlerScannerDev/fd1a3a00-be33-11f1-ad5a-02f983f2fd99",
+                "aws:cloudformation:stack-name:ChibboProwlerScannerDev",
+                "Environment:dev",
+                "aws:cloudformation:logical-id:ProwlerScanner21988B8A1f24a346ee86b059",
+                "Project:virtual-chibbo",
+                "DataClass:synthetic",
+                "aws:ec2launchtemplate:version:1",
+                "Name:chibbo-dev-prowler-scanner",
+                "aws:ec2launchtemplate:id:lt-0d665f6a94be613df"
+            ],
+            "name": "i-0f7e9b02314d3eb05",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0f7e9b02314d3eb05"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-0257736df3caf7ce6 is not older than 180 days (0 days).",
+    "metadata": {
+        "event_code": "ec2_instance_older_than_specific_days",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-0257736df3caf7ce6 is not older than 180 days (0 days).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/systems-manager/latest/userguide/viewing-patch-compliance-results.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/EC2/ec2-instance-too-old.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "EC2.4"
+            ],
+            "CISA": [
+                "your-systems-1"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "cm-2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "cm-2"
+            ],
+            "FFIEC": [
+                "d1-g-it-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-a"
+            ],
+            "HIPAA": [
+                "164_308_a_1_ii_b"
+            ],
+            "ISO27001-2022": [
+                "A.8.10"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.9.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.9.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_4_1",
+                "3_4_2"
+            ],
+            "NIST-800-53-Revision-4": [
+                "cm_2"
+            ],
+            "NIST-800-53-Revision-5": [
+                "cm_2_a",
+                "cm_2_b",
+                "cm_2_b_1",
+                "cm_2_b_2",
+                "cm_2_b_3",
+                "cm_2_2",
+                "cm_3_3",
+                "cm_8_6"
+            ],
+            "NIST-CSF-1.1": [
+                "ds_7",
+                "ip_1"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance is not older than the configured maximum age or is not running",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_older_than_specific_days"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** are evaluated for age while in `running` state. Instances launched beyond the configurable limit (`max_ec2_instance_age_in_days`, default `180`) are flagged as older than the allowed lifetime. Stopped instances are ignored.",
+        "title": "EC2 instance is not older than the configured maximum age or is not running",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management"
+        ],
+        "uid": "prowler-aws-ec2_instance_older_than_specific_days-992764023398-ap-northeast-2-i-0257736df3caf7ce6"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-0257736df3caf7ce6",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0257736df3caf7ce6",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.medium",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-79-104.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.79.104",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0be767e545529bd38"
+                    ],
+                    "subnet_id": "subnet-0109177e20b44209d",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-thingsboard-practice-runtime",
+                        "Id": "AIPA6OJKY2JTAJ6HIUOLV"
+                    },
+                    "network_interfaces": [
+                        "eni-0f281430d689c2d76"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "Simulation",
+                            "Value": "true"
+                        },
+                        {
+                            "Key": "Service",
+                            "Value": "ThingsBoard"
+                        },
+                        {
+                            "Key": "ExpiresOn",
+                            "Value": "2026-10-17"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-thingsboard-practice"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-thingsboard-practice/98b858c0-bfb5-11f1-b980-02d7f61ccde1"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "ThingsBoardInstance"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-thingsboard-practice"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "Simulation:true",
+                "Service:ThingsBoard",
+                "ExpiresOn:2026-10-17",
+                "aws:cloudformation:stack-name:gapzero-thingsboard-practice",
+                "Project:GapZer0",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-thingsboard-practice/98b858c0-bfb5-11f1-b980-02d7f61ccde1",
+                "aws:cloudformation:logical-id:ThingsBoardInstance",
+                "Name:gapzero-thingsboard-practice"
+            ],
+            "name": "i-0257736df3caf7ce6",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0257736df3caf7ce6"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **short-lived, patched workloads**:\n- Rebuild regularly from hardened, updated images; rotate AMIs\n- Use centralized patch management and vulnerability scanning\n- Retire or modernize legacy hosts; tag for lifecycle\n- Apply **least privilege** and **defense in depth** to limit blast radius\n\nAdjust `max_ec2_instance_age_in_days` to match policy.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_older_than_specific_days"
+        ]
+    },
+    "risk_details": "Long-lived instances often run **unpatched OS and agents**, enabling:\n- Exploitation of known CVEs  loss of confidentiality\n- Privilege escalation and tampering  integrity compromise\n- Malware/crypto-mining and instability  reduced availability\n\nAged hosts also drift from baselines and impede response.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-06f32ad38110f8a5d is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-06f32ad38110f8a5d is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-06f32ad38110f8a5d"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-06f32ad38110f8a5d",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06f32ad38110f8a5d",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.medium",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-41-153.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.41.153",
+                    "public_dns": "ec2-3-34-90-95.ap-northeast-2.compute.amazonaws.com",
+                    "public_ip": "3.34.90.95",
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-09235c72a4d16cf62"
+                    ],
+                    "subnet_id": "subnet-002f732f801e27a24",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-dtrack-practice-runtime",
+                        "Id": "AIPA6OJKY2JTCDAQ7FACP"
+                    },
+                    "network_interfaces": [
+                        "eni-01550b0a6920bb5ee"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-dependency-track-practice/6df83020-bd93-11f1-acd6-026f51d3cb39"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-dtrack-practice"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "ExpiresOn",
+                            "Value": "2026-10-17"
+                        },
+                        {
+                            "Key": "Purpose",
+                            "Value": "Temporary Dependency-Track and OpenSourceMalware practice integration"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "DependencyTrackInstance"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-dependency-track-practice"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-dependency-track-practice/6df83020-bd93-11f1-acd6-026f51d3cb39",
+                "Name:gapzero-dtrack-practice",
+                "Project:GapZer0",
+                "ExpiresOn:2026-10-17",
+                "Purpose:Temporary Dependency-Track and OpenSourceMalware practice integration",
+                "aws:cloudformation:logical-id:DependencyTrackInstance",
+                "aws:cloudformation:stack-name:gapzero-dependency-track-practice"
+            ],
+            "name": "i-06f32ad38110f8a5d",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06f32ad38110f8a5d"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-00674fd080d7db16d is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-00674fd080d7db16d is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-00674fd080d7db16d"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-00674fd080d7db16d",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-00674fd080d7db16d",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.large",
+                    "image_id": "ami-0d222b26b6fb4eeed",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-39-80.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.39.80",
+                    "public_dns": "ec2-54-180-108-165.ap-northeast-2.compute.amazonaws.com",
+                    "public_ip": "54.180.108.165",
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0ff29a94d09131c36"
+                    ],
+                    "subnet_id": "subnet-002f732f801e27a24",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-greenbone-practice-runtime",
+                        "Id": "AIPA6OJKY2JTPKX6BZOVI"
+                    },
+                    "network_interfaces": [
+                        "eni-0c4744f512e2011a6"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "Purpose",
+                            "Value": "Temporary Greenbone Community Edition read-only report lab"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-greenbone-practice/258143b0-be22-11f1-83cd-06571a330a03"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "GreenboneInstance"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-greenbone-practice"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "ExpiresOn",
+                            "Value": "2026-10-17"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-greenbone-practice"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "Purpose:Temporary Greenbone Community Edition read-only report lab",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-greenbone-practice/258143b0-be22-11f1-83cd-06571a330a03",
+                "aws:cloudformation:logical-id:GreenboneInstance",
+                "aws:cloudformation:stack-name:gapzero-greenbone-practice",
+                "Project:GapZer0",
+                "ExpiresOn:2026-10-17",
+                "Name:gapzero-greenbone-practice"
+            ],
+            "name": "i-00674fd080d7db16d",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-00674fd080d7db16d"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-06b0039078c447bb3 is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-06b0039078c447bb3 is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-06b0039078c447bb3"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-06b0039078c447bb3",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06b0039078c447bb3",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.small",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-42-131.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.42.131",
+                    "public_dns": "ec2-3-39-52-187.ap-northeast-2.compute.amazonaws.com",
+                    "public_ip": "3.39.52.187",
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0b270400bc250769b"
+                    ],
+                    "subnet_id": "subnet-002f732f801e27a24",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-ec2-runtime",
+                        "Id": "AIPA6OJKY2JTF24PQ2WZS"
+                    },
+                    "network_interfaces": [
+                        "eni-0b89ab76e4023c92c"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "GapZer0SnapshotScheduler",
+                            "Value": "true"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-mvp-bootstrap-2/f5966ee0-b805-11f1-b192-02310ee9d05b"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-mvp-bootstrap-2"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "WebInstance"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-web"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "GapZer0SnapshotScheduler:true",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-mvp-bootstrap-2/f5966ee0-b805-11f1-b192-02310ee9d05b",
+                "aws:cloudformation:stack-name:gapzero-mvp-bootstrap-2",
+                "aws:cloudformation:logical-id:WebInstance",
+                "Name:gapzero-web",
+                "Project:GapZer0"
+            ],
+            "name": "i-06b0039078c447bb3",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-06b0039078c447bb3"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-07101b973a4e09de5 is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-07101b973a4e09de5 is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-07101b973a4e09de5"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-07101b973a4e09de5",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-07101b973a4e09de5",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.medium",
+                    "image_id": "ami-0d646dff0c3609377",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-71-88.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.71.88",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0a4456fc3376ce82f"
+                    ],
+                    "subnet_id": "subnet-0109177e20b44209d",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-netbox-netbox-runtime",
+                        "Id": "AIPA6OJKY2JTLGADAM55J"
+                    },
+                    "network_interfaces": [
+                        "eni-040811766033d9408"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "NetBoxInstance"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-netbox"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-netbox-netbox"
+                        },
+                        {
+                            "Key": "Service",
+                            "Value": "NetBox"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-netbox/06ef6c70-bc91-11f1-8638-0231d7244355"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "aws:cloudformation:logical-id:NetBoxInstance",
+                "Project:GapZer0",
+                "aws:cloudformation:stack-name:gapzero-netbox",
+                "Name:gapzero-netbox-netbox",
+                "Service:NetBox",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-netbox/06ef6c70-bc91-11f1-8638-0231d7244355"
+            ],
+            "name": "i-07101b973a4e09de5",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-07101b973a4e09de5"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-0ebfa1097de6f7fca is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-0ebfa1097de6f7fca is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-0ebfa1097de6f7fca"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-0ebfa1097de6f7fca",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0ebfa1097de6f7fca",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.xlarge",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-76-1.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.76.1",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0d02ba42a39104cf9"
+                    ],
+                    "subnet_id": "subnet-0109177e20b44209d",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-wazuh-runtime",
+                        "Id": "AIPA6OJKY2JTMY7VNS4ZY"
+                    },
+                    "network_interfaces": [
+                        "eni-0c27236f79f32f576"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-wazuh/76a9d470-bf01-11f1-b592-06ee0a6d55c5"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-wazuh"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "WazuhInstance"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-wazuh"
+                        },
+                        {
+                            "Key": "Purpose",
+                            "Value": "Private Wazuh central node for SCF-C-02 and IEM controls"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "Project:GapZer0",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-wazuh/76a9d470-bf01-11f1-b592-06ee0a6d55c5",
+                "Name:gapzero-wazuh",
+                "aws:cloudformation:logical-id:WazuhInstance",
+                "aws:cloudformation:stack-name:gapzero-wazuh",
+                "Purpose:Private Wazuh central node for SCF-C-02 and IEM controls"
+            ],
+            "name": "i-0ebfa1097de6f7fca",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0ebfa1097de6f7fca"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-0f7e9b02314d3eb05 is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-0f7e9b02314d3eb05 is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-0f7e9b02314d3eb05"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-0f7e9b02314d3eb05",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0f7e9b02314d3eb05",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.small",
+                    "image_id": "ami-06e9e3574a0459db2",
+                    "launch_time": "2026-10-16 00:00:34+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-10-84-2-75.ap-northeast-2.compute.internal",
+                    "private_ip": "10.84.2.75",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-043e2e52c545af40b"
+                    ],
+                    "subnet_id": "subnet-0cca306f89c3a93de",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/ChibboProwlerScannerDev-ProwlerScannerInstanceProfile59510BE4-4O9dImqgl46b",
+                        "Id": "AIPA6OJKY2JTGNOCGXCPY"
+                    },
+                    "network_interfaces": [
+                        "eni-00e0fad3524bbe584"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "CostCenter",
+                            "Value": "Chibbo"
+                        },
+                        {
+                            "Key": "Owner",
+                            "Value": "ChibboCompany"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboProwlerScannerDev/fd1a3a00-be33-11f1-ad5a-02f983f2fd99"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "ChibboProwlerScannerDev"
+                        },
+                        {
+                            "Key": "Environment",
+                            "Value": "dev"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "ProwlerScanner21988B8A1f24a346ee86b059"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "virtual-chibbo"
+                        },
+                        {
+                            "Key": "DataClass",
+                            "Value": "synthetic"
+                        },
+                        {
+                            "Key": "aws:ec2launchtemplate:version",
+                            "Value": "1"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "chibbo-dev-prowler-scanner"
+                        },
+                        {
+                            "Key": "aws:ec2launchtemplate:id",
+                            "Value": "lt-0d665f6a94be613df"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "CostCenter:Chibbo",
+                "Owner:ChibboCompany",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboProwlerScannerDev/fd1a3a00-be33-11f1-ad5a-02f983f2fd99",
+                "aws:cloudformation:stack-name:ChibboProwlerScannerDev",
+                "Environment:dev",
+                "aws:cloudformation:logical-id:ProwlerScanner21988B8A1f24a346ee86b059",
+                "Project:virtual-chibbo",
+                "DataClass:synthetic",
+                "aws:ec2launchtemplate:version:1",
+                "Name:chibbo-dev-prowler-scanner",
+                "aws:ec2launchtemplate:id:lt-0d665f6a94be613df"
+            ],
+            "name": "i-0f7e9b02314d3eb05",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0f7e9b02314d3eb05"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "EC2 Instance i-0257736df3caf7ce6 is not using an outdated AMI.",
+    "metadata": {
+        "event_code": "ec2_instance_with_outdated_ami",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "EC2 Instance i-0257736df3caf7ce6 is not using an outdated AMI.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "vulnerabilities"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ami-deprecate.html",
+            "https://repost.aws/knowledge-center/ec2-find-deprecated-ami"
+        ],
+        "notes": "",
+        "compliance": {
+            "ASD-Essential-Eight-Nov 2023": [
+                "E8-2.8"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "ec2",
+            "name": "EC2 instance uses a non-deprecated Amazon AMI",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "ec2_instance_with_outdated_ami"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**EC2 instances** launched from **Amazon-owned AMIs** are evaluated for the AMI's `DeprecationTime`; instances tied to images with a deprecation date in the past are reported as using **deprecated AMIs**.",
+        "title": "EC2 instance uses a non-deprecated Amazon AMI",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Patch Management",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices"
+        ],
+        "uid": "prowler-aws-ec2_instance_with_outdated_ami-992764023398-ap-northeast-2-i-0257736df3caf7ce6"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "i-0257736df3caf7ce6",
+                    "arn": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0257736df3caf7ce6",
+                    "state": "running",
+                    "region": "ap-northeast-2",
+                    "type": "t3.medium",
+                    "image_id": "ami-0870825cefcaafcc8",
+                    "launch_time": "2026-10-16 00:00:19+00:00",
+                    "state_transition_reason": "",
+                    "private_dns": "ip-172-31-79-104.ap-northeast-2.compute.internal",
+                    "private_ip": "172.31.79.104",
+                    "public_dns": "",
+                    "public_ip": null,
+                    "user_data": null,
+                    "http_tokens": "required",
+                    "http_endpoint": "enabled",
+                    "monitoring_state": "disabled",
+                    "security_groups": [
+                        "sg-0be767e545529bd38"
+                    ],
+                    "subnet_id": "subnet-0109177e20b44209d",
+                    "instance_profile": {
+                        "Arn": "arn:aws:iam::992764023398:instance-profile/gapzero-thingsboard-practice-runtime",
+                        "Id": "AIPA6OJKY2JTAJ6HIUOLV"
+                    },
+                    "network_interfaces": [
+                        "eni-0f281430d689c2d76"
+                    ],
+                    "virtualization_type": "hvm",
+                    "enclaves_enabled": false,
+                    "hibernation_enabled": false,
+                    "platform": null,
+                    "tags": [
+                        {
+                            "Key": "Simulation",
+                            "Value": "true"
+                        },
+                        {
+                            "Key": "Service",
+                            "Value": "ThingsBoard"
+                        },
+                        {
+                            "Key": "ExpiresOn",
+                            "Value": "2026-10-17"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-thingsboard-practice"
+                        },
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-thingsboard-practice/98b858c0-bfb5-11f1-b980-02d7f61ccde1"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "ThingsBoardInstance"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-thingsboard-practice"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "ec2"
+            },
+            "labels": [
+                "Simulation:true",
+                "Service:ThingsBoard",
+                "ExpiresOn:2026-10-17",
+                "aws:cloudformation:stack-name:gapzero-thingsboard-practice",
+                "Project:GapZer0",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-thingsboard-practice/98b858c0-bfb5-11f1-b980-02d7f61ccde1",
+                "aws:cloudformation:logical-id:ThingsBoardInstance",
+                "Name:gapzero-thingsboard-practice"
+            ],
+            "name": "i-0257736df3caf7ce6",
+            "type": "AwsEc2Instance",
+            "uid": "arn:aws:ec2:ap-northeast-2:992764023398:instance/i-0257736df3caf7ce6"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Adopt **non-deprecated, maintained AMIs** and perform rolling replacements of affected instances. Standardize on hardened golden images with **regular AMI rotation** and `DeprecationTime` monitoring. Update launch templates/ASGs to reference current images. Automate patching via an image pipeline and apply **defense in depth**.",
+        "references": [
+            "https://hub.prowler.com/check/ec2_instance_with_outdated_ami"
+        ]
+    },
+    "risk_details": "Running on a **deprecated AMI** undermines security and availability:\n- Missing patches enable exploitation of known CVEs (confidentiality/integrity)\n- Unsupported components hinder hardening and forensics\n- AMI removal from catalogs complicates scale-out and recovery (availability)",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "RDS Instance chibbofoundationdev-postgres9dc8bb04-obljq8t0farg is not publicly accessible.",
+    "metadata": {
+        "event_code": "rds_instance_no_public_access",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 5,
+    "severity": "Critical",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "RDS Instance chibbofoundationdev-postgres9dc8bb04-obljq8t0farg is not publicly accessible.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "internet-exposed"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/config/latest/developerguide/rds-instance-public-access-check.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/RDS/rds-publicly-accessible.html",
+            "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "AWS-Audit-Manager-Control-Tower-Guardrails": [
+                "4.0.1",
+                "4.1.1"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "RDS.2"
+            ],
+            "AWS-Well-Architected-Framework-Security-Pillar": [
+                "SEC03-BP07"
+            ],
+            "C5-2025": [
+                "PS-03.02B",
+                "IAM-10.01B",
+                "COS-02.01B"
+            ],
+            "CIS-1.5": [
+                "2.3.3"
+            ],
+            "CIS-2.0": [
+                "2.3.3"
+            ],
+            "CIS-3.0": [
+                "2.3.3"
+            ],
+            "CIS-4.0.1": [
+                "2.2.3"
+            ],
+            "CIS-5.0": [
+                "2.2.3"
+            ],
+            "CIS-6.0": [
+                "3.2.3"
+            ],
+            "CIS-7.0": [
+                "3.2.3"
+            ],
+            "CISA": [
+                "your-systems-3",
+                "your-data-2"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "ac-3",
+                "ac-17",
+                "cm-2",
+                "sc-7"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "ac-3",
+                "ac-4",
+                "ac-6",
+                "ac-17-1",
+                "ac-21-b",
+                "cm-2",
+                "sc-4",
+                "sc-7-3",
+                "sc-7"
+            ],
+            "FFIEC": [
+                "d3-pc-im-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-d",
+                "11.10-g",
+                "11.10-k"
+            ],
+            "HIPAA": [
+                "164_308_a_3_i",
+                "164_312_a_1"
+            ],
+            "ISO27001-2013": [
+                "A.12.6.I",
+                "A.13.1.H"
+            ],
+            "ISO27001-2022": [
+                "A.8.1"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.6.1",
+                "2.6.4",
+                "2.10.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.6.1",
+                "2.6.4",
+                "2.10.2"
+            ],
+            "MITRE-ATTACK": [
+                "T1530"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_1_1",
+                "3_1_2",
+                "3_1_3",
+                "3_1_14",
+                "3_13_1",
+                "3_13_2",
+                "3_13_5"
+            ],
+            "NIST-800-53-Revision-4": [
+                "ac_4",
+                "ac_6",
+                "ac_21",
+                "sc_7_3",
+                "sc_7"
+            ],
+            "NIST-800-53-Revision-5": [
+                "ac_2_6",
+                "ac_3",
+                "ac_3_7",
+                "ac_4_21",
+                "ac_6",
+                "ac_17_b",
+                "ac_17_1",
+                "ac_17_4_a",
+                "ac_17_9",
+                "ac_17_10",
+                "mp_2",
+                "sc_7_2",
+                "sc_7_3",
+                "sc_7_7",
+                "sc_7_9_a",
+                "sc_7_11",
+                "sc_7_12",
+                "sc_7_16",
+                "sc_7_20",
+                "sc_7_21",
+                "sc_7_24_b",
+                "sc_7_25",
+                "sc_7_26",
+                "sc_7_27",
+                "sc_7_28",
+                "sc_7_a",
+                "sc_7_b",
+                "sc_7_c",
+                "sc_25"
+            ],
+            "NIST-CSF-1.1": [
+                "ac_3",
+                "ac_5",
+                "ds_5",
+                "ip_8",
+                "pt_4"
+            ],
+            "NIST-CSF-2.0": [
+                "ac_3"
+            ],
+            "PCI-3.2.1": [
+                "1.2",
+                "1.2.1",
+                "1.2.1.a",
+                "1.2.1.b",
+                "1.2.1.c",
+                "1.3",
+                "1.3.1",
+                "1.3.2",
+                "1.3.4",
+                "1.3.6",
+                "2.2",
+                "2.2.2",
+                "7.2",
+                "7.2.1"
+            ],
+            "PCI-4.0": [
+                "1.2.8.28",
+                "1.3.1.31",
+                "1.3.2.31",
+                "1.4.2.29",
+                "1.5.1.28",
+                "10.3.2.15",
+                "3.5.1.3.20",
+                "A1.1.2.11",
+                "A1.1.3.28",
+                "A3.4.1.13"
+            ],
+            "ProwlerThreatScore-1.0": [
+                "2.2.4"
+            ],
+            "RBI-Cyber-Security-Framework": [
+                "annex_i_1_3"
+            ],
+            "SecNumCloud-3.2": [
+                "9.7"
+            ],
+            "SOC2": [
+                "cc_6_2"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "rds",
+            "name": "RDS instance is not publicly exposed to the Internet",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "rds_instance_no_public_access"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**RDS DB instances** are assessed for **internet exposure** using the `PubliclyAccessible` setting, security group ingress to the DB port from any address, and whether subnets are **public**. Instances that combine an internet-facing endpoint, open ingress, and public subnets are identified.",
+        "attacks": [
+            {
+                "tactic": {
+                    "name": "Collection"
+                },
+                "technique": {
+                    "name": "Data from Cloud Storage",
+                    "src_url": "https://attack.mitre.org/techniques/T1530/",
+                    "uid": "T1530"
+                }
+            }
+        ],
+        "title": "RDS instance is not publicly exposed to the Internet",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices/Network Reachability",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices",
+            "Software and Configuration Checks/Industry and Regulatory Standards/CIS AWS Foundations Benchmark",
+            "TTPs/Initial Access"
+        ],
+        "uid": "prowler-aws-rds_instance_no_public_access-992764023398-ap-northeast-2-chibbofoundationdev-postgres9dc8bb04-obljq8t0farg"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "chibbofoundationdev-postgres9dc8bb04-obljq8t0farg",
+                    "arn": "arn:aws:rds:ap-northeast-2:992764023398:db:chibbofoundationdev-postgres9dc8bb04-obljq8t0farg",
+                    "endpoint": {
+                        "Address": "chibbofoundationdev-postgres9dc8bb04-obljq8t0farg.cv2okmoikpft.ap-northeast-2.rds.amazonaws.com",
+                        "Port": 5432,
+                        "HostedZoneId": "ZLA2NUCOLGUUR"
+                    },
+                    "engine": "postgres",
+                    "engine_version": "16.15",
+                    "engine_lifecycle_support": "open-source-rds-extended-support",
+                    "status": "stopped",
+                    "public": false,
+                    "encrypted": true,
+                    "backup_retention_period": 7,
+                    "cloudwatch_logs": null,
+                    "deletion_protection": true,
+                    "auto_minor_version_upgrade": true,
+                    "enhanced_monitoring_arn": null,
+                    "multi_az": false,
+                    "username": "chibbo_db_admin",
+                    "iam_auth": false,
+                    "parameter_groups": [
+                        "default.postgres16"
+                    ],
+                    "parameters": [],
+                    "security_groups": [
+                        "sg-01e300cd90a6aba98"
+                    ],
+                    "cluster_id": null,
+                    "cluster_arn": "arn:aws:rds:ap-northeast-2:992764023398:cluster:None",
+                    "region": "ap-northeast-2",
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "virtual-chibbo"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "ChibboFoundationDev"
+                        },
+                        {
+                            "Key": "Owner",
+                            "Value": "ChibboCompany"
+                        },
+                        {
+                            "Key": "CostCenter",
+                            "Value": "Chibbo"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboFoundationDev/82206cc0-bd5c-11f1-b766-065bf602658b"
+                        },
+                        {
+                            "Key": "DataClass",
+                            "Value": "synthetic"
+                        },
+                        {
+                            "Key": "Environment",
+                            "Value": "dev"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "Postgres9DC8BB04"
+                        },
+                        {
+                            "Key": "GapZer0:BackupScope",
+                            "Value": "chibbo-rds-continuity-7d"
+                        }
+                    ],
+                    "replica_source": null,
+                    "ca_cert": "rds-ca-rsa2048-g1",
+                    "cert": [],
+                    "copy_tags_to_snapshot": true,
+                    "port": 5432,
+                    "vpc_id": "vpc-045a46bf4f0ac0069",
+                    "subnet_ids": [
+                        "subnet-06d2eaeb3fea315c4",
+                        "subnet-092f6f83c013067ca"
+                    ]
+                }
+            },
+            "group": {
+                "name": "rds"
+            },
+            "labels": [
+                "Project:virtual-chibbo",
+                "aws:cloudformation:stack-name:ChibboFoundationDev",
+                "Owner:ChibboCompany",
+                "CostCenter:Chibbo",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboFoundationDev/82206cc0-bd5c-11f1-b766-065bf602658b",
+                "DataClass:synthetic",
+                "Environment:dev",
+                "aws:cloudformation:logical-id:Postgres9DC8BB04",
+                "GapZer0:BackupScope:chibbo-rds-continuity-7d"
+            ],
+            "name": "chibbofoundationdev-postgres9dc8bb04-obljq8t0farg",
+            "type": "AwsRdsDbInstance",
+            "uid": "arn:aws:rds:ap-northeast-2:992764023398:db:chibbofoundationdev-postgres9dc8bb04-obljq8t0farg"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Keep databases private by applying **least privilege** at the network layer:\n- Set `PubliclyAccessible` to `false`\n- Place instances in private subnets\n- Deny `0.0.0.0/0` and `::/0` on the DB port\n- Expose access via private endpoints, VPN, or an application tier/DB proxy\n\nAdopt **defense in depth** with monitoring and strong auth.",
+        "references": [
+            "https://hub.prowler.com/check/rds_instance_no_public_access"
+        ]
+    },
+    "risk_details": "An internet-reachable database invites:\n- Brute-force and vulnerability probing, risking **availability** and **integrity**\n- Unauthorized queries and dumps leading to **confidentiality** loss\n\nCompromise can enable **lateral movement** and persistence within the VPC.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "RDS Instance gapzero-netbox-netbox-rds is not publicly accessible.",
+    "metadata": {
+        "event_code": "rds_instance_no_public_access",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 5,
+    "severity": "Critical",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "RDS Instance gapzero-netbox-netbox-rds is not publicly accessible.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "internet-exposed"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/config/latest/developerguide/rds-instance-public-access-check.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/RDS/rds-publicly-accessible.html",
+            "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "AWS-Audit-Manager-Control-Tower-Guardrails": [
+                "4.0.1",
+                "4.1.1"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "RDS.2"
+            ],
+            "AWS-Well-Architected-Framework-Security-Pillar": [
+                "SEC03-BP07"
+            ],
+            "C5-2025": [
+                "PS-03.02B",
+                "IAM-10.01B",
+                "COS-02.01B"
+            ],
+            "CIS-1.5": [
+                "2.3.3"
+            ],
+            "CIS-2.0": [
+                "2.3.3"
+            ],
+            "CIS-3.0": [
+                "2.3.3"
+            ],
+            "CIS-4.0.1": [
+                "2.2.3"
+            ],
+            "CIS-5.0": [
+                "2.2.3"
+            ],
+            "CIS-6.0": [
+                "3.2.3"
+            ],
+            "CIS-7.0": [
+                "3.2.3"
+            ],
+            "CISA": [
+                "your-systems-3",
+                "your-data-2"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "ac-3",
+                "ac-17",
+                "cm-2",
+                "sc-7"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "ac-3",
+                "ac-4",
+                "ac-6",
+                "ac-17-1",
+                "ac-21-b",
+                "cm-2",
+                "sc-4",
+                "sc-7-3",
+                "sc-7"
+            ],
+            "FFIEC": [
+                "d3-pc-im-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-d",
+                "11.10-g",
+                "11.10-k"
+            ],
+            "HIPAA": [
+                "164_308_a_3_i",
+                "164_312_a_1"
+            ],
+            "ISO27001-2013": [
+                "A.12.6.I",
+                "A.13.1.H"
+            ],
+            "ISO27001-2022": [
+                "A.8.1"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.6.1",
+                "2.6.4",
+                "2.10.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.6.1",
+                "2.6.4",
+                "2.10.2"
+            ],
+            "MITRE-ATTACK": [
+                "T1530"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_1_1",
+                "3_1_2",
+                "3_1_3",
+                "3_1_14",
+                "3_13_1",
+                "3_13_2",
+                "3_13_5"
+            ],
+            "NIST-800-53-Revision-4": [
+                "ac_4",
+                "ac_6",
+                "ac_21",
+                "sc_7_3",
+                "sc_7"
+            ],
+            "NIST-800-53-Revision-5": [
+                "ac_2_6",
+                "ac_3",
+                "ac_3_7",
+                "ac_4_21",
+                "ac_6",
+                "ac_17_b",
+                "ac_17_1",
+                "ac_17_4_a",
+                "ac_17_9",
+                "ac_17_10",
+                "mp_2",
+                "sc_7_2",
+                "sc_7_3",
+                "sc_7_7",
+                "sc_7_9_a",
+                "sc_7_11",
+                "sc_7_12",
+                "sc_7_16",
+                "sc_7_20",
+                "sc_7_21",
+                "sc_7_24_b",
+                "sc_7_25",
+                "sc_7_26",
+                "sc_7_27",
+                "sc_7_28",
+                "sc_7_a",
+                "sc_7_b",
+                "sc_7_c",
+                "sc_25"
+            ],
+            "NIST-CSF-1.1": [
+                "ac_3",
+                "ac_5",
+                "ds_5",
+                "ip_8",
+                "pt_4"
+            ],
+            "NIST-CSF-2.0": [
+                "ac_3"
+            ],
+            "PCI-3.2.1": [
+                "1.2",
+                "1.2.1",
+                "1.2.1.a",
+                "1.2.1.b",
+                "1.2.1.c",
+                "1.3",
+                "1.3.1",
+                "1.3.2",
+                "1.3.4",
+                "1.3.6",
+                "2.2",
+                "2.2.2",
+                "7.2",
+                "7.2.1"
+            ],
+            "PCI-4.0": [
+                "1.2.8.28",
+                "1.3.1.31",
+                "1.3.2.31",
+                "1.4.2.29",
+                "1.5.1.28",
+                "10.3.2.15",
+                "3.5.1.3.20",
+                "A1.1.2.11",
+                "A1.1.3.28",
+                "A3.4.1.13"
+            ],
+            "ProwlerThreatScore-1.0": [
+                "2.2.4"
+            ],
+            "RBI-Cyber-Security-Framework": [
+                "annex_i_1_3"
+            ],
+            "SecNumCloud-3.2": [
+                "9.7"
+            ],
+            "SOC2": [
+                "cc_6_2"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "rds",
+            "name": "RDS instance is not publicly exposed to the Internet",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "rds_instance_no_public_access"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**RDS DB instances** are assessed for **internet exposure** using the `PubliclyAccessible` setting, security group ingress to the DB port from any address, and whether subnets are **public**. Instances that combine an internet-facing endpoint, open ingress, and public subnets are identified.",
+        "attacks": [
+            {
+                "tactic": {
+                    "name": "Collection"
+                },
+                "technique": {
+                    "name": "Data from Cloud Storage",
+                    "src_url": "https://attack.mitre.org/techniques/T1530/",
+                    "uid": "T1530"
+                }
+            }
+        ],
+        "title": "RDS instance is not publicly exposed to the Internet",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices/Network Reachability",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices",
+            "Software and Configuration Checks/Industry and Regulatory Standards/CIS AWS Foundations Benchmark",
+            "TTPs/Initial Access"
+        ],
+        "uid": "prowler-aws-rds_instance_no_public_access-992764023398-ap-northeast-2-gapzero-netbox-netbox-rds"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "gapzero-netbox-netbox-rds",
+                    "arn": "arn:aws:rds:ap-northeast-2:992764023398:db:gapzero-netbox-netbox-rds",
+                    "endpoint": {
+                        "Address": "gapzero-netbox-netbox-rds.cv2okmoikpft.ap-northeast-2.rds.amazonaws.com",
+                        "Port": 5432,
+                        "HostedZoneId": "ZLA2NUCOLGUUR"
+                    },
+                    "engine": "postgres",
+                    "engine_version": "18.3",
+                    "engine_lifecycle_support": "open-source-rds-extended-support",
+                    "status": "available",
+                    "public": false,
+                    "encrypted": true,
+                    "backup_retention_period": 7,
+                    "cloudwatch_logs": null,
+                    "deletion_protection": true,
+                    "auto_minor_version_upgrade": true,
+                    "enhanced_monitoring_arn": null,
+                    "multi_az": false,
+                    "username": "netbox",
+                    "iam_auth": false,
+                    "parameter_groups": [
+                        "default.postgres18"
+                    ],
+                    "parameters": [],
+                    "security_groups": [
+                        "sg-09a68707b44733948"
+                    ],
+                    "cluster_id": null,
+                    "cluster_arn": "arn:aws:rds:ap-northeast-2:992764023398:cluster:None",
+                    "region": "ap-northeast-2",
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-netbox"
+                        },
+                        {
+                            "Key": "Service",
+                            "Value": "NetBox"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "NetBoxDatabase"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-netbox/06ef6c70-bc91-11f1-8638-0231d7244355"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-netbox-netbox-rds"
+                        }
+                    ],
+                    "replica_source": null,
+                    "ca_cert": "rds-ca-rsa2048-g1",
+                    "cert": [],
+                    "copy_tags_to_snapshot": true,
+                    "port": 5432,
+                    "vpc_id": "vpc-0aa8fd3c184c614f2",
+                    "subnet_ids": [
+                        "subnet-0cd7a9df4956150b4",
+                        "subnet-0109177e20b44209d"
+                    ]
+                }
+            },
+            "group": {
+                "name": "rds"
+            },
+            "labels": [
+                "Project:GapZer0",
+                "aws:cloudformation:stack-name:gapzero-netbox",
+                "Service:NetBox",
+                "aws:cloudformation:logical-id:NetBoxDatabase",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-netbox/06ef6c70-bc91-11f1-8638-0231d7244355",
+                "Name:gapzero-netbox-netbox-rds"
+            ],
+            "name": "gapzero-netbox-netbox-rds",
+            "type": "AwsRdsDbInstance",
+            "uid": "arn:aws:rds:ap-northeast-2:992764023398:db:gapzero-netbox-netbox-rds"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Keep databases private by applying **least privilege** at the network layer:\n- Set `PubliclyAccessible` to `false`\n- Place instances in private subnets\n- Deny `0.0.0.0/0` and `::/0` on the DB port\n- Expose access via private endpoints, VPN, or an application tier/DB proxy\n\nAdopt **defense in depth** with monitoring and strong auth.",
+        "references": [
+            "https://hub.prowler.com/check/rds_instance_no_public_access"
+        ]
+    },
+    "risk_details": "An internet-reachable database invites:\n- Brute-force and vulnerability probing, risking **availability** and **integrity**\n- Unauthorized queries and dumps leading to **confidentiality** loss\n\nCompromise can enable **lateral movement** and persistence within the VPC.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "RDS Instance gapzero-rds is not publicly accessible.",
+    "metadata": {
+        "event_code": "rds_instance_no_public_access",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 5,
+    "severity": "Critical",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "RDS Instance gapzero-rds is not publicly accessible.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "internet-exposed"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/config/latest/developerguide/rds-instance-public-access-check.html",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/RDS/rds-publicly-accessible.html",
+            "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "AWS-Audit-Manager-Control-Tower-Guardrails": [
+                "4.0.1",
+                "4.1.1"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "RDS.2"
+            ],
+            "AWS-Well-Architected-Framework-Security-Pillar": [
+                "SEC03-BP07"
+            ],
+            "C5-2025": [
+                "PS-03.02B",
+                "IAM-10.01B",
+                "COS-02.01B"
+            ],
+            "CIS-1.5": [
+                "2.3.3"
+            ],
+            "CIS-2.0": [
+                "2.3.3"
+            ],
+            "CIS-3.0": [
+                "2.3.3"
+            ],
+            "CIS-4.0.1": [
+                "2.2.3"
+            ],
+            "CIS-5.0": [
+                "2.2.3"
+            ],
+            "CIS-6.0": [
+                "3.2.3"
+            ],
+            "CIS-7.0": [
+                "3.2.3"
+            ],
+            "CISA": [
+                "your-systems-3",
+                "your-data-2"
+            ],
+            "FedRAMP-Low-Revision-4": [
+                "ac-3",
+                "ac-17",
+                "cm-2",
+                "sc-7"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "ac-3",
+                "ac-4",
+                "ac-6",
+                "ac-17-1",
+                "ac-21-b",
+                "cm-2",
+                "sc-4",
+                "sc-7-3",
+                "sc-7"
+            ],
+            "FFIEC": [
+                "d3-pc-im-b-1"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.10-d",
+                "11.10-g",
+                "11.10-k"
+            ],
+            "HIPAA": [
+                "164_308_a_3_i",
+                "164_312_a_1"
+            ],
+            "ISO27001-2013": [
+                "A.12.6.I",
+                "A.13.1.H"
+            ],
+            "ISO27001-2022": [
+                "A.8.1"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.6.1",
+                "2.6.4",
+                "2.10.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.6.1",
+                "2.6.4",
+                "2.10.2"
+            ],
+            "MITRE-ATTACK": [
+                "T1530"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_1_1",
+                "3_1_2",
+                "3_1_3",
+                "3_1_14",
+                "3_13_1",
+                "3_13_2",
+                "3_13_5"
+            ],
+            "NIST-800-53-Revision-4": [
+                "ac_4",
+                "ac_6",
+                "ac_21",
+                "sc_7_3",
+                "sc_7"
+            ],
+            "NIST-800-53-Revision-5": [
+                "ac_2_6",
+                "ac_3",
+                "ac_3_7",
+                "ac_4_21",
+                "ac_6",
+                "ac_17_b",
+                "ac_17_1",
+                "ac_17_4_a",
+                "ac_17_9",
+                "ac_17_10",
+                "mp_2",
+                "sc_7_2",
+                "sc_7_3",
+                "sc_7_7",
+                "sc_7_9_a",
+                "sc_7_11",
+                "sc_7_12",
+                "sc_7_16",
+                "sc_7_20",
+                "sc_7_21",
+                "sc_7_24_b",
+                "sc_7_25",
+                "sc_7_26",
+                "sc_7_27",
+                "sc_7_28",
+                "sc_7_a",
+                "sc_7_b",
+                "sc_7_c",
+                "sc_25"
+            ],
+            "NIST-CSF-1.1": [
+                "ac_3",
+                "ac_5",
+                "ds_5",
+                "ip_8",
+                "pt_4"
+            ],
+            "NIST-CSF-2.0": [
+                "ac_3"
+            ],
+            "PCI-3.2.1": [
+                "1.2",
+                "1.2.1",
+                "1.2.1.a",
+                "1.2.1.b",
+                "1.2.1.c",
+                "1.3",
+                "1.3.1",
+                "1.3.2",
+                "1.3.4",
+                "1.3.6",
+                "2.2",
+                "2.2.2",
+                "7.2",
+                "7.2.1"
+            ],
+            "PCI-4.0": [
+                "1.2.8.28",
+                "1.3.1.31",
+                "1.3.2.31",
+                "1.4.2.29",
+                "1.5.1.28",
+                "10.3.2.15",
+                "3.5.1.3.20",
+                "A1.1.2.11",
+                "A1.1.3.28",
+                "A3.4.1.13"
+            ],
+            "ProwlerThreatScore-1.0": [
+                "2.2.4"
+            ],
+            "RBI-Cyber-Security-Framework": [
+                "annex_i_1_3"
+            ],
+            "SecNumCloud-3.2": [
+                "9.7"
+            ],
+            "SOC2": [
+                "cc_6_2"
+            ]
+        },
+        "scan_id": "01a14203-91c7-7346-9bfc-5d9ab2603e87",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "rds",
+            "name": "RDS instance is not publicly exposed to the Internet",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "rds_instance_no_public_access"
+        },
+        "created_time": 1792108892,
+        "created_time_dt": "2026-10-16T00:01:32.615765",
+        "desc": "**RDS DB instances** are assessed for **internet exposure** using the `PubliclyAccessible` setting, security group ingress to the DB port from any address, and whether subnets are **public**. Instances that combine an internet-facing endpoint, open ingress, and public subnets are identified.",
+        "attacks": [
+            {
+                "tactic": {
+                    "name": "Collection"
+                },
+                "technique": {
+                    "name": "Data from Cloud Storage",
+                    "src_url": "https://attack.mitre.org/techniques/T1530/",
+                    "uid": "T1530"
+                }
+            }
+        ],
+        "title": "RDS instance is not publicly exposed to the Internet",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices/Network Reachability",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices",
+            "Software and Configuration Checks/Industry and Regulatory Standards/CIS AWS Foundations Benchmark",
+            "TTPs/Initial Access"
+        ],
+        "uid": "prowler-aws-rds_instance_no_public_access-992764023398-ap-northeast-2-gapzero-rds"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "id": "gapzero-rds",
+                    "arn": "arn:aws:rds:ap-northeast-2:992764023398:db:gapzero-rds",
+                    "endpoint": {
+                        "Address": "gapzero-rds.cv2okmoikpft.ap-northeast-2.rds.amazonaws.com",
+                        "Port": 5432,
+                        "HostedZoneId": "ZLA2NUCOLGUUR"
+                    },
+                    "engine": "postgres",
+                    "engine_version": "18.3",
+                    "engine_lifecycle_support": "open-source-rds-extended-support",
+                    "status": "available",
+                    "public": false,
+                    "encrypted": true,
+                    "backup_retention_period": 7,
+                    "cloudwatch_logs": null,
+                    "deletion_protection": true,
+                    "auto_minor_version_upgrade": true,
+                    "enhanced_monitoring_arn": null,
+                    "multi_az": false,
+                    "username": "gapzero_admin",
+                    "iam_auth": false,
+                    "parameter_groups": [
+                        "default.postgres18"
+                    ],
+                    "parameters": [],
+                    "security_groups": [
+                        "sg-0e8ffe5306c3a56e1"
+                    ],
+                    "cluster_id": null,
+                    "cluster_arn": "arn:aws:rds:ap-northeast-2:992764023398:cluster:None",
+                    "region": "ap-northeast-2",
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "GapZer0"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "gapzero-mvp-bootstrap-2"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "Database"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-mvp-bootstrap-2/f5966ee0-b805-11f1-b192-02310ee9d05b"
+                        },
+                        {
+                            "Key": "Name",
+                            "Value": "gapzero-rds"
+                        }
+                    ],
+                    "replica_source": null,
+                    "ca_cert": "rds-ca-rsa2048-g1",
+                    "cert": [],
+                    "copy_tags_to_snapshot": true,
+                    "port": 5432,
+                    "vpc_id": "vpc-0aa8fd3c184c614f2",
+                    "subnet_ids": [
+                        "subnet-02e2b4ce212450280",
+                        "subnet-002f732f801e27a24",
+                        "subnet-0bd9e7088650cb0fd",
+                        "subnet-0450511d235080aa7"
+                    ]
+                }
+            },
+            "group": {
+                "name": "rds"
+            },
+            "labels": [
+                "Project:GapZer0",
+                "aws:cloudformation:stack-name:gapzero-mvp-bootstrap-2",
+                "aws:cloudformation:logical-id:Database",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/gapzero-mvp-bootstrap-2/f5966ee0-b805-11f1-b192-02310ee9d05b",
+                "Name:gapzero-rds"
+            ],
+            "name": "gapzero-rds",
+            "type": "AwsRdsDbInstance",
+            "uid": "arn:aws:rds:ap-northeast-2:992764023398:db:gapzero-rds"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Keep databases private by applying **least privilege** at the network layer:\n- Set `PubliclyAccessible` to `false`\n- Place instances in private subnets\n- Deny `0.0.0.0/0` and `::/0` on the DB port\n- Expose access via private endpoints, VPN, or an application tier/DB proxy\n\nAdopt **defense in depth** with monitoring and strong auth.",
+        "references": [
+            "https://hub.prowler.com/check/rds_instance_no_public_access"
+        ]
+    },
+    "risk_details": "An internet-reachable database invites:\n- Brute-force and vulnerability probing, risking **availability** and **integrity**\n- Unauthorized queries and dumps leading to **confidentiality** loss\n\nCompromise can enable **lateral movement** and persistence within the VPC.",
+    "time": 1792108892,
+    "time_dt": "2026-10-16T00:01:32.615765",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+}]

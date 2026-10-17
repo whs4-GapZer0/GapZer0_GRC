@@ -1,0 +1,526 @@
+[{
+    "message": "ELBv2 Chibbo-Alb16-zA3MNEDGjZfW has listeners with insecure SSL protocols or ciphers (ELBSecurityPolicy-2016-08).",
+    "metadata": {
+        "event_code": "elbv2_insecure_ssl_ciphers",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "FAIL",
+    "status_detail": "ELBv2 Chibbo-Alb16-zA3MNEDGjZfW has listeners with insecure SSL protocols or ciphers (ELBSecurityPolicy-2016-08).",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "encryption"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-https-listener.html#describe-ssl-policies",
+            "https://www.trendmicro.com/trendaivisiononecloudriskmanagement/knowledge-base/aws/ELBv2/security-policy.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "AWS-AI-Security-Framework-1.0": [
+                "AISF-INFRA-06"
+            ],
+            "AWS-Well-Architected-Framework-Security-Pillar": [
+                "SEC09-BP02"
+            ],
+            "CCC-v2025.10": [
+                "CCC.Core.CN01.AR01"
+            ],
+            "ENS-RD2022": [
+                "mp.com.3.aws.elb.1",
+                "mp.com.3.aws.elb.2"
+            ],
+            "FedRamp-Moderate-Revision-4": [
+                "sc-8-1",
+                "sc-8"
+            ],
+            "FFIEC": [
+                "d3-pc-am-b-13"
+            ],
+            "GxP-21-CFR-Part-11": [
+                "11.30"
+            ],
+            "ISO27001-2013": [
+                "A.10.1.B"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.7.1",
+                "2.10.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.7.1",
+                "2.10.2"
+            ],
+            "NIST-800-171-Revision-2": [
+                "3_5_10"
+            ],
+            "NIST-800-53-Revision-5": [
+                "sc_8_1",
+                "sc_23_5"
+            ],
+            "RBI-Cyber-Security-Framework": [
+                "annex_i_1_3"
+            ],
+            "SecNumCloud-3.2": [
+                "10.2"
+            ]
+        },
+        "scan_id": "01a14618-2beb-723e-bedc-1cca1e540fda",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "elbv2",
+            "name": "ELBv2 load balancer uses a secure SSL policy on HTTPS listeners",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "elbv2_insecure_ssl_ciphers"
+        },
+        "created_time": 1792177351,
+        "created_time_dt": "2026-10-16T19:02:31.659372",
+        "desc": "**ELBv2 HTTPS listeners** are assessed for use of **strong TLS policies**. Listeners whose `ssl_policy` is not in the approved set (TLS 1.2/1.3-focused policies) may include weak protocols or ciphers.",
+        "title": "ELBv2 load balancer uses a secure SSL policy on HTTPS listeners",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices",
+            "Software and Configuration Checks/Industry and Regulatory Standards/CIS AWS Foundations Benchmark",
+            "Software and Configuration Checks/Industry and Regulatory Standards/PCI-DSS"
+        ],
+        "uid": "prowler-aws-elbv2_insecure_ssl_ciphers-992764023398-ap-northeast-2-Chibbo-Alb16-zA3MNEDGjZfW"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "arn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:loadbalancer/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7",
+                    "name": "Chibbo-Alb16-zA3MNEDGjZfW",
+                    "region": "ap-northeast-2",
+                    "type": "application",
+                    "access_logs": "false",
+                    "desync_mitigation_mode": "defensive",
+                    "deletion_protection": "false",
+                    "dns": "Chibbo-Alb16-zA3MNEDGjZfW-2119234994.ap-northeast-2.elb.amazonaws.com",
+                    "drop_invalid_header_fields": "false",
+                    "cross_zone_load_balancing": "true",
+                    "listeners": {
+                        "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:listener/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7/e0cab31c37fc1ff0": {
+                            "region": "ap-northeast-2",
+                            "port": 443,
+                            "protocol": "HTTPS",
+                            "ssl_policy": "ELBSecurityPolicy-2016-08",
+                            "rules": [
+                                {
+                                    "arn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:listener-rule/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7/e0cab31c37fc1ff0/6d3d70e45a6647fb",
+                                    "actions": [
+                                        {
+                                            "Type": "forward",
+                                            "TargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:targetgroup/Chibbo-AlbHt-MYDREF6YF0LV/bc6c918fb594b34a",
+                                            "ForwardConfig": {
+                                                "TargetGroups": [
+                                                    {
+                                                        "TargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:targetgroup/Chibbo-AlbHt-MYDREF6YF0LV/bc6c918fb594b34a",
+                                                        "Weight": 1
+                                                    }
+                                                ],
+                                                "TargetGroupStickinessConfig": {
+                                                    "Enabled": false
+                                                }
+                                            }
+                                        }
+                                    ],
+                                    "conditions": []
+                                }
+                            ]
+                        }
+                    },
+                    "listener_discovery_failed": false,
+                    "listener_discovery_error": null,
+                    "scheme": "internet-facing",
+                    "security_groups": [
+                        "sg-055d8bfc090619b82"
+                    ],
+                    "availability_zones": {
+                        "ap-northeast-2c": "subnet-00c4421cf7243498b",
+                        "ap-northeast-2a": "subnet-0efe1de239ff9751b"
+                    },
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "virtual-chibbo"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "ChibboApplicationDev"
+                        },
+                        {
+                            "Key": "Owner",
+                            "Value": "ChibboCompany"
+                        },
+                        {
+                            "Key": "CostCenter",
+                            "Value": "Chibbo"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboApplicationDev/e5899960-bd8b-11f1-bfc5-0acccae888b3"
+                        },
+                        {
+                            "Key": "DataClass",
+                            "Value": "synthetic"
+                        },
+                        {
+                            "Key": "Environment",
+                            "Value": "dev"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "Alb16C2F182"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "elbv2"
+            },
+            "labels": [
+                "Project:virtual-chibbo",
+                "aws:cloudformation:stack-name:ChibboApplicationDev",
+                "Owner:ChibboCompany",
+                "CostCenter:Chibbo",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboApplicationDev/e5899960-bd8b-11f1-bfc5-0acccae888b3",
+                "DataClass:synthetic",
+                "Environment:dev",
+                "aws:cloudformation:logical-id:Alb16C2F182"
+            ],
+            "name": "Chibbo-Alb16-zA3MNEDGjZfW",
+            "type": "AwsElbv2LoadBalancer",
+            "uid": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:loadbalancer/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Enforce **modern TLS** on load balancer listeners:\n- Use AWS recommended policies like `ELBSecurityPolicy-TLS13-1-2-2021-06`\n- Disable TLS 1.0/1.1 and weak ciphers; prefer suites with **forward secrecy**\n- Periodically review and update policies\n\nApply **defense in depth** with strict client access and **least privilege** for changes.",
+        "references": [
+            "https://hub.prowler.com/check/elbv2_insecure_ssl_ciphers"
+        ]
+    },
+    "risk_details": "Legacy or weak ciphers enable **downgrade** and **man-in-the-middle** attacks, allowing decryption of sessions, credential theft, and request tampering. This undermines **confidentiality** and **integrity** of data in transit and can expose cookies or tokens for **account takeover**.",
+    "time": 1792177351,
+    "time_dt": "2026-10-16T19:02:31.659372",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+},{
+    "message": "ELBv2 ALB Chibbo-Alb16-zA3MNEDGjZfW has HTTPS listeners only.",
+    "metadata": {
+        "event_code": "elbv2_ssl_listeners",
+        "product": {
+            "name": "Prowler",
+            "uid": "prowler",
+            "vendor_name": "Prowler",
+            "version": "5.44.0"
+        },
+        "profiles": [
+            "cloud",
+            "datetime"
+        ],
+        "tenant_uid": "",
+        "version": "1.5.0"
+    },
+    "severity_id": 3,
+    "severity": "Medium",
+    "status": "New",
+    "status_code": "PASS",
+    "status_detail": "ELBv2 ALB Chibbo-Alb16-zA3MNEDGjZfW has HTTPS listeners only.",
+    "status_id": 1,
+    "unmapped": {
+        "related_url": "",
+        "categories": [
+            "encryption"
+        ],
+        "depends_on": [],
+        "related_to": [],
+        "additional_urls": [
+            "https://docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html#elb-1",
+            "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-https-listener.html"
+        ],
+        "notes": "",
+        "compliance": {
+            "AWS-AI-Security-Framework-1.0": [
+                "AISF-INFRA-06"
+            ],
+            "AWS-Foundational-Security-Best-Practices": [
+                "ELB.1"
+            ],
+            "AWS-Well-Architected-Framework-Security-Pillar": [
+                "SEC09-BP02"
+            ],
+            "CCC-v2025.10": [
+                "CCC.Core.CN01.AR01"
+            ],
+            "CISA": [
+                "your-systems-3",
+                "your-surroundings-3",
+                "your-data-2"
+            ],
+            "KISA-ISMS-P-2023": [
+                "2.7.1",
+                "2.10.2"
+            ],
+            "KISA-ISMS-P-2023-korean": [
+                "2.7.1",
+                "2.10.2"
+            ],
+            "MITRE-ATTACK": [
+                "T1040"
+            ],
+            "PCI-3.2.1": [
+                "2.3",
+                "4.1",
+                "4.1.a",
+                "4.1.g",
+                "8.2",
+                "8.2.1",
+                "8.2.1.a"
+            ],
+            "RBI-Cyber-Security-Framework": [
+                "annex_i_1_3"
+            ],
+            "SecNumCloud-3.2": [
+                "10.2"
+            ]
+        },
+        "scan_id": "01a14618-2beb-723e-bedc-1cca1e540fda",
+        "provider_uid": "992764023398",
+        "provider": "aws"
+    },
+    "activity_name": "Create",
+    "activity_id": 1,
+    "finding_info": {
+        "analytic": {
+            "category": "elbv2",
+            "name": "ELBv2 Application Load Balancer listeners use HTTPS or redirect HTTP to HTTPS",
+            "type": "Rule",
+            "type_id": 1,
+            "uid": "elbv2_ssl_listeners"
+        },
+        "created_time": 1792177351,
+        "created_time_dt": "2026-10-16T19:02:31.659372",
+        "desc": "**Application Load Balancer listeners** are assessed for **encrypted ingress**: either only `HTTPS` listeners are present, or any `HTTP` listener redirects to `HTTPS`.",
+        "attacks": [
+            {
+                "tactic": {
+                    "name": "Credential Access"
+                },
+                "technique": {
+                    "name": "Network Sniffing",
+                    "src_url": "https://attack.mitre.org/techniques/T1040/",
+                    "uid": "T1040"
+                }
+            },
+            {
+                "tactic": {
+                    "name": "Discovery"
+                },
+                "technique": {
+                    "name": "Network Sniffing",
+                    "src_url": "https://attack.mitre.org/techniques/T1040/",
+                    "uid": "T1040"
+                }
+            }
+        ],
+        "title": "ELBv2 Application Load Balancer listeners use HTTPS or redirect HTTP to HTTPS",
+        "types": [
+            "Software and Configuration Checks/AWS Security Best Practices",
+            "Software and Configuration Checks/Industry and Regulatory Standards/AWS Foundational Security Best Practices",
+            "Effects/Data Exposure"
+        ],
+        "uid": "prowler-aws-elbv2_ssl_listeners-992764023398-ap-northeast-2-Chibbo-Alb16-zA3MNEDGjZfW"
+    },
+    "resources": [
+        {
+            "cloud_partition": "aws",
+            "region": "ap-northeast-2",
+            "data": {
+                "details": "",
+                "metadata": {
+                    "arn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:loadbalancer/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7",
+                    "name": "Chibbo-Alb16-zA3MNEDGjZfW",
+                    "region": "ap-northeast-2",
+                    "type": "application",
+                    "access_logs": "false",
+                    "desync_mitigation_mode": "defensive",
+                    "deletion_protection": "false",
+                    "dns": "Chibbo-Alb16-zA3MNEDGjZfW-2119234994.ap-northeast-2.elb.amazonaws.com",
+                    "drop_invalid_header_fields": "false",
+                    "cross_zone_load_balancing": "true",
+                    "listeners": {
+                        "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:listener/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7/e0cab31c37fc1ff0": {
+                            "region": "ap-northeast-2",
+                            "port": 443,
+                            "protocol": "HTTPS",
+                            "ssl_policy": "ELBSecurityPolicy-2016-08",
+                            "rules": [
+                                {
+                                    "arn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:listener-rule/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7/e0cab31c37fc1ff0/6d3d70e45a6647fb",
+                                    "actions": [
+                                        {
+                                            "Type": "forward",
+                                            "TargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:targetgroup/Chibbo-AlbHt-MYDREF6YF0LV/bc6c918fb594b34a",
+                                            "ForwardConfig": {
+                                                "TargetGroups": [
+                                                    {
+                                                        "TargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:targetgroup/Chibbo-AlbHt-MYDREF6YF0LV/bc6c918fb594b34a",
+                                                        "Weight": 1
+                                                    }
+                                                ],
+                                                "TargetGroupStickinessConfig": {
+                                                    "Enabled": false
+                                                }
+                                            }
+                                        }
+                                    ],
+                                    "conditions": []
+                                }
+                            ]
+                        }
+                    },
+                    "listener_discovery_failed": false,
+                    "listener_discovery_error": null,
+                    "scheme": "internet-facing",
+                    "security_groups": [
+                        "sg-055d8bfc090619b82"
+                    ],
+                    "availability_zones": {
+                        "ap-northeast-2c": "subnet-00c4421cf7243498b",
+                        "ap-northeast-2a": "subnet-0efe1de239ff9751b"
+                    },
+                    "tags": [
+                        {
+                            "Key": "Project",
+                            "Value": "virtual-chibbo"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "ChibboApplicationDev"
+                        },
+                        {
+                            "Key": "Owner",
+                            "Value": "ChibboCompany"
+                        },
+                        {
+                            "Key": "CostCenter",
+                            "Value": "Chibbo"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-id",
+                            "Value": "arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboApplicationDev/e5899960-bd8b-11f1-bfc5-0acccae888b3"
+                        },
+                        {
+                            "Key": "DataClass",
+                            "Value": "synthetic"
+                        },
+                        {
+                            "Key": "Environment",
+                            "Value": "dev"
+                        },
+                        {
+                            "Key": "aws:cloudformation:logical-id",
+                            "Value": "Alb16C2F182"
+                        }
+                    ]
+                }
+            },
+            "group": {
+                "name": "elbv2"
+            },
+            "labels": [
+                "Project:virtual-chibbo",
+                "aws:cloudformation:stack-name:ChibboApplicationDev",
+                "Owner:ChibboCompany",
+                "CostCenter:Chibbo",
+                "aws:cloudformation:stack-id:arn:aws:cloudformation:ap-northeast-2:992764023398:stack/ChibboApplicationDev/e5899960-bd8b-11f1-bfc5-0acccae888b3",
+                "DataClass:synthetic",
+                "Environment:dev",
+                "aws:cloudformation:logical-id:Alb16C2F182"
+            ],
+            "name": "Chibbo-Alb16-zA3MNEDGjZfW",
+            "type": "AwsElbv2LoadBalancer",
+            "uid": "arn:aws:elasticloadbalancing:ap-northeast-2:992764023398:loadbalancer/app/Chibbo-Alb16-zA3MNEDGjZfW/e58a96228a71cac7"
+        }
+    ],
+    "category_name": "Findings",
+    "category_uid": 2,
+    "class_name": "Detection Finding",
+    "class_uid": 2004,
+    "cloud": {
+        "account": {
+            "name": "",
+            "type": "AWS Account",
+            "type_id": 10,
+            "uid": "992764023398",
+            "labels": []
+        },
+        "org": {
+            "name": "",
+            "ou_uid": "",
+            "ou_name": "",
+            "uid": ""
+        },
+        "provider": "aws",
+        "region": "ap-northeast-2"
+    },
+    "remediation": {
+        "desc": "Enforce **TLS everywhere**: use `HTTPS` listeners and make all `HTTP` listeners redirect to `HTTPS` only. Do not forward plaintext. Apply **defense in depth** with strong TLS policies and managed certificates, and consider `HSTS` to prevent users from reaching `http`.",
+        "references": [
+            "https://hub.prowler.com/check/elbv2_ssl_listeners"
+        ]
+    },
+    "risk_details": "Exposed `HTTP` paths allow traffic to travel in plaintext, enabling interception, credential theft, session hijacking, and response tampering. This weakens confidentiality and integrity and makes **MITM** on public or shared networks feasible.",
+    "time": 1792177351,
+    "time_dt": "2026-10-16T19:02:31.659372",
+    "type_uid": 200401,
+    "type_name": "Detection Finding: Create"
+}]
