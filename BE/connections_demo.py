@@ -46,7 +46,7 @@ SEED = {
 def resolve(host: str) -> list[str]:
     if host.endswith(".buddy-demo.test"):
         return ["10.20.0.10"]
-    return {"api.github.com": ["140.82.112.6"], "www.googleapis.com": ["142.250.0.10"]}.get(host, [])
+    return {"api.github.com": ["140.82.112.6"], "www.googleapis.com": ["142.250.0.10"], "graph.microsoft.com": ["20.190.0.10"]}.get(host, [])
 
 
 def _json(status: int, body: Any) -> HttpResponse:

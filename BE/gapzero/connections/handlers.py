@@ -179,7 +179,7 @@ def _titles(connection: Any, keys: list[str]) -> dict[str, str]:
 
 def _history(connection: Any, system: System, *, reveal: bool, limit: int = 20) -> list[dict[str, Any]]:
     rows = connection.execute(
-        """SELECT e.id, e.action, e.outcome, e.changed_keys, e.cleared_keys, e.secret_keys, e.hints, e.created_at, u.display_name
+        """SELECT e.id, e.action, e.outcome, e.changed_keys, e.cleared_keys, e.secret_keys, e.hints, e.targets, e.created_at, u.display_name
            FROM connections.setting_events e JOIN iam.users u ON u.id = e.actor_id
            WHERE e.system = %s ORDER BY e.created_at DESC, e.id DESC LIMIT %s""", (system.id, limit)).fetchall()
 
@@ -195,6 +195,7 @@ def _history(connection: Any, system: System, *, reveal: bool, limit: int = 20) 
             "actor": row["display_name"], "changed": [label(key) for key in row["changed_keys"]],
             "cleared": [label(key) for key in row["cleared_keys"]], "secrets": [label(key) for key in row["secret_keys"]],
             "hints": {label(key): value for key, value in hints.items()} if reveal else {},
+            "targets": list(row["targets"]) if reveal else [],
         })
     return out
 
@@ -204,7 +205,7 @@ def _detail(connection: Any, system: System, state: State, store: SecretStore, c
     controls = list(catalog.control_map().get(system.id, ()))
     titles = _titles(connection, controls)
     out: dict[str, Any] = {
-        "system": _card(system, state, latest), "can_manage": admin, "version": system_version(system, state),
+        "system": _card(system, state, latest), "can_manage": admin, "version": system_version(system, state, _version_key()),
         "fields": [field_state(item, state, reveal=admin) for item in system.fields],
         "prerequisites": list(system.prerequisites), "permissions": list(system.permissions),
         "docs": [{"title": title, "url": url} for title, url in system.docs],
@@ -266,6 +267,15 @@ def _context(system: System, state: State, body: Mapping[str, Any], external_id:
                 values[key] = value
             elif kind == "values":
                 values.pop(key, None)
+    # A changed address must not receive the saved keys: whoever types a new address re-enters the keys too,
+    # so a test or a list can never carry a stored secret to a host of someone's choosing.
+    moved = [item for item in system.fields if item.kind == "url" and values.get(item.key, "") != state.effective(item)[0]]
+    withheld = set()
+    if moved:
+        for item in system.fields:
+            if item.secret and item.key not in (body.get("secrets") or {}) and item.key in values and not state.env_value(item):
+                values.pop(item.key)
+                withheld.add(item.key)
     if system.id == "aws" and "AWS_TARGET_ROLE_ARN" in (body.get("values") or {}):
         stored = state.secrets.get("security", {}).get("AWS_TARGET_ROLE_EXTERNAL_ID", "")
         role = values.get("AWS_TARGET_ROLE_ARN", "")
@@ -273,7 +283,7 @@ def _context(system: System, state: State, body: Mapping[str, Any], external_id:
             values["AWS_TARGET_ROLE_EXTERNAL_ID"] = external_id or ""
     client = Client(transport=current_app.config.get("CONNECTION_PROBE_TRANSPORT"), resolve=current_app.config.get("CONNECTION_PROBE_RESOLVE"))
     return probes.Context(values=values, http=client, environ=_environ(), aws_factory=_aws_factory(),
-                          google_token=current_app.config.get("CONNECTION_GOOGLE_TOKEN"))
+                          google_token=current_app.config.get("CONNECTION_GOOGLE_TOKEN"), withheld=frozenset(withheld))
 
 
 def _external_id(connection: Any, system: System, caller_id: str) -> str | None:
@@ -288,12 +298,14 @@ def test_connection(systemId: str) -> Response:  # noqa: N803
     with db.transaction() as connection:
         caller = current_user(connection)
         external = _external_id(connection, system, caller.id)
-    steps = probes.run_test(system.id, _context(system, state, body, external))
+    context = _context(system, state, body, external)
+    steps = probes.run_test(system.id, context)
     tested_at = datetime.now(timezone.utc)
+    targets = sorted(set(context.http.contacted))[:10]
     with db.transaction() as connection:
         connection.execute(
-            "INSERT INTO connections.setting_events (system, action, outcome, actor_id, created_at) VALUES (%s, 'test', %s, %s, %s)",
-            (system.id, steps.outcome, caller.id, tested_at))
+            """INSERT INTO connections.setting_events (system, action, outcome, targets, actor_id, created_at)
+               VALUES (%s, 'test', %s, %s, %s, %s)""", (system.id, steps.outcome, targets, caller.id, tested_at))
     return _no_store(jsonify({
         "system": system.id, "outcome": steps.outcome, "steps": [item.view() for item in steps.items],
         "tested_at": _when(tested_at), "unsaved": bool(body.get("values") or body.get("secrets")),
@@ -327,10 +339,30 @@ def _idempotency_key() -> str:
 def _fingerprint(system: System, body: Mapping[str, Any]) -> str:
     """Keyed, because the body carries secrets: the stored fingerprint must not let anyone test a guess."""
 
-    key = current_app.secret_key
-    key_bytes = key.encode() if isinstance(key, str) else key if isinstance(key, bytes) else _PROCESS_KEY
+    key_bytes = _version_key()
     message = json.dumps({"system": system.id, "body": body}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     return hmac.new(key_bytes, message, hashlib.sha256).hexdigest()
+
+
+def _version_key() -> bytes:
+    key = current_app.secret_key
+    return key.encode() if isinstance(key, str) else key if isinstance(key, bytes) else _PROCESS_KEY
+
+
+def _write_all(store: SecretStore, state: State, writes: Mapping[str, dict[str, str]]) -> None:
+    """Write each changed secret against the version it was read at; if a later one fails, put the earlier ones back."""
+
+    done: list[tuple[str, str | None]] = []
+    try:
+        for name, payload in writes.items():
+            done.append((name, store.write(name, payload, state.versions.get(name))))
+    except Exception:
+        for name, version in reversed(done):
+            try:
+                store.write(name, state.secrets.get(name, {}), version)
+            except Exception:  # noqa: BLE001 - the original error is the one to report
+                current_app.logger.error("connection settings: could not restore %s after a failed save", name)
+        raise
 
 
 def save_connection(systemId: str) -> tuple[Response, int]:  # noqa: N803
@@ -354,14 +386,14 @@ def save_connection(systemId: str) -> tuple[Response, int]:  # noqa: N803
             saved = json.loads(previous["response"])
         else:
             state = read_state(store, environ)
-            if body["base_version"] != system_version(system, state):
+            if body["base_version"] != system_version(system, state, _version_key()):
                 raise ApiProblem(409, "CONNECTION_VERSION_CONFLICT", "그사이 다른 사람이 이 연결을 바꿨어요. 새로 불러온 값을 확인한 뒤 다시 저장해 주세요.")
             external = aws_role.external_id(connection, caller.id) if system.id == "aws" else None
             change = plan_change(system, state, body.get("values") or {}, body.get("secrets") or {}, body.get("clear") or [], external_id=external)
             event_id = None
             if change.changed or change.cleared:
-                for name, payload in change.writes.items():
-                    store.write(name, payload)
+                # The history row goes in first (same transaction), so a failed write rolls it back and
+                # a committed save always has its row.
                 event_id = connection.execute(
                     """INSERT INTO connections.setting_events (system, action, changed_keys, cleared_keys, secret_keys, hints, actor_id)
                        VALUES (%s, 'save', %s, %s, %s, %s::jsonb, %s) RETURNING id""",
@@ -372,8 +404,11 @@ def save_connection(systemId: str) -> tuple[Response, int]:  # noqa: N803
                 """INSERT INTO workflow.idempotency (actor_id, operation, key, fingerprint, response, status)
                    VALUES (%s, %s, %s, %s, %s, 200)""",
                 (caller.id, SAVE_OPERATION, key, fingerprint, json.dumps(saved, sort_keys=True, separators=(",", ":"))))
-        state = read_state(store, environ)
-        detail = _detail(connection, system, state, store, caller.id, True)
+            _write_all(store, state, change.writes)
+    # Read back after the commit: if this fails, the save stands and a retry with the same key replays it.
+    store_state = read_state(store, environ)
+    with db.transaction() as connection:
+        detail = _detail(connection, system, store_state, store, caller.id, True)
     labels = {item.key: item.label for item in system.fields}
     saved_view = {**saved, "changed_labels": [labels.get(item, item) for item in saved["changed"]],
                   "cleared_labels": [labels.get(item, item) for item in saved["cleared"]],

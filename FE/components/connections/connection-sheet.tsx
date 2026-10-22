@@ -402,7 +402,7 @@ export function ConnectionSheet({ systemId, onClose, onSaved, onOpen }: Props) {
                       <li key={item.id} className="flex flex-wrap gap-x-2 text-muted-foreground">
                         <span className="tabular-nums">{formatWhen(item.at)}</span><span className="text-foreground">{item.actor}</span>
                         {item.action === "test"
-                          ? <span>연결 테스트 · {item.outcome === "ok" ? "통과" : item.outcome === "warn" ? "살펴볼 것 있음" : "실패"}</span>
+                          ? <span>연결 테스트 · {item.outcome === "ok" ? "통과" : item.outcome === "warn" ? "살펴볼 것 있음" : "실패"}{item.targets.length ? ` · ${item.targets.join(", ")}` : ""}</span>
                           : <span>저장 · {[...item.changed.map((label) => item.hints[label] ? `${label}(${item.hints[label]})` : label), ...item.cleared.map((label) => `${label} 지움`)].join(", ")}</span>}
                       </li>
                     ))}

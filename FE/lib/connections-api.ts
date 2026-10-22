@@ -43,7 +43,7 @@ export const connectionField = z.object({
 const historyItem = z.object({
   id: z.string().max(20), action: z.enum(["save", "test"]), outcome: z.enum(["ok", "warn", "fail"]).nullable(), at: when.nullable(), actor: z.string().max(200),
   changed: z.array(z.string().max(80)).max(40), cleared: z.array(z.string().max(80)).max(40), secrets: z.array(z.string().max(80)).max(40),
-  hints: z.record(z.string(), z.string().max(8)),
+  hints: z.record(z.string(), z.string().max(8)), targets: z.array(z.string().max(253)).max(10),
 }).strict();
 
 const awsSetup = z.object({

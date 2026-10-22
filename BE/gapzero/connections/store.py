@@ -3,6 +3,8 @@
 `gapzero/security-connectors` holds every key except ``WAZUH_*``, which live in
 `gapzero/wazuh-connector` (the Wazuh node also writes that one). Saving merges only
 the keys a person changed into the current JSON, so values written by others stay.
+A write names the version it was based on; if the secret changed in between (the Wazuh
+node, a manual edit), the write is refused instead of overwriting that change.
 
 The collectors read these secrets on every call, so a saved value is used by the next
 collection without any restart. Environment variables still win over the secrets;
@@ -31,7 +33,11 @@ class SecretStore(Protocol):
 
     def read(self, name: str) -> tuple[dict[str, str], str | None]: ...
 
-    def write(self, name: str, values: dict[str, str]) -> str | None: ...
+    def write(self, name: str, values: dict[str, str], expected: str | None = None) -> str | None: ...
+
+
+def _changed_under_us() -> ApiProblem:
+    return ApiProblem(409, "CONNECTION_VERSION_CONFLICT", "그사이 다른 곳에서 커넥터 설정이 바뀌었어요. 새로 불러온 값을 확인한 뒤 다시 저장해 주세요.")
 
 
 def _clean(payload: Any) -> dict[str, str]:
@@ -84,12 +90,15 @@ class AwsSecretStore:
             raise ApiProblem(503, "CONNECTION_STORE_INVALID", "커넥터 설정 비밀이 JSON이 아니에요. 운영 담당자에게 알려 주세요.") from None
         return _clean(payload), response.get("VersionId")
 
-    def write(self, name: str, values: dict[str, str]) -> str | None:
+    def write(self, name: str, values: dict[str, str], expected: str | None = None) -> str | None:
         secret_id = self._id(name)
         if not secret_id:
             raise ApiProblem(503, "CONNECTION_STORE_UNAVAILABLE", f"{SECRET_ID_VARIABLES[name]}가 없어 저장할 곳이 없어요.")
         from botocore.exceptions import BotoCoreError, ClientError
 
+        # Secrets Manager has no conditional put: re-check the current version right before writing.
+        if self.read(name)[1] != expected:
+            raise _changed_under_us()
         try:
             response = self._client().put_secret_value(
                 SecretId=secret_id, SecretString=json.dumps(values, ensure_ascii=False, sort_keys=True), ClientRequestToken=str(uuid4()))
@@ -113,9 +122,11 @@ class MemorySecretStore:
     def read(self, name: str) -> tuple[dict[str, str], str | None]:
         return dict(self.values[name]), str(self.versions[name])
 
-    def write(self, name: str, values: dict[str, str]) -> str | None:
+    def write(self, name: str, values: dict[str, str], expected: str | None = None) -> str | None:
         if name in self.missing:
             raise ApiProblem(503, "CONNECTION_STORE_UNAVAILABLE", "저장할 곳이 없어요.")
+        if expected is not None and expected != str(self.versions[name]):
+            raise _changed_under_us()
         self.values[name] = dict(values)
         self.versions[name] += 1
         self.writes.append((name, dict(values)))
@@ -145,8 +156,11 @@ class LocalSecretStore:
         body, version = (row["body"], row["version"]) if isinstance(row, Mapping) else row
         return _clean(body if isinstance(body, dict) else json.loads(body)), str(version)
 
-    def write(self, name: str, values: dict[str, str]) -> str | None:
+    def write(self, name: str, values: dict[str, str], expected: str | None = None) -> str | None:
         with self.connection_factory() as db:
+            current = db.execute(f"SELECT version FROM {self.TABLE} WHERE name = %s FOR UPDATE", (name,)).fetchone()
+            if (str(current["version"] if isinstance(current, Mapping) else current[0]) if current else None) != expected:
+                raise _changed_under_us()
             row = db.execute(
                 f"""INSERT INTO {self.TABLE} (name, body, version) VALUES (%s, %s::jsonb, 1)
                     ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, version = {self.TABLE}.version + 1, updated_at = now()

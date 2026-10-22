@@ -55,7 +55,7 @@ Transport = Callable[[HttpRequest], HttpResponse]
 
 
 class ProbeError(Exception):
-    """A connection failure with a kind: invalid_url, blocked, dns, connect, timeout, tls, http, response."""
+    """A connection failure with a kind: invalid_url, blocked, dns, connect, timeout, tls, header, http, response."""
 
     def __init__(self, kind: str, detail: str = "", status: int | None = None, body: Any = None):
         super().__init__(detail or kind)
@@ -170,6 +170,11 @@ def urllib_transport(request: HttpRequest) -> HttpResponse:
         raise ProbeError("timeout", "응답을 기다리다 시간이 지났어요.") from None
     except OSError:
         raise ProbeError("connect", "그 서버에 연결이 닿지 않아요.") from None
+    except (ValueError, http.client.HTTPException):
+        # e.g. "Invalid header value b'Bearer <token>\n'": the message carries the value, so it is dropped
+        # here and the new error is raised outside this block (no chained context to log).
+        pass
+    raise ProbeError("header", "값에 쓸 수 없는 글자가 들어 있어요.")
 
 
 @dataclass
@@ -178,6 +183,7 @@ class Client:
 
     transport: Transport | None = None
     resolve: Callable[[str], list[str]] | None = None
+    contacted: list[str] = field(default_factory=list)  # host names this client sent requests to (kept in history)
 
     def send(self, method: str, url: str, *, headers: Mapping[str, str] | None = None, body: bytes | None = None,
              ca_bundle: str = "", check: bool = True) -> HttpResponse:
@@ -186,6 +192,7 @@ class Client:
             address = checked(url, resolve=self.resolve)[1]
         elif not url.startswith("https://"):
             raise ProbeError("invalid_url", "https://로 시작하는 주소여야 해요.")
+        self.contacted.append(urlsplit(url).hostname or "")
         request = HttpRequest(method, url, dict(headers or {}), body, ca_bundle, address)
         return (self.transport or urllib_transport)(request)
 

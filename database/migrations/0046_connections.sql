@@ -2,7 +2,8 @@
 --
 -- 1. The values themselves stay where the collectors already read them: the two
 --    Secrets Manager JSON objects. PostgreSQL keeps only the history: which keys a
---    person set or cleared, a short hint for secrets (never the value), and when.
+--    person set or cleared, a short hint for secrets (never the value), which hosts a
+--    connection test reached, and when.
 --    The history is append-only so it can serve as change evidence.
 -- 2. The AWS External ID is generated once by GapZer0 (a third party must create it,
 --    not the customer) and never changes, so a role created from the one-click link
@@ -19,9 +20,12 @@ CREATE TABLE IF NOT EXISTS connections.setting_events (
     secret_keys text[] NOT NULL DEFAULT '{}',
     hints jsonb NOT NULL DEFAULT '{}'::jsonb,
     outcome text CHECK (outcome IS NULL OR outcome IN ('ok', 'warn', 'fail')),
+    -- For a test: the hosts it sent requests to (host names only, never paths or values).
+    targets text[] NOT NULL DEFAULT '{}',
     actor_id text NOT NULL REFERENCES iam.users(id),
     created_at timestamptz NOT NULL DEFAULT now(),
-    CHECK (cardinality(changed_keys) <= 40 AND cardinality(cleared_keys) <= 40 AND cardinality(secret_keys) <= 40)
+    CHECK (cardinality(changed_keys) <= 40 AND cardinality(cleared_keys) <= 40 AND cardinality(secret_keys) <= 40),
+    CHECK (cardinality(targets) <= 10)
 );
 CREATE INDEX IF NOT EXISTS setting_events_system ON connections.setting_events (system, created_at DESC);
 

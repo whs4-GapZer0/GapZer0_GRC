@@ -41,10 +41,16 @@
 - **우선순위는 수집기와 같다.** 환경변수 › 저장한 값 › 기본값. 환경변수가 정한 칸은 화면에서 잠기고("환경변수가 정함"), 저장하려 하면 409 `CONNECTION_ENV_OVERRIDE`.
   `AWS_REGION`, `EVIDENCE_BUCKET`, `GOOGLE_APPLICATION_CREDENTIALS`, 한도 값은 배포 설정이라 보여 주기만 한다.
 - **비밀은 쓰기 전용.** 응답에는 `설정됨 …1a2b`(끝 네 글자, 12자 이상일 때만)만 온다. 비밀 칸을 비워 두면 "그대로 두기", 지우기는 명시적으로(`clear`).
+- **수집기가 거절할 값은 저장 전에 거절한다.** 숫자는 수집기와 같은 범위·정수 규칙(예: Prowler 허용 시간 1~168 정수, RPO 0.1~8760)을 따르고 `inf`·`nan`·지수 표기를 받지 않는다.
+  목록 길이 제한도 같다(리전 20, Flow Logs 로그 그룹 50, 조건부 액세스 예외 20). 줄바꿈·제어 문자가 섞인 토큰은 422(요청 헤더를 깨뜨리고 로그에 남을 수 있어서).
 - **사람이 붙여 넣은 그대로 받는다.** 계정 ID → `arn:aws:iam::<id>:role/GapZer0Collector`, Drive 폴더 주소 → 폴더 ID, 한 줄에 하나 → JSON 배열 또는 쉼표 목록.
   Azure 비밀값 칸에 비밀 **ID**(GUID)를 넣으면 422 `CONNECTION_SECRET_ID_NOT_VALUE`로 "'값'을 넣어 주세요"라고 알려 준다.
 - **바뀐 키만 합친다.** 저장은 현재 JSON을 읽어 바뀐 키만 바꿔 다시 쓴다(새 버전). Wazuh 노드가 쓴 키처럼 화면에 없는 키는 그대로 남는다.
-- **동시 편집.** 카드마다 값 지문(`version`)이 있고 저장은 `base_version`을 보낸다. 그사이 바뀌었으면 409 `CONNECTION_VERSION_CONFLICT` → "새로 불러오기".
+  쓰기 직전에 비밀의 버전이 읽을 때와 같은지 다시 보고, 그사이 바뀌었으면(노드·수동 수정) 덮지 않고 409.
+  Wazuh 노드(`infra/aws/wazuh.yml`)도 이제 비밀 전체를 갈아 끼우지 않고 자기 키만 합친다(화면에서 넣은 `WAZUH_SCF_C_02_POLICY_JSON` 등이 남음).
+- **이력과 쓰기의 순서.** 이력 행을 먼저 넣고(같은 트랜잭션) 비밀을 쓴다. 두 비밀을 쓰는 저장(예: Wazuh 카드의 `IEM_C06_MIN_RULE_LEVEL`)에서
+  뒤 쓰기가 실패하면 앞 쓰기를 되돌리고 이력도 롤백한다. 커밋 뒤 다시 읽기가 실패해도 저장은 유지되고, 같은 키로 재전송하면 결과를 돌려준다.
+- **동시 편집.** 카드마다 값 지문(`version`, 세션 키로 HMAC해서 비밀을 추측하는 데 쓸 수 없음)이 있고 저장은 `base_version`을 보낸다. 그사이 바뀌었으면 409 `CONNECTION_VERSION_CONFLICT` → "새로 불러오기".
   읽기-합치기-쓰기와 이력 기록은 PostgreSQL advisory lock(730046) 안에서 한다. `Idempotency-Key`로 같은 요청을 다시 보내면 첫 결과를 돌려준다(지문은 세션 키로 HMAC, 비밀을 추측할 수 없게).
 - **AWS 역할과 확인값은 함께 움직인다.** 역할 이름이 `GapZer0Collector`면 GapZer0의 External ID를 함께 저장한다.
   예전에 손으로 만든 역할은 이미 저장된 External ID를 유지한다. 역할을 비우면 확인값도 지운다.
@@ -62,7 +68,11 @@
 | 403 | 접속은 됐지만 읽을 권한이 모자라요 + 필요한 권한 이름 | 비밀 칸 |
 | AWS AssumeRole 거부 | 신뢰 정책에 GapZer0 실행 역할과 External ID가 있는지 | 역할 ARN |
 
-권한이 일부만 모자라면(예: Entra 로그인 수단 보고서) 실패가 아니라 "살펴볼 것"으로 표시한다. 결과는 이력에 남는다(값 없이 결과만).
+권한이 일부만 모자라면(예: Entra 로그인 수단 보고서) 실패가 아니라 "살펴볼 것"으로 표시한다. 결과는 이력에 남는다(값 없이 결과와 요청을 보낸 호스트 이름만).
+
+**주소를 바꾸면 저장된 열쇠는 보내지 않는다.** 화면에서 주소 칸(NetBox·Wazuh·Dependency-Track·ThingsBoard·Graph 주소)을 저장된 값과 다르게 바꿔
+테스트하거나 목록을 부르면, 그 카드의 저장된 비밀은 빼고 보낸다. 새 주소로 시험하려면 열쇠도 다시 넣어야 한다("주소를 바꾸면 저장된 열쇠를 새 주소로 보내지 않아요").
+그래서 관리자라도 저장된 토큰을 자기가 고른 호스트로 빼낼 수 없다.
 
 **요청 가드 (`gapzero/connections/http.py`)**: https만, 주소에 계정·비밀번호 금지, 리디렉션을 따라가지 않는다(토큰이 다른 호스트로 가지 않게).
 loopback·link-local(인스턴스 메타데이터 169.254.169.254)·멀티캐스트·예약 주소와 그 IPv4-mapped/6to4 형태는 막는다. 사내 사설 대역은 NetBox·Wazuh가 있어 허용한다.
@@ -86,7 +96,7 @@ loopback·link-local(인스턴스 메타데이터 169.254.169.254)·멀티캐스
 | --- | --- |
 | 연동 관리자 목록 | GitHub secret `GAPZERO_CONNECTION_ADMINS` (이메일 또는 SAML subject, 쉼표) → 배포 설정 `connection_admins_b64` → `/opt/gapzero/auth/connection-admins` → `GAPZERO_CONNECTION_ADMINS_FILE`. 비우면 아무도 바꿀 수 없다(보기만) |
 | 비밀 쓰기 권한 | `bootstrap.yml` `WriteConnectorSettingsFromConnectionScreen`: 두 커넥터 비밀에 `PutSecretValue`, `DescribeSecret`. 스택은 여전히 비밀 값을 만들거나 덮지 않는다 |
-| 다른 계정 역할 빌리기 | `AssumeOnlyChibboPostureReadRole`에 `arn:aws:iam::*:role/GapZer0Collector` 추가(고정 이름 + 상대 계정의 External ID 조건) |
+| 다른 계정 역할 빌리기 | `AssumeOnlyChibboPostureReadRole`에 `arn:aws:iam::*:role/GapZer0Collector` 추가(고정 이름 + 상대 계정의 External ID 조건). 실행 역할은 이 이름과 배포에서 지정한 역할만 빌릴 수 있어서, 다른 이름의 역할 ARN을 저장하면 테스트가 그 이유를 알려 준다 |
 | 빠른 생성 링크(선택) | 템플릿을 공개 읽기 S3에 올리고 `GAPZERO_AWS_ROLE_TEMPLATE_URL` 설정 |
 | DB | 마이그레이션 `0046_connections.sql` |
 
@@ -140,4 +150,7 @@ NetBox 토큰 `nbt_demo_0123456789abcdef`, Entra 비밀값 `demo-entra-…`, 도
 - 저장 즉시 재수집은 하지 않는다(선택하지 않은 범위). 다음 수집 또는 '검증 결과 저장'에서 반영된다.
 - 비밀 저장소 쓰기와 이력 기록은 한 트랜잭션이 아니다. 비밀은 써졌는데 DB 커밋이 실패하면 이력이 빠질 수 있다(Secrets Manager 버전 기록에는 남는다).
 - 연결 테스트는 사설 대역을 막지 않는다. 연동 관리자만 쓸 수 있게 한 이유다.
+- 실행 역할(EC2 인스턴스 역할)이 커넥터 비밀에 쓸 수 있게 됐다. IMDS 홉 제한이 2라 같은 호스트의 다른 컨테이너도 이 역할을 쓸 수 있으므로,
+  그 컨테이너가 뚫리면 읽기만이 아니라 수집기가 볼 곳을 바꿀 수도 있다. 화면의 관리자 확인은 API 안의 통제다. 위험을 줄이려면 호스트의 다른 컨테이너에서 IMDS 접근을 막거나 쓰기 전용 역할을 따로 두는 것을 검토한다.
+- Secrets Manager에는 조건부 쓰기가 없어, 버전 재확인과 실제 쓰기 사이의 아주 짧은 틈은 남는다.
 - Google Drive 테스트는 배포 환경의 WIF 설정 파일이 있어야 한다. 로컬에서는 "배포된 GapZer0에서 다시 테스트해요"로 안내한다.

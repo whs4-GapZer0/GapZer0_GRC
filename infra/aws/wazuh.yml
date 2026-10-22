@@ -291,16 +291,21 @@ Resources:
           reader_token="$(curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -u "gapzero-reader:$api_reader_password" -X POST "https://$private_ip:55000/security/user/authenticate?raw=true")"
           curl --fail --silent --show-error --cacert /opt/wazuh/api-tls/server.crt -H "Authorization: Bearer $reader_token" "https://$private_ip:55000/agents?limit=1" >/dev/null
 
+          # Merge into the current secret: keys a connection admin set on the 연동 설정 screen
+          # (for example WAZUH_SCF_C_02_POLICY_JSON) stay; the node only refreshes its own keys.
+          (umask 077; aws secretsmanager get-secret-value --secret-id '${WazuhConnectorSecret}' --query SecretString --output text >/opt/wazuh/connector-secret-existing.json 2>/dev/null || true)
+          jq -e 'type == "object"' /opt/wazuh/connector-secret-existing.json >/dev/null 2>&1 || echo '{}' >/opt/wazuh/connector-secret-existing.json
           jq -n \
+            --slurpfile existing /opt/wazuh/connector-secret-existing.json \
             --arg api_url "https://$private_ip:55000" \
             --arg api_password "$api_reader_password" \
             --rawfile api_ca /opt/wazuh/api-tls/server.crt \
             --arg indexer_url "https://$private_ip:9200" \
             --arg indexer_password "$indexer_reader_password" \
             --rawfile indexer_ca config/wazuh_indexer_ssl_certs/root-ca.pem \
-            '{WAZUH_API_URL:$api_url,WAZUH_API_USERNAME:"gapzero-reader",WAZUH_API_PASSWORD:$api_password,WAZUH_CA_BUNDLE:$api_ca,WAZUH_INDEXER_URL:$indexer_url,WAZUH_INDEXER_USERNAME:"gapzero-reader",WAZUH_INDEXER_PASSWORD:$indexer_password,WAZUH_INDEXER_CA_BUNDLE:$indexer_ca}' >/opt/wazuh/connector-secret.json
+            '$existing[0] + {WAZUH_API_URL:$api_url,WAZUH_API_USERNAME:"gapzero-reader",WAZUH_API_PASSWORD:$api_password,WAZUH_CA_BUNDLE:$api_ca,WAZUH_INDEXER_URL:$indexer_url,WAZUH_INDEXER_USERNAME:"gapzero-reader",WAZUH_INDEXER_PASSWORD:$indexer_password,WAZUH_INDEXER_CA_BUNDLE:$indexer_ca}' >/opt/wazuh/connector-secret.json
           aws secretsmanager put-secret-value --secret-id '${WazuhConnectorSecret}' --secret-string file:///opt/wazuh/connector-secret.json >/dev/null
-          rm -f /tmp/wazuh-bootstrap-token /opt/wazuh/connector-secret.json
+          rm -f /tmp/wazuh-bootstrap-token /opt/wazuh/connector-secret.json /opt/wazuh/connector-secret-existing.json
 
 Outputs:
   InstanceId:

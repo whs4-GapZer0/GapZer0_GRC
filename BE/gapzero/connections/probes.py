@@ -22,6 +22,7 @@ from urllib.parse import quote, urlencode
 
 from gapzero.errors import ApiProblem
 
+from .catalog import ROLE_NAME
 from .http import Client, ProbeError
 
 GITHUB = "https://api.github.com"
@@ -80,6 +81,7 @@ class Context:
     aws_factory: Callable[..., Any] | None = None
     google_token: Callable[[], str] | None = None
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    withheld: frozenset[str] = frozenset()  # saved keys not sent because an address on screen changed
 
     def get(self, key: str) -> str:
         return str(self.values.get(key, "") or "").strip()
@@ -98,6 +100,8 @@ def _translate(error: ProbeError, *, url_field: str | None, secret_field: str | 
     if error.kind in {"connect", "timeout"}:
         return ("그 서버에 연결이 닿지 않아요." if error.kind == "connect" else "응답을 기다리다 시간이 지났어요."), \
             "방화벽이나 보안 그룹에서 GapZer0 서버가 그 주소와 포트로 들어갈 수 있는지 확인해요.", url_field
+    if error.kind == "header":
+        return "값에 쓸 수 없는 글자(줄바꿈 등)가 들어 있어요.", "값을 다시 복사해 넣어요.", secret_field
     if error.kind == "tls":
         return "서버 인증서를 믿을 수 없어요.", "사내 인증서를 쓰면 고급의 '인증서 묶음'에 PEM을 붙여 넣어요.", ca_field
     if error.kind == "http" and error.status == 401:
@@ -130,8 +134,11 @@ def _http(steps: Steps, step_id: str, label: str, call: Callable[[], Any], *, ok
 def _require(steps: Steps, ctx: Context, keys: list[tuple[str, str]]) -> None:
     missing = [(key, label) for key, label in keys if not ctx.get(key)]
     if missing:
+        withheld = [key for key, _ in missing if key in ctx.withheld]
+        hint = ("주소를 바꾸면 저장된 열쇠를 새 주소로 보내지 않아요. 열쇠를 다시 넣고 테스트해요." if withheld
+                else "빈 칸을 채운 뒤 다시 테스트해요.")
         steps.add("input", "입력 확인", "fail", "필요한 값이 비어 있어요: " + ", ".join(label for _, label in missing),
-                  "빈 칸을 채운 뒤 다시 테스트해요.", missing[0][0])
+                  hint, (withheld or [missing[0][0]])[0])
         raise Stop
 
 
@@ -189,8 +196,13 @@ def aws_clients(ctx: Context, steps: Steps | None = None) -> Callable[[str, str 
         except Exception as error:  # noqa: BLE001 - botocore errors are translated below
             if steps is not None:
                 message = "다른 계정의 역할을 빌리지 못했어요."
-                hint = ("역할의 신뢰 정책에 GapZer0 실행 역할과 이 External ID가 들어 있는지 확인해요. 클릭 한 번 역할 만들기로 만들면 자동으로 맞춰져요."
-                        if _aws_code(error) == "AccessDenied" else _aws_message(error, "")[1])
+                if _aws_code(error) != "AccessDenied":
+                    hint = _aws_message(error, "")[1]
+                elif not role.endswith(f":role/{ROLE_NAME}"):
+                    hint = (f"GapZer0 실행 역할은 {ROLE_NAME} 이름의 역할만 빌릴 수 있어요(배포에서 따로 허용한 역할 제외). "
+                            "클릭 한 번 역할 만들기로 만들고 계정 ID만 넣어요.")
+                else:
+                    hint = "역할의 신뢰 정책에 GapZer0 실행 역할과 이 External ID가 들어 있는지 확인해요. 클릭 한 번 역할 만들기로 만들면 자동으로 맞춰져요."
                 steps.add("assume", "다른 계정 역할 빌리기", "fail", message, hint, "AWS_TARGET_ROLE_ARN")
             raise Stop from None
         credentials = {"aws_access_key_id": issued["AccessKeyId"], "aws_secret_access_key": issued["SecretAccessKey"],
@@ -348,18 +360,19 @@ def _ms_token(ctx: Context, steps: Steps, tenant_key: str, client_key: str, secr
 
 def test_entra(ctx: Context, steps: Steps) -> None:
     _require(steps, ctx, [("ENTRA_TENANT_ID", "조직(테넌트) ID"), ("ENTRA_CLIENT_ID", "앱 ID"), ("ENTRA_CLIENT_SECRET", "앱 비밀값")])
-    base = (ctx.get("GRAPH_API_URL") or GRAPH_DEFAULT).rstrip("/")
-    origin = re.match(r"^https://[^/]+", base)
+    # Used exactly as the collectors use it (information_event.py: default …/v1.0, no version added).
+    api = (ctx.get("GRAPH_API_URL") or f"{GRAPH_DEFAULT}/v1.0").rstrip("/")
+    origin = re.match(r"^https://[^/]+", api)
     token = _ms_token(ctx, steps, "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET",
                       f"{origin.group(0) if origin else GRAPH_DEFAULT}/.default", "앱 로그인")
     headers = {"Authorization": f"Bearer {token}"}
-    api = base if base.endswith("/v1.0") else f"{base}/v1.0"
-    _http(steps, "users", "직원 계정 목록", lambda: ctx.http.json("GET", f"{api}/users?$top=1&$select=id", headers=headers, check=False),
-          ok="읽을 수 있어요.", permission="앱에 User.Read.All 응용 프로그램 권한을 주고 관리자 동의를 해요.")
+    _http(steps, "users", "직원 계정 목록", lambda: ctx.http.json("GET", f"{api}/users?$top=1&$select=id", headers=headers),
+          ok="읽을 수 있어요.", permission="앱에 User.Read.All 응용 프로그램 권한을 주고 관리자 동의를 해요.",
+          url_field="GRAPH_API_URL", not_found="Graph 주소가 맞지 않아요. 보통은 비워 두면 돼요.")
     _http(steps, "methods", "로그인 수단(다중 인증)",
-          lambda: ctx.http.json("GET", f"{api}/reports/authenticationMethods/userRegistrationDetails?$top=1", headers=headers, check=False),
+          lambda: ctx.http.json("GET", f"{api}/reports/authenticationMethods/userRegistrationDetails?$top=1", headers=headers),
           ok="읽을 수 있어요.", permission="AuditLog.Read.All 또는 UserAuthenticationMethod.Read.All 권한에 관리자 동의를 해요.", soft=True)
-    _http(steps, "audit", "관리 작업 기록", lambda: ctx.http.json("GET", f"{api}/auditLogs/directoryAudits?$top=1", headers=headers, check=False),
+    _http(steps, "audit", "관리 작업 기록", lambda: ctx.http.json("GET", f"{api}/auditLogs/directoryAudits?$top=1", headers=headers),
           ok="읽을 수 있어요.", permission="AuditLog.Read.All 권한에 관리자 동의를 해요.", soft=True)
 
 

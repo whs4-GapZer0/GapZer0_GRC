@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import connections_demo as demo
 from gapzero.connections import aws_role, catalog, probes, settings
-from gapzero.connections.http import Client, HttpResponse, ProbeError, check_url
+from gapzero.connections.http import Client, HttpRequest, HttpResponse, ProbeError, check_url, urllib_transport
 from gapzero.connections.store import MemorySecretStore
 from gapzero.errors import ApiProblem
 from gapzero.verification import live
@@ -139,6 +139,28 @@ class SettingsTest(unittest.TestCase):
         cleared = settings.plan_change(aws, handmade, {"AWS_TARGET_ROLE_ARN": ""}, {}, [], external_id="gz-" + "b" * 32)
         self.assertNotIn("AWS_TARGET_ROLE_EXTERNAL_ID", cleared.writes["security"])
 
+    def test_values_the_collectors_would_refuse_or_crash_on_are_refused(self):
+        rpo = catalog.get("aws_backup").field("CONTINUITY_RPO_HOURS")
+        level = catalog.get("aws").field("IEM_C01_MIN_ALERT_LEVEL")
+        for field, raw in ((rpo, "inf"), (rpo, "nan"), (rpo, "1e300"), (rpo, "0"), (level, "7.5"), (level, "17"),
+                           (catalog.get("github").field("GITHUB_TOKEN"), "ghp_abc\ndef"), (catalog.get("github").field("GITHUB_OWNER"), "a\tb")):
+            with self.assertRaises(ApiProblem, msg=f"{field.key}={raw!r}"):
+                settings.normalize(field, raw)
+        self.assertEqual(settings.normalize(rpo, "0.5"), "0.5")
+        self.assertEqual(settings.normalize(level, "7"), "7")
+        exclusions = catalog.get("entra").field("IAM_C02_CA_APPROVED_EXCLUSIONS")
+        with self.assertRaises(ApiProblem):
+            settings.normalize(exclusions, "\n".join(f"id-{index}" for index in range(21)))
+        for system in catalog.SYSTEMS:
+            for item in system.fields:
+                if item.kind == "number" and item.default:
+                    self.assertEqual(settings.normalize(item, item.default), item.default, item.key)
+
+    def test_version_is_keyed_so_it_cannot_be_used_to_test_guesses(self):
+        one, _ = state({"OSM_API_KEY": "osm_secret_value"})
+        osm = catalog.get("osm")
+        self.assertNotEqual(settings.system_version(osm, one, b"a"), settings.system_version(osm, one, b"b"))
+
     def test_version_changes_when_a_value_changes(self):
         one, _ = state({"GITHUB_OWNER": "a"})
         two, _ = state({"GITHUB_OWNER": "b"})
@@ -158,6 +180,13 @@ class ProbeGuardTest(unittest.TestCase):
             with self.assertRaises(ProbeError, msg=url) as caught:
                 check_url(url, resolve=lambda host: [host] if host[0].isdigit() else resolve(host))
             self.assertEqual(caught.exception.kind, kind, url)
+
+    def test_a_header_with_a_line_break_fails_without_echoing_the_value(self):
+        with self.assertRaises(ProbeError) as caught:
+            urllib_transport(HttpRequest("GET", "https://pin.test:9/", {"Authorization": "Bearer secret\nvalue"}, None, "", "127.0.0.1"))
+        self.assertEqual(caught.exception.kind, "header")
+        self.assertNotIn("secret", str(caught.exception) + repr(caught.exception.__cause__) + repr(caught.exception.__context__))
+        self.assertIsNone(caught.exception.__cause__)
 
     def test_injected_transport_still_goes_through_the_guard(self):
         called = []
@@ -217,6 +246,7 @@ class ProbeStepsTest(unittest.TestCase):
         self.assertEqual(role.outcome, "ok", [item.view() for item in role.items])
         denied = probes.run_test("aws", ctx({"AWS_TARGET_ROLE_ARN": "arn:aws:iam::123456789012:role/Other"}, aws_factory=demo.aws_factory))
         self.assertEqual((denied.outcome, denied.items[-1].field), ("fail", "AWS_TARGET_ROLE_ARN"))
+        self.assertIn("GapZer0Collector 이름의 역할만", denied.items[-1].hint)
         no_region = probes.run_test("aws_backup", ctx({}, environ={}, aws_factory=demo.aws_factory))
         self.assertEqual(no_region.items[0].id, "region")
 

@@ -140,6 +140,43 @@ class ConnectionsApiTest(unittest.TestCase):
         self.assertEqual([item["action"] for item in history], ["test", "test"])
         self.assertEqual(self.store.writes, [])
 
+    def test_a_changed_address_never_receives_the_saved_key(self):
+        self.store.values["security"].update({"NETBOX_API_URL": "https://netbox.buddy-demo.test", "NETBOX_API_TOKEN": demo.DEMO_SECRETS["netbox"]})
+        sent = []
+        self.fixture.app.config["CONNECTION_PROBE_TRANSPORT"] = lambda request: sent.append(request) or demo.transport(request)
+        moved = self.post("/connections/netbox/test", {"values": {"NETBOX_API_URL": "https://elsewhere.buddy-demo.test"}})
+        self.assertEqual(moved.json["outcome"], "fail")
+        self.assertEqual(moved.json["steps"][0]["field"], "NETBOX_API_TOKEN")
+        self.assertIn("저장된 열쇠를 새 주소로 보내지 않아요", moved.json["steps"][0]["hint"])
+        listed = self.post("/connections/netbox/discover", {"list": "netbox_contexts", "values": {"NETBOX_API_URL": "https://elsewhere.buddy-demo.test"}})
+        self.assertEqual(listed.status_code, 422)
+        self.assertFalse(any(demo.DEMO_SECRETS["netbox"] in json.dumps(dict(request.headers)) for request in sent))
+        same = self.post("/connections/netbox/test", {})
+        self.assertEqual(same.json["steps"][0]["status"], "ok")
+        self.assertEqual(self.get("/connections/netbox").json["history"][0]["targets"], ["netbox.buddy-demo.test"])
+
+    def test_a_failed_second_write_puts_the_first_back_and_leaves_no_history(self):
+        class FailingWazuh(MemorySecretStore):
+            def write(self, name, values, expected=None):
+                if name == "wazuh" and values.get("WAZUH_API_USERNAME") == "boom":
+                    from gapzero.errors import ApiProblem
+                    raise ApiProblem(503, "CONNECTION_STORE_UNAVAILABLE", "쓰지 못했어요.")
+                return super().write(name, values, expected)
+
+        store = FailingWazuh({"security": {"KEEP": "1"}, "wazuh": {"WAZUH_API_URL": "https://wazuh.buddy-demo.test:55000"}})
+        self.fixture.app.config["CONNECTION_SECRET_STORE"] = store
+        detail = self.get("/connections/wazuh").json
+        failed = self.put("/connections/wazuh", {"base_version": detail["version"],
+                                                 "values": {"IEM_C06_MIN_RULE_LEVEL": "10", "WAZUH_API_USERNAME": "boom"}})
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(store.values["security"], {"KEEP": "1"})
+        with self.fixture.factory() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM connections.setting_events WHERE action = 'save'").fetchone()[0], 0)
+        store.versions["wazuh"] += 1  # someone else (the Wazuh node) wrote in between
+        stale = MemorySecretStore.write
+        with self.assertRaises(Exception):
+            stale(store, "wazuh", {}, expected="1")
+
     def test_aws_card_creates_one_immutable_external_id_and_a_role_from_the_account_id(self):
         first = self.get("/connections/aws").json["aws"]
         again = self.get("/connections/aws").json["aws"]

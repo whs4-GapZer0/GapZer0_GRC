@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -29,6 +30,22 @@ from .store import NAMES, SecretStore
 DRIVE_FOLDER = re.compile(r"(?:/folders/|[?&]id=)([A-Za-z0-9_-]{10,200})")
 GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 MAX_VALUE = 64_000
+# Bounds the collectors enforce, so a value they would refuse (or crash on) is refused here in plain words:
+# key -> (minimum, maximum, whole numbers only).
+NUMBER_RULES: dict[str, tuple[float, float, bool]] = {
+    "CONTINUITY_RPO_HOURS": (0.1, 8760, False), "PHYSICAL_DOOR_TELEMETRY_MAX_AGE_MINUTES": (0.1, 1440, False),
+    "DEPENDENCY_TRACK_MAX_ANALYSIS_AGE_DAYS": (1, 90, False), "DEPENDENCY_TRACK_MAX_BOM_AGE_DAYS": (1, 365, False),
+    "DEPENDENCY_TRACK_MIN_COVERAGE": (0.5, 1.0, False), "SCORECARD_MIN_SCORE": (0, 10, False),
+    "GREENBONE_REPORT_MAX_AGE_DAYS": (1, 365, True), "IEM_C01_MIN_ALERT_LEVEL": (0, 16, True),
+    "IEM_C04_MAX_LOG_AGE_MINUTES": (1, 1440, True), "IEM_C04_REJECT_FLOW_THRESHOLD": (0, 500_000, True),
+    "IEM_C06_MIN_RULE_LEVEL": (1, 16, True), "IEM_C07_MAX_EVENT_AGE_HOURS": (1, 168, True),
+    "PROWLER_REPORT_MAX_AGE_HOURS": (1, 168, True), "S3_EXPORT_MAX_AGE_HOURS": (1, 168, True),
+    "TRIVY_SECRET_REPORT_MAX_AGE_HOURS": (1, 744, True), "TVM_C01_TRIVY_MAX_AGE_HOURS": (1, 336, True),
+}
+NUMBER = re.compile(r"^[0-9]{1,9}(\.[0-9]{1,6})?$")
+SINGLE_LINE = {"text", "url", "secret", "number"}
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+MULTILINE_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # The collectors refuse longer lists (live.py); refuse them here too, in plain words.
 LIST_LIMITS = {"IEM_C01_CONSOLE_LOGIN_REGIONS": 20, "IEM_C01_IDENTITY_CENTER_REGIONS": 20, "IEM_C04_AWS_FLOW_LOG_GROUPS": 50,
                "IAM_C02_CA_APPROVED_EXCLUSIONS": 20}
@@ -125,8 +142,10 @@ def status(system: System, state: State) -> dict[str, Any]:
     return {"code": code, "label": label, "missing": [item.label for item in missing], "env_overrides": env}
 
 
-def system_version(system: System, state: State) -> str:
-    digest = hashlib.sha256()
+def system_version(system: System, state: State, key: bytes = b"") -> str:
+    """Opaque fingerprint of one card's values. Keyed with the server's session key, so the version
+    everyone can read cannot be used to test guesses of a secret."""
+    digest = hmac.new(key or b"gapzero-connections", digestmod=hashlib.sha256)
     for item in system.fields:
         value, source = state.effective(item)
         digest.update(f"{item.key}\0{source}\0{hashlib.sha256(value.encode()).hexdigest()}\n".encode())
@@ -157,6 +176,9 @@ def normalize(field: Field, raw: Any) -> str:
     value = raw.strip()
     if not value:
         return ""
+    if (CONTROL if field.kind in SINGLE_LINE else MULTILINE_CONTROL).search(value):
+        # A line break inside a token would break the request header (and could be logged with it).
+        raise ApiProblem(422, "CONNECTION_INVALID_VALUE", f"{field.label}에 줄바꿈이나 보이지 않는 글자가 들어 있어요. 값을 다시 복사해 넣어 주세요.")
     if field.key == "AWS_TARGET_ROLE_ARN":
         arn = catalog.role_arn_for(value)
         if not arn:
@@ -174,11 +196,10 @@ def normalize(field: Field, raw: Any) -> str:
     if field.kind == "csv":
         return ",".join(_list(value))
     if field.kind == "number":
-        try:
-            if float(value) < 0:
-                raise ValueError
-        except ValueError:
-            raise ApiProblem(422, "CONNECTION_INVALID_VALUE", f"{field.label}에는 0 이상의 숫자를 넣어 주세요.") from None
+        low, high, whole = NUMBER_RULES.get(field.key, (0, 1_000_000, False))
+        shape = f"{low:g}~{high:g} 사이의 {'정수' if whole else '숫자'}"
+        if not NUMBER.match(value) or (whole and "." in value) or not low <= float(value) <= high:
+            raise ApiProblem(422, "CONNECTION_INVALID_VALUE", f"{field.label}에는 {shape}를 넣어 주세요.")
         return value
     if field.kind == "json":
         try:
