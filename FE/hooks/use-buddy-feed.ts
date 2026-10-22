@@ -19,7 +19,9 @@ export function useBuddyFeed(scope: BuddyScope) {
   const controller = useRef<AbortController | null>(null);
   const stopped = useRef(false);
 
-  const load = useCallback(async () => {
+  /** `force` drops the ETag so the next answer is a full body, e.g. after a draft found stale state. */
+  const load = useCallback(async (force = false) => {
+    if (force) { etag.current = null; stopped.current = false; }
     if (stopped.current) return;
     controller.current?.abort();
     const current = new AbortController();

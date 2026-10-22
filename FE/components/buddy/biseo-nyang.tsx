@@ -7,7 +7,7 @@ import { NyangMascot } from "@/components/buddy/nyang-mascot";
 import { BuddyPanel, type ChatEntry } from "@/components/buddy/buddy-panel";
 import { BuddyDraftDialog, type DraftState } from "@/components/buddy/buddy-draft-dialog";
 import { useBuddyFeed } from "@/hooks/use-buddy-feed";
-import { askBuddy, draftAction, type BuddyDraft, type BuddyScope } from "@/lib/buddy-api";
+import { askBuddy, BuddyError, draftAction, type BuddyDraft, type BuddyScope } from "@/lib/buddy-api";
 import { bubbleFor, HIDDEN_KEY, newItems, readSeen, resolveMood, writeSeen, type Bubble } from "@/lib/buddy-model";
 
 const GREETED_KEY = "gapzero.buddy.greeted.v1";
@@ -42,6 +42,8 @@ export function BiseoNyang() {
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [now, setNow] = useState(() => new Date());
   const launcher = useRef<HTMLButtonElement>(null);
+  const recall = useRef<HTMLButtonElement>(null);
+  const draftTicket = useRef(0);
   const lastFingerprint = useRef<string | null>(null);
 
   useEffect(() => {
@@ -81,13 +83,16 @@ export function BiseoNyang() {
   const mood = resolveMood({ feed, loading, error: Boolean(error), petted, now });
 
   const close = useCallback(() => { setOpen(false); setFocusId(null); window.setTimeout(() => launcher.current?.focus(), 0); }, []);
+  // Hiding removes the panel and the launcher, so focus moves to the button that brings the cat back.
   function hide() {
     setOpen(false); setBubble(null); setHidden(true);
     try { storage("local")?.setItem(HIDDEN_KEY, "1"); } catch { /* ignore */ }
+    window.setTimeout(() => recall.current?.focus(), 0);
   }
   function show() {
     setHidden(false);
     try { storage("local")?.removeItem(HIDDEN_KEY); } catch { /* ignore */ }
+    window.setTimeout(() => launcher.current?.focus(), 0);
   }
   function pet() {
     setPetted(true); setHearts(count => Math.min(count + 1, 3));
@@ -101,7 +106,7 @@ export function BiseoNyang() {
     try {
       const reply = await askBuddy(question);
       setChat(entries => entries.map(entry => entry.id === pendingId ? { id: pendingId, role: "nyang", text: reply.message, reply } : entry));
-      if (reply.research?.status === "fresh") void refresh();
+      if (reply.research?.status === "fresh") void refresh(true);
     } catch (cause) {
       setChat(entries => entries.map(entry => entry.id === pendingId ? { id: pendingId, role: "nyang", text: (cause as Error).message } : entry));
     } finally {
@@ -109,10 +114,23 @@ export function BiseoNyang() {
     }
   }
 
+  // Only the latest request may fill the dialog; a closed dialog stays closed when a late answer lands.
   async function startDraft(kind: BuddyDraft["kind"], targetId: string) {
+    const ticket = ++draftTicket.current;
     setDraft({ status: "loading" });
-    try { setDraft({ status: "ready", draft: await draftAction(kind, targetId) }); }
-    catch (cause) { setDraft({ status: "error", message: (cause as Error).message }); }
+    try {
+      const next = await draftAction(kind, targetId);
+      if (draftTicket.current === ticket) setDraft({ status: "ready", draft: next });
+    } catch (cause) {
+      if (draftTicket.current !== ticket) return;
+      setDraft({ status: "error", message: (cause as Error).message });
+      // The record moved on (409) or is gone (404): reload so the list stops offering it.
+      if (cause instanceof BuddyError && (cause.status === 409 || cause.status === 404)) void refresh(true);
+    }
+  }
+  function closeDraft() {
+    draftTicket.current += 1;
+    setDraft(null);
   }
 
   if (error?.status === 401) return null;
@@ -133,12 +151,12 @@ export function BiseoNyang() {
           </div>
         )}
         {hidden ? (
-          <Button variant="outline" size="sm" className="rounded-full shadow-sm" onClick={show} aria-label="비서냥 다시 부르기">
+          <Button ref={recall} variant="outline" size="sm" className="rounded-full shadow-sm" onClick={show} aria-label="비서냥 다시 부르기">
             <NyangMascot mood="sleepy" size={22} decorative />비서냥
           </Button>
         ) : !open && (
           <Button ref={launcher} variant="ghost" className="buddy-launcher" onClick={() => { setOpen(true); setBubble(null); }}
-            aria-label={feed ? `비서냥 열기. 오늘 먼저 볼 일 ${count}건` : "비서냥 열기"} aria-expanded={open}>
+            aria-label={feed ? `비서냥 열기. 오늘 먼저 볼 일 ${count}건` : "비서냥 열기"}>
             <NyangMascot key={wiggle} mood={mood} size={76} decorative wiggle={wiggle > 0} />
             {count > 0 && <span className="buddy-badge" data-alert={alert} aria-hidden="true">{count}</span>}
           </Button>
@@ -152,8 +170,8 @@ export function BiseoNyang() {
           chat={chat} onAsk={question => void ask(question)} asking={asking} onDraft={(kind, target) => void startDraft(kind, target)}
         />
       )}
-      <BuddyDraftDialog state={draft} onClose={() => setDraft(null)}
-        onApproved={message => { setDraft(null); setChat(entries => [...entries, { id: crypto.randomUUID(), role: "nyang", text: message }]); void refresh(); }} />
+      <BuddyDraftDialog state={draft} onClose={closeDraft}
+        onApproved={message => { closeDraft(); setChat(entries => [...entries, { id: crypto.randomUUID(), role: "nyang", text: message }]); void refresh(true); }} />
     </>
   );
 }

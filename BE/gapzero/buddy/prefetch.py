@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from typing import Iterable
 
+from . import research
+
 LOG = logging.getLogger("gapzero.buddy")
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="buddy-prefetch")
 _inflight: set[str] = set()
@@ -25,8 +27,10 @@ def schedule(cve_ids: Iterable[str], researcher, settings, *, inline: bool = Fal
         for cve_id in cve_ids:
             if len(queued) >= PER_FEED:
                 break
-            if cve_id in _inflight:
+            if cve_id in _inflight or research.recently_missed(cve_id):
                 continue
+            if research.cooling_down():
+                break
             _inflight.add(cve_id)
             queued.append(cve_id)
     for cve_id in queued:

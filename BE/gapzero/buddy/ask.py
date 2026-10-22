@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from psycopg.rows import dict_row
 
-import framework_repository
+from .connection import connect
 from . import guards
 
 CONTROL_KEY = re.compile(r"\b([A-Z]{2,4})-([A-Z])-(\d{2})\b", re.IGNORECASE)
@@ -59,7 +59,7 @@ STATUS_LABELS = {"passed": "통과", "failed": "실패", "blocked": "실행 차�
 
 class ControlLookup:
     def __init__(self, connection_factory: Callable | None = None):
-        self.connection_factory = connection_factory or (lambda: framework_repository.application_connection())
+        self.connection_factory = connection_factory or connect
 
     def find(self, key: str, instances: list[str]) -> list[dict[str, Any]]:
         with self.connection_factory() as connection:

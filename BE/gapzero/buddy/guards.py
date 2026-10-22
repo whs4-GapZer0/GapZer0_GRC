@@ -16,11 +16,11 @@ import unicodedata
 from typing import Iterable
 from urllib.parse import urlsplit
 
-CVE_PATTERN = re.compile(r"\bCVE-(\d{4})-(\d{4,7})\b", re.IGNORECASE)
-CVE_EXACT = re.compile(r"^CVE-\d{4}-\d{4,7}$")
+CVE_PATTERN = re.compile(r"\bCVE-([0-9]{4})-([0-9]{4,7})\b", re.IGNORECASE | re.ASCII)
+CVE_EXACT = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,7}$", re.ASCII)
 NVD_HOST = "services.nvd.nist.gov"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={cve}"
-NVD_URL_EXACT = re.compile(r"^https://services\.nvd\.nist\.gov/rest/json/cves/2\.0\?cveId=CVE-\d{4}-\d{4,7}$")
+NVD_URL_EXACT = re.compile(r"^https://services\.nvd\.nist\.gov/rest/json/cves/2\.0\?cveId=CVE-[0-9]{4}-[0-9]{4,7}$", re.ASCII)
 
 # Hosts whose links may be shown as a source next to a remediation step.
 ALLOWED_LINK_HOSTS = (
@@ -216,11 +216,16 @@ def allowed_reference(url: object, tags: object) -> str | None:
     tag_set = {tag for tag in tags if isinstance(tag, str)} if isinstance(tags, list) else set()
     if tag_set & REJECTED_REFERENCE_TAGS:
         return None
-    if host in ALLOWED_LINK_HOSTS or any(host.endswith("." + allowed) for allowed in ALLOWED_LINK_HOSTS):
-        return url.strip()
-    if tag_set & ALLOWED_REFERENCE_TAGS:
-        return url.strip()
-    return None
+    if not (host in ALLOWED_LINK_HOSTS or any(host.endswith("." + allowed) for allowed in ALLOWED_LINK_HOSTS)
+            or tag_set & ALLOWED_REFERENCE_TAGS):
+        return None
+    # Links are shown to people; only https is offered (old NVD references often say http).
+    return "https://" + url.strip().split("://", 1)[1]
+
+
+def is_host(url: str, domain: str) -> bool:
+    host = host_of(url)
+    return host == domain or host.endswith("." + domain)
 
 
 def host_of(url: str) -> str:

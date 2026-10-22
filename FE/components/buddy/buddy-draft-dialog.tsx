@@ -9,7 +9,8 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import type { BuddyDraft } from "@/lib/buddy-api";
-import { draftBody, draftLabels } from "@/lib/buddy-model";
+import { approvedMessage, draftBody, draftLabels } from "@/lib/buddy-model";
+import { ApiProblem } from "@/lib/api-problem";
 import { post } from "@/lib/grc-api";
 
 export type DraftState = { status: "loading" } | { status: "ready"; draft: BuddyDraft } | { status: "error"; message: string };
@@ -18,23 +19,25 @@ function DraftForm({ draft, onClose, onApproved }: { draft: BuddyDraft; onClose:
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(draft.fields.map(field => [field.name, field.value])));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const retry = useRef({ body: "", key: "" });
+  // One Idempotency-Key for the life of this dialog. If an earlier press reached the server but
+  // the answer was lost, a retry (edited or not) cannot register a second record.
+  const key = useRef<string | null>(null);
 
   async function approve(event: FormEvent) {
     event.preventDefault();
     setError("");
     let body: Record<string, unknown>;
     try { body = draftBody(draft, values); } catch (cause) { setError((cause as Error).message); return; }
-    // The same approved body keeps its Idempotency-Key, so a retry cannot register twice.
-    const fingerprint = JSON.stringify(body);
-    if (retry.current.body !== fingerprint) retry.current = { body: fingerprint, key: crypto.randomUUID() };
+    key.current ??= crypto.randomUUID();
     setBusy(true);
     try {
-      await post(draft.request.path, body, retry.current.key);
+      await post(draft.request.path, body, key.current);
       window.dispatchEvent(new Event("grc-workflow-changed"));
-      onApproved(`${draftLabels[draft.kind].replace(" 초안", "")}을 등록했어요. 다음 확인 때 목록에 반영할게요.`);
+      onApproved(approvedMessage(draft.kind));
     } catch (cause) {
-      setError((cause as Error).message || "등록하지 못했어요.");
+      const reused = cause instanceof ApiProblem && cause.code === "IDEMPOTENCY_KEY_REUSED";
+      setError(reused ? "앞서 누른 승인이 이미 처리됐을 수 있어요. 창을 닫고 목록에서 확인해 주세요."
+        : (cause as Error).message || "등록하지 못했어요.");
     } finally {
       setBusy(false);
     }

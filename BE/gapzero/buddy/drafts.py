@@ -11,8 +11,8 @@ from typing import Any, Callable
 
 from psycopg.rows import dict_row
 
-import framework_repository
 from gapzero.errors import ApiProblem
+from .connection import connect
 from .guards import cve_ids, normalize
 
 KST = timezone(timedelta(hours=9))
@@ -40,7 +40,7 @@ def end_of_day(day) -> str:
 
 class DraftWriter:
     def __init__(self, connection_factory: Callable | None = None):
-        self.connection_factory = connection_factory or (lambda: framework_repository.application_connection())
+        self.connection_factory = connection_factory or connect
 
     def draft(self, principal: dict[str, Any], kind: str, target_id: str) -> dict[str, Any]:
         if kind not in DRAFT_KINDS:
@@ -55,7 +55,9 @@ class DraftWriter:
                 cursor.execute("SELECT transaction_timestamp() AS now")
                 now = cursor.fetchone()["now"]
                 builder = getattr(self, "_" + kind)
-                draft = builder(cursor, target_id, now)
+                # Scope is checked inside the builders, before any state check, so a 409 never
+                # confirms that a record exists in an instance the person cannot read.
+                draft = builder(cursor, target_id, now, instances)
                 if draft is None or draft["control"]["instance_id"] not in instances:
                     raise ApiProblem(404, "BUDDY_DRAFT_TARGET", "초안을 만들 대상을 찾지 못했어요.")
                 assignee = draft.pop("_assignee", None)
@@ -68,26 +70,27 @@ class DraftWriter:
         draft["kind"] = kind
         return draft
 
-    def _control(self, cursor, control_id: str) -> dict[str, Any] | None:
+    def _control(self, cursor, control_id: str, instances: set[str]) -> dict[str, Any] | None:
         cursor.execute(CONTROL, (control_id,))
-        return cursor.fetchone()
+        control = cursor.fetchone()
+        return control if control and str(control["instance_id"]) in instances else None
 
     @staticmethod
     def _control_json(row: dict[str, Any]) -> dict[str, Any]:
         return {"id": row["control_id"], "key": row["control_key"], "title": row["control_title"],
                 "instance_id": row["instance_id"], "instance_name": row["instance_name"]}
 
-    def _issue_from_alert(self, cursor, alert_id: str, now: datetime) -> dict[str, Any] | None:
+    def _issue_from_alert(self, cursor, alert_id: str, now: datetime, instances: set[str]) -> dict[str, Any] | None:
         cursor.execute("""SELECT a.id, a.instance_control_id, a.title, a.finding_summary, a.resolution_state
             FROM workflow.verification_alerts a WHERE a.id = %s""", (alert_id,))
         alert = cursor.fetchone()
         if not alert:
             return None
-        if alert["resolution_state"] != "open":
-            raise ApiProblem(409, "BUDDY_DRAFT_STALE", "이미 처리된 실패예요. 새로고침해 볼게요.")
-        control = self._control(cursor, alert["instance_control_id"])
+        control = self._control(cursor, alert["instance_control_id"], instances)
         if not control:
             return None
+        if alert["resolution_state"] != "open":
+            raise ApiProblem(409, "BUDDY_DRAFT_STALE", "이미 처리된 실패예요. 새로고침해 볼게요.")
         summary = normalize(alert["finding_summary"] or "")
         found = cve_ids(summary + " " + (alert["title"] or ""))
         severity = "medium"
@@ -130,16 +133,16 @@ class DraftWriter:
             "basis": [f"심각도 {SEVERITY_LABELS[severity]} → 기한 {SLA_DAYS[severity]}일(비서냥 기본 규칙)"] + ([f"근거 CVE: {', '.join(found[:3])}"] if found else []),
         }
 
-    def _issue_row(self, cursor, issue_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    def _issue_row(self, cursor, issue_id: str, instances: set[str]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         cursor.execute("""SELECT iss.id, iss.instance_control_id, iss.title, iss.status, iss.owner_id, iss.record_version
             FROM workflow.issues iss WHERE iss.id = %s""", (issue_id,))
         issue = cursor.fetchone()
         if not issue:
             return None, None
-        return issue, self._control(cursor, issue["instance_control_id"])
+        return issue, self._control(cursor, issue["instance_control_id"], instances)
 
-    def _issue_start(self, cursor, issue_id: str, now: datetime) -> dict[str, Any] | None:
-        issue, control = self._issue_row(cursor, issue_id)
+    def _issue_start(self, cursor, issue_id: str, now: datetime, instances: set[str]) -> dict[str, Any] | None:
+        issue, control = self._issue_row(cursor, issue_id, instances)
         if not issue or not control:
             return None
         if issue["status"] != "open":
@@ -154,8 +157,8 @@ class DraftWriter:
             "basis": ["등록 → 진행 중"],
         }
 
-    def _retest_request(self, cursor, issue_id: str, now: datetime) -> dict[str, Any] | None:
-        issue, control = self._issue_row(cursor, issue_id)
+    def _retest_request(self, cursor, issue_id: str, now: datetime, instances: set[str]) -> dict[str, Any] | None:
+        issue, control = self._issue_row(cursor, issue_id, instances)
         if not issue or not control:
             return None
         if issue["status"] != "in_progress":
@@ -174,8 +177,8 @@ class DraftWriter:
             "basis": ["진행 중 → 재시험 대기", "재시험 기한 3일(비서냥 기본 규칙)"],
         }
 
-    def _evidence_request(self, cursor, control_id: str, now: datetime) -> dict[str, Any] | None:
-        control = self._control(cursor, control_id)
+    def _evidence_request(self, cursor, control_id: str, now: datetime, instances: set[str]) -> dict[str, Any] | None:
+        control = self._control(cursor, control_id, instances)
         if not control:
             return None
         cursor.execute("""SELECT min(v.valid_until) AS valid_until FROM evidence.control_evidence_links l

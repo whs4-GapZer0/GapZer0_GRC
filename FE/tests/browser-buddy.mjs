@@ -33,6 +33,10 @@ try {
   const panel = page.getByRole('complementary', { name: '비서냥' });
   await panel.waitFor();
   await panel.getByText(/오늘 할 일 3건/).waitFor();
+  // Chat lines are asserted inside the conversation; the screen-reader announcement repeats only the newest one.
+  const chatLog = panel.getByRole('region', { name: '비서냥과 대화' });
+  const announcer = panel.locator('[aria-live="polite"]');
+  assert.equal(await announcer.count(), 1, 'one live region in the panel');
   await page.waitForTimeout(450); // slide-in finished
   const items = panel.locator('li.buddy-item');
   assert.equal(await items.count(), 3);
@@ -43,7 +47,8 @@ try {
 
   // Research: only the CVE leaves; steps carry sources.
   await items.first().getByRole('button', { name: '방법 찾기' }).click();
-  await panel.getByText('CVE-2017-10271는 이렇게 고치면 돼요', { exact: false }).waitFor();
+  await chatLog.getByText('CVE-2017-10271는 이렇게 고치면 돼요', { exact: false }).waitFor();
+  assert.match(await announcer.textContent(), /CVE-2017-10271는 이렇게 고치면 돼요/);
   await panel.getByText('벤더 보안 권고').first().waitFor();
   await page.waitForTimeout(700); // smooth scroll to the answer
   await shot(page, '03-research');
@@ -51,7 +56,7 @@ try {
   // A question with internal identifiers is answered without sending them out.
   await panel.getByRole('textbox', { name: '비서냥에게 묻기' }).fill('10.0.3.15 chibbo-prod-db WebLogic 패치 방법');
   await panel.getByRole('button', { name: '보내기' }).click();
-  await panel.getByText(/서버 IP나 이름으로는 밖에서 찾지 않아요/).waitFor();
+  await chatLog.getByText(/서버 IP나 이름으로는 밖에서 찾지 않아요/).waitFor();
   await page.waitForTimeout(700);
   await shot(page, '04-guard-blocked');
 
@@ -67,7 +72,7 @@ try {
   assert.match(await dialog.getByRole('textbox', { name: '제목' }).inputValue(), /^\[TVM-C-01\]/);
   await shot(page, '05-draft');
   await dialog.getByRole('button', { name: '승인하고 등록' }).click();
-  await panel.getByText('개선과제을 등록했어요', { exact: false }).waitFor();
+  await chatLog.getByText('개선과제를 등록했어요', { exact: false }).waitFor();
   await page.waitForTimeout(1500);
   assert.doesNotMatch(await items.first().textContent(), /후속 판정이 필요한 실패/);
 
@@ -90,8 +95,12 @@ try {
   await launcher.waitFor();
   await launcher.click();
   await panel.getByRole('button', { name: '비서냥 잠깐 숨기기' }).click();
-  await page.getByRole('button', { name: '비서냥 다시 부르기' }).click();
+  const recall = page.getByRole('button', { name: '비서냥 다시 부르기' });
+  await recall.waitFor();
+  assert.equal(await recall.evaluate(element => element === document.activeElement), true, 'focus moves to the recall button');
+  await recall.click();
   await launcher.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('비서냥 열기'));
 
   await page.setViewportSize({ width: 375, height: 812 });
   await launcher.click();

@@ -1,7 +1,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { askBuddy, draftAction, fetchBuddyFeed } from '../lib/buddy-api.ts';
-import { barWidth, bubbleFor, draftBody, newItems, readSeen, resolveMood, statBars, writeSeen } from '../lib/buddy-model.ts';
+import { askBuddy, draftAction, fetchBuddyFeed, researchCve } from '../lib/buddy-api.ts';
+import { approvedMessage, barWidth, bubbleFor, draftBody, newItems, readSeen, resolveMood, statBars, writeSeen } from '../lib/buddy-model.ts';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -46,6 +46,17 @@ test('unsafe links, unknown fields and foreign draft paths are rejected', async 
     request: { method: 'POST', path: '/admin/delete-everything', body: {} } });
   await assert.rejects(draftAction('issue_start', '400000000001'), error => error.status === 502);
   await assert.rejects(draftAction('issue_start', '../x'), error => error.status === 404);
+});
+
+test('research links must be https', async () => {
+  const research = (url) => ({ status: 'fresh', cve_id: 'CVE-2017-10271', stripped: [], outbound: { host: 'services.nvd.nist.gov', sent: 'cveId=CVE-2017-10271' },
+    steps: [{ order: 1, text: '패치', source: { url, label: '벤더 보안 권고' } }] });
+  globalThis.fetch = async () => json(research('https://www.oracle.com/security-alerts/cpuoct2017.html'));
+  assert.equal((await researchCve('CVE-2017-10271')).steps[0].source.url, 'https://www.oracle.com/security-alerts/cpuoct2017.html');
+  for (const bad of ['http://www.oracle.com/a', 'javascript:alert(1)', 'data:text/html,x', 'https://x.test/"onmouseover=1']) {
+    globalThis.fetch = async () => json(research(bad));
+    await assert.rejects(researchCve('CVE-2017-10271'), error => error.status === 502, bad);
+  }
 });
 
 test('questions are length-checked before any request', async () => {
@@ -99,4 +110,10 @@ test('stat bars and draft bodies', () => {
   assert.throws(() => draftBody(draft, { severity: 'urgent' }), /심각도/);
   assert.throws(() => draftBody(draft, { title: ' ' }), /제목/);
   assert.throws(() => draftBody(draft, { due_at: '11/05' }), /개선 기한/);
+});
+
+test('approval messages use the right object particle', () => {
+  assert.equal(approvedMessage('issue_from_alert'), '개선과제를 등록했어요. 다음 확인 때 목록에 반영할게요.');
+  assert.match(approvedMessage('issue_start'), /^조치 시작을 /);
+  assert.match(approvedMessage('retest_request'), /^재시험 요청을 /);
 });

@@ -391,6 +391,8 @@ paths:
         Outbound guard sends only a templated CVE identifier; internal identifiers in the query are stripped
         and counted. Inbound guard keeps fixed fields and allowlisted references. Results are cached per CVE.
         External lookup requires GAPZERO_BUDDY_WEB_RESEARCH=true; otherwise only cached results are returned.
+        Every attempt counts toward the daily limit. Unknown CVEs are not asked again for 6 hours, and NVD
+        failures pause lookups for 10 minutes (30 after 403/429/503).
       requestBody:
         required: true
         content:
@@ -405,11 +407,19 @@ paths:
         '200': {description: Research result or a status explaining why nothing was looked up}
         '401': { $ref: '#/components/responses/Unauthorized' }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /buddy/drafts:
     post:
       tags: [Buddy]
       operationId: draftBuddyAction
       summary: 초안 작성기 — 개선과제·조치 시작·재시험 요청·증적 요청 초안(승인 전에는 아무것도 쓰지 않음)
+      description: |
+        Targets outside the caller's readable instances are 404 whatever their state; 409 is returned
+        only for readable targets whose state has moved on.
       requestBody:
         required: true
         content:
@@ -427,6 +437,11 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /instances:
     get:
       tags: [Organization]

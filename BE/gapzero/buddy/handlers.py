@@ -7,20 +7,35 @@ public CVE cache and the guard log.
 """
 from __future__ import annotations
 
+from functools import wraps
 from typing import Any, Callable
+
+import psycopg
 
 from flask import Response, current_app, jsonify, request
 from psycopg.rows import dict_row
 
-import framework_repository
 from gapzero.errors import ApiProblem
 from .ask import ControlLookup, answer
+from .connection import connect
 from .drafts import DraftWriter
 from .narrator import narrate
 from .priority import build_feed
 from .prefetch import schedule
 from .research import CveResearcher, ResearchSettings
 from .signals import PostgresBuddyReader
+
+
+def _db_errors(handler: Callable[[], Any]) -> Callable[[], Any]:
+    """A database outage is a 503 the cat can explain, not an unhandled 500."""
+    @wraps(handler)
+    def run():
+        try:
+            return handler()
+        except psycopg.Error as error:
+            current_app.logger.warning("buddy database unavailable (%s)", type(error).__name__)
+            raise ApiProblem(503, "BUDDY_DATA_UNAVAILABLE", "운영 DB를 읽지 못했어요. 잠시 뒤 다시 확인할게요.") from None
+    return run
 
 
 def _principal() -> dict[str, Any]:
@@ -47,12 +62,13 @@ def _org_terms(principal: dict[str, Any]) -> list[str]:
     if loader is not None:
         return list(loader(principal))
     try:
-        with framework_repository.application_connection() as connection:
+        with connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
                 cursor.execute("SET LOCAL statement_timeout = '2s'")
+                # Only the user list is capped; the person's own instance names always count.
                 cursor.execute("""SELECT name AS term FROM grc.instances WHERE id = ANY(%s)
-                    UNION SELECT display_name FROM iam.users WHERE status = 'active' LIMIT 500""",
+                    UNION (SELECT display_name FROM iam.users WHERE status = 'active' ORDER BY id LIMIT 500)""",
                                ([str(item) for item in principal.get("instance_ids") or []],))
                 return [row["term"] for row in cursor.fetchall() if row["term"]]
     except Exception:
@@ -76,6 +92,7 @@ def _enrich(snapshot: dict[str, Any]) -> None:
     schedule(missing, _researcher(), settings, inline=mode == "inline")
 
 
+@_db_errors
 def get_feed():
     principal = _principal()
     scope = request.args.get("scope", "mine")
@@ -100,6 +117,7 @@ def _research(principal: dict[str, Any], text: str) -> dict[str, Any]:
     return _researcher().research(principal["actor_id"], text, settings, _org_terms(principal))
 
 
+@_db_errors
 def post_research():
     principal = _principal()
     body = _body({"query"}, {"query"})
@@ -118,12 +136,13 @@ def _narrate(principal: dict[str, Any]) -> Callable[[list[dict[str, Any]]], dict
 
     def run(items: list[dict[str, Any]]) -> dict[str, Any]:
         provider = current_app.config.get("AI_PROVIDER_ADAPTER") or OpenAIResponsesProvider()
-        usage = current_app.config.get("AI_USAGE_STORE") or PostgresUsageStore(lambda: framework_repository.application_connection())
+        usage = current_app.config.get("AI_USAGE_STORE") or PostgresUsageStore(connect)
         return narrate(items, settings_loader=lambda: Settings.load(current_app.config), provider=provider,
                        usage=usage, actor_id=principal["actor_id"])
     return run
 
 
+@_db_errors
 def post_ask():
     principal = _principal()
     body = _body({"question"}, {"question"})
@@ -139,6 +158,7 @@ def post_ask():
     return response
 
 
+@_db_errors
 def post_draft():
     principal = _principal()
     body = _body({"kind", "target_id"}, {"kind", "target_id"})

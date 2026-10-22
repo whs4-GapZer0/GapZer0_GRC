@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from buddy_demo import ACTOR, COLLEAGUE, seed_scenario
 from gapzero.buddy.drafts import DraftWriter
+from gapzero.buddy import research as research_module
 from gapzero.buddy.research import CveResearcher
 from gapzero.buddy.signals import PostgresBuddyReader
 import test_framework_repository as pg
@@ -23,6 +24,7 @@ class BuddyPostgresTest(unittest.TestCase):
         from gapzero import db
         env = patch.dict(os.environ, {"DATABASE_URL": self.fixture.dsn}); env.start(); self.addCleanup(env.stop)
         db._connection_kwargs.cache_clear(); self.addCleanup(db._connection_kwargs.cache_clear)
+        research_module.reset_memory(); self.addCleanup(research_module.reset_memory)
         self.scene = seed_scenario(self.fixture.factory)
         self.instance = self.scene["instance_id"]
         self.principal = {"actor_id": ACTOR, "roles": [], "instance_ids": [self.instance], "instance_roles": {}}
@@ -129,6 +131,11 @@ class BuddyPostgresTest(unittest.TestCase):
         self.assertIn(approved.status_code, (200, 201), approved.json)
         stale = self.post("/buddy/drafts", {"kind": "issue_from_alert", "target_id": weblogic["subject_id"]})
         self.assertEqual(stale.status_code, 409)
+        # Outside the person's scope the same record is simply not found: a 409 would confirm it exists.
+        readable = self.principal["instance_ids"]
+        self.principal["instance_ids"] = []
+        self.assertEqual(self.post("/buddy/drafts", {"kind": "issue_from_alert", "target_id": weblogic["subject_id"]}).status_code, 404)
+        self.principal["instance_ids"] = readable
         gone = [item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed"]
         self.assertEqual(gone, [])
 
@@ -154,6 +161,22 @@ class BuddyPostgresTest(unittest.TestCase):
         self.assertEqual(draft["assignee"]["id"], COLLEAGUE)
         self.principal["instance_ids"] = []
         self.assertEqual(self.post("/buddy/drafts", {"kind": "issue_from_alert", "target_id": colleague["subject_id"]}).status_code, 404)
+
+    def test_guard_counter_shows_only_the_persons_own_blocks(self):
+        with self.fixture.factory() as db:
+            db.execute("""INSERT INTO buddy.guard_events (actor_id, direction, decision, categories)
+                VALUES (%s, 'outbound', 'blocked', '{ip_address}'), (%s, 'outbound', 'blocked', '{hostname}')""", (COLLEAGUE, COLLEAGUE))
+        self.assertEqual(self.get("/buddy/feed").json["effect"]["blocked_outbound"], 0)
+        self.post("/buddy/ask", {"question": "10.0.3.15 WebLogic 패치 방법"})
+        self.assertEqual(self.get("/buddy/feed").json["effect"]["blocked_outbound"], 1)
+
+    def test_database_outage_is_a_503(self):
+        def broken():
+            import psycopg
+            raise psycopg.OperationalError("down")
+        self.fixture.app.config.update(BUDDY_DRAFTS=DraftWriter(broken), BUDDY_READER=PostgresBuddyReader(broken))
+        self.assertEqual(self.post("/buddy/drafts", {"kind": "issue_start", "target_id": "400000000001"}).status_code, 503)
+        self.assertEqual(self.get("/buddy/feed").status_code, 503)
 
     def test_control_question_reads_the_catalog_guidance(self):
         reply = self.post("/buddy/ask", {"question": "SNS-C-01 어떻게 해야 해?"}).json

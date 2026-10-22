@@ -25,6 +25,8 @@ GapZer0의 모든 화면 오른쪽 아래에 비서냥이 앉아 있다. 비서�
 - FE는 탭이 보일 때 30초마다 `GET /api/v1/buddy/feed`를 부른다. 창에 포커스가 오거나 같은 페이지에서 `grc-workflow-changed`·`grc-evidence-changed` 이벤트가 나면 바로 다시 부른다.
 - 응답에는 약한 ETag가 붙는다. 바뀐 것이 없으면 본문 없는 304가 돌아온다. FE 프록시(`app/api/v1/[...path]/route.ts`)는 `If-None-Match`와 `ETag`를 그대로 전달한다.
 - 피드에 처음 보는 CVE가 있으면, `GAPZERO_BUDDY_WEB_RESEARCH=true`일 때 백그라운드에서 공개 정보를 한 번 조회해 캐시한다. 다음 갱신 때 KEV 여부와 CVSS가 순위에 반영된다. 한 번에 최대 3건, 하루 상한이 있다.
+- 조회는 응답과 상관없이 시도할 때마다 하루 상한에 센다. NVD에 없는 CVE는 6시간 동안 다시 묻지 않는다. NVD가 실패하거나 시간 초과되면 10분, 403·429·503으로 거절하면 30분 동안 쉰다. 이 동안 백그라운드 보강도 멈춘다. 이 기억은 프로세스마다 따로 둔다.
+- 30초 폴링이 비밀 저장소나 등록 잠금을 반복해서 건드리지 않도록 했다. DB 접속 정보는 프로세스당 한 번만 읽는다(`gapzero/db.py`). 이름이 바뀌지 않은 활성 사용자는 잠금과 갱신 없이 인증을 통과한다(`integration_auth.resolve_principal`).
 
 ## 우선순위 규칙 (`gapzero/buddy/priority.py`)
 
@@ -69,8 +71,8 @@ GapZer0의 모든 화면 오른쪽 아래에 비서냥이 앉아 있다. 비서�
 | --- | --- | --- |
 | 판정 엔진 | LLM03 권한 남용 | 피드·대화·초안은 `READ ONLY` 트랜잭션에서만 읽는다. 비서냥 API에는 업무 테이블을 바꾸는 코드 경로가 없다. |
 | 아웃바운드 가드 (`guards.py`) | LLM02 사내 정보 유출 | 외부 요청은 `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-…` 템플릿 하나뿐이다. 질문이나 실패 근거에서 IP·호스트명·사내 도메인·이메일·계정 ID·ARN·비밀값·인스턴스/사용자 이름을 탐지해 걸러 낸다. 기록에는 범주만 남기고 원문은 남기지 않는다. |
-| 인바운드 가드 | LLM01 오염된 지시, LLM07 오답 | 정해진 필드만 읽는다: 설명, CVSS, KEV, CWE, CPE 범위, 참고 링크. 지시처럼 읽히는 문장과 HTML은 지운다. 링크는 허용 도메인(NVD·CVE.org·CISA·KISA)이나 NVD의 Patch·Vendor Advisory·Mitigation 태그가 붙은 것만 남기고, Exploit·Broken Link는 버린다. 조치 단계는 모델이 아니라 이 필드로 규칙이 만든다. |
-| 승인 게이트 (`drafts.py`) | LLM03 | 초안은 기존 API 요청 데이터일 뿐이다(`requires_approval: true`). 사람이 승인하면 FE가 Idempotency-Key를 붙여 기존 쓰기 API를 부르고, 그 API가 담당자를 다시 검사한다. |
+| 인바운드 가드 | LLM01 오염된 지시, LLM07 오답 | 정해진 필드만 읽는다: 설명, CVSS, KEV, CWE, CPE 범위, 참고 링크. 지시처럼 읽히는 문장과 HTML은 지운다. 링크는 허용 도메인(NVD·CVE.org·CISA·KISA)이나 NVD의 Patch·Vendor Advisory·Mitigation 태그가 붙은 것만 남기고, Exploit·Broken Link는 버린다. 링크는 모두 https로 바꿔 내보내고, FE도 https가 아니면 받지 않는다. 정해진 모양이 아닌 응답은 통째로 쓰지 않는다(`malformed`). 조치 단계는 모델이 아니라 이 필드로 규칙이 만든다. |
+| 승인 게이트 (`drafts.py`) | LLM03 | 초안은 기존 API 요청 데이터일 뿐이다(`requires_approval: true`). 사람이 승인하면 FE가 Idempotency-Key를 붙여 기존 쓰기 API를 부르고, 그 API가 담당자를 다시 검사한다. 키는 창 하나에 하나라서, 응답을 못 받고 다시 눌러도 두 번 등록되지 않는다. 읽을 수 없는 인스턴스의 대상은 상태와 관계없이 404다. 409는 범위 안의 대상에만 돌려준다. |
 | AI 한마디 (`narrator.py`, 선택) | LLM07 | `GAPZERO_AI_*`가 켜져 있을 때만 쓴다. 불투명 토큰과 신호 코드만 보내 "왜 먼저인지"를 한 문장으로 받는다. NFKC 정규화 뒤 숫자·한글 수사·판정어를 막고, 실패하면 규칙 문장으로 대신한다. 예산은 기존 `ai_assist.requests`를 함께 쓴다(`operation='buddy'`). |
 
 ## API (OpenAPI `Buddy` 태그)
@@ -85,7 +87,9 @@ GapZer0의 모든 화면 오른쪽 아래에 비서냥이 앉아 있다. 비서�
 효과 지표는 다음 세 가지다.
 - 지난 90일 동안 실패가 시작된 커밋부터 첫 통과 커밋까지 걸린 평균 일수
 - 지금 기한을 넘긴 건수
-- 최근 30일 동안 아웃바운드 가드가 막거나 걸러 낸 건수
+- 최근 30일 동안 아웃바운드 가드가 막거나 걸러 낸 건수. 로그인한 사람 본인의 질문만 센다.
+
+DB를 읽지 못하면 네 API 모두 503 `BUDDY_DATA_UNAVAILABLE`을 돌려준다.
 
 ## 설정
 

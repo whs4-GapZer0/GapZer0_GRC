@@ -12,8 +12,8 @@ from typing import Any, Callable
 
 from psycopg.rows import dict_row
 
-import framework_repository
 from gapzero.errors import ApiProblem
+from .connection import connect
 
 KST = timezone(timedelta(hours=9))
 LOG = logging.getLogger("gapzero.buddy")
@@ -158,12 +158,15 @@ FROM pairs"""
 GUARD_TOTALS = """
     SELECT count(*) FILTER (WHERE decision IN ('blocked', 'stripped') AND direction = 'outbound') AS outbound,
            count(*) FILTER (WHERE decision IN ('blocked', 'stripped') AND direction = 'inbound') AS inbound
-    FROM buddy.guard_events WHERE occurred_at >= %(now)s - interval '30 days'"""
+    FROM buddy.guard_events
+    WHERE occurred_at >= %(now)s - interval '30 days'
+      -- the person's own questions, plus redactions from background lookups (no actor)
+      AND (actor_id = %(actor)s OR (actor_id IS NULL AND direction = 'inbound'))"""
 
 
 class PostgresBuddyReader:
     def __init__(self, connection_factory: Callable | None = None):
-        self.connection_factory = connection_factory or (lambda: framework_repository.application_connection())
+        self.connection_factory = connection_factory or connect
 
     def read(self, principal: dict[str, Any], *, mine: bool) -> dict[str, Any]:
         actor = principal.get("actor_id")

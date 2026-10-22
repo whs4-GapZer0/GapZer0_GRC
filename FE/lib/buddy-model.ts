@@ -97,6 +97,19 @@ export const draftLabels: Record<BuddyDraft["kind"], string> = {
   issue_from_alert: "개선과제 초안", issue_start: "조치 시작 초안", retest_request: "재시험 요청 초안", evidence_request: "증적 요청 초안",
 };
 
+/** 을/를 by the last syllable's final consonant: "개선과제를", "조치 시작을". */
+export function objectParticle(word: string): string {
+  const code = word.trim().charCodeAt(word.trim().length - 1) - 0xac00;
+  if (code < 0 || code > 11171) return "을(를)";
+  return code % 28 === 0 ? "를" : "을";
+}
+
+/** What the cat says after an approved draft was registered. */
+export function approvedMessage(kind: BuddyDraft["kind"]): string {
+  const name = draftLabels[kind].replace(" 초안", "");
+  return `${name}${objectParticle(name)} 등록했어요. 다음 확인 때 목록에 반영할게요.`;
+}
+
 export const POLL_MS = 30_000;
 export const SEEN_KEY = "gapzero.buddy.seen.v1";
 export const HIDDEN_KEY = "gapzero.buddy.hidden.v1";

@@ -10,6 +10,8 @@ from auth import AuthenticatedActor
 from gapzero.buddy import guards
 from gapzero.buddy.ask import intent_of
 from gapzero.buddy.narrator import narrate, rule_why
+from gapzero.buddy import research as research_module
+from gapzero.buddy.prefetch import schedule
 from gapzero.buddy.priority import Clock, build_feed
 from gapzero.buddy.research import CveResearcher, ResearchSettings, parse_nvd, remediation_steps
 from gapzero.errors import ApiProblem
@@ -73,7 +75,11 @@ class GuardTest(unittest.TestCase):
     def test_reference_allowlist(self):
         self.assertIsNone(guards.allowed_reference("https://www.exploit-db.com/exploits/1", ["Exploit", "Third Party Advisory"]))
         self.assertIsNone(guards.allowed_reference("https://random.example/x", ["Third Party Advisory"]))
-        self.assertEqual(guards.allowed_reference("http://www.oracle.com/a.html", ["Patch", "Vendor Advisory"]), "http://www.oracle.com/a.html")
+        # Links are always handed out as https, even when NVD lists http.
+        self.assertEqual(guards.allowed_reference("http://www.oracle.com/a.html", ["Patch", "Vendor Advisory"]), "https://www.oracle.com/a.html")
+        self.assertIsNone(guards.allowed_reference("https://evilnvd.nist.gov.example/x", []))
+        self.assertTrue(guards.is_host("https://www.cisa.gov/kev", "cisa.gov"))
+        self.assertFalse(guards.is_host("https://notcisa.gov/kev", "cisa.gov"))
         self.assertEqual(guards.allowed_reference("https://nvd.nist.gov/vuln/detail/CVE-1", []), "https://nvd.nist.gov/vuln/detail/CVE-1")
         self.assertIsNone(guards.allowed_reference("javascript:alert(1)", ["Patch"]))
         self.assertIsNone(guards.allowed_reference("https://user:pw@nvd.nist.gov/", []))
@@ -132,6 +138,8 @@ class ResearcherTest(unittest.TestCase):
         self.client.fetch.return_value = (FIXTURES / "CVE-2017-10271.json").read_bytes()
         self.store = FakeResearchStore(self.client)
         self.enabled = ResearchSettings(web_enabled=True)
+        research_module.reset_memory()
+        self.addCleanup(research_module.reset_memory)
 
     def test_only_cve_leaves_and_internal_parts_are_counted(self):
         result = self.store.research(ACTOR, "10.0.3.15 chibbo-prod-db CVE-2017-10271 패치 방법", self.enabled)
@@ -157,6 +165,35 @@ class ResearcherTest(unittest.TestCase):
         self.store.used = 40
         self.assertEqual(self.store.research(ACTOR, "CVE-2017-10271", self.enabled)["status"], "rate_limited")
         self.client.fetch.assert_not_called()
+
+    def test_every_attempt_counts_even_when_nvd_fails(self):
+        self.client.fetch.side_effect = OSError("offline")
+        result = self.store.research(ACTOR, "CVE-2017-10271", self.enabled)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn(("outbound", "allowed", [], "CVE-2017-10271"), self.store.events)
+
+    def test_failure_cools_down_instead_of_retrying_every_poll(self):
+        self.client.fetch.side_effect = OSError("offline")
+        self.store.research(ACTOR, "CVE-2017-10271", self.enabled)
+        self.client.fetch.side_effect = None
+        self.assertEqual(self.store.research(ACTOR, "CVE-2017-10271", self.enabled)["status"], "unavailable")
+        self.client.fetch.assert_called_once()
+        self.assertEqual(schedule(["CVE-2021-44228"], self.store, self.enabled, inline=True), [])
+
+    def test_unknown_cve_is_not_asked_again_soon(self):
+        self.client.fetch.return_value = b'{"vulnerabilities": []}'
+        self.assertEqual(self.store.research(ACTOR, "CVE-2099-0001", self.enabled)["status"], "not_found")
+        self.assertEqual(self.store.research(ACTOR, "CVE-2099-0001", self.enabled)["status"], "not_found")
+        self.client.fetch.assert_called_once()
+        self.assertEqual(schedule(["CVE-2099-0001"], self.store, self.enabled, inline=True), [])
+
+    def test_malformed_response_is_blocked_not_a_500(self):
+        for raw in (b'{"vulnerabilities": ["x"]}', b'[1, 2]', b'not json', b'{"vulnerabilities": [{"cve": {"id": "CVE-2017-10271", "metrics": "x", "references": [1]}}]}'):
+            research_module.reset_memory()
+            self.client.fetch.return_value = raw
+            result = self.store.research(ACTOR, "CVE-2017-10271", self.enabled)
+            self.assertIn(result["status"], {"unavailable", "not_found", "fresh"}, raw)
+        self.assertIn(("inbound", "blocked", ["malformed"], "CVE-2017-10271"), self.store.events)
 
     def test_offline_fixture_is_labelled(self):
         self.client.fetch.side_effect = OSError("offline")

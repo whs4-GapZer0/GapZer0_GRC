@@ -309,10 +309,10 @@ def build_feed(snapshot: dict[str, Any], *, scope: str) -> dict[str, Any]:
         "counts": counts, "items": items[:RETURNED], "effect": effect,
         "unavailable_sources": snapshot.get("unavailable") or [],
     }
-    fingerprint_source = {
-        "date": str(clock.today), "scope": scope, "counts": counts, "unavailable": body["unavailable_sources"],
-        "items": [(item["id"], item["score"], item["due_at"], item["reasons"]) for item in body["items"]],
-        "effect": effect,
-    }
-    body["fingerprint"] = hashlib.sha256(json.dumps(fingerprint_source, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
+    # Everything the person can see is in the fingerprint (status, actions, owner, title …), so an
+    # approved draft or a reassignment is never hidden behind a 304. Only the read time is left out;
+    # the Seoul date is added because day-relative wording changes at midnight.
+    fingerprint_source = {key: value for key, value in body.items() if key != "data_as_of"}
+    fingerprint_source["date"] = str(clock.today)
+    body["fingerprint"] = hashlib.sha256(json.dumps(fingerprint_source, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:32]
     return body

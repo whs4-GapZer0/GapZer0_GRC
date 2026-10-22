@@ -5,6 +5,8 @@ import { z } from "zod";
 const id = z.string().regex(/^\d{12}$/);
 const localHref = z.string().regex(/^\/(?!\/)[^\s\\]{0,299}$/);
 const cveId = z.string().regex(/^CVE-\d{4}-\d{4,7}$/);
+/** Outside links are only ever https; the server upgrades them, the client refuses anything else. */
+const httpsUrl = z.string().max(500).url().regex(/^https:\/\/[^\s"'<>\\]+$/);
 
 const action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open") }).strict(),
@@ -40,7 +42,7 @@ export const buddyFeed = z.object({
   unavailable_sources: z.array(z.string()), fingerprint: z.string().regex(/^[0-9a-f]{32}$/),
 }).strict();
 
-const step = z.object({ order: z.number().int(), text: z.string().max(400), source: z.object({ url: z.string().url().max(500), label: z.string().max(40) }).strict().nullable() }).strict();
+const step = z.object({ order: z.number().int(), text: z.string().max(400), source: z.object({ url: httpsUrl, label: z.string().max(40) }).strict().nullable() }).strict();
 export const buddyResearch = z.object({
   status: z.enum(["fresh", "cached", "fixture", "disabled", "rate_limited", "unavailable", "not_found", "blocked", "no_identifier"]),
   cve_id: cveId.nullable(), source: z.enum(["nvd", "fixture"]).optional(), fetched_at: z.string().optional(),
@@ -53,7 +55,7 @@ export const buddyResearch = z.object({
     kev: z.object({ added: z.string(), due: z.string().nullable(), action: z.string(), name: z.string() }).strict().nullable().optional(),
   }).strict().optional(),
   affected: z.array(z.object({ product: z.string(), versions: z.array(z.string()), ranges: z.array(z.string()), fixed: z.array(z.string()) }).strict()).optional(),
-  references: z.array(z.object({ url: z.string().url(), host: z.string(), tags: z.array(z.string()) }).strict()).optional(),
+  references: z.array(z.object({ url: httpsUrl, host: z.string(), tags: z.array(z.string()) }).strict()).optional(),
   steps: z.array(step).optional(),
 }).strict();
 

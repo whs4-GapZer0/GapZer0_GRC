@@ -14,11 +14,12 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-import framework_repository
+from .connection import connect
 from . import guards
 
 LOG = logging.getLogger("gapzero.buddy")
@@ -54,6 +55,45 @@ class ResearchSettings:
         )
 
 
+# Per-process memory of lookups that should not be repeated soon: CVEs NVD does not know,
+# and a cooldown after NVD refuses or times out. Prefetch consults it too.
+NOT_FOUND_TTL = 6 * 3600
+FAILURE_COOLDOWN = 600
+REFUSED_COOLDOWN = 1800
+_misses: dict[str, float] = {}
+_cooldown_until = [0.0]
+_state_lock = Lock()
+
+
+def recently_missed(cve_id: str) -> bool:
+    with _state_lock:
+        return _misses.get(cve_id, 0.0) > time.monotonic()
+
+
+def cooling_down() -> bool:
+    with _state_lock:
+        return _cooldown_until[0] > time.monotonic()
+
+
+def reset_memory() -> None:
+    """Forget misses and cooldowns (tests, and the local demo's --reset)."""
+    with _state_lock:
+        _misses.clear()
+        _cooldown_until[0] = 0.0
+
+
+def _remember_miss(cve_id: str) -> None:
+    with _state_lock:
+        if len(_misses) > 500:
+            _misses.clear()
+        _misses[cve_id] = time.monotonic() + NOT_FOUND_TTL
+
+
+def _cool_down(seconds: int) -> None:
+    with _state_lock:
+        _cooldown_until[0] = max(_cooldown_until[0], time.monotonic() + seconds)
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *_args, **_kwargs):
         return None
@@ -75,7 +115,8 @@ class NvdClient:
             while True:
                 if time.monotonic() > deadline:
                     raise TimeoutError("NVD response exceeded the deadline")
-                chunk = response.read(65536)
+                # read1 returns as soon as some bytes arrive, so the deadline is checked between them.
+                chunk = response.read1(65536)
                 if not chunk:
                     break
                 size += len(chunk)
@@ -203,7 +244,7 @@ def remediation_steps(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     refs = parsed.get("references") or []
     vendor_ref = next((ref for ref in refs if {"Patch", "Vendor Advisory"} & set(ref.get("tags", []))), None)
     mitigation_ref = next((ref for ref in refs if "Mitigation" in ref.get("tags", [])), None)
-    kev_ref = next((ref for ref in refs if ref["host"].endswith("cisa.gov")), None)
+    kev_ref = next((ref for ref in refs if guards.is_host(ref["url"], "cisa.gov")), None)
     affected = parsed.get("affected") or []
     steps: list[dict[str, Any]] = []
     if affected:
@@ -241,7 +282,7 @@ def remediation_steps(parsed: dict[str, Any]) -> list[dict[str, Any]]:
 
 class CveResearcher:
     def __init__(self, connection_factory: Callable | None = None, client: NvdClient | None = None):
-        self.connection_factory = connection_factory or (lambda: framework_repository.application_connection())
+        self.connection_factory = connection_factory or connect
         self.client = client or NvdClient()
 
     # -- persistence -----------------------------------------------------
@@ -309,31 +350,51 @@ class CveResearcher:
             return {"status": "disabled", "cve_id": cve_id, "stripped": stripped,
                     "message": "외부 조회가 꺼져 있어요. 관리자가 켜면 NVD에서 찾아 드릴게요."}
         limit = settings.daily_limit if actor_id else settings.daily_limit * 3
+        if recently_missed(cve_id):
+            return {"status": "not_found", "cve_id": cve_id, "stripped": stripped, "outbound": None,
+                    "message": "조금 전에 찾아봤는데 NVD에 이 CVE 정보가 없었어요."}
+        if cooling_down():
+            return self._offline(cve_id, settings, cached, stripped, None, "NVD가 잠시 응답하지 않아 조금 뒤에 다시 찾아볼게요.")
         if self._used_today(actor_id) >= limit:
             return {"status": "rate_limited", "cve_id": cve_id, "stripped": stripped,
                     "message": "오늘 외부 조회 한도를 다 썼어요. 내일 다시 찾아볼게요."}
         outbound = {"host": guards.NVD_HOST, "sent": f"cveId={cve_id}"}
+        # Every attempt counts toward the limit, whether or not NVD answers.
+        self.record(actor_id, "outbound", "allowed", [], host=guards.NVD_HOST, cve_id=cve_id)
         try:
             raw = self.client.fetch(url, timeout=settings.timeout, api_key=settings.api_key)
-            self.record(actor_id, "outbound", "allowed", [], host=guards.NVD_HOST, cve_id=cve_id)
-            parsed, inbound = parse_nvd(raw, cve_id)
         except (HTTPError, URLError, TimeoutError, socket.timeout, OSError, ValueError, guards.OutboundBlocked) as error:
             LOG.warning("buddy NVD lookup failed (%s)", type(error).__name__)
-            fixture = self._fixture(cve_id, settings)
-            if fixture is not None:
-                self._store(cve_id, "fixture", fixture)
-                return self._result("fixture", "fixture", fixture, datetime.now(timezone.utc), stripped, outbound)
-            if cached:
-                return self._result("cached", cached["source"], cached["payload"], cached["fetched_at"], stripped, outbound)
-            return {"status": "unavailable", "cve_id": cve_id, "stripped": stripped, "outbound": outbound,
-                    "message": "NVD에 연결하지 못했어요. 잠시 뒤 다시 찾아볼게요."}
+            refused = isinstance(error, HTTPError) and error.code in {403, 429, 503}
+            _cool_down(REFUSED_COOLDOWN if refused else FAILURE_COOLDOWN)
+            if isinstance(error, HTTPError):
+                error.close()
+            return self._offline(cve_id, settings, cached, stripped, outbound, "NVD에 연결하지 못했어요. 잠시 뒤 다시 찾아볼게요.")
+        try:
+            parsed, inbound = parse_nvd(raw, cve_id)
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+            # Inbound guard: a response that is not the documented shape is not used at all.
+            self.record(actor_id, "inbound", "blocked", ["malformed"], host=guards.NVD_HOST, cve_id=cve_id)
+            _cool_down(FAILURE_COOLDOWN)
+            return self._offline(cve_id, settings, cached, stripped, outbound, "NVD 응답 형식을 확인하지 못해 쓰지 않았어요.")
         if inbound:
             self.record(actor_id, "inbound", "stripped" if parsed else "blocked", inbound, host=guards.NVD_HOST, cve_id=cve_id)
         if parsed is None:
+            _remember_miss(cve_id)
             return {"status": "not_found", "cve_id": cve_id, "stripped": stripped, "outbound": outbound,
                     "message": "NVD에 이 CVE 정보가 없어요."}
         self._store(cve_id, "nvd", parsed)
         return self._result("fresh", "nvd", parsed, datetime.now(timezone.utc), stripped, outbound, inbound)
+
+    def _offline(self, cve_id, settings, cached, stripped, outbound, message) -> dict[str, Any]:
+        """Answer without NVD: the labelled local fixture, the last cached copy, or an honest no."""
+        fixture = self._fixture(cve_id, settings)
+        if fixture is not None:
+            self._store(cve_id, "fixture", fixture)
+            return self._result("fixture", "fixture", fixture, datetime.now(timezone.utc), stripped, outbound)
+        if cached:
+            return self._result("cached", cached["source"], cached["payload"], cached["fetched_at"], stripped, outbound)
+        return {"status": "unavailable", "cve_id": cve_id, "stripped": stripped, "outbound": outbound, "message": message}
 
     def _fixture(self, cve_id: str, settings: ResearchSettings) -> dict[str, Any] | None:
         if not settings.fixture_dir:
