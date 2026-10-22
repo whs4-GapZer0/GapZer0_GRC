@@ -70,6 +70,10 @@ export function ConnectionsPage() {
         <Alert variant="destructive"><AlertTitle>저장할 곳이 없어요</AlertTitle>
           <AlertDescription>이 배포에 커넥터 비밀 저장소 설정이 빠져 있어 일부 값을 저장할 수 없어요. 운영 담당자에게 알려 주세요.</AlertDescription></Alert>
       ) : null}
+      {data && data.can_manage && !data.store.writable ? (
+        <Alert><AlertTitle>저장은 잠겨 있어요</AlertTitle>
+          <AlertDescription>이 배포에는 설정 저장용 역할이 없어 값을 저장할 수 없어요. 보기와 연결 테스트는 돼요. 운영 담당자에게 알려 주세요.</AlertDescription></Alert>
+      ) : null}
 
       {!data ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-44 w-full" />)}</div>

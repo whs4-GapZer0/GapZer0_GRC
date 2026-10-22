@@ -426,11 +426,13 @@ export function ConnectionSheet({ systemId, onClose, onSaved, onOpen }: Props) {
               <p className="text-xs text-muted-foreground">아직 비어 있는 칸: {empty.join(", ")}. 비워 둔 채 저장해도 돼요.</p>
             ) : null}
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <span className="mr-auto text-xs text-muted-foreground">저장하면 다음 수집부터 새 값을 써요.</span>
+              <span className="mr-auto text-xs text-muted-foreground">
+                {detail.store.writable ? "저장하면 다음 수집부터 새 값을 써요." : "이 배포는 저장용 역할이 없어 테스트만 할 수 있어요."}
+              </span>
               <Button type="button" variant="outline" onClick={() => void runTest()} disabled={testing || saving}>
                 {testing ? <Spinner /> : <FlaskConical aria-hidden="true" />}연결 테스트
               </Button>
-              <Button type="button" onClick={() => void save()} disabled={!changed || saving || testing}>
+              <Button type="button" onClick={() => void save()} disabled={!changed || saving || testing || !detail.store.writable}>
                 {saving ? <Spinner /> : <Save aria-hidden="true" />}저장
               </Button>
             </div>

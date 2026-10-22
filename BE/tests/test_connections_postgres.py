@@ -91,6 +91,7 @@ class ConnectionsApiTest(unittest.TestCase):
         self.assertEqual(connection["system"]["status"]["code"], "connected")
         self.assertEqual(connection["history"][0]["hints"], {"읽기 전용 토큰": "…9999"})
         self.assertEqual(self.store.values["security"]["GITHUB_TOKEN"], "ghp_demo_new_token_99999")
+        self.assertEqual(set(self.store.actors), {"admin@example.test"})  # the writer role's source identity
         self.assertNotIn("ghp_demo_new_token_99999", json.dumps(saved.json))
         with self.fixture.factory() as db:
             row = db.execute("SELECT changed_keys, secret_keys, hints::text FROM connections.setting_events WHERE action = 'save'").fetchone()
@@ -155,13 +156,30 @@ class ConnectionsApiTest(unittest.TestCase):
         self.assertEqual(same.json["steps"][0]["status"], "ok")
         self.assertEqual(self.get("/connections/netbox").json["history"][0]["targets"], ["netbox.buddy-demo.test"])
 
+    def test_a_deployment_without_the_writer_role_shows_it_and_saves_nothing(self):
+        class ReadOnly(MemorySecretStore):
+            def writable(self):
+                return False
+
+        store = ReadOnly({"security": {"GITHUB_OWNER": "acme"}})
+        self.fixture.app.config["CONNECTION_SECRET_STORE"] = store
+        listed = self.get("/connections").json
+        self.assertIs(listed["store"]["writable"], False)
+        detail = self.get("/connections/github").json
+        refused = self.put("/connections/github", {"base_version": detail["version"], "values": {"GITHUB_REPOSITORY": "web"}})
+        self.assertEqual((refused.status_code, refused.json["code"]), (503, "CONNECTION_WRITER_UNAVAILABLE"))
+        self.assertEqual(store.writes, [])
+        self.assertEqual(self.post("/connections/github/test", {}).status_code, 200)  # tests still work
+        with self.fixture.factory() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM connections.setting_events WHERE action = 'save'").fetchone()[0], 0)
+
     def test_a_failed_second_write_puts_the_first_back_and_leaves_no_history(self):
         class FailingWazuh(MemorySecretStore):
-            def write(self, name, values, expected=None):
+            def write(self, name, values, expected=None, **kwargs):
                 if name == "wazuh" and values.get("WAZUH_API_USERNAME") == "boom":
                     from gapzero.errors import ApiProblem
                     raise ApiProblem(503, "CONNECTION_STORE_UNAVAILABLE", "쓰지 못했어요.")
-                return super().write(name, values, expected)
+                return super().write(name, values, expected, **kwargs)
 
         store = FailingWazuh({"security": {"KEEP": "1"}, "wazuh": {"WAZUH_API_URL": "https://wazuh.buddy-demo.test:55000"}})
         self.fixture.app.config["CONNECTION_SECRET_STORE"] = store

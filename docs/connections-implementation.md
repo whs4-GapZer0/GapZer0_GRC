@@ -95,12 +95,37 @@ loopback·link-local(인스턴스 메타데이터 169.254.169.254)·멀티캐스
 | 무엇 | 어디 |
 | --- | --- |
 | 연동 관리자 목록 | GitHub secret `GAPZERO_CONNECTION_ADMINS` (이메일 또는 SAML subject, 쉼표) → 배포 설정 `connection_admins_b64` → `/opt/gapzero/auth/connection-admins` → `GAPZERO_CONNECTION_ADMINS_FILE`. 비우면 아무도 바꿀 수 없다(보기만) |
-| 비밀 쓰기 권한 | `bootstrap.yml` `WriteConnectorSettingsFromConnectionScreen`: 두 커넥터 비밀에 `PutSecretValue`, `DescribeSecret`. 스택은 여전히 비밀 값을 만들거나 덮지 않는다 |
+| 저장용 역할 | `bootstrap.yml` `ConnectorSettingsWriterRole`(`gapzero-connector-settings-writer`). API 컨테이너에 `GAPZERO_CONNECTOR_WRITER_ROLE_ARN`으로 전달. 없으면 화면은 "저장은 잠겨 있어요"(보기·테스트만) |
+| 비밀 잠금 | `SecurityConnectorSecretWriteLock`(bootstrap), `WazuhConnectorSecretWriteLock`(wazuh.yml). `gapzero/security-connectors`가 아직 없는 계정은 `ManageSecurityConnectorSecretPolicy=false`로 먼저 만들고 켠다. 손으로 고칠 비상용 역할이 있으면 `ConnectorSecretOperatorPrincipalArn` |
+| 컨테이너 망 | 배포 스크립트가 `gapzero-backend`·`gapzero-web`(internal)·`gapzero-ingress`를 만들고 `gapzero-imds-guard.service`를 켠다. 예전 `gapzero-network`는 지운다 |
 | 다른 계정 역할 빌리기 | `AssumeOnlyChibboPostureReadRole`에 `arn:aws:iam::*:role/GapZer0Collector` 추가(고정 이름 + 상대 계정의 External ID 조건). 실행 역할은 이 이름과 배포에서 지정한 역할만 빌릴 수 있어서, 다른 이름의 역할 ARN을 저장하면 테스트가 그 이유를 알려 준다 |
 | 빠른 생성 링크(선택) | 템플릿을 공개 읽기 S3에 올리고 `GAPZERO_AWS_ROLE_TEMPLATE_URL` 설정 |
 | DB | 마이그레이션 `0046_connections.sql` |
 
-`bootstrap.yml`의 SSM 문서·IAM 변경은 스택 업데이트로 반영해야 한다(앱 배포만으로는 바뀌지 않는다).
+`bootstrap.yml`·`wazuh.yml`의 IAM·비밀 정책·SSM 문서 변경은 스택 업데이트로 반영해야 한다(앱 배포만으로는 바뀌지 않는다).
+순서: ① bootstrap 스택 업데이트(저장용 역할·잠금·배포 문서) → ② wazuh 스택 업데이트(Wazuh 비밀 잠금·노드 합치기) → ③ 앱 배포(새 망·IMDS 차단·저장용 역할 ARN).
+③에서 배포 스크립트가 "프런트 컨테이너가 인스턴스 메타데이터에 닿는지", "API가 역할을 받는지"를 확인하고, 하나라도 어긋나면 배포를 실패시킨다.
+
+## 보안 구조
+
+**지키려는 것**: 커넥터 비밀(수집기가 어디를 어떤 열쇠로 읽는지). 바뀌면 수집기가 공격자 서버를 보거나 판정이 조작된다.
+
+**위협과 막는 방법**
+
+| 위협 | 막는 방법 |
+| --- | --- |
+| 같은 서버의 프런트·프록시 컨테이너가 뚫려 인스턴스 역할을 얻는다 | 세 갈래 망. 인스턴스 메타데이터(169.254.169.254)는 `gz-backend`(API·마이그레이션·스냅샷 작업)에서만 닿고, 나머지 망(기본 `bridge` 포함)은 mangle 표의 `PREROUTING`에서 버린다. Docker가 손대지 않는 표라 Docker 규칙 변화와 무관하고, 부팅 때 Docker보다 먼저 들어간다(이 규칙 없이는 Docker가 뜨지 않음). 프런트는 internal 망이라 인터넷도 없다 |
+| API·작업 컨테이너가 뚫린다 | 인스턴스 역할은 비밀 읽기만, 모든 비밀 쓰기는 명시적 Deny라 바로 쓰지는 못한다. 다만 저장용 역할은 API가 빌리는 것이라 같은 컨테이너의 코드도 빌릴 수 있다(IAM은 둘을 구별하지 못함). 그래서 막기가 아니라 좁히기와 알아채기다: 할 수 있는 일은 두 비밀에 새 버전을 더하는 것뿐(15분), 모든 변경을 SNS로 알리고(`ConnectorSecretChangeTopicArn`) 화면 이력과 맞춰 볼 수 있으며, 이전 버전으로 되돌릴 수 있다 |
+| 인스턴스 역할에 실수로 쓰기 권한이 붙는다 | 각 커넥터 비밀의 리소스 정책이 저장용 역할·Wazuh 노드·IAM Identity Center 운영자·루트 외에는 값 변경을 거절(이중 잠금) |
+| 저장용 역할을 다른 곳에서 빌린다 | 신뢰 정책: 인스턴스 역할만, 세션 이름 `gapzero-connection-save-*`, 이메일 형식의 source identity 필수. 권한은 두 비밀의 `PutSecretValue` 하나, 세션 15분 |
+| 누가 바꿨는지 모른다 | 저장할 때 연동 관리자의 이메일을 STS source identity로 넣어 CloudTrail의 `PutSecretValue`에 남긴다. 이 값은 부르는 쪽이 정하는 것이라 증명이 아니라 기록이다. 앱 이력(`setting_events`)과 CloudTrail이 어긋나면 화면 밖에서 바뀐 것이다 |
+| 관리자가 저장된 토큰을 다른 호스트로 빼낸다 | 주소를 바꾸면 저장된 열쇠를 보내지 않는다(위 '연결 테스트') |
+| 화면에 없는 키를 덮는다(Wazuh 노드, 수동 수정) | 바뀐 키만 합치고, 쓰기 직전 버전 재확인 |
+
+**실패할 때**: 저장용 역할이 없거나 빌리지 못하면 저장을 거절한다(503, 이력·비밀 모두 그대로). 이메일(ASCII)이 없는 계정은 저장할 수 없다(403).
+한 번 저장에는 저장용 역할을 한 번만 빌려, 두 비밀 쓰기와 실패 시 되돌리기에 같은 세션을 쓴다.
+배포는 `gapzero-ingress`·기본 `bridge`의 임시 컨테이너와 프런트 컨테이너가 메타데이터에 닿지 않는지(연결 실패 코드 3만 통과),
+API가 역할을 받는지 확인하고, 하나라도 어긋나면 실패한다. 메타데이터 규칙을 못 넣으면 Docker 자체가 뜨지 않는다(열린 채로 뜨지 않음).
 
 ## API
 
@@ -143,6 +168,7 @@ NetBox 토큰 `nbt_demo_0123456789abcdef`, Entra 비밀값 `demo-entra-…`, 도
 ## 검증
 
 - BE: `tests/test_connections.py`(카탈로그·정규화·저장 계획·요청 가드·단계 테스트·역할 템플릿), `tests/test_connections_postgres.py`(권한, 비밀이 응답·이력에 없음, 버전 충돌, 환경변수 잠금, 멱등 재전송, Wazuh 키 보존, External ID 불변)
+- 인프라: `tests/test_connection_secret_boundary.py`(인스턴스 역할 쓰기 Deny, 저장용 역할 신뢰·권한, 두 비밀 잠금, Wazuh 노드 합치기, 세 갈래 망·IMDS 규칙·배포 자체 확인)
 - FE: `tests/connections.test.mjs`, 브라우저 `tests/browser-connections.mjs`(NetBox 목록 고르기·테스트·저장, 틀린 토큰 → 칸으로 가기, AWS 역할, Entra JSON·도메인, 환경변수 잠금, 모바일, 응답에 비밀 없음)
 
 ## 한계
@@ -150,7 +176,8 @@ NetBox 토큰 `nbt_demo_0123456789abcdef`, Entra 비밀값 `demo-entra-…`, 도
 - 저장 즉시 재수집은 하지 않는다(선택하지 않은 범위). 다음 수집 또는 '검증 결과 저장'에서 반영된다.
 - 비밀 저장소 쓰기와 이력 기록은 한 트랜잭션이 아니다. 비밀은 써졌는데 DB 커밋이 실패하면 이력이 빠질 수 있다(Secrets Manager 버전 기록에는 남는다).
 - 연결 테스트는 사설 대역을 막지 않는다. 연동 관리자만 쓸 수 있게 한 이유다.
-- 실행 역할(EC2 인스턴스 역할)이 커넥터 비밀에 쓸 수 있게 됐다. IMDS 홉 제한이 2라 같은 호스트의 다른 컨테이너도 이 역할을 쓸 수 있으므로,
-  그 컨테이너가 뚫리면 읽기만이 아니라 수집기가 볼 곳을 바꿀 수도 있다. 화면의 관리자 확인은 API 안의 통제다. 위험을 줄이려면 호스트의 다른 컨테이너에서 IMDS 접근을 막거나 쓰기 전용 역할을 따로 두는 것을 검토한다.
+- API·작업 컨테이너 자체가 뚫리면 저장용 역할을 빌릴 수 있고, 남는 이름도 그 코드가 정한다(위 '보안 구조'). 막을 수 있는 것은 범위(두 비밀의 새 버전)와 시간(15분)이고, 나머지는 SNS 알림·이력 대조·버전 되돌리기로 다룬다.
+- 비밀 잠금 정책은 운영자(IAM Identity Center·루트·비상용 주체)가 바꾸거나 지울 수 있다. IAM 사용자나 CloudFormation 서비스 역할로 이 비밀을 고치려면 `ConnectorSecretOperatorPrincipalArn`에 넣어야 한다.
+- 서버의 root 권한을 얻으면 위 망·규칙을 모두 우회할 수 있다(호스트 경계는 이 설계의 범위 밖).
 - Secrets Manager에는 조건부 쓰기가 없어, 버전 재확인과 실제 쓰기 사이의 아주 짧은 틈은 남는다.
 - Google Drive 테스트는 배포 환경의 WIF 설정 파일이 있어야 한다. 로컬에서는 "배포된 GapZer0에서 다시 테스트해요"로 안내한다.

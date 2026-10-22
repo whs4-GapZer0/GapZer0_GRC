@@ -24,11 +24,20 @@ Parameters:
       - t3.xlarge
       - t3.2xlarge
     Description: Wazuh Docker single-node needs at least four vCPUs and 8 GiB RAM.
+  ConnectorSecretOperatorPrincipalArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional extra principal ARN (pattern) allowed to change the Wazuh connector secret by hand,
+      e.g. a break-glass role. IAM Identity Center roles and the account root are always allowed.
   WazuhDockerTag:
     Type: String
     Default: v4.14.8
     AllowedPattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'
     ConstraintDescription: Use a Wazuh Docker release tag such as v4.14.8.
+
+Conditions:
+  HasConnectorSecretOperatorPrincipalArn: !Not [!Equals [!Ref ConnectorSecretOperatorPrincipalArn, '']]
 
 Resources:
   WazuhConnectorSecret:
@@ -42,6 +51,39 @@ Resources:
           Value: GapZer0
         - Key: Purpose
           Value: Wazuh connector credentials and private CA bundles
+
+  WazuhConnectorSecretWriteLock:
+    Type: AWS::SecretsManager::ResourcePolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          Only the Wazuh node (its own keys), the GapZer0 connection settings writer,
+          IAM Identity Center operators, the account root and the optional break-glass
+          principal may change this secret's value. The GapZer0 web instance role can
+          read it but never write it. The policy itself stays manageable by operators.
+    Properties:
+      SecretId: !Ref WazuhConnectorSecret
+      BlockPublicPolicy: true
+      ResourcePolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyTheNodeTheSettingsWriterOrOperatorsChangeValues
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - secretsmanager:PutSecretValue
+              - secretsmanager:UpdateSecret
+              - secretsmanager:UpdateSecretVersionStage
+              - secretsmanager:RestoreSecret
+            Resource: '*'
+            Condition:
+              ArnNotLike:
+                aws:PrincipalArn:
+                  - !GetAtt WazuhRuntimeRole.Arn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gapzero-connector-settings-writer'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+                  - !If [HasConnectorSecretOperatorPrincipalArn, !Ref ConnectorSecretOperatorPrincipalArn, !Ref AWS::NoValue]
 
   WazuhSecurityGroup:
     Type: AWS::EC2::SecurityGroup

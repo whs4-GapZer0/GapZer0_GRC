@@ -2790,7 +2790,7 @@ components:
       required: [can_manage, store, summary, systems]
       properties:
         can_manage: {type: boolean}
-        store: {type: object, description: 'label, available {security, wazuh}'}
+        store: {type: object, description: 'label, available {security, wazuh}, writable (false when the deployment has no settings writer role: view and test only)'}
         summary: {type: object, description: 'controls_total, controls_ready, connected, partial, missing, total, next {system, gain}'}
         systems: {type: array, items: { $ref: '#/components/schemas/ConnectionCard' }}
     ConnectionField:

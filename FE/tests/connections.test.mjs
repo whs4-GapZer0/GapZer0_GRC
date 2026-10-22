@@ -20,12 +20,12 @@ const detail = (extra = {}) => ({
   fields: [field('GITHUB_TOKEN', { kind: 'secret', required: true, configured: true, source: 'secret', hint: '…7f3a', value: null }),
     field('GITHUB_OWNER', { required: true, value: 'acme', source: 'secret', configured: true }), field('GITHUB_REPOSITORY', { required: true })],
   prerequisites: ['토큰을 만들어요.'], permissions: [], docs: [], needs: [], controls: [{ key: 'SCF-C-01', title: '' }], history: [],
-  store: { label: '메모리', available: { security: true, wazuh: true } }, aws: null, google: null, ...extra,
+  store: { label: '메모리', available: { security: true, wazuh: true }, writable: true }, aws: null, google: null, ...extra,
 });
 const respond = (body, statusCode = 200) => async () => new Response(JSON.stringify(body), { status: statusCode, headers: { 'Content-Type': 'application/json' } });
 
 test('the list and a card are validated, and an unexpected field is refused', async () => {
-  const list = { can_manage: false, store: { label: 'AWS Secrets Manager', available: { security: true, wazuh: true } },
+  const list = { can_manage: false, store: { label: 'AWS Secrets Manager', available: { security: true, wazuh: true }, writable: true },
     summary: { controls_total: 33, controls_ready: 4, connected: 2, partial: 1, missing: 10, total: 13, next: { system: 'aws', gain: 5 } }, systems: [card()] };
   globalThis.fetch = respond(list);
   assert.equal((await listConnections()).summary.next.system, 'aws');

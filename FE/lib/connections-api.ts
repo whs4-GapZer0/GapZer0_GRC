@@ -21,7 +21,10 @@ export const connectionCard = z.object({
   last_test: eventSummary.nullable(), last_save: eventSummary.nullable(),
 }).strict();
 
-const storeSchema = z.object({ label: z.string().max(60), available: z.object({ security: z.boolean(), wazuh: z.boolean() }).strict() }).strict();
+/** `writable`: false when this deployment has no settings writer role; then viewing and tests still work, saving does not. */
+const storeSchema = z.object({
+  label: z.string().max(60), available: z.object({ security: z.boolean(), wazuh: z.boolean() }).strict(), writable: z.boolean(),
+}).strict();
 
 export const connectionList = z.object({
   can_manage: z.boolean(), store: storeSchema,

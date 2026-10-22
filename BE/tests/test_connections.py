@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import connections_demo as demo
 from gapzero.connections import aws_role, catalog, probes, settings
 from gapzero.connections.http import Client, HttpRequest, HttpResponse, ProbeError, check_url, urllib_transport
-from gapzero.connections.store import MemorySecretStore
+from gapzero.connections.store import AwsSecretStore, MemorySecretStore
 from gapzero.errors import ApiProblem
 from gapzero.verification import live
 
@@ -287,6 +287,79 @@ class ProbeStepsTest(unittest.TestCase):
         self.assertRegex(by_id["ledgers"].message, r"관리대장 \d+개 중 \d+개를 찾았어요")
         offline = probes.run_test("google_drive", ctx({"GOOGLE_DRIVE_EVIDENCE_FOLDER_ID": "x" * 12}, google_token=lambda: (_ for _ in ()).throw(RuntimeError())))
         self.assertIn("배포", offline.items[0].hint)
+
+
+class FakeAws:
+    """Records which credentials each client was made with and what it was asked to do."""
+
+    WRITER = "arn:aws:iam::123456789012:role/gapzero-connector-settings-writer"
+
+    def __init__(self, version="v1", deny_assume=False):
+        self.calls, self.version, self.deny_assume = [], version, deny_assume
+
+    def __call__(self, service, **credentials):
+        fake = self
+
+        class Client:
+            def get_secret_value(self, **kwargs):
+                fake.calls.append(("get", service, credentials.get("aws_access_key_id"), kwargs))
+                return {"SecretString": '{"KEEP":"1"}', "VersionId": fake.version}
+
+            def assume_role(self, **kwargs):
+                fake.calls.append(("assume", service, credentials.get("aws_access_key_id"), kwargs))
+                if fake.deny_assume:
+                    from botocore.exceptions import ClientError
+                    raise ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole")
+                return {"Credentials": {"AccessKeyId": "ASIAWRITER", "SecretAccessKey": "s", "SessionToken": "t"}}
+
+            def put_secret_value(self, **kwargs):
+                fake.calls.append(("put", service, credentials.get("aws_access_key_id"), kwargs))
+                return {"VersionId": "v2"}
+
+        return Client()
+
+
+class AwsSecretStoreTest(unittest.TestCase):
+    ENV = {"SECURITY_CONNECTOR_SECRET_ID": "gapzero/security-connectors", "AWS_REGION": "ap-northeast-2"}
+
+    def test_reads_with_the_instance_role_and_writes_only_through_the_writer_for_a_named_admin(self):
+        fake = FakeAws()
+        store = AwsSecretStore({**self.ENV, "GAPZERO_CONNECTOR_WRITER_ROLE_ARN": FakeAws.WRITER}, client_factory=fake)
+        self.assertTrue(store.writable())
+        self.assertEqual(store.write("security", {"A": "1"}, "v1", actor="Admin@Example.test"), "v2")
+        assume = next(call for call in fake.calls if call[0] == "assume")
+        self.assertEqual(assume[3]["RoleArn"], FakeAws.WRITER)
+        self.assertTrue(assume[3]["RoleSessionName"].startswith("gapzero-connection-save-"))
+        self.assertEqual((assume[3]["SourceIdentity"], assume[3]["DurationSeconds"]), ("admin@example.test", 900))
+        put = next(call for call in fake.calls if call[0] == "put")
+        self.assertEqual(put[2], "ASIAWRITER")  # the writer's credentials, never the instance role's
+        store.write("security", {"A": "2"}, "v1", actor="admin@example.test")
+        self.assertEqual(len([call for call in fake.calls if call[0] == "assume"]), 1)  # one session per save, undo included
+        self.assertTrue(all(call[2] is None for call in fake.calls if call[0] in {"get", "assume"}))
+
+    def test_without_the_writer_role_or_a_named_admin_nothing_is_written(self):
+        fake = FakeAws()
+        bare = AwsSecretStore(self.ENV, client_factory=fake)
+        self.assertFalse(bare.writable())
+        with self.assertRaises(ApiProblem) as caught:
+            bare.write("security", {"A": "1"}, "v1", actor="admin@example.test")
+        self.assertEqual(caught.exception.code, "CONNECTION_WRITER_UNAVAILABLE")
+        wrong = AwsSecretStore({**self.ENV, "GAPZERO_CONNECTOR_WRITER_ROLE_ARN": "arn:aws:iam::123456789012:role/Admin"}, client_factory=fake)
+        self.assertFalse(wrong.writable())
+        store = AwsSecretStore({**self.ENV, "GAPZERO_CONNECTOR_WRITER_ROLE_ARN": FakeAws.WRITER}, client_factory=fake)
+        for actor in ("", "no-email", "a b@example.test", "관리자@example.kr", "josé@example.com"):
+            with self.assertRaises(ApiProblem) as caught:
+                store.write("security", {"A": "1"}, "v1", actor=actor)
+            self.assertEqual(caught.exception.code, "CONNECTION_ACTOR_UNNAMED")
+        denied = AwsSecretStore({**self.ENV, "GAPZERO_CONNECTOR_WRITER_ROLE_ARN": FakeAws.WRITER}, client_factory=FakeAws(deny_assume=True))
+        with self.assertRaises(ApiProblem) as caught:
+            denied.write("security", {"A": "1"}, "v1", actor="admin@example.test")
+        self.assertEqual(caught.exception.code, "CONNECTION_WRITER_UNAVAILABLE")
+        stale = AwsSecretStore({**self.ENV, "GAPZERO_CONNECTOR_WRITER_ROLE_ARN": FakeAws.WRITER}, client_factory=FakeAws(version="v9"))
+        with self.assertRaises(ApiProblem) as caught:
+            stale.write("security", {"A": "1"}, "v1", actor="admin@example.test")
+        self.assertEqual(caught.exception.code, "CONNECTION_VERSION_CONFLICT")
+        self.assertFalse([call for call in fake.calls if call[0] == "put"])
 
 
 class AwsRoleTest(unittest.TestCase):

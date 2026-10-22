@@ -165,7 +165,7 @@ def _summary(cards: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _store_view(store: SecretStore, state: State) -> dict[str, Any]:
-    return {"label": store.label, "available": dict(state.available)}
+    return {"label": store.label, "available": dict(state.available), "writable": store.writable()}
 
 
 def _titles(connection: Any, keys: list[str]) -> dict[str, str]:
@@ -349,17 +349,25 @@ def _version_key() -> bytes:
     return key.encode() if isinstance(key, str) else key if isinstance(key, bytes) else _PROCESS_KEY
 
 
-def _write_all(store: SecretStore, state: State, writes: Mapping[str, dict[str, str]]) -> None:
-    """Write each changed secret against the version it was read at; if a later one fails, put the earlier ones back."""
+def _actor_email() -> str:
+    actor = g.get("actor")
+    return str(getattr(actor, "email", "") or "")
+
+
+def _write_all(store: SecretStore, state: State, writes: Mapping[str, dict[str, str]], actor: str) -> None:
+    """Write each changed secret against the version it was read at; if a later one fails, put the earlier ones back.
+
+    ``actor`` (the admin's email) becomes the STS source identity of the writer role, so CloudTrail
+    names the person behind every version, the undo included."""
 
     done: list[tuple[str, str | None]] = []
     try:
         for name, payload in writes.items():
-            done.append((name, store.write(name, payload, state.versions.get(name))))
+            done.append((name, store.write(name, payload, state.versions.get(name), actor=actor)))
     except Exception:
         for name, version in reversed(done):
             try:
-                store.write(name, state.secrets.get(name, {}), version)
+                store.write(name, state.secrets.get(name, {}), version, actor=actor)
             except Exception:  # noqa: BLE001 - the original error is the one to report
                 current_app.logger.error("connection settings: could not restore %s after a failed save", name)
         raise
@@ -390,6 +398,9 @@ def save_connection(systemId: str) -> tuple[Response, int]:  # noqa: N803
                 raise ApiProblem(409, "CONNECTION_VERSION_CONFLICT", "그사이 다른 사람이 이 연결을 바꿨어요. 새로 불러온 값을 확인한 뒤 다시 저장해 주세요.")
             external = aws_role.external_id(connection, caller.id) if system.id == "aws" else None
             change = plan_change(system, state, body.get("values") or {}, body.get("secrets") or {}, body.get("clear") or [], external_id=external)
+            if change.writes and not store.writable():
+                raise ApiProblem(503, "CONNECTION_WRITER_UNAVAILABLE",
+                                 "이 배포에는 설정 저장용 역할이 없어 저장할 수 없어요. 보기와 연결 테스트는 돼요. 운영 담당자에게 알려 주세요.")
             event_id = None
             if change.changed or change.cleared:
                 # The history row goes in first (same transaction), so a failed write rolls it back and
@@ -404,7 +415,7 @@ def save_connection(systemId: str) -> tuple[Response, int]:  # noqa: N803
                 """INSERT INTO workflow.idempotency (actor_id, operation, key, fingerprint, response, status)
                    VALUES (%s, %s, %s, %s, %s, 200)""",
                 (caller.id, SAVE_OPERATION, key, fingerprint, json.dumps(saved, sort_keys=True, separators=(",", ":"))))
-            _write_all(store, state, change.writes)
+            _write_all(store, state, change.writes, _actor_email())
     # Read back after the commit: if this fails, the save stands and a retry with the same key replays it.
     store_state = read_state(store, environ)
     with db.transaction() as connection:
