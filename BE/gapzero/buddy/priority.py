@@ -151,6 +151,8 @@ def _say(kind: str, key: str, days: int | None, age: int) -> str:
 
 def _actions(kind: str, source: str, row: dict[str, Any], found_cves: list[str]) -> list[dict[str, str]]:
     actions: list[dict[str, str]] = [{"type": "open"}]
+    if row.get("control_id"):
+        actions.append({"type": "guide", "target_id": row["control_id"]})
     if found_cves:
         actions.append({"type": "research", "cve_id": found_cves[0]})
     if kind == "failure_unassessed":
@@ -301,6 +303,8 @@ def build_feed(snapshot: dict[str, Any], *, scope: str) -> dict[str, Any]:
         "overdue": counts["overdue"],
         "blocked_outbound": int(guards.get("outbound") or 0),
         "redacted_inbound": int(guards.get("inbound") or 0),
+        # Failures closed today by a passing test run: the only thing the opt-in fish counts.
+        "verified_today": int(verification.get("verified_today") or 0),
         "window_days": 90,
     }
     body = {

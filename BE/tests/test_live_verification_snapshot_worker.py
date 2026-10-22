@@ -16,9 +16,10 @@ class SnapshotWorkerTests(unittest.TestCase):
     instance_id = "030001000001"
     other_instance_id = "030001000002"
 
-    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None, recollect=None, bom=None):
+    def run_worker(self, argv, *, snapshots=None, documents=None, index=None, connector=None, recollect=None, bom=None, finding_index=None):
         stream = io.StringIO()
         index = index or {"return_value": {"indexed": 0, "unavailable": 0, "deferred": 0}}
+        finding_index = finding_index or {"return_value": {"indexed": 0, "unavailable": 0, "deferred": 0}}
         connector = connector or {"return_value": {"source": "AWS IAM Credential Report", "status": "no_targets", "versions": {}, "controls": [], "new_links": 0}}
         recollect = recollect or {"return_value": []}
         bom = bom or {"return_value": {"source": "Dependency-Track BOM", "status": "current"}}
@@ -28,6 +29,7 @@ class SnapshotWorkerTests(unittest.TestCase):
              patch.object(worker, "sync_documents", return_value=documents or []) as sync, \
              patch.object(worker, "run_pending_automated_retests", return_value=[]) as retests, \
              patch.object(worker, "index_missing_snapshot_sources", **index) as indexed, \
+             patch.object(worker, "index_missing_snapshot_findings", **finding_index) as findings_indexed, \
              patch.object(worker.connector_evidence, "sync_credential_report", **connector) as connector_sync, \
              patch.object(worker, "run_criteria_recollections", **recollect) as recollections, \
              patch.object(worker.dependency_track_bom, "sync", **bom) as bom_sync, \
@@ -35,6 +37,7 @@ class SnapshotWorkerTests(unittest.TestCase):
             status = worker.main(argv)
         self.bom_sync = bom_sync
         self.indexed = indexed
+        self.findings_indexed = findings_indexed
         self.recollections = recollections
         self.connector_sync = connector_sync
         return status, json.loads(stream.getvalue()), run_due, sync, retests
@@ -59,6 +62,16 @@ class SnapshotWorkerTests(unittest.TestCase):
         self.assertEqual(result["errors"], [
             {"source": "snapshot_source_index", "error": "RuntimeError", "detail": "relation does not exist"},
         ])
+
+    def test_regular_run_indexes_older_snapshot_findings_and_reports_failures(self):
+        status, result, *_ = self.run_worker([], finding_index={"return_value": {"indexed": 3, "unavailable": 0, "deferred": 1}})
+        self.assertEqual(status, 0)
+        self.findings_indexed.assert_called_once()
+        self.assertEqual(result["finding_index"], {"indexed": 3, "unavailable": 0, "deferred": 1})
+        status, result, *_ = self.run_worker([], finding_index={"side_effect": RuntimeError("relation does not exist")})
+        self.assertEqual(status, 0)
+        self.assertIsNone(result["finding_index"])
+        self.assertIn({"source": "snapshot_finding_index", "error": "RuntimeError", "detail": "relation does not exist"}, result["errors"])
 
     def test_regular_run_stores_the_credential_report_and_pins_it_to_the_next_snapshots(self):
         stored = {
@@ -137,6 +150,7 @@ class SnapshotWorkerTests(unittest.TestCase):
         _status, result, _run_due, _sync, _retests = self.run_worker(["--only-instance-rules", "--instance-id", self.instance_id])
 
         self.indexed.assert_not_called()
+        self.findings_indexed.assert_not_called()
         self.connector_sync.assert_not_called()
         self.recollections.assert_not_called()
         self.bom_sync.assert_not_called()

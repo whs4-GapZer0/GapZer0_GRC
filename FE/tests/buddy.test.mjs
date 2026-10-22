@@ -16,7 +16,7 @@ const feed = (items, extra = {}) => ({
   scope: 'mine', data_as_of: '2026-10-22T01:00:00+00:00', display_name: '육은서', mood: 'worried',
   headline: '오늘 먼저 볼 일 1건, 제가 챙길게요.', top_line: items[0]?.say ?? '', items,
   counts: { overdue: 1, failed: 0, retest: 0, soon: 0, review: 0, pending: 0, total: items.length },
-  effect: { fail_to_pass_days: 4, fail_to_pass_closed: 2, still_failing: 1, overdue: 1, blocked_outbound: 2, redacted_inbound: 0, window_days: 90 },
+  effect: { fail_to_pass_days: 4, fail_to_pass_closed: 2, still_failing: 1, overdue: 1, blocked_outbound: 2, redacted_inbound: 0, window_days: 90, verified_today: 0 },
   unavailable_sources: [], fingerprint: 'a'.repeat(32), ...extra,
 });
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers });
@@ -116,4 +116,57 @@ test('approval messages use the right object particle', () => {
   assert.equal(approvedMessage('issue_from_alert'), '개선과제를 등록했어요. 다음 확인 때 목록에 반영할게요.');
   assert.match(approvedMessage('issue_start'), /^조치 시작을 /);
   assert.match(approvedMessage('retest_request'), /^재시험 요청을 /);
+});
+
+test('exception drafts leave the reason to the person and only require compensating controls when chosen', () => {
+  const draft = { request: { body: { exception_type: 'risk_acceptance', risk_rationale: '', compensating_controls: '' } }, fields: [
+    { name: 'exception_type', label: '예외 종류', type: 'select', value: 'risk_acceptance', options: [{ value: 'risk_acceptance', label: '위험 수용' }, { value: 'compensating_control', label: '보완 통제로 대신함' }] },
+    { name: 'risk_rationale', label: '예외 사유', type: 'textarea', value: '', max: 10000 },
+    { name: 'compensating_controls', label: '보완 통제', type: 'textarea', value: '', max: 10000, optional: true, required_when: { field: 'exception_type', value: 'compensating_control' } },
+  ] };
+  assert.throws(() => draftBody(draft, {}), /예외 사유를 적어 주세요/);
+  assert.deepEqual(draftBody(draft, { risk_rationale: ' 분기 안에 고쳐요 ' }), { exception_type: 'risk_acceptance', risk_rationale: '분기 안에 고쳐요' });
+  assert.throws(() => draftBody(draft, { exception_type: 'compensating_control', risk_rationale: '이유' }), /보완 통제를 적어 주세요/);
+  assert.equal(approvedMessage('exception_from_alert'), '예외 검토를 등록했어요. 다음 확인 때 목록에 반영할게요.');
+});
+
+test('guide responses are validated and point at exact places', async () => {
+  const { readFileSync } = await import('node:fs');
+  const guides = JSON.parse(readFileSync(new URL('./fixtures/buddy-guides.json', import.meta.url), 'utf8'));
+  const { fetchGuide, lookupReference, polishGuide, saveFixLocation } = await import('../lib/buddy-api.ts');
+  const { causeTone, pointerText, repoLink, stepOriginLabel } = await import('../lib/buddy-model.ts');
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push([url, options.method ?? 'GET', options.headers, options.body]);
+    if (url.endsWith('/fix-locations')) return json({ instance_control_id: '090001000001', location_key: 'user.ab12cd34ef', version: 1, status: 'active' }, 201);
+    if (url.endsWith('/polish')) return json({ instance_control_id: '090001000001', source: 'rules', message: 'AI 문장 다듬기가 꺼져 있어 원래 문장을 보여 드려요.', steps: [] });
+    if (url.endsWith('/buddy/references')) return json({ kind: 'prowler', id: 's3_bucket_public_access', status: 'disabled', message: '꺼져 있어요', outbound: null, source_label: 'Prowler Hub' });
+    return json(guides['SNS-C-01']);
+  };
+  const guide = await fetchGuide('090001000001');
+  assert.equal(guide.problems[0].cause, 'violation');
+  const nacl = guide.fix_locations.find(location => location.pointer.type === 'repo');
+  assert.equal(pointerText(nacl), 'infra/lib/platform-stack.ts › ChibboFoundationStack › Vpc');
+  assert.match(repoLink(nacl), /^https:\/\/github\.com\/whs4-GapZer0\/virtual_chibbo\/blob\/[0-9a-f]{40}\/infra\/lib\/platform-stack\.ts$/);
+  assert.equal(repoLink({ pointer: { type: 'repo', path: '../secrets' }, repo: nacl.repo }), null);
+  assert.equal(pointerText({ pointer: { type: 'grc_setting', store: 'security-connectors', keys: ['NETBOX_API_URL'] } }), 'security-connectors › NETBOX_API_URL');
+  assert.deepEqual(['violation', 'config_missing', 'evidence_due'].map(causeTone), ['fail', 'pending', 'neutral']);
+  assert.equal(stepOriginLabel('location:test.sns-c-01.nacl'), '우리 지도');
+  assert.equal((await polishGuide('090001000001')).source, 'rules');
+  assert.equal((await lookupReference('prowler', 's3_bucket_public_access')).status, 'disabled');
+  assert.equal(calls.at(-1)[3], JSON.stringify({ id: 'prowler:s3_bucket_public_access' }));
+  await saveFixLocation('090001000001', { base_version: 0, kind: 'external', title: '콘솔', change: '확인', pointer: { type: 'external', system: 'AWS' } }, 'key-1');
+  assert.equal(calls.at(-1)[2]['Idempotency-Key'], 'key-1');
+  globalThis.fetch = async () => json({ ...guides['SNS-C-01'], fix_locations: [{ ...nacl, repo: { ...nacl.repo, url: 'javascript:alert(1)' } }] });
+  await assert.rejects(fetchGuide('090001000001'), /확인하지 못해/);
+  await assert.rejects(fetchGuide('../x'), /찾지 못했어요/);
+});
+
+test('every deck guide parses, and feed items carry a guide action', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { buddyGuide, buddyItem } = await import('../lib/buddy-api.ts');
+  const guides = JSON.parse(readFileSync(new URL('./fixtures/buddy-guides.json', import.meta.url), 'utf8'));
+  for (const [key, guide] of Object.entries(guides)) assert.equal(buddyGuide.safeParse(guide).success, true, key);
+  assert.equal(buddyItem.safeParse(item('x', 1, { actions: [{ type: 'open' }, { type: 'guide', target_id: '090001000001' }, { type: 'draft', draft: 'exception_from_alert', target_id: '200000000001' }] })).success, true);
+  assert.equal(buddyItem.safeParse(item('x', 1, { actions: [{ type: 'guide', target_id: '../1' }] })).success, false);
 });

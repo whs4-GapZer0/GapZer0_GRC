@@ -1,4 +1,4 @@
-import type { BuddyDraft, BuddyFeed, BuddyItem } from "./buddy-api";
+import type { BuddyDraft, BuddyFeed, BuddyFixLocation, BuddyGuide, BuddyItem } from "./buddy-api";
 
 /** Pure view rules for 비서냥: mood, what to announce, and draft bodies. */
 
@@ -85,7 +85,9 @@ export function draftBody(draft: BuddyDraft, values: Record<string, string>): Re
       body[field.name] = value;
     } else {
       const text = value.trim();
-      if (!text) throw new Error(`${field.label}을 비워 둘 수 없어요.`);
+      const required = field.required_when ? (values[field.required_when.field] ?? "") === field.required_when.value : !field.optional;
+      if (!text && !required) { delete body[field.name]; continue; }
+      if (!text) throw new Error(`${field.label}${objectParticle(field.label)} 적어 주세요.`);
       if (field.max && text.length > field.max) throw new Error(`${field.label}은 ${field.max}자 이하로 적어 주세요.`);
       body[field.name] = text;
     }
@@ -94,7 +96,14 @@ export function draftBody(draft: BuddyDraft, values: Record<string, string>): Re
 }
 
 export const draftLabels: Record<BuddyDraft["kind"], string> = {
-  issue_from_alert: "개선과제 초안", issue_start: "조치 시작 초안", retest_request: "재시험 요청 초안", evidence_request: "증적 요청 초안",
+  issue_from_alert: "개선과제 초안", exception_from_alert: "예외 검토 초안", issue_start: "조치 시작 초안",
+  retest_request: "재시험 요청 초안", evidence_request: "증적 요청 초안",
+};
+
+/** Button text for a draft action, by what it will register. */
+export const draftActionLabels: Record<BuddyDraft["kind"], string> = {
+  issue_from_alert: "개선과제로 넘기기", exception_from_alert: "예외로 검토하기", issue_start: "조치 시작하기",
+  retest_request: "재시험 요청하기", evidence_request: "증적 요청하기",
 };
 
 /** 을/를 by the last syllable's final consonant: "개선과제를", "조치 시작을". */
@@ -125,4 +134,71 @@ export function readSeen(storage: Pick<Storage, "getItem"> | null, scopeKey: str
 
 export function writeSeen(storage: Pick<Storage, "setItem"> | null, scopeKey: string, feed: BuddyFeed): void {
   try { storage?.setItem(`${SEEN_KEY}:${scopeKey}`, JSON.stringify(feed.items.map(item => item.id).slice(0, 50))); } catch { /* per-viewer convenience only */ }
+}
+
+/* ── 길잡이 ─────────────────────────────────────────────────────────────── */
+
+export type CauseTone = "fail" | "pending" | "neutral";
+
+/** Real failures are red; anything about reaching a source is "보류" amber; deadlines are neutral. */
+export function causeTone(cause: string): CauseTone {
+  if (["violation", "evidence_missing", "evidence_rejected", "evidence_expired", "deadline_overdue"].includes(cause)) return "fail";
+  if (["config_missing", "permission_denied", "network_unreachable", "source_absent", "source_stale", "scope_incomplete", "format_error", "unknown", "checklist_unchecked"].includes(cause)) return "pending";
+  return "neutral";
+}
+
+export const verifyLabels: Record<BuddyGuide["verify"]["how"], string> = {
+  collection: "다음 자동 수집", reupload: "같은 이름으로 다시 올리기", checklist: "체크리스트 저장", retest: "재시험", evidence: "새 증적 검토",
+};
+
+export function stepOriginLabel(origin: string): string {
+  if (origin.startsWith("location:")) return "우리 지도";
+  if (origin.startsWith("ledger:")) return "관리대장 규칙";
+  if (origin.startsWith("source:")) return "수집 원천";
+  if (origin === "control") return "통제 플레이북";
+  return "원인별 기본";
+}
+
+/** Where exactly, in one line: a repository path and construct, a Drive file and tab, a console screen or setting keys. */
+export function pointerText(location: Pick<BuddyFixLocation, "pointer">): string {
+  const p = location.pointer;
+  if (p.type === "repo") return [p.path, p.class, p.construct, p.property].filter(Boolean).join(" › ");
+  if (p.type === "drive") return [p.file, p.tab && `${p.tab} 탭`, p.columns?.length ? `${p.columns.join(", ")} 열` : ""].filter(Boolean).join(" › ");
+  if (p.type === "external") return [p.system, p.screen, p.item].filter(Boolean).join(" › ");
+  return [p.store, p.keys?.join(", ")].filter(Boolean).join(" › ");
+}
+
+/** A GitHub link to the file at the reviewed commit, only for repo pointers with a known repository. */
+export function repoLink(location: Pick<BuddyFixLocation, "pointer" | "repo">): string | null {
+  const { pointer, repo } = location;
+  if (pointer.type !== "repo" || !pointer.path || !repo || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repo.url)) return null;
+  if (!/^[\w./-]{1,200}$/.test(pointer.path) || pointer.path.includes("..")) return null;
+  return `${repo.url}/blob/${repo.commit}/${pointer.path}`;
+}
+
+export function seoulDateTime(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Seoul" }).format(date);
+}
+
+export const MOTION_KEY = "gapzero.buddy.motion.v1";
+export const FISH_KEY = "gapzero.buddy.fish.v1";
+
+/** Per-viewer conveniences; anything unreadable falls back to the calm default. */
+export function readPreference(storage: Pick<Storage, "getItem"> | null, key: string, fallback: boolean): boolean {
+  try {
+    const raw = storage?.getItem(key);
+    return raw === "1" ? true : raw === "0" ? false : fallback;
+  } catch { return fallback; }
+}
+
+export function writePreference(storage: Pick<Storage, "setItem"> | null, key: string, value: boolean): void {
+  try { storage?.setItem(key, value ? "1" : "0"); } catch { /* per-viewer convenience only */ }
+}
+
+/** The element on this page the cat can point at for an item, if any. */
+export function buddyTargetFor(item: Pick<BuddyItem, "control"> | null): string | null {
+  return item?.control.id ? `control:${item.control.id}` : null;
 }

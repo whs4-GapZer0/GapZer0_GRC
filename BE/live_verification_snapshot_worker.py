@@ -17,7 +17,7 @@ from gapzero.retests.service import run_pending_automated_retests
 from gapzero.verification import connector_evidence
 from gapzero.verification.connectors import dependency_track_bom
 from gapzero.verification.sheet_documents import source_evidence_context, sync_documents
-from gapzero.verification.snapshots import index_missing_snapshot_sources, run_criteria_recollections, run_due_snapshots
+from gapzero.verification.snapshots import index_missing_snapshot_findings, index_missing_snapshot_sources, run_criteria_recollections, run_due_snapshots
 
 
 def parse_time(value: str | None) -> datetime | None:
@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as error:  # noqa: BLE001 - reported; the snapshots above are already committed
             created.append({"error": type(error).__name__, "detail": str(error)[:300], "source": "criteria_recollection"})
     source_index: dict[str, int] | None = None
+    finding_index: dict[str, int] | None = None
     index_errors: list[dict[str, str]] = []
     if not args.only_instance_rules:
         # Derived 사내 관리 index of older snapshots; never blocks collection.
@@ -118,6 +119,12 @@ def main(argv: list[str] | None = None) -> int:
                 source_index = index_missing_snapshot_sources(connection)
         except Exception as error:  # noqa: BLE001 - reported, the snapshots above are already committed
             index_errors.append({"source": "snapshot_source_index", "error": type(error).__name__, "detail": str(error)[:300]})
+        # Derived 비서냥 길잡이 index of failed/inconclusive rows; never blocks collection.
+        try:
+            with db.transaction() as connection:
+                finding_index = index_missing_snapshot_findings(connection)
+        except Exception as error:  # noqa: BLE001 - reported, the snapshots above are already committed
+            index_errors.append({"source": "snapshot_finding_index", "error": type(error).__name__, "detail": str(error)[:300]})
     snapshot_errors = [item for item in created if "error" in item]
     document_errors = [
         {
@@ -139,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({
         "created": snapshots, "count": len(snapshots), "errors": errors, "retests": retests, "documents": documents,
         "source_index": source_index,
+        "finding_index": finding_index,
         "dependency_track_bom": bom_sync,
         "connector_sources": [
             {"source": item["source"], "status": item["status"], "versions": len(item.get("versions") or {}),

@@ -52,15 +52,22 @@ function DraftForm({ draft, onClose, onApproved }: { draft: BuddyDraft; onClose:
           {draft.fields.map(field => {
             const value = values[field.name] ?? field.value;
             const set = (next: string) => setValues(current => ({ ...current, [field.name]: next }));
+            const hintId = field.hint ? `buddy-draft-hint-${field.name}` : undefined;
+            const required = field.required_when ? (values[field.required_when.field] ?? "") === field.required_when.value : !field.optional;
+            if (field.required_when && !required) return null;
+            const rows = field.name === "note" ? 3 : field.name === "description" ? 7 : 4;
             return (
-              <FormField key={field.name} label={field.label}>
-                {field.type === "textarea" ? <Textarea rows={field.name === "note" ? 3 : 7} maxLength={field.max} value={value} onChange={event => set(event.target.value)} />
-                  : field.type === "select" ? (
-                    <NativeSelect value={value} onChange={event => set(event.target.value)}>
-                      {field.options?.map(option => <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>)}
-                    </NativeSelect>)
-                  : <Input type={field.type === "date" ? "date" : "text"} maxLength={field.max} value={value} onChange={event => set(event.target.value)} />}
-              </FormField>
+              <div key={field.name} className="grid gap-1.5">
+                <FormField label={field.label}>
+                  {field.type === "textarea" ? <Textarea rows={rows} maxLength={field.max} value={value} aria-describedby={hintId} aria-required={required || undefined} onChange={event => set(event.target.value)} />
+                    : field.type === "select" ? (
+                      <NativeSelect value={value} onChange={event => set(event.target.value)}>
+                        {field.options?.map(option => <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>)}
+                      </NativeSelect>)
+                    : <Input type={field.type === "date" ? "date" : "text"} maxLength={field.max} value={value} aria-describedby={hintId} onChange={event => set(event.target.value)} />}
+                </FormField>
+                {field.hint && <p id={hintId} className="text-xs text-muted-foreground">{field.hint}</p>}
+              </div>
             );
           })}
         </fieldset>

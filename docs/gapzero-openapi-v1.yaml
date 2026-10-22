@@ -412,6 +412,45 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/references:
+    post:
+      tags: [Buddy]
+      operationId: lookupBuddyReference
+      summary: 공개 식별자 조회 — CVE(NVD), GHSA(OSV), CWE(MITRE), Prowler 점검(Prowler Hub)
+      description: |
+        Only a templated URL with a strictly matched public identifier leaves, to one allowlisted host per kind
+        (services.nvd.nist.gov, api.osv.dev, cwe-api.mitre.org, hub.prowler.com), with no redirects, a 3 MB cap and a
+        deadline. The response names the host and the exact path sent. Inbound text keeps fixed fields only, with
+        markup and instruction-like sentences removed; links only to allowlisted documentation hosts, https only.
+        Results are cached per identifier for 7 days. The daily per-person limit is shared with CVE research.
+        Unknown identifiers are not asked again for 6 hours; a failing host pauses for 10 minutes (30 after
+        403/429/503). External lookup requires GAPZERO_BUDDY_WEB_RESEARCH=true and the source in
+        GAPZERO_BUDDY_REFERENCE_SOURCES (osv, mitre, prowler_hub); otherwise only cached or labelled fixture results.
+        Prowler Hub content is Apache-2.0 and is shown with that attribution.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id]
+              properties:
+                id:
+                  type: string
+                  minLength: 5
+                  maxLength: 160
+                  pattern: '^(cve|ghsa|cwe|prowler):'
+                  description: kind-prefixed public identifier, e.g. prowler:s3_bucket_public_access, cwe:798
+      responses:
+        '200': {description: Lookup result or a status explaining why nothing was looked up}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /buddy/drafts:
     post:
       tags: [Buddy]
@@ -429,13 +468,141 @@ paths:
               additionalProperties: false
               required: [kind, target_id]
               properties:
-                kind: {type: string, enum: [issue_from_alert, issue_start, retest_request, evidence_request]}
+                kind: {type: string, enum: [issue_from_alert, exception_from_alert, issue_start, retest_request, evidence_request]}
                 target_id: {type: string, pattern: '^[0-9]{12}$'}
       responses:
         '200': {description: Draft request for an existing write API, requires_approval is always true}
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/guide/{instanceControlId}:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Buddy]
+      operationId: getBuddyControlGuide
+      summary: 길잡이 — 우리 환경에서 왜 실패했는지, 어디를 어떻게 고치는지, 어떻게 다시 확인되는지
+      description: |
+        Read-only. Problems come from the snapshot finding index (0044), manual checklists, evidence and
+        workflow records; steps come from the organization's fix-location map and reviewed playbooks.
+        Observation text and fix locations are internal and are never sent outside or to a model.
+      responses:
+        '200':
+          description: Guide for one Instance Control
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyGuide' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/guide/{instanceControlId}/fix-locations:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Buddy]
+      operationId: saveBuddyFixLocation
+      summary: 고칠 곳 지도 — 이 인스턴스의 고칠 곳을 덮어쓰기·추가·숨기기(버전이 남음)
+      description: |
+        Only the Instance Control's assignee. Appends a version for this instance; base_version must equal
+        the version the editor saw (0 for a default or a new location), otherwise 409.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_version]
+              properties:
+                location_key: {type: string, pattern: '^[a-z0-9][a-z0-9.-]{2,80}$', description: Omit to add a new location}
+                base_version: {type: integer, minimum: 0}
+                status: {type: string, enum: [active, retired]}
+                kind: {type: string, enum: [iac, app_ci, repo_governance, ledger, external, grc_setting, procedure]}
+                match:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    source: {type: string, maxLength: 200}
+                    cause: {type: string}
+                    rule_id: {type: string, maxLength: 200}
+                title: {type: string, maxLength: 80}
+                pointer: {type: object, description: 'repo {path, class, construct, property} | drive {file, tab, columns} | external {system, screen, item} | grc_setting {store, keys}'}
+                change: {type: string, maxLength: 240}
+                route: {type: string, maxLength: 160}
+                asset: {type: string, pattern: '^A-[0-9]{2}$'}
+                note: {type: string, maxLength: 240}
+      responses:
+        '201':
+          description: Saved version
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  instance_control_id: {type: string}
+                  location_key: {type: string}
+                  version: {type: integer}
+                  status: {type: string, enum: [active, retired]}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /buddy/guide/{instanceControlId}/polish:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Buddy]
+      operationId: polishBuddyGuide
+      summary: 쉬운 말로 보기 — 검토된 표준 단계 문장만 AI가 다듬음(값·고칠 곳은 보내지 않음)
+      description: |
+        The model sees only the reviewed playbook template of each standard step, with every Latin-script run,
+        number and placeholder replaced by an opaque token; the organization's own fix-location steps are never
+        sent. A rewording is used only if it keeps every token, adds no number, link or judgment and stays short;
+        otherwise that step keeps the rules text. Returns source "rules" when AI is off or over its limit.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '200':
+          description: Steps with the reworded text where accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [instance_control_id, source, steps]
+                properties:
+                  instance_control_id: {type: string}
+                  source: {type: string, enum: [ai, rules]}
+                  message: {type: string}
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        order: {type: integer}
+                        text: {type: string}
+                        original: {type: string}
+                        polished: {type: boolean}
+                        origin: {type: string}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
         '503':
           description: Operational DB unavailable
@@ -2278,6 +2445,40 @@ components:
       description: Canonical resource or job URL
       schema: { type: string, format: uri-reference }
   schemas:
+    BuddyGuide:
+      type: object
+      required: [instance_control_id, control, status, headline, problems, steps, verify, fix_locations, criteria, references, actions, freshness]
+      properties:
+        instance_control_id: {type: string}
+        control: {type: object}
+        status: {type: object, description: state (failed|inconclusive|blocked|passed|untested), label, assignee, can_execute}
+        headline: {type: string}
+        problems:
+          type: array
+          items:
+            type: object
+            properties:
+              cause: {type: string, enum: [violation, config_missing, permission_denied, network_unreachable, source_stale, source_absent, evidence_missing, format_error, scope_incomplete, checklist_unchecked, evidence_rejected, evidence_expired, evidence_due, deadline_overdue, retest_due, exception_review, unknown]}
+              label: {type: string}
+              count: {type: integer}
+              rows: {type: array, items: {type: object}}
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              order: {type: integer}
+              text: {type: string}
+              origin: {type: string}
+              cause: {type: string}
+              location_key: {type: string, nullable: true}
+        verify: {type: object}
+        fix_locations: {type: array, items: {type: object}}
+        criteria: {type: array, items: {type: object}}
+        references: {type: array, items: {type: object}}
+        actions: {type: array, items: {type: object}}
+        change_note: {type: string}
+        freshness: {type: object}
     BuddyFeed:
       type: object
       required: [scope, data_as_of, mood, headline, top_line, counts, items, effect, unavailable_sources, fingerprint]

@@ -1,4 +1,5 @@
-"""HTTP surface of 비서냥. All four operations are reads for the caller.
+"""HTTP surface of 비서냥. Every operation is a read for the caller except
+saving the organization's fix-location map (guide/handlers.py).
 
 The feed is polled; its weak ETag lets an unchanged feed answer 304 without
 a body. Research and drafts are POST because they take a body, not because
@@ -23,15 +24,17 @@ from .narrator import narrate
 from .priority import build_feed
 from .prefetch import schedule
 from .research import CveResearcher, ResearchSettings
+from .references import ReferenceResearcher, enabled_sources
 from .signals import PostgresBuddyReader
+from .guide import handlers as guide_handlers
 
 
 def _db_errors(handler: Callable[[], Any]) -> Callable[[], Any]:
     """A database outage is a 503 the cat can explain, not an unhandled 500."""
     @wraps(handler)
-    def run():
+    def run(*args: Any, **kwargs: Any):
         try:
-            return handler()
+            return handler(*args, **kwargs)
         except psycopg.Error as error:
             current_app.logger.warning("buddy database unavailable (%s)", type(error).__name__)
             raise ApiProblem(503, "BUDDY_DATA_UNAVAILABLE", "운영 DB를 읽지 못했어요. 잠시 뒤 다시 확인할게요.") from None
@@ -129,6 +132,26 @@ def post_research():
     return response
 
 
+def _reference_researcher() -> ReferenceResearcher:
+    return _component("BUDDY_REFERENCE_RESEARCHER", lambda: ReferenceResearcher(
+        cve=_researcher(), fixture_dir=str(current_app.config.get("BUDDY_REFERENCE_FIXTURE_DIR", "") or "")))
+
+
+@_db_errors
+def post_reference():
+    """Look up one public identifier (CVE, GHSA, CWE or Prowler check) shown in a guide."""
+    principal = _principal()
+    body = _body({"id"}, {"id"})
+    value = body["id"]
+    if not isinstance(value, str) or not value.strip() or len(value) > 160:
+        raise ApiProblem(422, "BUDDY_INVALID_REQUEST", "공개 식별자를 넣어 주세요.")
+    settings = ResearchSettings.load(current_app.config)
+    result = _reference_researcher().lookup(principal["actor_id"], value, settings, enabled_sources(current_app.config))
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _narrate(principal: dict[str, Any]) -> Callable[[list[dict[str, Any]]], dict[str, Any]]:
     from gapzero.ai_assist.config import Settings
     from gapzero.ai_assist.provider import OpenAIResponsesProvider
@@ -152,7 +175,7 @@ def post_ask():
     reply = answer(question, principal=principal, feed=lambda: _feed(principal, "mine"),
                    research=lambda text: _research(principal, text),
                    lookup=_component("BUDDY_LOOKUP", ControlLookup), narrate=_narrate(principal),
-                   org_terms=_org_terms(principal))
+                   org_terms=_org_terms(principal), guide=lambda control_id: guide_handlers.guide_for(principal, control_id))
     response = jsonify(reply)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -170,4 +193,10 @@ def post_draft():
     return response
 
 
-HANDLERS = {"getBuddyFeed": get_feed, "askBuddy": post_ask, "researchBuddyCve": post_research, "draftBuddyAction": post_draft}
+HANDLERS = {
+    "getBuddyFeed": get_feed, "askBuddy": post_ask, "researchBuddyCve": post_research, "draftBuddyAction": post_draft,
+    "lookupBuddyReference": post_reference,
+    "getBuddyControlGuide": _db_errors(guide_handlers.get_guide),
+    "saveBuddyFixLocation": _db_errors(guide_handlers.save_fix_location),
+    "polishBuddyGuide": _db_errors(guide_handlers.polish_guide),
+}

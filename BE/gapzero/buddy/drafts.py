@@ -6,6 +6,7 @@ read-only, so drafting cannot change a business record (OWASP LLM03).
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -15,9 +16,14 @@ from gapzero.errors import ApiProblem
 from .connection import connect
 from .guards import cve_ids, normalize
 
+LOG = logging.getLogger("gapzero.buddy")
+
 KST = timezone(timedelta(hours=9))
 SLA_DAYS = {"critical": 7, "high": 14, "medium": 30, "low": 60}
-DRAFT_KINDS = {"issue_from_alert", "issue_start", "retest_request", "evidence_request"}
+DRAFT_KINDS = {"issue_from_alert", "exception_from_alert", "issue_start", "retest_request", "evidence_request"}
+EXCEPTION_REVIEW_DAYS = 30
+EXCEPTION_EXPIRY_DAYS = 90
+EXCEPTION_TYPES = [{"value": "risk_acceptance", "label": "위험 수용"}, {"value": "compensating_control", "label": "보완 통제로 대신함"}]
 SEVERITY_LABELS = {"critical": "매우 높음", "high": "높음", "medium": "보통", "low": "낮음"}
 SEVERITY_OPTIONS = [{"value": "critical", "label": "매우 높음"}, {"value": "high", "label": "높음"},
                     {"value": "medium", "label": "보통"}, {"value": "low", "label": "낮음"}]
@@ -32,6 +38,24 @@ CONTROL = """
     LEFT JOIN LATERAL (SELECT r.evidence_requirements, r.implementation_guidance FROM catalog.common_control_revisions r
                        WHERE r.common_control_id = cc.id ORDER BY r.id DESC LIMIT 1) rev ON true
     WHERE c.id = %s"""
+
+
+def description(summary: str, found: list[str], plan: dict[str, Any], *, exception: bool = False) -> str:
+    """Issue or exception body: what failed, the guide's steps and fix locations, and the re-check."""
+    steps = list(plan.get("steps") or [])
+    if not steps:
+        steps = ["실패 원인과 영향 범위를 확인합니다.",
+                 f"{', '.join(found[:3])} 벤더 패치를 적용합니다(비서냥 길잡이의 공개 정보 참고)." if found
+                 else "통제 기준에 맞게 설정이나 절차를 고칩니다."]
+    verify = plan.get("verify") or "조치 후 재시험을 요청합니다."
+    lines = ["검증 실패 내용", summary[:1500] or "실패 요약이 없어요. 시험 탭에서 원본 결과를 확인하세요.", "",
+             "예외 기간 안에 할 근본 조치(초안)" if exception else "조치 계획(초안)"]
+    lines += [f"{index}. {text}" for index, text in enumerate(steps, start=1)]
+    lines.append(f"{len(steps) + 1}. 확인: {verify}")
+    if plan.get("places"):
+        lines += ["", "고칠 곳"] + [f"- {place}" for place in plan["places"]]
+    lines += ["", "비서냥 초안을 담당자가 확인해 등록했어요."]
+    return "\n".join(lines)[:10000]
 
 
 def end_of_day(day) -> str:
@@ -63,12 +87,72 @@ class DraftWriter:
                 assignee = draft.pop("_assignee", None)
                 cursor.execute("SELECT id, display_name FROM iam.users WHERE id = %s", (assignee,))
                 person = cursor.fetchone()
+        described = draft.pop("_description", None)
+        if described is not None:
+            plan = self._plan(principal, draft["control"]["id"])
+            text = description(described["summary"], described["found"], plan, exception=kind == "exception_from_alert")
+            draft["request"]["body"]["description"] = text
+            for field in draft["fields"]:
+                if field["name"] == "description":
+                    field["value"] = text
+            if plan["steps"]:
+                draft["basis"].append("조치 단계: 비서냥 길잡이(고칠 곳 지도와 검토된 플레이북)")
         draft["assignee"] = {"id": assignee, "display_name": (person or {}).get("display_name") or "담당 미지정"}
         draft["can_execute"] = bool(assignee) and assignee == principal.get("actor_id")
         draft["requires_approval"] = True
         draft["generated_at"] = now.isoformat()
         draft["kind"] = kind
         return draft
+
+    def _plan(self, principal: dict[str, Any], control_id: str) -> dict[str, Any]:
+        """The guide's steps, fix locations and re-check, for the draft description. Optional."""
+        try:
+            from .guide import engine
+            from .guide.context import GuideReader
+
+            guide = engine.build(GuideReader(self.connection_factory).read(principal, control_id), principal)
+        except Exception as error:  # noqa: BLE001 - a draft without a plan is still a draft
+            LOG.info("buddy draft plan unavailable (%s)", type(error).__name__)
+            return {"steps": [], "places": [], "verify": ""}
+        used = {step.get("location_key") for step in guide["steps"]}
+        places = [f"{item['title']} ({item.get('kind_label') or item['kind']})" for item in guide["fix_locations"]
+                  if item["location_key"] in used][:4]
+        return {"steps": [" ".join(step["text"].split()) for step in guide["steps"]][:6], "places": places,
+                "verify": guide["verify"]["text"]}
+
+    def _alert(self, cursor, alert_id: str, instances: set[str]) -> tuple[dict[str, Any], dict[str, Any], str, list[str]] | None:
+        cursor.execute("""SELECT a.id, a.instance_control_id, a.title, a.finding_summary, a.resolution_state
+            FROM workflow.verification_alerts a WHERE a.id = %s""", (alert_id,))
+        alert = cursor.fetchone()
+        if not alert:
+            return None
+        control = self._control(cursor, alert["instance_control_id"], instances)
+        if not control:
+            return None
+        if alert["resolution_state"] != "open":
+            raise ApiProblem(409, "BUDDY_DRAFT_STALE", "이미 처리된 실패예요. 새로고침해 볼게요.")
+        # Automated runs record a count; the reasons are in the finding index (0044).
+        cursor.execute("""SELECT f.summary FROM testing.live_verification_snapshot_findings f
+                          JOIN workflow.verification_alerts a ON a.source_id = f.test_run_id
+                          WHERE a.id = %s AND f.judgment = 'failed' ORDER BY f.ordinal LIMIT 5""", (alert_id,))
+        indexed = [row["summary"] for row in cursor.fetchall()]
+        summary = normalize(" / ".join(indexed) if indexed else (alert["finding_summary"] or ""))
+        return alert, control, summary, cve_ids(summary + " " + (alert["title"] or ""))
+
+    @staticmethod
+    def _severity(cursor, found: list[str]) -> str:
+        severity = "medium"
+        if found:
+            cursor.execute("SELECT payload FROM buddy.cve_cache WHERE cve_id = ANY(%s)", (found,))
+            for row in cursor.fetchall():
+                facts = (row["payload"] or {}).get("summary") or {}
+                score = facts.get("score") or 0
+                candidate = "critical" if facts.get("kev") or score >= 9 else "high" if score >= 7 else "medium"
+                if SLA_DAYS[candidate] < SLA_DAYS[severity]:
+                    severity = candidate
+            if severity == "medium":
+                severity = "high"
+        return severity
 
     def _control(self, cursor, control_id: str, instances: set[str]) -> dict[str, Any] | None:
         cursor.execute(CONTROL, (control_id,))
@@ -81,56 +165,72 @@ class DraftWriter:
                 "instance_id": row["instance_id"], "instance_name": row["instance_name"]}
 
     def _issue_from_alert(self, cursor, alert_id: str, now: datetime, instances: set[str]) -> dict[str, Any] | None:
-        cursor.execute("""SELECT a.id, a.instance_control_id, a.title, a.finding_summary, a.resolution_state
-            FROM workflow.verification_alerts a WHERE a.id = %s""", (alert_id,))
-        alert = cursor.fetchone()
-        if not alert:
+        found_alert = self._alert(cursor, alert_id, instances)
+        if found_alert is None:
             return None
-        control = self._control(cursor, alert["instance_control_id"], instances)
-        if not control:
-            return None
-        if alert["resolution_state"] != "open":
-            raise ApiProblem(409, "BUDDY_DRAFT_STALE", "이미 처리된 실패예요. 새로고침해 볼게요.")
-        summary = normalize(alert["finding_summary"] or "")
-        found = cve_ids(summary + " " + (alert["title"] or ""))
-        severity = "medium"
-        if found:
-            cursor.execute("SELECT payload FROM buddy.cve_cache WHERE cve_id = ANY(%s)", (found,))
-            for row in cursor.fetchall():
-                facts = (row["payload"] or {}).get("summary") or {}
-                score = facts.get("score") or 0
-                candidate = "critical" if facts.get("kev") or score >= 9 else "high" if score >= 7 else "medium"
-                if SLA_DAYS[candidate] < SLA_DAYS[severity]:
-                    severity = candidate
-            if severity == "medium":
-                severity = "high"
+        alert, control, summary, found = found_alert
+        severity = self._severity(cursor, found)
         due = (now.astimezone(KST) + timedelta(days=SLA_DAYS[severity])).date()
         # Titles travel further than descriptions (lists, notifications): name the control or the
         # public CVE, never a host or address copied from the finding.
         headline = ", ".join(found[:2]) if found else control["control_title"]
         title = f"[{control['control_key']}] {headline} 조치"[:300]
-        fix_line = (f"2. {', '.join(found[:3])} 벤더 패치를 적용합니다(비서냥 '방법 찾기' 참고)." if found
-                    else "2. 통제 기준에 맞게 설정이나 절차를 고칩니다.")
-        description = "\n".join([
-            "검증 실패 내용", summary[:1500] or "실패 요약이 없어요. 시험 탭에서 원본 결과를 확인하세요.", "",
-            "조치 계획(초안)", "1. 실패 원인과 영향 범위를 확인합니다.", fix_line, "3. 조치 후 재시험을 요청합니다.", "",
-            "비서냥 초안을 담당자가 확인해 등록했어요.",
-        ])[:10000]
+        text = description(summary, found, {"steps": [], "places": [], "verify": ""})
         body = {"instance_control_id": control["control_id"], "alert_id": alert["id"], "severity": severity,
-                "title": title, "description": description, "due_at": end_of_day(due)}
+                "title": title, "description": text, "due_at": end_of_day(due)}
         if control["assignee_id"]:
             body["owner_id"] = control["assignee_id"]
         return {
             "_assignee": control["assignee_id"], "control": self._control_json(control),
+            "_description": {"summary": summary, "found": found},
             "title": "개선과제 초안", "summary": "실패를 개선과제로 넘겨 기한과 담당자를 정해요.",
             "request": {"method": "POST", "path": "/issues", "body": body},
             "fields": [
                 {"name": "title", "label": "제목", "type": "text", "value": title, "max": 300},
                 {"name": "severity", "label": "심각도", "type": "select", "value": severity, "options": SEVERITY_OPTIONS},
                 {"name": "due_at", "label": "개선 기한", "type": "date", "value": due.isoformat()},
-                {"name": "description", "label": "내용", "type": "textarea", "value": description, "max": 10000},
+                {"name": "description", "label": "내용", "type": "textarea", "value": text, "max": 10000},
             ],
             "basis": [f"심각도 {SEVERITY_LABELS[severity]} → 기한 {SLA_DAYS[severity]}일(비서냥 기본 규칙)"] + ([f"근거 CVE: {', '.join(found[:3])}"] if found else []),
+        }
+
+    def _exception_from_alert(self, cursor, alert_id: str, now: datetime, instances: set[str]) -> dict[str, Any] | None:
+        """An exception is a decision to accept risk for a while; the reasons are the person's to write."""
+        found_alert = self._alert(cursor, alert_id, instances)
+        if found_alert is None:
+            return None
+        alert, control, summary, found = found_alert
+        severity = self._severity(cursor, found)
+        today = now.astimezone(KST).date()
+        review, expiry = today + timedelta(days=EXCEPTION_REVIEW_DAYS), today + timedelta(days=EXCEPTION_EXPIRY_DAYS)
+        headline = ", ".join(found[:2]) if found else control["control_title"]
+        title = f"[{control['control_key']}] {headline} 예외 검토"[:300]
+        text = description(summary, found, {"steps": [], "places": [], "verify": ""}, exception=True)
+        body = {"instance_control_id": control["control_id"], "alert_id": alert["id"], "severity": severity, "title": title,
+                "description": text, "exception_type": "risk_acceptance", "risk_rationale": "", "review_at": end_of_day(review),
+                "expiry_at": end_of_day(expiry)}
+        if control["assignee_id"]:
+            body["owner_id"] = control["assignee_id"]
+        return {
+            "_assignee": control["assignee_id"], "control": self._control_json(control),
+            "_description": {"summary": summary, "found": found},
+            "title": "예외 검토 초안", "summary": "지금 바로 고칠 수 없을 때, 기한을 정해 위험을 받아들이거나 보완 통제로 대신해요.",
+            "request": {"method": "POST", "path": "/exceptions", "body": body},
+            "fields": [
+                {"name": "exception_type", "label": "예외 종류", "type": "select", "value": "risk_acceptance", "options": EXCEPTION_TYPES},
+                {"name": "risk_rationale", "label": "예외 사유", "type": "textarea", "value": "", "max": 10000,
+                 "hint": "왜 지금 고칠 수 없는지, 그동안 어떤 위험을 받아들이는지 직접 적어 주세요."},
+                {"name": "compensating_controls", "label": "보완 통제", "type": "textarea", "value": "", "max": 10000, "optional": True,
+                 "required_when": {"field": "exception_type", "value": "compensating_control"},
+                 "hint": "보완 통제로 대신할 때 무엇으로 위험을 줄이는지 적어 주세요."},
+                {"name": "review_at", "label": "재검토일", "type": "date", "value": review.isoformat()},
+                {"name": "expiry_at", "label": "만료일", "type": "date", "value": expiry.isoformat()},
+                {"name": "title", "label": "제목", "type": "text", "value": title, "max": 300},
+                {"name": "severity", "label": "심각도", "type": "select", "value": severity, "options": SEVERITY_OPTIONS},
+                {"name": "description", "label": "내용", "type": "textarea", "value": text, "max": 10000},
+            ],
+            "basis": ["예외는 위험을 받아들이는 결정이라 사유와 보완 통제는 담당자가 직접 적어요",
+                      f"재검토 {EXCEPTION_REVIEW_DAYS}일 · 만료 {EXCEPTION_EXPIRY_DAYS}일(비서냥 기본 규칙)"],
         }
 
     def _issue_row(self, cursor, issue_id: str, instances: set[str]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:

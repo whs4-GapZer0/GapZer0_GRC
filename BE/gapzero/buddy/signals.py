@@ -59,7 +59,12 @@ SOURCES: dict[str, str] = {
     "alerts": SCOPED_CONTROLS + """
         SELECT a.id AS subject_id, s.*, s.control_assignee AS owner_id, a.title, 'failed' AS status,
                NULL::text AS severity, NULL::timestamptz AS due_at, a.detected_at AS since_at,
-               NULL::integer AS record_version, a.finding_summary AS detail
+               NULL::integer AS record_version,
+               -- The run's own summary is a count; the reasons live in the finding index (0044).
+               COALESCE((SELECT string_agg(f.summary, ' / ' ORDER BY f.ordinal)
+                         FROM (SELECT summary, ordinal FROM testing.live_verification_snapshot_findings
+                               WHERE test_run_id = a.source_id AND judgment = 'failed' ORDER BY ordinal LIMIT 3) f),
+                        a.finding_summary) AS detail
         FROM workflow.verification_alerts a JOIN scoped s ON s.control_id = a.instance_control_id
         WHERE a.resolution_state = 'open'
           AND NOT EXISTS (SELECT 1 FROM testing.test_runs p WHERE p.instance_control_id = a.instance_control_id
@@ -111,7 +116,10 @@ SOURCES: dict[str, str] = {
             SELECT DISTINCT ON (t.instance_control_id) t.id AS subject_id, s.*, s.control_assignee AS owner_id,
                    COALESCE(d.title, s.control_title) AS title, t.status, NULL::text AS severity,
                    NULL::timestamptz AS due_at, t.completed_at AS since_at, NULL::integer AS record_version,
-                   t.finding_summary AS detail
+                   COALESCE((SELECT string_agg(f.summary, ' / ' ORDER BY f.ordinal)
+                             FROM (SELECT summary, ordinal FROM testing.live_verification_snapshot_findings
+                                   WHERE test_run_id = t.id ORDER BY ordinal LIMIT 3) f),
+                            t.finding_summary) AS detail
             FROM testing.test_runs t JOIN scoped s ON s.control_id = t.instance_control_id
             LEFT JOIN testing.test_definition_revisions rev ON rev.id = t.test_definition_revision_id
             LEFT JOIN testing.test_definitions d ON d.id = rev.test_definition_id
@@ -152,7 +160,9 @@ pairs AS (
 )
 SELECT count(*) FILTER (WHERE passed_at IS NOT NULL) AS closed,
        count(*) FILTER (WHERE passed_at IS NULL) AS open,
-       avg(extract(epoch FROM passed_at - failed_at) / 86400.0) FILTER (WHERE passed_at IS NOT NULL) AS avg_days
+       avg(extract(epoch FROM passed_at - failed_at) / 86400.0) FILTER (WHERE passed_at IS NOT NULL) AS avg_days,
+       count(*) FILTER (WHERE passed_at >= (date_trunc('day', %(now)s AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'))
+           AS verified_today
 FROM pairs"""
 
 GUARD_TOTALS = """

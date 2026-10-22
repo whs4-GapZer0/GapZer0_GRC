@@ -8,10 +8,14 @@ const cveId = z.string().regex(/^CVE-\d{4}-\d{4,7}$/);
 /** Outside links are only ever https; the server upgrades them, the client refuses anything else. */
 const httpsUrl = z.string().max(500).url().regex(/^https:\/\/[^\s"'<>\\]+$/);
 
+export const draftKinds = ["issue_from_alert", "exception_from_alert", "issue_start", "retest_request", "evidence_request"] as const;
+const draftKind = z.enum(draftKinds);
+
 const action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open") }).strict(),
+  z.object({ type: z.literal("guide"), target_id: id }).strict(),
   z.object({ type: z.literal("research"), cve_id: cveId }).strict(),
-  z.object({ type: z.literal("draft"), draft: z.enum(["issue_from_alert", "issue_start", "retest_request", "evidence_request"]), target_id: id }).strict(),
+  z.object({ type: z.literal("draft"), draft: draftKind, target_id: id }).strict(),
 ]);
 
 export const buddyItem = z.object({
@@ -38,6 +42,7 @@ export const buddyFeed = z.object({
   effect: z.object({
     fail_to_pass_days: z.number().nullable(), fail_to_pass_closed: z.number().int(), still_failing: z.number().int(),
     overdue: z.number().int(), blocked_outbound: z.number().int(), redacted_inbound: z.number().int(), window_days: z.number().int(),
+    verified_today: z.number().int().nonnegative(),
   }).strict(),
   unavailable_sources: z.array(z.string()), fingerprint: z.string().regex(/^[0-9a-f]{32}$/),
 }).strict();
@@ -63,15 +68,17 @@ const draftField = z.object({
   name: z.string().regex(/^[a-z_]{1,40}$/), label: z.string().max(40), type: z.enum(["text", "textarea", "date", "select"]),
   value: z.string().max(10000), max: z.number().int().optional(),
   options: z.array(z.object({ value: z.string(), label: z.string() }).strict()).optional(),
+  hint: z.string().max(200).optional(), optional: z.boolean().optional(),
+  required_when: z.object({ field: z.string().regex(/^[a-z_]{1,40}$/), value: z.string().max(40) }).strict().optional(),
 }).strict();
 export const buddyDraft = z.object({
-  kind: z.enum(["issue_from_alert", "issue_start", "retest_request", "evidence_request"]),
+  kind: draftKind,
   title: z.string(), summary: z.string(), requires_approval: z.literal(true), can_execute: z.boolean(),
   assignee: z.object({ id: id.nullable(), display_name: z.string() }).strict(),
   control: z.object({ id, key: z.string(), title: z.string(), instance_id: id, instance_name: z.string() }).strict(),
   request: z.object({
     method: z.literal("POST"),
-    path: z.string().regex(/^\/(issues|evidence-requests)(\/\d{12}\/status-transitions)?$/),
+    path: z.string().regex(/^\/(issues|exceptions|evidence-requests)(\/\d{12}\/status-transitions)?$/),
     body: z.record(z.unknown()),
   }).strict(),
   fields: z.array(draftField).max(8), basis: z.array(z.string()).max(6), generated_at: z.string(),
@@ -81,12 +88,98 @@ const controlAnswer = z.object({
   id, key: z.string(), title: z.string(), instance_name: z.string(), latest_status: z.string().nullable(), latest_label: z.string(),
   completed_at: z.string().nullable(), open_issues: z.number().int(), open_alerts: z.number().int(), guidance: z.string(), href: localHref,
 }).strict();
+const guideSummary = z.object({
+  instance_control_id: id, headline: z.string().max(300), state: z.string().max(20), label: z.string().max(20),
+  first_steps: z.array(z.string().max(300)).max(3), verify: z.string().max(300),
+}).strict();
 export const buddyReply = z.object({
   intent: z.enum(["research", "control", "why", "due", "today", "thanks", "help"]), message: z.string(),
   kept_inside: z.array(z.string()), chips: z.array(z.string()),
   items: z.array(buddyItem).optional(), research: buddyResearch.optional(), controls: z.array(controlAnswer).optional(),
+  guide: guideSummary.optional(),
   narration: z.object({ source: z.enum(["ai", "rules"]), items: z.array(z.object({ id: z.string(), why: z.string().max(120) }).strict()) }).strict().optional(),
 }).strict();
+
+
+/* ── 길잡이 ─────────────────────────────────────────────────────────────── */
+
+const text = (max: number) => z.string().max(max);
+const findingRow = z.object({
+  source: text(200).nullable().optional(), target: text(300).nullable().optional(), summary: text(2000).nullable().optional(),
+  reference: text(500).nullable().optional(), judgment: text(20).nullable().optional(), severity: text(20).nullable().optional(),
+  rule_id: text(40).nullable().optional(), setup_keys: z.array(text(80)).max(12).optional(),
+});
+const problem = z.object({
+  cause: text(30), label: text(60), explain: text(400), count: z.number().int().nonnegative(), rows: z.array(findingRow).max(8),
+  sources: z.array(text(200)).max(20), setup_keys: z.array(text(80)).max(24), permissions: z.array(text(120)).max(12), rule_ids: z.array(text(40)).max(12),
+});
+const guideStep = z.object({ order: z.number().int(), text: text(600), origin: text(160), cause: text(30), location_key: text(90).nullable() });
+const pointer = z.object({
+  type: z.enum(["repo", "drive", "external", "grc_setting"]),
+  path: text(200).optional(), class: text(80).optional(), construct: text(120).optional(), property: text(80).optional(),
+  file: text(120).optional(), tab: text(80).optional(), columns: z.array(text(80)).max(12).optional(),
+  system: text(60).optional(), screen: text(160).optional(), item: text(160).optional(),
+  store: text(60).optional(), keys: z.array(text(80)).max(12).optional(),
+});
+export const fixKinds = ["iac", "app_ci", "repo_governance", "ledger", "external", "grc_setting", "procedure"] as const;
+const fixLocation = z.object({
+  location_key: text(90), control_key: text(20), kind: z.enum(fixKinds), kind_label: text(40), title: text(80), change: text(240),
+  pointer, match: z.object({ source: text(200).optional(), cause: text(30).optional(), rule_id: text(200).optional() }).optional(),
+  route: text(160).nullable().optional(), asset: text(8).nullable().optional(), note: text(240).nullable().optional(),
+  confidence: text(20).nullable().optional(), origin: z.enum(["default", "instance"]), version: z.number().int().nonnegative(),
+  repo: z.object({ name: text(80), url: httpsUrl, commit: z.string().regex(/^[0-9a-f]{7,40}$/) }).nullable().optional(),
+  updated_by: text(120).nullable().optional(), updated_at: z.string().nullable().optional(),
+});
+const reference = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("isms_p"), id: text(12), title: text(120) }),
+  z.object({ type: z.literal("public_id"), kind: z.enum(["cve", "ghsa", "cwe", "prowler"]), id: text(140), lookup: z.boolean() }),
+  z.object({ type: z.literal("link"), label: text(120), url: httpsUrl }),
+]);
+const guideAction = z.object({ type: z.literal("draft"), draft: draftKind, target_id: id });
+export const buddyGuide = z.object({
+  instance_control_id: id,
+  control: z.object({ id, key: text(20), title: text(300), domain: text(120), instance_id: id, instance_name: text(300) }),
+  status: z.object({
+    state: text(20), label: text(20), operational_state: text(40).nullable().optional(), judged_at: z.string().nullable(),
+    collection_mode: text(40).nullable().optional(), assignee: z.object({ id: id.nullable(), display_name: text(120) }),
+    can_execute: z.boolean(), findings_indexed: z.boolean().nullable(), omitted_count: z.number().int().nonnegative(),
+  }),
+  headline: text(400), problems: z.array(problem).max(17), steps: z.array(guideStep).max(12),
+  verify: z.object({ text: text(400), how: z.enum(["collection", "reupload", "checklist", "retest", "evidence"]), next_collection_at: z.string().nullable() }),
+  fix_locations: z.array(fixLocation).max(40),
+  criteria: z.array(z.object({ text: text(2000), origin: text(30), rule_id: text(80).nullable(), violated: z.boolean() })).max(40),
+  why_it_matters: text(2000), common_reasons: z.array(text(400)).max(12), impact: text(600).nullable().optional(),
+  prerequisites: z.array(text(400)).max(12), never: z.array(text(400)).max(12),
+  references: z.array(reference).max(30), actions: z.array(guideAction).max(4), change_note: text(4000),
+  freshness: z.object({ generated_at: z.string(), playbook_version: text(80), seed_commit: text(40).nullable().optional(), unavailable_sources: z.array(text(40)) }),
+});
+
+export const buddyReference = z.object({
+  kind: z.enum(["cve", "ghsa", "cwe", "prowler"]).nullable(), id: text(140).nullable(),
+  status: z.enum(["fresh", "cached", "fixture", "disabled", "rate_limited", "unavailable", "not_found", "blocked", "no_identifier"]),
+  message: text(300).optional(), source_label: text(40).optional(), source: text(20).optional(), fetched_at: z.string().optional(),
+  outbound: z.object({ host: z.enum(["services.nvd.nist.gov", "api.osv.dev", "cwe-api.mitre.org", "hub.prowler.com"]), sent: text(200) }).nullable().optional(),
+  title: text(400).optional(), summary: z.union([text(1300), z.record(z.unknown())]).optional(), severity: text(20).nullable().optional(),
+  steps: z.array(z.union([text(400), step])).max(12).optional(), recommendation: text(900).optional(), cli: text(300).optional(), iac: text(1600).optional(),
+  links: z.array(httpsUrl).max(6).optional(), page: httpsUrl.optional(), attribution: text(60).optional(), isms_p_mapped: z.boolean().optional(),
+  aliases: z.array(cveId).max(3).optional(), references: z.array(z.object({ url: httpsUrl, host: z.string(), tags: z.array(z.string()) })).optional(),
+});
+
+export const buddyPolish = z.object({
+  instance_control_id: id, source: z.enum(["ai", "rules"]), message: text(200).optional(),
+  steps: z.array(z.object({ order: z.number().int(), text: text(600), original: text(600), polished: z.boolean(), origin: text(160) })).max(12),
+});
+
+export type BuddyGuide = z.infer<typeof buddyGuide>;
+export type BuddyFixLocation = z.infer<typeof fixLocation>;
+export type BuddyGuideReference = z.infer<typeof reference>;
+export type BuddyReference = z.infer<typeof buddyReference>;
+export type BuddyPolish = z.infer<typeof buddyPolish>;
+export type FixLocationInput = {
+  location_key?: string; base_version: number; status?: "active" | "retired"; kind?: BuddyFixLocation["kind"];
+  title?: string; change?: string; route?: string; asset?: string; note?: string;
+  pointer?: Record<string, string | string[]>; match?: { source?: string; cause?: string; rule_id?: string };
+};
 
 export type BuddyFeed = z.infer<typeof buddyFeed>;
 export type BuddyItem = z.infer<typeof buddyItem>;
@@ -167,4 +260,29 @@ export async function researchCve(query: string): Promise<BuddyResearch> {
 export async function draftAction(kind: BuddyDraft["kind"], targetId: string): Promise<BuddyDraft> {
   if (!/^\d{12}$/.test(targetId)) throw new BuddyError(404, "초안을 만들 대상을 찾지 못했어요.");
   return parse(buddyDraft, await call("/buddy/drafts", jsonPost({ kind, target_id: targetId })));
+}
+
+const controlPath = (instanceControlId: string) => {
+  if (!/^\d{12}$/.test(instanceControlId)) throw new BuddyError(404, "통제 항목을 찾지 못했어요.");
+  return `/buddy/guide/${instanceControlId}`;
+};
+
+export async function fetchGuide(instanceControlId: string, signal?: AbortSignal): Promise<BuddyGuide> {
+  return parse(buddyGuide, await call(controlPath(instanceControlId), { signal }));
+}
+
+/** 쉬운 말로 보기: reviewed standard steps reworded; the rules text when AI is off or unsure. */
+export async function polishGuide(instanceControlId: string): Promise<BuddyPolish> {
+  return parse(buddyPolish, await call(`${controlPath(instanceControlId)}/polish`, jsonPost({}), 30_000));
+}
+
+export async function lookupReference(kind: NonNullable<BuddyReference["kind"]>, identifier: string): Promise<BuddyReference> {
+  return parse(buddyReference, await call("/buddy/references", jsonPost({ id: `${kind}:${identifier}` })));
+}
+
+export async function saveFixLocation(instanceControlId: string, body: FixLocationInput, idempotencyKey: string): Promise<{ location_key: string; version: number; status: string }> {
+  const init = jsonPost(body);
+  init.headers = { ...(init.headers as Record<string, string>), "Idempotency-Key": idempotencyKey };
+  const saved = await call(`${controlPath(instanceControlId)}/fix-locations`, init);
+  return parse(z.object({ instance_control_id: id, location_key: text(90), version: z.number().int(), status: z.enum(["active", "retired"]) }).strict(), saved);
 }

@@ -3,15 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { NyangMascot } from "@/components/buddy/nyang-mascot";
+import { NyangMascot, nyangBox, type NyangPose } from "@/components/buddy/nyang-mascot";
 import { BuddyPanel, type ChatEntry } from "@/components/buddy/buddy-panel";
 import { BuddyDraftDialog, type DraftState } from "@/components/buddy/buddy-draft-dialog";
 import { useBuddyFeed } from "@/hooks/use-buddy-feed";
-import { askBuddy, BuddyError, draftAction, type BuddyDraft, type BuddyScope } from "@/lib/buddy-api";
-import { bubbleFor, HIDDEN_KEY, newItems, readSeen, resolveMood, writeSeen, type Bubble } from "@/lib/buddy-model";
+import { askBuddy, BuddyError, draftAction, type BuddyDraft, type BuddyItem, type BuddyScope } from "@/lib/buddy-api";
+import {
+  bubbleFor, buddyTargetFor, FISH_KEY, HIDDEN_KEY, MOTION_KEY, newItems, readPreference, readSeen, resolveMood, writePreference, writeSeen, type Bubble,
+} from "@/lib/buddy-model";
 
 const GREETED_KEY = "gapzero.buddy.greeted.v1";
 const OPEN_EVENT = "biseo-nyang:open";
+const GUIDE_EVENT = "biseo-nyang:guide";
+const DOCK_SIZE = 70;
+const PERCH_SIZE = 58;
+const PERCH_MS = 7000;
+const HOP_MS = 640;
 
 function storage(kind: "local" | "session"): Storage | null {
   try { return kind === "local" ? window.localStorage : window.sessionStorage; } catch { return null; }
@@ -22,10 +29,24 @@ export function openBiseoNyang() {
   window.dispatchEvent(new Event(OPEN_EVENT));
 }
 
+/** Open the companion straight at one control's 길잡이. */
+export function openBiseoNyangGuide(instanceControlId: string) {
+  window.dispatchEvent(new CustomEvent(GUIDE_EVENT, { detail: instanceControlId }));
+}
+
+function targetElement(target: string | null): HTMLElement | null {
+  if (!target || !/^control:\d{12}$/.test(target)) return null;
+  return document.querySelector<HTMLElement>(`[data-buddy-target="${target}"]`);
+}
+
+type Perch = { itemId: string; target: string; x: number; y: number; pose: NyangPose; phase: "out" | "there" | "back" };
+
 /**
- * The resident companion: sits in the corner of every page, watches the feed,
- * speaks first when something new needs the signed-in person, and opens into
- * a docked panel with today's top three, guarded research, drafts and chat.
+ * The resident companion. It sits in the bottom-right corner and stays there:
+ * it never wanders on its own. When something new becomes the top item it hops
+ * once and says so; only if the person asks "어디예요?" does it hop to that
+ * card's corner, wait a moment and come back. With motion off (or reduced
+ * motion) the card's outline pulses instead. Everything else happens in the panel.
  */
 export function BiseoNyang() {
   const [scope, setScope] = useState<BuddyScope>("mine");
@@ -34,25 +55,44 @@ export function BiseoNyang() {
   const [hidden, setHidden] = useState(false);
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const [wiggle, setWiggle] = useState(0);
+  const [hop, setHop] = useState(0);
   const [petted, setPetted] = useState(false);
   const [hearts, setHearts] = useState(0);
   const [focusId, setFocusId] = useState<string | null>(null);
-  const [chat, setChat] = useState<ChatEntry[]>([{ id: "hello", role: "nyang", text: "궁금한 통제 번호나 CVE 번호를 물어보세요. 오늘 할 일부터 정리해 드릴 수도 있어요." }]);
+  const [guideFor, setGuideFor] = useState<string | null>(null);
+  const [motion, setMotion] = useState(true);
+  const [fish, setFish] = useState(false);
+  const [perch, setPerch] = useState<Perch | null>(null);
+  const [chat, setChat] = useState<ChatEntry[]>([{ id: "hello", role: "nyang", text: "통제 번호를 물어보면 왜 그런 판정인지, 어디를 어떻게 고치는지 길잡이를 보여 드려요. 오늘 할 일부터 정리해 드릴 수도 있어요." }]);
   const [asking, setAsking] = useState(false);
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [now, setNow] = useState(() => new Date());
   const launcher = useRef<HTMLButtonElement>(null);
   const recall = useRef<HTMLButtonElement>(null);
   const draftTicket = useRef(0);
+  const perchTimers = useRef<number[]>([]);
   const lastFingerprint = useRef<string | null>(null);
 
   useEffect(() => {
-    try { setHidden(storage("local")?.getItem(HIDDEN_KEY) === "1"); } catch { /* per-viewer convenience */ }
+    const local = storage("local");
+    try { setHidden(local?.getItem(HIDDEN_KEY) === "1"); } catch { /* per-viewer convenience */ }
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    setMotion(readPreference(local, MOTION_KEY, !reduced));
+    setFish(readPreference(local, FISH_KEY, false));
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     const onOpen = () => { setHidden(false); setOpen(true); setBubble(null); };
+    const onGuide = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail;
+      if (typeof id !== "string" || !/^\d{12}$/.test(id)) return;
+      setHidden(false); setGuideFor(id); setOpen(true); setBubble(null);
+    };
     window.addEventListener(OPEN_EVENT, onOpen);
-    return () => { window.clearInterval(timer); window.removeEventListener(OPEN_EVENT, onOpen); };
+    window.addEventListener(GUIDE_EVENT, onGuide);
+    return () => { window.clearInterval(timer); window.removeEventListener(OPEN_EVENT, onOpen); window.removeEventListener(GUIDE_EVENT, onGuide); };
   }, []);
+
+  const clearPerchTimers = useCallback(() => { perchTimers.current.forEach(id => window.clearTimeout(id)); perchTimers.current = []; }, []);
+  useEffect(() => clearPerchTimers, [clearPerchTimers]);
 
   // Speak first: greet once per browser session, then only when something new arrives.
   useEffect(() => {
@@ -68,6 +108,8 @@ export function BiseoNyang() {
     if (next) {
       setBubble(next);
       if (fresh.length || !greeted) setWiggle(value => value + 1);
+      // A new top item earns one hop in place; nothing else moves on its own.
+      if (fresh[0]?.rank === 1) setHop(value => value + 1);
     }
     if (open || !seen) writeSeen(local, scope, feed);
   }, [feed, open, scope]);
@@ -80,12 +122,68 @@ export function BiseoNyang() {
 
   useEffect(() => { if (open && feed) writeSeen(storage("local"), scope, feed); }, [open, feed, scope]);
 
+  // While perched, stay on the card's corner as the page scrolls or resizes.
+  useEffect(() => {
+    if (!perch || perch.phase !== "there") return;
+    const follow = () => {
+      const element = targetElement(perch.target);
+      if (!element) return;
+      const rect = element.getBoundingClientRect();
+      setPerch(current => current && current.phase === "there" ? { ...current, x: rect.right - 34, y: rect.top + 1 } : current);
+    };
+    window.addEventListener("scroll", follow, { passive: true, capture: true });
+    window.addEventListener("resize", follow);
+    return () => { window.removeEventListener("scroll", follow, { capture: true }); window.removeEventListener("resize", follow); };
+  }, [perch]);
+
+  const goHome = useCallback(() => {
+    clearPerchTimers();
+    const home = launcher.current?.getBoundingClientRect();
+    setPerch(current => current && home ? { ...current, x: home.left + home.width / 2, y: home.bottom - 4, pose: "hop", phase: "back" } : null);
+    perchTimers.current.push(window.setTimeout(() => setPerch(null), HOP_MS));
+  }, [clearPerchTimers]);
+
+  useEffect(() => {
+    if (!perch) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") goHome(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [perch, goHome]);
+
+  /** "어디예요?": point at the card on this page, by hopping there or by an outline pulse. */
+  function showWhere(item: Pick<BuddyItem, "id" | "control">) {
+    const target = buddyTargetFor(item);
+    const element = targetElement(target);
+    setBubble(null);
+    if (!element || !target) { setFocusId(item.id); setOpen(true); return; }
+    element.scrollIntoView({ block: "center", behavior: motion ? "smooth" : "auto" });
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    if (!motion || reduced) {
+      element.dataset.buddyPulse = "true";
+      window.setTimeout(() => { delete element.dataset.buddyPulse; }, 4300);
+      return;
+    }
+    clearPerchTimers();
+    const home = launcher.current?.getBoundingClientRect();
+    if (!home) return;
+    setPerch({ itemId: item.id, target, x: home.left + home.width / 2, y: home.bottom - 4, pose: "hop", phase: "out" });
+    // Let the page settle after scrolling, then one hop to the card's top-right corner.
+    perchTimers.current.push(window.setTimeout(() => {
+      const rect = element.getBoundingClientRect();
+      setPerch(current => current ? { ...current, x: rect.right - 34, y: rect.top + 1 } : current);
+      perchTimers.current.push(window.setTimeout(() => {
+        setPerch(current => current ? { ...current, pose: "perch", phase: "there" } : current);
+        perchTimers.current.push(window.setTimeout(goHome, PERCH_MS));
+      }, HOP_MS));
+    }, 380));
+  }
+
   const mood = resolveMood({ feed, loading, error: Boolean(error), petted, now });
 
   const close = useCallback(() => { setOpen(false); setFocusId(null); window.setTimeout(() => launcher.current?.focus(), 0); }, []);
   // Hiding removes the panel and the launcher, so focus moves to the button that brings the cat back.
   function hide() {
-    setOpen(false); setBubble(null); setHidden(true);
+    setOpen(false); setBubble(null); setHidden(true); goHome();
     try { storage("local")?.setItem(HIDDEN_KEY, "1"); } catch { /* ignore */ }
     window.setTimeout(() => recall.current?.focus(), 0);
   }
@@ -98,6 +196,8 @@ export function BiseoNyang() {
     setPetted(true); setHearts(count => Math.min(count + 1, 3));
     window.setTimeout(() => { setPetted(false); setHearts(0); }, 2200);
   }
+  function changeMotion(value: boolean) { setMotion(value); writePreference(storage("local"), MOTION_KEY, value); if (!value) goHome(); }
+  function changeFish(value: boolean) { setFish(value); writePreference(storage("local"), FISH_KEY, value); }
 
   async function ask(question: string) {
     const pendingId = crypto.randomUUID();
@@ -136,16 +236,22 @@ export function BiseoNyang() {
   if (error?.status === 401) return null;
   const count = feed ? Math.min(feed.items.length, 3) : 0;
   const alert = Boolean(feed && (feed.counts.overdue || feed.counts.failed));
+  const bubbleItem = bubble?.itemId ? feed?.items.find(item => item.id === bubble.itemId) ?? null : null;
+  const canPoint = Boolean(bubbleItem && targetElement(buddyTargetFor(bubbleItem)));
+  const perchItem = perch ? feed?.items.find(item => item.id === perch.itemId) ?? null : null;
+  const perchBox = perch ? nyangBox(perch.pose, PERCH_SIZE) : null;
 
   return (
     <>
       <div className="buddy-dock">
-        {!open && !hidden && bubble && (
+        {!open && !hidden && bubble && !perch && (
           <div className="buddy-bubble" data-tone={bubble.tone} role="status" aria-live="polite">
             <p className="buddy-bubble-text pr-5">{bubble.text}</p>
             <Button variant="ghost" size="icon-xs" className="absolute top-1.5 right-1.5" aria-label="말풍선 닫기" onClick={() => setBubble(null)}><X aria-hidden="true" /></Button>
             <div className="mt-2 flex gap-1.5">
-              <Button size="xs" onClick={() => { setFocusId(bubble.itemId); setOpen(true); setBubble(null); }}>지금 볼게요</Button>
+              {canPoint && bubbleItem
+                ? <Button size="xs" onClick={() => showWhere(bubbleItem)}>어디예요?</Button>
+                : <Button size="xs" onClick={() => { setFocusId(bubble.itemId); setOpen(true); setBubble(null); }}>지금 볼게요</Button>}
               <Button size="xs" variant="ghost" onClick={() => setBubble(null)}>나중에</Button>
             </div>
           </div>
@@ -155,19 +261,40 @@ export function BiseoNyang() {
             <NyangMascot mood="sleepy" size={22} decorative />비서냥
           </Button>
         ) : !open && (
-          <Button ref={launcher} variant="ghost" className="buddy-launcher" onClick={() => { setOpen(true); setBubble(null); }}
+          <Button ref={launcher} variant="ghost" className="buddy-launcher" data-hop={hop > 0 || undefined} key={`hop-${hop}`}
+            style={perch ? { visibility: "hidden" } : undefined}
+            onClick={() => { setOpen(true); setBubble(null); }}
             aria-label={feed ? `비서냥 열기. 오늘 먼저 볼 일 ${count}건` : "비서냥 열기"}>
-            <NyangMascot key={wiggle} mood={mood} size={76} decorative wiggle={wiggle > 0} />
+            <NyangMascot key={wiggle} mood={mood} size={DOCK_SIZE} decorative wiggle={wiggle > 0} />
             {count > 0 && <span className="buddy-badge" data-alert={alert} aria-hidden="true">{count}</span>}
           </Button>
         )}
       </div>
+      {perch && perchBox && (
+        <>
+          <div className="buddy-perch" data-phase={perch.phase === "there" ? "there" : "hop"} key={`${perch.phase}-${perch.pose}`}
+            style={{ left: 0, top: 0, transform: `translate(${(perch.x - perchBox.width / 2).toFixed(1)}px, ${(perch.y - perchBox.ground).toFixed(1)}px)` }}>
+            <NyangMascot mood={perch.phase === "there" ? "happy" : mood} pose={perch.pose} size={PERCH_SIZE} decorative />
+          </div>
+          {perch.phase === "there" && (
+            <div className="buddy-bubble buddy-perch-bubble" role="status" aria-live="polite"
+              style={{ left: Math.max(8, perch.x - perchBox.width / 2 - 296), top: Math.max(72, perch.y - perchBox.ground + 6) }}>
+              <p className="buddy-bubble-text">여기예요. {perchItem?.say ?? ""}</p>
+              <div className="mt-2 flex gap-1.5">
+                {perchItem?.control.id && <Button size="xs" onClick={() => { const id = perchItem.control.id; goHome(); if (id) { setGuideFor(id); setOpen(true); } }}>길잡이 열기</Button>}
+                <Button size="xs" variant="ghost" onClick={goHome}>돌아가</Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
       {open && (
         <BuddyPanel
           feed={feed} error={error && error.status !== 401 ? error.message : null} loading={loading} checkedAt={checkedAt} mood={mood}
-          scope={scope} onScope={value => { setScope(value); setFocusId(null); }} onRefresh={() => void refresh()}
+          scope={scope} onScope={value => { setScope(value); setFocusId(null); setGuideFor(null); }} onRefresh={() => void refresh()}
           onClose={close} onHide={hide} onPet={pet} hearts={hearts} focusId={focusId}
           chat={chat} onAsk={question => void ask(question)} asking={asking} onDraft={(kind, target) => void startDraft(kind, target)}
+          guideFor={guideFor} onGuide={setGuideFor} motion={motion} onMotion={changeMotion} fish={fish} onFish={changeFish}
         />
       )}
       <BuddyDraftDialog state={draft} onClose={closeDraft}

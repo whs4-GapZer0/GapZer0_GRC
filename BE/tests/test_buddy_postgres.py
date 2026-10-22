@@ -57,7 +57,8 @@ class BuddyPostgresTest(unittest.TestCase):
         keys = {item["kind"]: item["control"]["key"] for item in feed["items"]}
         self.assertEqual(feed["items"][0]["kind"], "issue_overdue")
         self.assertEqual(keys["issue_overdue"], "IAM-C-03")
-        self.assertEqual(keys["failure_unassessed"], "TVM-C-01")
+        self.assertIn(("failure_unassessed", "TVM-C-01"), {(item["kind"], item["control"]["key"]) for item in feed["items"]})
+        self.assertIn(("failure_unassessed", "CON-C-02"), {(item["kind"], item["control"]["key"]) for item in feed["items"]})
         self.assertEqual(keys["retest_due_soon"], "SNS-C-01")
         self.assertEqual(keys["evidence_expiring"], "CON-C-07")
         self.assertEqual(keys["request_overdue"], "CON-C-02")
@@ -66,7 +67,7 @@ class BuddyPostgresTest(unittest.TestCase):
         self.assertIn("exception_expiring", keys)
         self.assertIn("review_needed", keys)
         self.assertNotIn("IEM-C-07", [item["control"]["key"] for item in feed["items"]])
-        weblogic = next(item for item in feed["items"] if item["kind"] == "failure_unassessed")
+        weblogic = next(item for item in feed["items"] if item["kind"] == "failure_unassessed" and item["control"]["key"] == "TVM-C-01")
         self.assertEqual(weblogic["cve_ids"], ["CVE-2017-10271"])
         self.assertEqual(feed["effect"]["fail_to_pass_days"], 4.0)
         self.assertEqual(feed["effect"]["fail_to_pass_closed"], 2)
@@ -82,7 +83,7 @@ class BuddyPostgresTest(unittest.TestCase):
         self.assertEqual([item for item in feed["items"] if item["subject_type"] != "notification"], [])
 
     def test_research_sends_only_the_cve_and_raises_the_failure(self):
-        weblogic = next(item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed")
+        weblogic = next(item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed" and item["control"]["key"] == "TVM-C-01")
         response = self.post("/buddy/ask", {"question": "TVM-C-01 결제 서버 10.0.3.15 chibbo-prod-db CVE-2017-10271 패치 방법"})
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json["intent"], "research")
@@ -96,7 +97,7 @@ class BuddyPostgresTest(unittest.TestCase):
         self.assertIn(("outbound", "allowed", []), events)
         self.assertNotIn("10.0.3.15", json.dumps(stored))
         self.assertNotIn("chibbo-prod-db", json.dumps(stored))
-        after = next(item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed")
+        after = next(item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed" and item["control"]["key"] == "TVM-C-01")
         self.assertGreater(after["score"], weblogic["score"])
         self.assertIn("실제 악용 확인(KEV)", after["reasons"])
         self.assertGreaterEqual(self.get("/buddy/feed").json["effect"]["blocked_outbound"], 1)
@@ -119,7 +120,7 @@ class BuddyPostgresTest(unittest.TestCase):
 
     def test_drafts_are_read_only_until_a_person_approves_them(self):
         feed = self.get("/buddy/feed").json
-        weblogic = next(item for item in feed["items"] if item["kind"] == "failure_unassessed")
+        weblogic = next(item for item in feed["items"] if item["kind"] == "failure_unassessed" and item["control"]["key"] == "TVM-C-01")
         before = self.business_rows()
         draft = self.post("/buddy/drafts", {"kind": "issue_from_alert", "target_id": weblogic["subject_id"]})
         self.assertEqual(draft.status_code, 200, draft.json)
@@ -136,7 +137,7 @@ class BuddyPostgresTest(unittest.TestCase):
         self.principal["instance_ids"] = []
         self.assertEqual(self.post("/buddy/drafts", {"kind": "issue_from_alert", "target_id": weblogic["subject_id"]}).status_code, 404)
         self.principal["instance_ids"] = readable
-        gone = [item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed"]
+        gone = [item for item in self.get("/buddy/feed").json["items"] if item["kind"] == "failure_unassessed" and item["control"]["key"] == "TVM-C-01"]
         self.assertEqual(gone, [])
 
     def test_retest_and_evidence_request_drafts_match_the_write_apis(self):
@@ -183,6 +184,42 @@ class BuddyPostgresTest(unittest.TestCase):
         self.assertEqual(reply["intent"], "control")
         self.assertEqual(reply["controls"][0]["key"], "SNS-C-01")
         self.assertEqual(reply["controls"][0]["latest_label"], "실패")
+
+        self.assertEqual(reply["guide"]["instance_control_id"], reply["controls"][0]["id"])
+        self.assertEqual(reply["guide"]["state"], "failed")
+        self.assertTrue(reply["message"].startswith("SNS-C-01"))
+
+    def test_feed_items_open_the_guide_and_the_fish_counts_only_verified_closures(self):
+        feed = self.get("/buddy/feed").json
+        for item in feed["items"]:
+            if item["control"]["id"]:
+                self.assertIn({"type": "guide", "target_id": item["control"]["id"]}, item["actions"])
+            self.assertLessEqual(len(item["actions"]), 4)
+        self.assertIsInstance(feed["effect"]["verified_today"], int)
+
+    def test_exception_draft_leaves_the_reason_to_the_person_and_matches_the_write_api(self):
+        from gapzero.buddy.guide import playbooks
+        from test_buddy_guide_postgres import SEED
+        seed = patch.object(playbooks, "seed", return_value=SEED); seed.start(); self.addCleanup(seed.stop)
+        feed = self.get("/buddy/feed").json
+        network = next(item for item in feed["items"] if item["kind"] == "failure_unassessed" and item["control"]["key"] == "CON-C-02")
+        before = self.business_rows()
+        issue = self.post("/buddy/drafts", {"kind": "issue_from_alert", "target_id": network["subject_id"]}).json
+        self.assertIn("복구 시험 기록: 반기 안에 복구 시험을 하고 결과 행을 추가해요.", issue["request"]["body"]["description"])
+        self.assertIn("고칠 곳", issue["request"]["body"]["description"])
+        draft = self.post("/buddy/drafts", {"kind": "exception_from_alert", "target_id": network["subject_id"]})
+        self.assertEqual(draft.status_code, 200, draft.json)
+        body, fields = draft.json["request"]["body"], {field["name"]: field for field in draft.json["fields"]}
+        self.assertEqual((draft.json["request"]["path"], body["risk_rationale"], fields["risk_rationale"]["value"]), ("/exceptions", "", ""))
+        self.assertTrue(fields["compensating_controls"]["optional"])
+        self.assertIn("예외 기간 안에 할 근본 조치", body["description"])
+        self.assertLess(body["review_at"], body["expiry_at"])
+        self.assertEqual(self.business_rows(), before)
+        approved = dict(body, risk_rationale="다음 반기 복구 훈련 전까지 일일 백업 성공 알림을 매일 확인해 위험을 낮춥니다.")
+        approved.pop("compensating_controls", None)
+        created = self.post("/exceptions", approved)
+        self.assertEqual(created.status_code, 201, created.json)
+        self.assertEqual(self.post("/buddy/drafts", {"kind": "exception_from_alert", "target_id": network["subject_id"]}).status_code, 409)
 
 
 if __name__ == "__main__":

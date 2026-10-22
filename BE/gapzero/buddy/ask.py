@@ -6,6 +6,7 @@ identifiers, the answer says that they were kept inside.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Callable
 
@@ -13,6 +14,8 @@ from psycopg.rows import dict_row
 
 from .connection import connect
 from . import guards
+
+LOG = logging.getLogger("gapzero.buddy")
 
 CONTROL_KEY = re.compile(r"\b([A-Z]{2,4})-([A-Z])-(\d{2})\b", re.IGNORECASE)
 MAX_QUESTION = 500
@@ -71,7 +74,8 @@ class ControlLookup:
 
 
 def answer(question: str, *, principal: dict[str, Any], feed: Callable[[], dict[str, Any]], research: Callable[[str], dict[str, Any]],
-           lookup: ControlLookup, narrate: Callable[[list[dict[str, Any]]], dict[str, Any]], org_terms: list[str]) -> dict[str, Any]:
+           lookup: ControlLookup, narrate: Callable[[list[dict[str, Any]]], dict[str, Any]], org_terms: list[str],
+           guide: Callable[[str], dict[str, Any]] | None = None) -> dict[str, Any]:
     text = guards.normalize(question)[:MAX_QUESTION]
     intent = intent_of(text)
     internal = sorted(guards.detect_internal(text, org_terms))
@@ -104,6 +108,18 @@ def answer(question: str, *, principal: dict[str, Any], feed: Callable[[], dict[
         first = reply["controls"][0]
         reply["message"] = f"{key}의 최근 판정은 '{first['latest_label']}'이에요." + (
             f" 열린 개선과제가 {first['open_issues']}건 있어요." if first["open_issues"] else "")
+        if guide is not None:
+            try:
+                full = guide(first["id"])
+            except Exception as error:  # noqa: BLE001 - the status answer stands without the guide
+                LOG.info("buddy ask guide unavailable (%s)", type(error).__name__)
+            else:
+                reply["guide"] = {
+                    "instance_control_id": full["instance_control_id"], "headline": full["headline"][:300],
+                    "state": full["status"]["state"], "label": full["status"]["label"],
+                    "first_steps": [step["text"][:300] for step in full["steps"][:3]], "verify": full["verify"]["text"][:300],
+                }
+                reply["message"] = full["headline"][:300] + " 길잡이를 열면 고칠 곳과 확인 방법까지 보여 드려요."
         return reply
     if intent == "thanks":
         reply["message"] = "골골… 언제든 불러 주세요. 계속 지켜보고 있을게요."

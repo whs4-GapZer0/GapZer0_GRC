@@ -35,7 +35,7 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
     </div>
     <div className="overflow-x-auto"><Table className="table-auto w-full min-w-[640px] text-left text-sm">
       <TableHeader><TableRow className="border-b"><TableHead className="p-4">Common Control</TableHead><TableHead className="p-4">도메인</TableHead><TableHead className="p-4">최신 시험</TableHead><TableHead className="p-4">담당자</TableHead></TableRow></TableHeader>
-      <TableBody>{filtered.map(row => <TableRow className="border-b" key={row.instance_control_id}>
+      <TableBody>{filtered.map(row => <TableRow data-buddy-target={`control:${row.instance_control_id}`} className="border-b" key={row.instance_control_id}>
         <TableCell className="p-4"><a className="no-underline transition-colors hover:text-accent-foreground" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></TableCell>
         <TableCell className="p-4">{row.common_control.domain}</TableCell>
         <TableCell className="p-4">

@@ -64,6 +64,7 @@ def prepare(dsn: str, reset: bool):
             db.execute("CREATE SCHEMA IF NOT EXISTS gapzero")
             db.execute("CREATE TABLE gapzero.buddy_demo_fixture (singleton boolean PRIMARY KEY CHECK (singleton), marker text NOT NULL, instance_id text)")
             db.execute("INSERT INTO gapzero.buddy_demo_fixture (singleton, marker) VALUES (true, %s)", (MARKER,))
+            db.execute("CREATE TABLE gapzero.buddy_demo_objects (reference text PRIMARY KEY CHECK (reference LIKE 'synthetic/%%'), body bytea NOT NULL)")
         else:
             marked = db.execute("SELECT to_regclass('gapzero.buddy_demo_fixture')").fetchone()[0]
             if not marked or db.execute("SELECT marker FROM gapzero.buddy_demo_fixture").fetchone()[0] != MARKER:
@@ -85,6 +86,27 @@ def prepare(dsn: str, reset: bool):
     return factory, instance_id
 
 
+def install_demo_storage(factory) -> None:
+    """There is no evidence bucket on a laptop: serve the demo's synthetic snapshot objects from the demo DB.
+
+    Only references under ``synthetic/`` are answered here; anything else still goes to real storage.
+    """
+    from gapzero import storage
+
+    real = storage.get_bytes
+
+    def get_bytes(key: str, *, version_id: str | None = None, maximum_bytes: int = 1_000_000) -> bytes:
+        if not key.startswith("synthetic/"):
+            return real(key, version_id=version_id, maximum_bytes=maximum_bytes)
+        with factory() as db:
+            row = db.execute("SELECT body FROM gapzero.buddy_demo_objects WHERE reference = %s", (key,)).fetchone()
+        if row is None:
+            raise FileNotFoundError(key)
+        return bytes(row[0])[: maximum_bytes + 1]
+
+    storage.get_bytes = get_bytes
+
+
 def build_app(factory, offline: bool):
     from app import create_app
     from buddy_demo import ACTOR_EMAIL, ACTOR_NAME
@@ -96,6 +118,7 @@ def build_app(factory, offline: bool):
         "AUTH_ALLOWED_EMAIL_DOMAINS": "buddy-demo.test",
         "DOMAIN_STORE": Store(connection_factory=factory), "FRAMEWORK_READER": PostgresFrameworkReader(factory),
         "BUDDY_WEB_RESEARCH": "false" if offline else "true", "BUDDY_NVD_FIXTURE_DIR": str(FIXTURES),
+        "BUDDY_REFERENCE_FIXTURE_DIR": str(FIXTURES.parent / "references"),
     }
     return create_app(config=config)
 
@@ -109,6 +132,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         factory, instance_id = prepare(os.environ.get("GAPZERO_BUDDY_LOCAL_ADMIN_DSN", DEFAULT_DSN), args.reset)
+        install_demo_storage(factory)
         app = build_app(factory, args.offline)
     except (ValueError, psycopg.Error) as error:
         print(f"비서냥 local demo failed ({type(error).__name__}): {error if isinstance(error, ValueError) else 'check the local PostgreSQL'}",

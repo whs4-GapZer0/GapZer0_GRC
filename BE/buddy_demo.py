@@ -7,8 +7,12 @@ names, addresses and records are synthetic.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import timedelta
 from typing import Any, Callable
+
+from gapzero.verification import findings, snapshots
 
 ACTOR = "010001000001"
 ACTOR_EMAIL = "eunseo@buddy-demo.test"
@@ -63,6 +67,11 @@ def _revision(connection, control_id: str) -> int:
         VALUES (%s, 1, '가상 데모 점검', 'manual', '기준 충족') RETURNING id""", (definition_id,)).fetchone()[0]
 
 
+def observation(source: str, target: str, judgment: str, summary: str, **extra: Any) -> dict[str, Any]:
+    return {"source": source, "target": target, "reference": f"synthetic:{source}", "observed_at": "2026-10-22T00:00:00Z",
+            "judgment": judgment, "summary": summary, **extra}
+
+
 def seed_scenario(connection_factory: Callable, instance_id: str | None = None) -> dict[str, Any]:
     """Create the deck scenes. Returns the instance id and control ids by key."""
     with connection_factory() as connection:
@@ -90,6 +99,43 @@ def seed_scenario(connection_factory: Callable, instance_id: str | None = None) 
                                 now - timedelta(days=days_ago, minutes=5), now - timedelta(days=days_ago)))
             return run_id
 
+        snapshot_number = [0]
+
+        def snapshot_run(key: str, status: str, days_ago: float, observations: list[dict[str, Any]]) -> str:
+            """A run shaped like a real automated snapshot: count-only summary, reasons in the index."""
+            run_id = run(key, status, days_ago, f"자동 수집 Test & Review 스냅샷: {len(observations)}건 ({status})")
+            snapshot_number[0] += 1
+            asset_id = _id("1150" + instance_id[-4:], snapshot_number[0])[:12]
+            version_id = _id("1250" + instance_id[-4:], snapshot_number[0])[:12]
+            at = now - timedelta(days=days_ago)
+            # The same document shape the snapshot worker stores, so the control screen can read it back.
+            body = json.dumps({
+                "schema_version": snapshots.SNAPSHOT_SCHEMA, "instance_control_id": controls[key], "control_key": key,
+                "scheduled_for": at.isoformat(), "collected_at": at.isoformat(), "collection_trigger": "scheduled",
+                "judgment": status, "live_observations": observations,
+            }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            digest = hashlib.sha256(body).hexdigest()
+            if connection.execute("SELECT to_regclass('gapzero.buddy_demo_objects')").fetchone()[0]:
+                # Local demo only (buddy_local.py): there is no evidence bucket, so the object lives here.
+                connection.execute("INSERT INTO gapzero.buddy_demo_objects (reference, body) VALUES (%s, %s) ON CONFLICT (reference) DO UPDATE SET body = EXCLUDED.body",
+                                   (f"synthetic/live-verification/{key}.json", body))
+            connection.execute("""INSERT INTO evidence.evidence_assets (id, asset_key, owner_instance_id, owner_id, title, media_type, source_type, classification)
+                VALUES (%s, %s, %s, %s, %s, 'application/json', 'connector', 'internal')""",
+                               (asset_id, f"LIVE-VERIFICATION-{controls[key]}", instance_id, ACTOR, f"{key} 자동 Test & Review 스냅샷"))
+            connection.execute("""INSERT INTO evidence.evidence_versions (id, evidence_asset_id, version_no, storage_reference, sha256, content_status,
+                    submitted_by, collected_by, submitted_at, metadata)
+                VALUES (%s, %s, 1, %s, %s, 'available', %s, %s, %s, %s)""",
+                               (version_id, asset_id, f"synthetic/live-verification/{key}.json", f"sha256:{digest}", ACTOR, ACTOR, at,
+                                json.dumps({"snapshot_kind": "live_verification", "control_key": key, "judgment": status,
+                                            "observation_count": len(observations), "collection_trigger": "scheduled"})))
+            connection.execute("""INSERT INTO testing.live_verification_snapshots (test_run_id, instance_control_id, evidence_version_id,
+                    scheduled_for, collected_at, snapshot_sha256) VALUES (%s, %s, %s, %s, %s, %s)""",
+                               (run_id, controls[key], version_id, at, at, f"sha256:{digest}"))
+            snapshots.record_snapshot_sources(connection, run_id, observations)
+            if findings.storage_ready(connection):
+                findings.record_snapshot_findings(connection, run_id, observations)
+            return run_id
+
         def issue(key: str, alert_id: str, number: int, title: str, status: str, due_days: float, severity: str) -> str:
             issue_id = _id("40" + instance_id[-4:], number)
             connection.execute("""INSERT INTO workflow.issues (id, instance_control_id, source_test_run_id, title, description, status, owner_id,
@@ -102,12 +148,31 @@ def seed_scenario(connection_factory: Callable, instance_id: str | None = None) 
             return issue_id
 
         # 1. Leaver accounts: the remediation deadline passed three days ago.
-        leaver = run("IAM-C-03", "failed", 6, "퇴사자 계정 3개가 IAM에 활성 상태로 남아 있어요.")
+        leaver = snapshot_run("IAM-C-03", "failed", 6, [
+            observation("AWS IAM Credentials", "IAM 사람 계정", "failed",
+                        "퇴사일과 유예일이 지난 사람 계정에 콘솔 비밀번호·IAM Access Key가 활성 상태로 남아 있습니다."),
+            observation("AWS IAM Credentials", "IAM 사람 계정", "failed",
+                        "퇴사일과 유예일이 지난 사람 계정에 IAM Access Key가 활성 상태로 남아 있습니다."),
+            observation("AWS IAM User Tags", "IAM 사람 계정", "inconclusive",
+                        "IAM 계정 유형 태그가 사람 계정 또는 서비스 계정으로 명확히 분류되지 않았습니다."),
+        ])
         issue("IAM-C-03", leaver, 1, "퇴사자 계정 비활성화", "open", -3, "high")
         # 2. WebLogic: failed two days ago, nobody decided what to do yet.
-        run("TVM-C-01", "failed", 2, WEBLOGIC_FINDING)
+        snapshot_run("TVM-C-01", "failed", 2, [
+            observation("Greenbone", "10.0.3.15 chibbo-prod-db", "failed", WEBLOGIC_FINDING, severity="critical"),
+            observation("Prowler OSS", "AWS 계정", "passed", "선택한 Prowler 점검에서 실패가 없습니다."),
+        ])
         # 3. SSH exposure: fixed and waiting for its retest, due tomorrow.
-        ssh = run("SNS-C-01", "failed", 8, "보안그룹이 SSH(22) 포트를 0.0.0.0/0에 열어 두었어요.")
+        ssh = snapshot_run("SNS-C-01", "failed", 8, [
+            observation("AWS EC2 Security Groups", "web-sg", "failed",
+                        "인터넷 전체에 관리·DB 포트(SSH) 인바운드가 열려 있습니다. NetBox 기준선의 승인과 무관하게 금지된 노출입니다."),
+            observation("AWS VPC Network ACLs", "기본 NACL", "failed",
+                        "NetBox 기준선 밖의 공개 인바운드 규칙(전체 허용)이 있습니다."),
+            observation("NetBox network baseline", "AWS network inventory", "inconclusive",
+                        "NetBox 승인 기준선을 읽지 못했습니다: 연동 자격증명이 아직 구성되지 않았습니다. NETBOX_API_URL, NETBOX_API_TOKEN, "
+                        "NETBOX_NETWORK_BASELINE_CONTEXT_ID를 런타임 환경 변수 또는 SECURITY_CONNECTOR_SECRET_ID의 JSON에 설정하세요.",
+                        connection_state="unconnected"),
+        ])
         ssh_issue = issue("SNS-C-01", ssh, 2, "SSH 포트 외부 개방 차단", "resolved", 10, "high")
         connection.execute("UPDATE workflow.verification_alerts SET retest_due_at = %s WHERE id = %s", (now + timedelta(days=1), ssh))
         # 4. Backup evidence expires in four days.
@@ -130,9 +195,20 @@ def seed_scenario(connection_factory: Callable, instance_id: str | None = None) 
         backup = run("CON-C-03", "failed", 9, "백업 사본이 운영 계정과 같은 리전에만 보관되고 있어요.")
         issue("CON-C-03", backup, 3, "백업 사본 별도 리전 보관", "in_progress", 5, "medium")
         # 7. Judgment pending: the collector could not decide.
-        run("TVM-E-03", "inconclusive", 3, "이미지 서명 검증 보고서를 찾지 못했어요.")
+        snapshot_run("TVM-E-03", "inconclusive", 3, [
+            observation("TVM evidence exports", "12_공급자_검증원본", "inconclusive",
+                        "증적 버킷 'exports/tvm/'에 '12_공급자_검증원본.xlsx' 내보내기가 아직 없습니다."),
+        ])
         # 8. A colleague's failure (visible in '전체' only).
-        run("IEM-C-07", "failed", 1, "로그 보존 기간이 기준보다 짧아요.")
+        snapshot_run("IEM-C-07", "failed", 1, [
+            observation("AWS CloudTrail", "계정 추적", "failed", "멀티리전 관리 이벤트(읽기·쓰기)를 기록하는 활성 추적이 없습니다."),
+        ])
+        # 7b. A ledger rule: the recovery test is older than the half-year rule.
+        snapshot_run("CON-C-02", "failed", 4, [
+            observation("Google Drive", "14_시스템_운영기록 · recovery_tests · 4행", "failed",
+                        "[CON-C-02.5] 반기 1회 이상 복구 시험(정책서 제11조): 가장 최근 시험일 2026-03-02 (234일 경과, 기준 183일)",
+                        kind="drive_ledger_rule", finding_id="CON-C-02.5:4"),
+        ])
         # 9. Approved exception whose review comes up in six days.
         connection.execute("""INSERT INTO workflow.exceptions (id, instance_control_id, rationale, requested_by, status, expires_at, review_at,
             exception_type, residual_risk, updated_by) VALUES (%s, %s, '레거시 단말 교체 전까지 반납 현황을 수동 점검으로 대체', %s, 'active', %s, %s,

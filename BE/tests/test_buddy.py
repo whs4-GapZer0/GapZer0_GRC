@@ -224,6 +224,13 @@ class PriorityTest(unittest.TestCase):
         self.assertEqual(feed["headline"], "오늘 먼저 볼 일 3건, 제가 챙길게요.")
         self.assertEqual(feed["effect"]["fail_to_pass_days"], 3.2)
         self.assertEqual(feed["effect"]["blocked_outbound"], 4)
+        self.assertEqual(feed["effect"]["verified_today"], 0)
+        self.assertEqual(failure["actions"][1], {"type": "guide", "target_id": "090001000001"})
+
+    def test_fish_counts_closures_verified_today(self):
+        data = snapshot()
+        data["effect"]["verification"]["verified_today"] = 2
+        self.assertEqual(build_feed(data, scope="mine")["effect"]["verified_today"], 2)
 
     def test_cached_kev_raises_a_failure_above_other_work(self):
         data = snapshot(

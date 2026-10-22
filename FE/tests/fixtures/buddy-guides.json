@@ -1,0 +1,1391 @@
+{
+ "SNS-C-01": {
+  "actions": [],
+  "change_note": "## SNS-C-01 네트워크·환경의 비인가 논리적 접근과 사용 방지\n\n### 이유\n- 실제 위반 2건\n- 재시험 대기 1건\n- 연동 설정 없음 1건\n\n### 바꿀 곳\n- VPC 네트워크 ACL (자산 A-02): 공개 서브넷에는 443과 응답 포트만 허용하는 NACL을 붙여요.\n- NetBox 연동 설정: NetBox 주소와 토큰을 연동 설정에 넣어요.\n\n### 확인 방법\n- 고친 뒤 통제 화면의 '검증 결과 저장'(수동 저장)을 누르거나 다음 자동 수집을 기다려요. 상세 화면은 마지막으로 저장된 결과만 보여 줘요.\n\nGapZer0 비서냥 길잡이로 준비한 초안이에요. 사람이 확인하고 올렸어요.",
+  "common_reasons": [
+   "VPC가 기본 NACL(모든 인바운드 허용)을 써서 NetBox 기준선의 승인 포트 밖 공개 규칙으로 잡혀요.",
+   "보안그룹에 인터넷 전체 대상 22, 3389, DB 포트(5432 등) 인바운드가 있어요. 승인과 무관하게 금지예요.",
+   "VPC Flow Log가 없거나 ALL·ACTIVE가 아니거나 전달 상태가 SUCCESS가 아니에요.",
+   "NetBox 연결값이 없거나 치뽀 VPC가 기준선 Context에 없어 판정 보류가 됐어요."
+  ],
+  "control": {
+   "domain": "System and network security",
+   "id": "092478436854",
+   "instance_id": "037754288495",
+   "instance_name": "치뽀 채용관리 플랫폼(가상)",
+   "key": "SNS-C-01",
+   "title": "네트워크·환경의 비인가 논리적 접근과 사용 방지"
+  },
+  "criteria": [
+   {
+    "origin": "profile",
+    "rule_id": null,
+    "text": "외부 공개 SSH/RDP·DB 관리 포트(NetBox 승인과 무관하게 금지)와 NetBox 기준선 밖 인바운드 규칙이 없고, 요구된 VPC의 ALL Traffic Flow Log가 ACTIVE이면서 전달 상태가 SUCCESS여야 합니다(존재만으로는 통과하지 않음).",
+    "violated": false
+   },
+   {
+    "origin": "evidence_requirements",
+    "rule_id": null,
+    "text": "네트워크 구성도, 방화벽·보안그룹 규칙, 원격·무선접속 설정, 암호화 구성, IDS/IPS/WAF 로그, 규칙 검토 기록. ISMS-P 2.6.1, 2.6.2, 2.6.5, 2.6.6, 2.6.7, 2.10.1, 2.10.2, 2.10.3 관련 정책·설정·운영기록의 최신본과 표본.",
+    "violated": false
+   }
+  ],
+  "fix_locations": [
+   {
+    "asset": "A-02",
+    "change": "공개 서브넷에는 443과 응답 포트만 허용하는 NACL을 붙여요.",
+    "confidence": "inferred",
+    "control_key": "SNS-C-01",
+    "kind": "iac",
+    "kind_label": "인프라 코드",
+    "location_key": "test.sns-c-01.nacl",
+    "match": {
+     "source": "AWS VPC Network ACLs"
+    },
+    "note": null,
+    "origin": "default",
+    "pointer": {
+     "class": "ChibboFoundationStack",
+     "construct": "Vpc",
+     "path": "infra/lib/platform-stack.ts",
+     "type": "repo"
+    },
+    "repo": {
+     "commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+     "name": "virtual_chibbo",
+     "url": "https://github.com/whs4-GapZer0/virtual_chibbo"
+    },
+    "route": "PR (자산 A-02) → deploy.yml",
+    "title": "VPC 네트워크 ACL",
+    "updated_at": null,
+    "updated_by": null,
+    "version": 0
+   },
+   {
+    "asset": null,
+    "change": "NetBox 주소와 토큰을 연동 설정에 넣어요.",
+    "confidence": "confirmed",
+    "control_key": "SNS-C-01",
+    "kind": "grc_setting",
+    "kind_label": "GapZer0 연동 설정",
+    "location_key": "test.sns-c-01.netbox-keys",
+    "match": {
+     "cause": "config_missing"
+    },
+    "note": null,
+    "origin": "default",
+    "pointer": {
+     "keys": [
+      "NETBOX_API_URL"
+     ],
+     "store": "security-connectors",
+     "type": "grc_setting"
+    },
+    "repo": null,
+    "route": null,
+    "title": "NetBox 연동 설정",
+    "updated_at": null,
+    "updated_by": null,
+    "version": 0
+   }
+  ],
+  "freshness": {
+   "generated_at": "2026-10-22T22:57:44.177884+09:00",
+   "playbook_version": "1e900a94023e",
+   "seed_commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+   "unavailable_sources": []
+  },
+  "headline": "SNS-C-01은(는) 실제 위반 2건, 재시험 대기 1건, 연동 설정 없음 1건 때문에 개선 필요이에요.",
+  "impact": "NACL을 새로 붙일 때 반환 트래픽용 임시 포트 규칙이 빠지면 ALB와 NAT 통신이 바로 끊겨요. 변경 창을 잡고 PR(A-02)로 적용한 뒤 헬스 체크를 확인해요.",
+  "instance_control_id": "092478436854",
+  "never": [
+   "공개 포트 위반을 NetBox 기준선에 포트를 추가해 덮으라고 안내하지 않아요. SSH, RDP, DB 포트는 승인해도 금지예요.",
+   "예외를 이유로 AWS 규칙을 느슨하게 두지 않아요. 예외는 기준선에 사유와 만료일로 남겨요."
+  ],
+  "prerequisites": [],
+  "problems": [
+   {
+    "cause": "violation",
+    "count": 2,
+    "explain": "수집기가 원천 시스템에서 기준을 어긴 설정이나 기록을 직접 확인했어요. 수집 오류가 아니라 고쳐야 할 대상이 있다는 뜻이에요.",
+    "label": "실제 위반",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": null,
+      "judgment": "failed",
+      "kind": null,
+      "reference": "synthetic:AWS EC2 Security Groups",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": null,
+      "source": "AWS EC2 Security Groups",
+      "summary": "인터넷 전체에 관리·DB 포트(SSH) 인바운드가 열려 있습니다. NetBox 기준선의 승인과 무관하게 금지된 노출입니다.",
+      "target": "web-sg"
+     },
+     {
+      "finding_id": null,
+      "judgment": "failed",
+      "kind": null,
+      "reference": "synthetic:AWS VPC Network ACLs",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": null,
+      "source": "AWS VPC Network ACLs",
+      "summary": "NetBox 기준선 밖의 공개 인바운드 규칙(전체 허용)이 있습니다.",
+      "target": "기본 NACL"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "AWS EC2 Security Groups",
+     "AWS VPC Network ACLs"
+    ]
+   },
+   {
+    "cause": "retest_due",
+    "count": 1,
+    "explain": "조치는 끝났지만 재시험 결과가 아직 없어 개선과제를 닫을 수 없어요.",
+    "label": "재시험 대기",
+    "permissions": [],
+    "rows": [
+     {
+      "judgment": "resolved",
+      "reference": "",
+      "source": "개선과제",
+      "summary": "조치를 마쳤다고 표시됐고 재시험 결과를 기다려요.",
+      "target": "SSH 포트 외부 개방 차단"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "개선과제"
+    ]
+   },
+   {
+    "cause": "config_missing",
+    "count": 1,
+    "explain": "이 원천을 읽는 데 필요한 연동 설정이 없어 수집하지 못했어요(미연결). 통제가 실패한 것이 아니라 아직 판정하지 못한 상태예요.",
+    "label": "연동 설정 없음",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": null,
+      "judgment": "inconclusive",
+      "kind": null,
+      "reference": "synthetic:NetBox network baseline",
+      "rule_id": null,
+      "setup_keys": [
+       "NETBOX_API_URL",
+       "NETBOX_API_TOKEN",
+       "NETBOX_NETWORK_BASELINE_CONTEXT_ID",
+       "SECURITY_CONNECTOR_SECRET_ID"
+      ],
+      "severity": null,
+      "source": "NetBox network baseline",
+      "summary": "NetBox 승인 기준선을 읽지 못했습니다: 연동 자격증명이 아직 구성되지 않았습니다. NETBOX_API_URL, NETBOX_API_TOKEN, NETBOX_NETWORK_BASELINE_CONTEXT_ID를 런타임 환경 변수 또는 SECURITY_CONNECTOR_SECRET_ID의 JSON에 설정하세요.",
+      "target": "AWS network inventory"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [
+     "NETBOX_API_URL",
+     "NETBOX_API_TOKEN",
+     "NETBOX_NETWORK_BASELINE_CONTEXT_ID",
+     "SECURITY_CONNECTOR_SECRET_ID",
+     "NETBOX_CA_BUNDLE"
+    ],
+    "sources": [
+     "NetBox network baseline"
+    ]
+   }
+  ],
+  "references": [
+   {
+    "id": "2.6.1",
+    "title": "네트워크 접근",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.2",
+    "title": "정보시스템 접근",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.5",
+    "title": "무선 네트워크 접근",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.6",
+    "title": "원격접근 통제",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.7",
+    "title": "인터넷 접속 통제",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.10.1",
+    "title": "보안시스템 운영",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.10.2",
+    "title": "클라우드 보안",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.10.3",
+    "title": "공개서버 보안",
+    "type": "isms_p"
+   },
+   {
+    "id": "ec2_networkacl_allow_ingress_tcp_port_22",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "ec2_securitygroup_allow_ingress_from_internet_to_tcp_port_22",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "vpc_flow_logs_enabled",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "ec2_securitygroup_allow_ingress_from_internet_to_tcp_port_3389",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "ec2_securitygroup_allow_ingress_from_internet_to_tcp_port_mysql_3306",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "ec2_securitygroup_allow_ingress_from_internet_to_tcp_port_postgres_5432",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "284",
+    "kind": "cwe",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "ec2_networkacl_allow_ingress_tcp_port_3389",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   }
+  ],
+  "status": {
+   "assignee": {
+    "display_name": "육은서",
+    "id": "010001000001"
+   },
+   "can_execute": true,
+   "collection_mode": "manual_upload",
+   "findings_indexed": true,
+   "judged_at": "2026-10-14T22:57:44.139859+09:00",
+   "label": "개선 필요",
+   "omitted_count": 0,
+   "operational_state": "under_review",
+   "state": "failed"
+  },
+  "steps": [
+   {
+    "cause": "violation",
+    "location_key": "test.sns-c-01.nacl",
+    "order": 1,
+    "origin": "location:test.sns-c-01.nacl",
+    "text": "VPC 네트워크 ACL: 공개 서브넷에는 443과 응답 포트만 허용하는 NACL을 붙여요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 2,
+    "origin": "source:AWS EC2 Security Groups",
+    "text": "실패한 보안 그룹(대상)의 인바운드 규칙에서 소스가 Anywhere-IPv4 또는 Anywhere-IPv6(::/0)인 규칙을 찾아요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 3,
+    "origin": "source:AWS EC2 Security Groups",
+    "text": "SSH(22)·RDP(3389)·DB 포트(1433·1521·3306·5432·6379·27017) 규칙은 지우거나 소스를 사내 대역·다른 보안 그룹으로 좁혀요. NetBox 승인으로도 허용되지 않아요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 4,
+    "origin": "source:AWS VPC Network ACLs",
+    "text": "VPC 콘솔 '네트워크 ACL'에서 실패한 NACL의 인바운드 규칙을 규칙 번호 순서로 확인해요."
+   },
+   {
+    "cause": "retest_due",
+    "location_key": null,
+    "order": 5,
+    "origin": "cause:retest_due",
+    "text": "개선과제에서 조치 내용과 근거를 확인해요."
+   },
+   {
+    "cause": "retest_due",
+    "location_key": null,
+    "order": 6,
+    "origin": "cause:retest_due",
+    "text": "자동 수집 통제라면 통제 화면의 '검증 결과 저장'(수동 저장)으로 다시 수집해요."
+   },
+   {
+    "cause": "retest_due",
+    "location_key": null,
+    "order": 7,
+    "origin": "cause:retest_due",
+    "text": "수동 통제라면 조치 근거를 증적으로 올리고 재시험 결과를 기록해요."
+   },
+   {
+    "cause": "retest_due",
+    "location_key": null,
+    "order": 8,
+    "origin": "cause:retest_due",
+    "text": "재시험이 실패하면 남은 문제를 과제에 적고 다시 조치해요."
+   },
+   {
+    "cause": "config_missing",
+    "location_key": "test.sns-c-01.netbox-keys",
+    "order": 9,
+    "origin": "location:test.sns-c-01.netbox-keys",
+    "text": "NetBox 연동 설정: NetBox 주소와 토큰을 연동 설정에 넣어요."
+   },
+   {
+    "cause": "config_missing",
+    "location_key": null,
+    "order": 10,
+    "origin": "source:NetBox network baseline",
+    "text": "커넥터 시크릿에 NETBOX_API_URL, NETBOX_API_TOKEN, NETBOX_NETWORK_BASELINE_CONTEXT_ID, SECURITY_CONNECTOR_SECRET_ID, NETBOX_CA_BUNDLE 중 빠진 값을 넣어요. NETBOX_CA_BUNDLE은 사설 CA를 쓸 때만 필요해요."
+   },
+   {
+    "cause": "config_missing",
+    "location_key": null,
+    "order": 11,
+    "origin": "source:NetBox network baseline",
+    "text": "NETBOX_API_URL은 https://로 시작해야 해요."
+   },
+   {
+    "cause": "config_missing",
+    "location_key": null,
+    "order": 12,
+    "origin": "source:NetBox network baseline",
+    "text": "NETBOX_NETWORK_BASELINE_CONTEXT_ID에는 NetBox Config Context의 숫자 ID를 넣어요."
+   }
+  ],
+  "verify": {
+   "how": "collection",
+   "next_collection_at": "2026-10-15T22:57:44.139859+09:00",
+   "text": "고친 뒤 통제 화면의 '검증 결과 저장'(수동 저장)을 누르거나 다음 자동 수집을 기다려요. 상세 화면은 마지막으로 저장된 결과만 보여 줘요."
+  },
+  "why_it_matters": "인터넷 전체에 SSH, RDP, DB 포트가 열리면 자동화된 무차별 대입과 취약점 스캔이 몇 분 안에 시작돼요. NetBox 승인 기준선 밖의 공개 규칙이나 끊긴 Flow Log는 이런 노출을 만들고도 흔적을 남기지 않아요."
+ },
+ "TVM-C-01": {
+  "actions": [
+   {
+    "draft": "issue_from_alert",
+    "target_id": "208495000002",
+    "type": "draft"
+   },
+   {
+    "draft": "exception_from_alert",
+    "target_id": "208495000002",
+    "type": "draft"
+   }
+  ],
+  "change_note": "## TVM-C-01 자산 취약점 식별·검증·기록\n\n### 이유\n- 실제 위반 1건\n\n### 바꿀 곳\n- (고칠 곳을 길잡이에서 지정해 주세요)\n\n### 확인 방법\n- 고친 뒤 통제 화면의 '검증 결과 저장'(수동 저장)을 누르거나 다음 자동 수집을 기다려요. 상세 화면은 마지막으로 저장된 결과만 보여 줘요.\n\nGapZer0 비서냥 길잡이로 준비한 초안이에요. 사람이 확인하고 올렸어요.",
+  "common_reasons": [
+   "배포 이미지 Trivy 보고서에 High·Critical 취약점이 있어요(예: next 16.0.0).",
+   "Greenbone 보고서가 30일보다 오래됐거나 결과가 0건이라 판정 보류가 됐어요.",
+   "Prowler에서 스캐너 EC2의 오래된 AMI나 오래 쓴 인스턴스 점검이 실패했어요.",
+   "Dependency-Track 포함률이 95% 미만이거나 Trivy 보고서가 48시간보다 오래됐어요."
+  ],
+  "control": {
+   "domain": "Threat and vulnerability management",
+   "id": "093793734837",
+   "instance_id": "037754288495",
+   "instance_name": "치뽀 채용관리 플랫폼(가상)",
+   "key": "TVM-C-01",
+   "title": "자산 취약점 식별·검증·기록"
+  },
+  "criteria": [
+   {
+    "origin": "profile",
+    "rule_id": null,
+    "text": "30일(GREENBONE_REPORT_MAX_AGE_DAYS) 이내에 완료되어 결과가 있는 Greenbone report, 48시간 이내에 배포 이미지를 digest로 검사한 Trivy report(애플리케이션·OS 패키지), Dependency-Track·Prowler에 High·Critical 취약점이 없거나 모두 승인된 처리·재시험과 연결되어야 합니다. 심각도가 정해지지 않은 취약점은 통과로 보지 않으며, Dependency-Track은 30일 이내 BOM과 7일 이내 분석이 배포 이미지 애플리케이션 패키지의 95% 이상을 같은 이름·버전으로 포함할 때만 통과로 인정합니다.",
+    "violated": false
+   },
+   {
+    "origin": "evidence_requirements",
+    "rule_id": null,
+    "text": "위협정보·IOC/TTP 자료, 취약점 진단·침투시험 결과, SBOM, 패치·조치 티켓, 예외승인, 재점검·VDP 접수 기록. ISMS-P 2.8.2, 2.11.2 관련 정책·설정·운영기록의 최신본과 표본. 취약점 위험등급, 조치 SLA, 책임자, 예외승인과 재검증 기록.",
+    "violated": false
+   }
+  ],
+  "fix_locations": [],
+  "freshness": {
+   "generated_at": "2026-10-22T22:57:44.220478+09:00",
+   "playbook_version": "1e900a94023e",
+   "seed_commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+   "unavailable_sources": []
+  },
+  "headline": "TVM-C-01은(는) 실제 위반 1건 때문에 개선 필요이에요.",
+  "impact": "next·react 업데이트는 화면 동작을 바꿀 수 있어 verify 워크플로와 배포 후 스모크 검사로 확인해요. 스캐너 EC2를 교체하면 다음 정기 실행까지 스캔 결과가 비어요.",
+  "instance_control_id": "093793734837",
+  "never": [],
+  "prerequisites": [],
+  "problems": [
+   {
+    "cause": "violation",
+    "count": 1,
+    "explain": "수집기가 원천 시스템에서 기준을 어긴 설정이나 기록을 직접 확인했어요. 수집 오류가 아니라 고쳐야 할 대상이 있다는 뜻이에요.",
+    "label": "실제 위반",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": null,
+      "judgment": "failed",
+      "kind": null,
+      "reference": "synthetic:Greenbone",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": "critical",
+      "source": "Greenbone",
+      "summary": "Oracle WebLogic 10.3.6.0.0 결제 서버(10.0.3.15, chibbo-prod-db)가 CVE-2017-10271 패치 없이 운영 중이에요. 이 서버는 관제 대상 목록에서도 빠져 있어요.",
+      "target": "10.0.3.15 chibbo-prod-db"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "Greenbone"
+    ]
+   }
+  ],
+  "references": [
+   {
+    "id": "2.8.2",
+    "title": "보안 요구사항 검토 및 시험",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.11.2",
+    "title": "취약점 점검 및 조치",
+    "type": "isms_p"
+   },
+   {
+    "id": "ec2_instance_with_outdated_ami",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "ec2_instance_older_than_specific_days",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "rds_instance_no_public_access",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "CVE-2017-10271",
+    "kind": "cve",
+    "lookup": true,
+    "type": "public_id"
+   }
+  ],
+  "status": {
+   "assignee": {
+    "display_name": "육은서",
+    "id": "010001000001"
+   },
+   "can_execute": true,
+   "collection_mode": "automated_collection",
+   "findings_indexed": true,
+   "judged_at": "2026-10-20T22:57:44.139859+09:00",
+   "label": "개선 필요",
+   "omitted_count": 0,
+   "operational_state": "under_review",
+   "state": "failed"
+  },
+  "steps": [
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 1,
+    "origin": "source:Greenbone",
+    "text": "Greenbone에서 결과의 report를 열어 High·Critical 결과의 호스트와 취약점을 확인해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 2,
+    "origin": "source:Greenbone",
+    "text": "공급자 권고에 따라 패치나 설정 변경을 적용하고, 담당자와 기한을 개선과제에 적어요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 3,
+    "origin": "source:Greenbone",
+    "text": "조치 후 같은 대상을 다시 스캔하고 완료된 report를 다시 내보내요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 4,
+    "origin": "source:Greenbone",
+    "text": "오탐이면 근거와 함께 Greenbone override를 승인받아 처리해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 5,
+    "origin": "control",
+    "text": "apps/platform/package.json의 next를 수정 버전 이상으로 올리고 pnpm-lock.yaml을 다시 만들어 PR(A-04)로 배포해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 6,
+    "origin": "control",
+    "text": "스캐너 EC2의 AMI가 오래됐으면 deploy-prowler-scanner 워크플로를 다시 실행해 최신 AL2023 인스턴스로 교체해요(A-14)."
+   }
+  ],
+  "verify": {
+   "how": "collection",
+   "next_collection_at": "2026-10-21T22:57:44.139859+09:00",
+   "text": "고친 뒤 통제 화면의 '검증 결과 저장'(수동 저장)을 누르거나 다음 자동 수집을 기다려요. 상세 화면은 마지막으로 저장된 결과만 보여 줘요."
+  },
+  "why_it_matters": "배포 이미지, 서버, DB의 High·Critical 취약점을 찾지 못하거나 기록하지 않으면 공개된 익스플로잇으로 원격 코드 실행이 가능한 상태가 계속돼요. 치뽀 플랫폼은 공개 ALB 뒤에서 지원자 파일을 받아 노출이 커요."
+ },
+ "CON-C-02": {
+  "actions": [
+   {
+    "draft": "issue_from_alert",
+    "target_id": "208495000007",
+    "type": "draft"
+   },
+   {
+    "draft": "exception_from_alert",
+    "target_id": "208495000007",
+    "type": "draft"
+   },
+   {
+    "draft": "evidence_request",
+    "target_id": "096411832450",
+    "type": "draft"
+   }
+  ],
+  "change_note": "## CON-C-02 정상·비정상 상황에서 기술 인프라의 요구 복원력 유지\n\n### 이유\n- 실제 위반 1건\n- 증적 기한 임박 1건\n\n### 바꿀 곳\n- 복구 시험 기록: 반기 안에 복구 시험을 하고 결과 행을 추가해요.\n\n### 확인 방법\n- 고친 파일을 같은 폴더 최상위에 정확히 같은 이름으로 다시 올리면 다음 수집 때 다시 읽어요. 바로 보려면 통제 화면의 '검증 결과 저장'(수동 저장)을 눌러요.\n\nGapZer0 비서냥 길잡이로 준비한 초안이에요. 사람이 확인하고 올렸어요.",
+  "common_reasons": [
+   "14_시스템_운영기록 recovery_tests 탭에서 인스턴스별 최근 시험일이 183일을 넘었어요.",
+   "복구 시험 판정이 '부적합'인 행이 있어요(09 결과보고서의 '항목, 목표, 실제, 판정' 표 포함).",
+   "RTO 목표, RTO 실적, RPO 목표, RPO 실적, 판정 중 빈 칸이 있어요."
+  ],
+  "control": {
+   "domain": "Continuity",
+   "id": "096411832450",
+   "instance_id": "037754288495",
+   "instance_name": "치뽀 채용관리 플랫폼(가상)",
+   "key": "CON-C-02",
+   "title": "정상·비정상 상황에서 기술 인프라의 요구 복원력 유지"
+  },
+  "criteria": [
+   {
+    "origin": "definition",
+    "rule_id": null,
+    "text": "기준 충족",
+    "violated": false
+   },
+   {
+    "origin": "evidence_requirements",
+    "rule_id": null,
+    "text": "통제 고유 증적: 단일 장애점 분석, 이중화·대체처리 구성, RTO·RPO, 전환·백업·복구시험, 결함 개선 [2.9.2 성능 및 장애관리] 성능·용량 기준·추이·경보, 장애 티켓·보고서, 원인분석·재발방지 조치 [2.9.3 백업 및 복구관리] 백업·복구정책, 작업·실패조치 로그, 정기 복구시험 결과, 소산·보관 기록 [2.12.1 재해·재난 대비 안전조치] 재해유형·업무영향분석, 핵심 시스템 목록, 승인 RTO·RPO, 복구계획·비상연락망 [2.12.2 재해 복구 시험 및 개선] 복구 시험계획·결과, 목표 대비 실적, 실패·개선 기록, 복구계획 개정",
+    "violated": false
+   }
+  ],
+  "fix_locations": [
+   {
+    "asset": null,
+    "change": "반기 안에 복구 시험을 하고 결과 행을 추가해요.",
+    "confidence": "confirmed",
+    "control_key": "CON-C-02",
+    "kind": "ledger",
+    "kind_label": "관리대장·문서",
+    "location_key": "test.con-c-02.recovery",
+    "match": {
+     "rule_id": "CON-C-02.5"
+    },
+    "note": null,
+    "origin": "default",
+    "pointer": {
+     "columns": [
+      "시험일"
+     ],
+     "file": "14_시스템_운영기록",
+     "tab": "recovery_tests",
+     "type": "drive"
+    },
+    "repo": null,
+    "route": null,
+    "title": "복구 시험 기록",
+    "updated_at": null,
+    "updated_by": null,
+    "version": 0
+   }
+  ],
+  "freshness": {
+   "generated_at": "2026-10-22T22:57:44.201654+09:00",
+   "playbook_version": "1e900a94023e",
+   "seed_commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+   "unavailable_sources": []
+  },
+  "headline": "CON-C-02은(는) 실제 위반 1건, 증적 기한 임박 1건 때문에 개선 필요이에요.",
+  "impact": "RDS를 Multi-AZ로 바꾸면 DB 비용이 크게 늘고 변경 중 짧은 장애 조치가 생길 수 있어요. 바꾸지 않으려면 risk-acceptance 이슈로 수용 근거와 만료일을 남겨요.",
+  "instance_control_id": "096411832450",
+  "never": [],
+  "prerequisites": [],
+  "problems": [
+   {
+    "cause": "violation",
+    "count": 1,
+    "explain": "수집기가 원천 시스템에서 기준을 어긴 설정이나 기록을 직접 확인했어요. 수집 오류가 아니라 고쳐야 할 대상이 있다는 뜻이에요.",
+    "label": "실제 위반",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": "CON-C-02.5:4",
+      "judgment": "failed",
+      "kind": "drive_ledger_rule",
+      "reference": "synthetic:Google Drive",
+      "rule_id": "CON-C-02.5",
+      "setup_keys": [],
+      "severity": null,
+      "source": "Google Drive",
+      "summary": "[CON-C-02.5] 반기 1회 이상 복구 시험(정책서 제11조): 가장 최근 시험일 2026-03-02 (234일 경과, 기준 183일)",
+      "target": "14_시스템_운영기록 · recovery_tests · 4행"
+     }
+    ],
+    "rule_ids": [
+     "CON-C-02.5"
+    ],
+    "setup_keys": [],
+    "sources": [
+     "Google Drive"
+    ]
+   },
+   {
+    "cause": "evidence_due",
+    "count": 1,
+    "explain": "증적 요청이나 유효기간의 기한({due})이 다가오고 있어요.",
+    "label": "증적 기한 임박",
+    "permissions": [],
+    "rows": [
+     {
+      "judgment": "overdue",
+      "reference": "",
+      "source": "증적 요청",
+      "summary": "증적 요청 기한(2026-10-20)이 지났어요.",
+      "target": "분기 접근권한 검토 결과 제출"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "증적 요청"
+    ]
+   }
+  ],
+  "references": [
+   {
+    "id": "2.9.2",
+    "title": "성능 및 장애관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.9.3",
+    "title": "백업 및 복구관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.12.1",
+    "title": "재해·재난 대비 안전조치",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.12.2",
+    "title": "재해 복구 시험 및 개선",
+    "type": "isms_p"
+   },
+   {
+    "id": "rds_instance_multi_az",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   }
+  ],
+  "status": {
+   "assignee": {
+    "display_name": "육은서",
+    "id": "010001000001"
+   },
+   "can_execute": true,
+   "collection_mode": "manual_upload",
+   "findings_indexed": true,
+   "judged_at": "2026-10-18T22:57:44.139859+09:00",
+   "label": "개선 필요",
+   "omitted_count": 0,
+   "operational_state": "evidence_due",
+   "state": "failed"
+  },
+  "steps": [
+   {
+    "cause": "violation",
+    "location_key": "test.con-c-02.recovery",
+    "order": 1,
+    "origin": "location:test.con-c-02.recovery",
+    "text": "복구 시험 기록: 반기 안에 복구 시험을 하고 결과 행을 추가해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 2,
+    "origin": "ledger:최근갱신",
+    "text": "recovery_tests에서 조건(관련 인스턴스 = 치뽀 자산관리 시스템)에 맞는 행의 시험일 중 가장 최근 날짜가 오늘부터 183일 안이어야 해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 3,
+    "origin": "ledger:최근갱신",
+    "text": "주기 활동(회의·점검·시험)을 수행하고 새 행에 날짜와 결과를 기록해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 4,
+    "origin": "ledger:최근갱신",
+    "text": "날짜 칸이 날짜 형식이 아니면 인식하지 않아요. 2026-10-01처럼 적어요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 5,
+    "origin": "ledger:최근갱신",
+    "text": "조건 열 값(예: 관련 인스턴스)이 정확한지 확인해요. 다르면 그 행은 세지 않아요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 6,
+    "origin": "source:Google Drive",
+    "text": "결과의 규칙 ID와 설명을 보고 관리대장 파일의 해당 탭에서 해당 행을 열어요. 결과의 행 링크로 바로 갈 수 있어요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 7,
+    "origin": "source:Google Drive",
+    "text": "규칙이 요구하는 내용을 실제 기록에 맞게 채우거나 고쳐요. 판정을 맞추려고 사실과 다른 값을 넣지 않아요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 8,
+    "origin": "source:Google Drive",
+    "text": "필수 문서가 없다는 결과면 증적 폴더 최상위에 정확한 이름의 DOCX·XLSX 원본을 올려요. PDF만 있으면 자동 판정에 쓰지 않아요."
+   },
+   {
+    "cause": "evidence_due",
+    "location_key": null,
+    "order": 9,
+    "origin": "cause:evidence_due",
+    "text": "요청 내용과 기한(기한)을 확인해요."
+   },
+   {
+    "cause": "evidence_due",
+    "location_key": null,
+    "order": 10,
+    "origin": "cause:evidence_due",
+    "text": "담당자에게 필요한 문서·기록을 알리고 준비 일정을 정해요."
+   },
+   {
+    "cause": "evidence_due",
+    "location_key": null,
+    "order": 11,
+    "origin": "cause:evidence_due",
+    "text": "기한 전에 새 증적 버전을 올려요."
+   },
+   {
+    "cause": "evidence_due",
+    "location_key": null,
+    "order": 12,
+    "origin": "cause:evidence_due",
+    "text": "기한을 지킬 수 없으면 요청자와 기한 조정을 협의해요."
+   }
+  ],
+  "verify": {
+   "how": "reupload",
+   "next_collection_at": null,
+   "text": "고친 파일을 같은 폴더 최상위에 정확히 같은 이름으로 다시 올리면 다음 수집 때 다시 읽어요. 바로 보려면 통제 화면의 '검증 결과 저장'(수동 저장)을 눌러요."
+  },
+  "why_it_matters": "복구 시험을 반기마다 하지 않으면 RTO·RPO가 문서상 숫자로만 남아요. 치뽀 플랫폼은 RDS 단일 AZ, NAT 게이트웨이 1개, 작업 1개로 운영돼 AZ 장애 한 번에 서비스 전체가 멈출 수 있어, 시험으로 실제 복구 시간을 확인해야 해요."
+ },
+ "IAM-C-03": {
+  "actions": [
+   {
+    "draft": "issue_start",
+    "target_id": "408495000001",
+    "type": "draft"
+   }
+  ],
+  "change_note": "## IAM-C-03 정책 기반 권한 Lifecycle 관리와 최소 권한·직무 분리의 보장\n\n### 이유\n- 실제 위반 2건\n- 조치 기한 초과 1건\n- 원인 미확인 1건\n\n### 바꿀 곳\n- (고칠 곳을 길잡이에서 지정해 주세요)\n\n### 확인 방법\n- 고친 뒤 통제 화면의 '검증 결과 저장'(수동 저장)을 누르거나 다음 자동 수집을 기다려요. 상세 화면은 마지막으로 저장된 결과만 보여 줘요.\n\nGapZer0 비서냥 길잡이로 준비한 초안이에요. 사람이 확인하고 올렸어요.",
+  "common_reasons": [
+   "퇴사일과 유예일이 지난 사람 계정에 콘솔 비밀번호, 액세스 키, SSH 키, 서명 인증서가 활성으로 남아 있어요.",
+   "IAM 사용자에 AccountType(human·service)이나 EmployeeId 태그가 없어 사람 계정인지 판단하지 못했어요.",
+   "EmployeeId 태그 값이 personnel 탭의 사번과 달라 원장과 연결되지 않았어요.",
+   "자격증명 보고서가 4시간보다 오래돼 첫 수집이 생성만 요청하고 판정 보류가 됐어요."
+  ],
+  "control": {
+   "domain": "Identity and access management",
+   "id": "099929643917",
+   "instance_id": "037754288495",
+   "instance_name": "치뽀 채용관리 플랫폼(가상)",
+   "key": "IAM-C-03",
+   "title": "정책 기반 권한 Lifecycle 관리와 최소 권한·직무 분리의 보장"
+  },
+  "criteria": [
+   {
+    "origin": "profile",
+    "rule_id": null,
+    "text": "퇴사일과 유예일을 지난 사람 계정에는 콘솔 비밀번호·IAM Access Key·서비스별 자격증명·SSH 키·서명 인증서가 활성 상태로 남아 있지 않아야 합니다.",
+    "violated": false
+   },
+   {
+    "origin": "evidence_requirements",
+    "rule_id": null,
+    "text": "계정·권한 목록, 신청·승인 기록, 인증정책·설정, 특권계정 사용로그, 접근권한 검토·회수 결과. ISMS-P 2.5.1, 2.5.5, 2.5.6, 2.6.2, 2.6.3, 2.6.4, 2.2.2, 2.2.5 관련 정책·설정·운영기록의 최신본과 표본.",
+    "violated": false
+   }
+  ],
+  "fix_locations": [],
+  "freshness": {
+   "generated_at": "2026-10-22T22:57:44.238301+09:00",
+   "playbook_version": "1e900a94023e",
+   "seed_commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+   "unavailable_sources": []
+  },
+  "headline": "IAM-C-03은(는) 실제 위반 2건, 조치 기한 초과 1건, 원인 미확인 1건 때문에 개선 필요이에요.",
+  "impact": "액세스 키를 지우면 그 키를 쓰던 스크립트나 CI가 바로 실패해요. 먼저 비활성화하고 CloudTrail에서 사용 흔적이 없는지 본 뒤 삭제해요.",
+  "instance_control_id": "099929643917",
+  "never": [
+   "이름이나 이메일로 IAM 사용자와 인원 대장을 맞추라고 안내하지 않아요. EmployeeId 태그로만 연결해요."
+  ],
+  "prerequisites": [
+   "iam:TagUser, iam:DeleteLoginProfile, iam:UpdateAccessKey, iam:DeleteAccessKey 권한이 있는 관리자 계정이 필요해요."
+  ],
+  "problems": [
+   {
+    "cause": "violation",
+    "count": 2,
+    "explain": "수집기가 원천 시스템에서 기준을 어긴 설정이나 기록을 직접 확인했어요. 수집 오류가 아니라 고쳐야 할 대상이 있다는 뜻이에요.",
+    "label": "실제 위반",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": null,
+      "judgment": "failed",
+      "kind": null,
+      "reference": "synthetic:AWS IAM Credentials",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": null,
+      "source": "AWS IAM Credentials",
+      "summary": "퇴사일과 유예일이 지난 사람 계정에 콘솔 비밀번호·IAM Access Key가 활성 상태로 남아 있습니다.",
+      "target": "IAM 사람 계정"
+     },
+     {
+      "finding_id": null,
+      "judgment": "failed",
+      "kind": null,
+      "reference": "synthetic:AWS IAM Credentials",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": null,
+      "source": "AWS IAM Credentials",
+      "summary": "퇴사일과 유예일이 지난 사람 계정에 IAM Access Key가 활성 상태로 남아 있습니다.",
+      "target": "IAM 사람 계정"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "AWS IAM Credentials"
+    ]
+   },
+   {
+    "cause": "deadline_overdue",
+    "count": 1,
+    "explain": "개선과제의 조치 기한({due})이 지났어요.",
+    "label": "조치 기한 초과",
+    "permissions": [],
+    "rows": [
+     {
+      "judgment": "open",
+      "reference": "",
+      "source": "개선과제",
+      "summary": "개선 기한(2026-10-19)이 지났어요.",
+      "target": "퇴사자 계정 비활성화"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "개선과제"
+    ]
+   },
+   {
+    "cause": "unknown",
+    "count": 1,
+    "explain": "결과 요약만으로는 원인을 분류하지 못했어요.",
+    "label": "원인 미확인",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": null,
+      "judgment": "inconclusive",
+      "kind": null,
+      "reference": "synthetic:AWS IAM User Tags",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": null,
+      "source": "AWS IAM User Tags",
+      "summary": "IAM 계정 유형 태그가 사람 계정 또는 서비스 계정으로 명확히 분류되지 않았습니다.",
+      "target": "IAM 사람 계정"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "AWS IAM User Tags"
+    ]
+   }
+  ],
+  "references": [
+   {
+    "id": "2.5.1",
+    "title": "사용자 계정 관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.5.5",
+    "title": "특수 계정 및 권한 관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.5.6",
+    "title": "접근권한 검토",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.2",
+    "title": "정보시스템 접근",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.3",
+    "title": "응용프로그램 접근",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.6.4",
+    "title": "데이터베이스 접근",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.2.2",
+    "title": "직무 분리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.2.5",
+    "title": "퇴직 및 직무변경 관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "iam_user_accesskey_unused",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   },
+   {
+    "id": "iam_user_console_access_unused",
+    "kind": "prowler",
+    "lookup": true,
+    "type": "public_id"
+   }
+  ],
+  "status": {
+   "assignee": {
+    "display_name": "육은서",
+    "id": "010001000001"
+   },
+   "can_execute": true,
+   "collection_mode": "hybrid_collection",
+   "findings_indexed": true,
+   "judged_at": "2026-10-16T22:57:44.139859+09:00",
+   "label": "개선 필요",
+   "omitted_count": 0,
+   "operational_state": "issue_open",
+   "state": "failed"
+  },
+  "steps": [
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 1,
+    "origin": "control",
+    "text": "사람 IAM 사용자에는 AccountType=human과 personnel 탭의 사번을 EmployeeId로, 서비스 사용자에는 AccountType=service를 태그해요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 2,
+    "origin": "control",
+    "text": "퇴사자 계정은 콘솔 비밀번호를 지우고 액세스 키를 비활성화한 뒤 삭제하고, access_log 탭에 처리일과 처리자를 적어요."
+   },
+   {
+    "cause": "violation",
+    "location_key": null,
+    "order": 3,
+    "origin": "control",
+    "text": "판정 보류가 '보고서 생성 중'이면 잠시 뒤 수동 저장으로 다시 수집해요."
+   },
+   {
+    "cause": "deadline_overdue",
+    "location_key": null,
+    "order": 4,
+    "origin": "cause:deadline_overdue",
+    "text": "개선과제에서 남은 조치와 담당자를 확인해요."
+   },
+   {
+    "cause": "deadline_overdue",
+    "location_key": null,
+    "order": 5,
+    "origin": "cause:deadline_overdue",
+    "text": "남은 조치를 처리하고 진행 상황을 과제에 적어요."
+   },
+   {
+    "cause": "deadline_overdue",
+    "location_key": null,
+    "order": 6,
+    "origin": "cause:deadline_overdue",
+    "text": "기한 안에 끝낼 수 없으면 사유를 적어 기한 변경을 승인받아요."
+   },
+   {
+    "cause": "deadline_overdue",
+    "location_key": null,
+    "order": 7,
+    "origin": "cause:deadline_overdue",
+    "text": "당장 고칠 수 없는 위험이면 보완 통제와 만료일을 정해 예외를 요청해요."
+   },
+   {
+    "cause": "unknown",
+    "location_key": null,
+    "order": 8,
+    "origin": "cause:unknown",
+    "text": "상세 화면에서 실패·평가 불가 행의 원천, 대상, 요약을 확인해요."
+   },
+   {
+    "cause": "unknown",
+    "location_key": null,
+    "order": 9,
+    "origin": "cause:unknown",
+    "text": "요약 문장에 설정 키, 권한, 파일 이름이 있으면 그에 맞는 안내를 따라요."
+   },
+   {
+    "cause": "unknown",
+    "location_key": null,
+    "order": 10,
+    "origin": "cause:unknown",
+    "text": "원천 시스템에서 같은 대상을 직접 열어 상태를 확인해요."
+   },
+   {
+    "cause": "unknown",
+    "location_key": null,
+    "order": 11,
+    "origin": "cause:unknown",
+    "text": "그래도 모르면 행의 원천·시각·요약을 GapZer0 담당자에게 전달해요."
+   }
+  ],
+  "verify": {
+   "how": "collection",
+   "next_collection_at": null,
+   "text": "고친 뒤 통제 화면의 '검증 결과 저장'(수동 저장)을 누르거나 다음 자동 수집을 기다려요. 상세 화면은 마지막으로 저장된 결과만 보여 줘요."
+  },
+  "why_it_matters": "퇴사자의 콘솔 비밀번호나 액세스 키가 남아 있으면 회사를 떠난 뒤에도 AWS를 그대로 쓸 수 있어요. 한 사람이 권한을 신청, 승인, 부여까지 하면 권한 남용을 막을 장치가 없어요."
+ },
+ "AST-C-06": {
+  "actions": [
+   {
+    "draft": "issue_from_alert",
+    "target_id": "208495000010",
+    "type": "draft"
+   },
+   {
+    "draft": "exception_from_alert",
+    "target_id": "208495000010",
+    "type": "draft"
+   }
+  ],
+  "change_note": "## AST-C-06 소프트웨어 수명주기 관리\n\n### 이유\n- 정기 점검\n\n### 바꿀 곳\n- (고칠 곳을 길잡이에서 지정해 주세요)\n\n### 확인 방법\n- 새 증적을 올리고 검토를 받으면 반영돼요.\n\nGapZer0 비서냥 길잡이로 준비한 초안이에요. 사람이 확인하고 올렸어요.",
+  "common_reasons": [
+   "배포 이미지 Trivy 보고서가 운영체제 지원 종료(EOSL)를 표시했는데 보완조치 기록이 없어요.",
+   "Trivy 보고서가 48시간보다 오래되거나 TRIVY_REPORT_S3_URI가 없어 판정 보류가 됐어요.",
+   "07_변경·취약점_관리대장 change_log 탭에 요청자와 승인자가 같은 변경이 있어요.",
+   "Dependabot 취약점의 기한 준수가 '초과'이거나, 조치일 없이 조치 기한이 지났어요."
+  ],
+  "control": {
+   "domain": "Asset management",
+   "id": "098939467241",
+   "instance_id": "037754288495",
+   "instance_name": "치뽀 채용관리 플랫폼(가상)",
+   "key": "AST-C-06",
+   "title": "소프트웨어 수명주기 관리"
+  },
+  "criteria": [
+   {
+    "origin": "profile",
+    "rule_id": null,
+    "text": "지원 종료(EOSL) 운영체제가 없거나, 모든 EOL 항목에 보완조치 기록이 있어야 합니다.",
+    "violated": false
+   },
+   {
+    "origin": "evidence_requirements",
+    "rule_id": null,
+    "text": "소프트웨어 관리 지침, 소프트웨어 인벤토리 관리대장, 소프트웨어 설치·변경 승인 이력, 불필요 SW 삭제 및 보안 패치 적용 내역, 정기 SW 라이선스 및 버전 점검 보고서",
+    "violated": false
+   }
+  ],
+  "fix_locations": [],
+  "freshness": {
+   "generated_at": "2026-10-22T22:57:44.255323+09:00",
+   "playbook_version": "1e900a94023e",
+   "seed_commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+   "unavailable_sources": []
+  },
+  "headline": "AST-C-06은(는) 지금 통과이에요. 아래 통과 조건을 계속 지키면 돼요.",
+  "impact": "베이스 이미지를 바꾸면 OS 패키지와 Node 런타임이 함께 바뀌어요. verify 워크플로의 빌드·테스트와 배포 후 스모크 검사를 통과하는지 확인하고 배포해요.",
+  "instance_control_id": "098939467241",
+  "never": [],
+  "prerequisites": [],
+  "problems": [],
+  "references": [
+   {
+    "id": "2.9.1",
+    "title": "변경관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.10.8",
+    "title": "패치관리",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.9.7",
+    "title": "정보자산의 재사용 및 폐기",
+    "type": "isms_p"
+   },
+   {
+    "id": "1.2.1",
+    "title": "정보자산 식별",
+    "type": "isms_p"
+   }
+  ],
+  "status": {
+   "assignee": {
+    "display_name": "육은서",
+    "id": "010001000001"
+   },
+   "can_execute": true,
+   "collection_mode": "hybrid_collection",
+   "findings_indexed": null,
+   "judged_at": "2026-09-17T22:57:44.139859+09:00",
+   "label": "통과",
+   "omitted_count": 0,
+   "operational_state": "operating",
+   "state": "passed"
+  },
+  "steps": [],
+  "verify": {
+   "how": "evidence",
+   "next_collection_at": null,
+   "text": "새 증적을 올리고 검토를 받으면 반영돼요."
+  },
+  "why_it_matters": "지원이 끝난 운영체제나 런타임을 쓰면 새 취약점에 패치가 나오지 않아 공격 표면이 계속 커져요. 치뽀 플랫폼 이미지는 Debian 기반 Node 베이스 이미지 하나에 기대므로, 베이스가 지원 종료되면 모든 배포가 함께 위험해져요."
+ },
+ "TVM-E-03": {
+  "actions": [
+   {
+    "draft": "evidence_request",
+    "target_id": "092247645708",
+    "type": "draft"
+   }
+  ],
+  "change_note": "## TVM-E-03 도입 전 HW·SW 진위성·무결성 검증\n\n### 이유\n- 필수 파일·기록 없음 1건\n\n### 바꿀 곳\n- (고칠 곳을 길잡이에서 지정해 주세요)\n\n### 확인 방법\n- 같은 폴더 최상위에 정확히 같은 이름으로 다시 올리면 다음 수집 때 그 파일을 읽어요. 바로 보려면 통제 화면의 '검증 결과 저장'(수동 저장)을 눌러요.\n\nGapZer0 비서냥 길잡이로 준비한 초안이에요. 사람이 확인하고 올렸어요.",
+  "common_reasons": [
+   "배포된 이미지 digest에 서명 검증 보고서가 없어요(검증 단계 실패, 워크플로 밖 수동 배포).",
+   "governance/suppliers.json에 없거나 suspended인 공급자의 산출물이 쓰였어요.",
+   "90일보다 먼저 처음 쓰인 이미지라 첫 사용 시각을 증명할 수 없어요.",
+   "12_TVM-E-03_도입·무결성_검증원본 coverage가 24시간 안에 갱신되지 않았어요."
+  ],
+  "control": {
+   "domain": "Threat and vulnerability management",
+   "id": "092247645708",
+   "instance_id": "037754288495",
+   "instance_name": "치뽀 채용관리 플랫폼(가상)",
+   "key": "TVM-E-03",
+   "title": "도입 전 HW·SW 진위성·무결성 검증"
+  },
+  "criteria": [
+   {
+    "origin": "profile",
+    "rule_id": null,
+    "text": "동일 산출물이 신뢰된 출처에서 검증되어 최초 사용 전에 검사됐고 공급경로·HW 실물 증빙의 수동 검토를 통과해야 합니다.",
+    "violated": false
+   },
+   {
+    "origin": "evidence_requirements",
+    "rule_id": null,
+    "text": "위협정보·IOC/TTP 자료, 취약점 진단·침투시험 결과, SBOM, 패치·조치 티켓, 예외승인, 재점검·VDP 접수 기록. Gap 분석·승인 기록, 보완통제 설계서, 구현·시험 결과, KPI/KRI, 예외·개선조치 추적표.",
+    "violated": false
+   }
+  ],
+  "fix_locations": [],
+  "freshness": {
+   "generated_at": "2026-10-22T22:57:44.271604+09:00",
+   "playbook_version": "1e900a94023e",
+   "seed_commit": "fe3ed5de1793a94a7f2367c6a3d1d984b1985b0c",
+   "unavailable_sources": []
+  },
+  "headline": "TVM-E-03은(는) 필수 파일·기록 없음 1건 때문에 판정 보류이에요.",
+  "impact": null,
+  "instance_control_id": "092247645708",
+  "never": [],
+  "prerequisites": [],
+  "problems": [
+   {
+    "cause": "evidence_missing",
+    "count": 1,
+    "explain": "판정에 필요한 파일이나 기록을 찾지 못했어요. Drive 대장은 지정된 폴더 최상위에서 이름이 정확히 같은 파일만 찾아요.",
+    "label": "필수 파일·기록 없음",
+    "permissions": [],
+    "rows": [
+     {
+      "finding_id": null,
+      "judgment": "inconclusive",
+      "kind": null,
+      "reference": "synthetic:TVM evidence exports",
+      "rule_id": null,
+      "setup_keys": [],
+      "severity": null,
+      "source": "TVM evidence exports",
+      "summary": "증적 버킷 'exports/tvm/'에 '12_공급자_검증원본.xlsx' 내보내기가 아직 없습니다.",
+      "target": "12_공급자_검증원본"
+     }
+    ],
+    "rule_ids": [],
+    "setup_keys": [],
+    "sources": [
+     "TVM evidence exports"
+    ]
+   }
+  ],
+  "references": [
+   {
+    "id": "2.8.2",
+    "title": "보안 요구사항 검토 및 시험",
+    "type": "isms_p"
+   },
+   {
+    "id": "2.3.2",
+    "title": "외부자 계약 시 보안",
+    "type": "isms_p"
+   }
+  ],
+  "status": {
+   "assignee": {
+    "display_name": "육은서",
+    "id": "010001000001"
+   },
+   "can_execute": true,
+   "collection_mode": "automated_collection",
+   "findings_indexed": true,
+   "judged_at": "2026-10-19T22:57:44.139859+09:00",
+   "label": "판정 보류",
+   "omitted_count": 0,
+   "operational_state": "under_review",
+   "state": "inconclusive"
+  },
+  "steps": [
+   {
+    "cause": "evidence_missing",
+    "location_key": null,
+    "order": 1,
+    "origin": "cause:evidence_missing",
+    "text": "필요한 파일(관리대장 파일)의 이름을 확인해요."
+   },
+   {
+    "cause": "evidence_missing",
+    "location_key": null,
+    "order": 2,
+    "origin": "cause:evidence_missing",
+    "text": "증적 폴더 최상위에 그 이름 그대로 있는지 봐요. 하위 폴더에 있거나 '…의 사본' 같은 이름이면 없는 것으로 판정돼요."
+   },
+   {
+    "cause": "evidence_missing",
+    "location_key": null,
+    "order": 3,
+    "origin": "cause:evidence_missing",
+    "text": "파일이 휴지통에 있으면 복원하고, 이름이 다르면 정확한 이름으로 바꿔요."
+   },
+   {
+    "cause": "evidence_missing",
+    "location_key": null,
+    "order": 4,
+    "origin": "cause:evidence_missing",
+    "text": "같은 이름 파일이 여러 개면 가장 최근에 수정된 파일을 읽어요. 수정 시각까지 같으면 판정하지 못하니 하나만 남겨요."
+   }
+  ],
+  "verify": {
+   "how": "collection",
+   "next_collection_at": null,
+   "text": "같은 폴더 최상위에 정확히 같은 이름으로 다시 올리면 다음 수집 때 그 파일을 읽어요. 바로 보려면 통제 화면의 '검증 결과 저장'(수동 저장)을 눌러요."
+  },
+  "why_it_matters": "서명과 해시를 확인하지 않은 이미지나 패키지를 배포하면 레지스트리나 빌드 경로가 변조됐을 때 악성 코드가 그대로 운영에 들어가요. 치뽀는 KMS 키로 이미지 digest와 SBOM에 서명하고 배포 전에 검증해요."
+ }
+}
