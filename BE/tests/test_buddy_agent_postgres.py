@@ -247,7 +247,7 @@ class BuddyAgentPostgresTest(unittest.TestCase):
             health = payload["observations"][-1]["result"]["unstable_sources"][0]
             self.assertEqual(health["plain_name"], "네트워크 자산 대장의 승인 기준선(NetBox)")  # plain fields lead
             return answer("네트워크 자산 대장(NetBox, 회사 네트워크와 서버 목록을 적어 두는 대장)과 아직 연결되지 않았어요.\n할 일\n"
-                          "1. NetBox 접속 주소와 접속 토큰(NETBOX_API_URL, NETBOX_API_TOKEN)을 커넥터 설정에 등록해요.",
+                          "1. NetBox 접속 주소와 접속 토큰(NETBOX_API_URL, NETBOX_API_TOKEN)을 연동 설정 화면에서 채워요.",
                           terms=["sys:netbox", "set:NETBOX_API_URL", "made:up"])
         self.enable_ai(ScriptedModel([tool("connection_health"), final]))
         run = self.run_agent("연결 불안정한 거 알려줘", {"page": "internal_management"})

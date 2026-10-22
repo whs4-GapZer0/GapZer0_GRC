@@ -235,7 +235,7 @@ def describe_health(item: dict[str, Any]) -> dict[str, Any]:
     label = source_label(item["source"])
     keys = list(item.get("setup_keys") or [])
     if main == "config_missing" and keys:
-        todo = f"{josa(settings_phrase(keys), '을', '를')} 커넥터 설정에 등록해야 해요"
+        todo = f"{josa(settings_phrase(keys), '을', '를')} 연동 설정 화면에서 채워야 해요"
     else:
         todo = cause_todo(main) if main != "unknown" else "상세 화면에서 원인을 확인해요"
     others = [cause_short(code) for code in codes if code != main][:1]

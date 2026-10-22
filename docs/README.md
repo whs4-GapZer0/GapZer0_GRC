@@ -57,6 +57,7 @@
 
 | 문서 | 용도와 적용 범위 |
 | --- | --- |
+| [연동 설정](connections-implementation.md) | 화면에서 증적 연결: 카드 13개·값 규칙·연결 테스트·클릭 한 번 AWS 역할·연동 관리자·배포 준비 |
 | [실제 보안 수집기·Test & Review](live-security-connectors-test-review-addendum.md) | 제공자 설정·관측·오류·Actions 증적 계약 |
 | [Google Drive 증적 수집기](google-sheets-ledger-collector.md) | WIF·대장 규칙·원본 보관·인스턴스 canary |
 | [연동 원본 증적](connector-source-evidence.md) | 원본 Evidence Version과 소스 색인 |

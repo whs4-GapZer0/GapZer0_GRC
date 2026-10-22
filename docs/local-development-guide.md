@@ -10,6 +10,7 @@ Python 3.14, Node.js 22.13.0 이상을 사용한다. PostgreSQL·S3Mock 검증�
 | 화면·인스턴스 업무 빠른 확인 | `BE/local_run.py` | loopback SQLite·고정 개발 신원·합성 카탈로그. PostgreSQL 전용 Overview·재시험·알림 등을 지원하지 않음 |
 | PostgreSQL·증적·재시험 통합 | `BE/dev_setup.py`, `BE/workflow_dev_run.py` 또는 `BE/evidence_dev_run.py` | 전용 로컬 DB와 S3Mock. 실제 SAML·운영 RDS 검증 아님 |
 | AI 가상 데이터 검증 | `BE/ai_assist_local.py` | 별도 영속 가상 DB. 일반 개발 DB·원본 문서·개인정보를 사용하지 않음 |
+| 비서냥·연동 설정 데모 | `BE/buddy_local.py --reset --stub-ai` | 표시된 데모 DB. 연동 설정 값은 데모 전용 테이블에 저장되고 테스트는 `BE/connections_demo.py`가 고정 응답으로 답함([연동 설정](connections-implementation.md#로컬에서-해-보기)) |
 
 AI의 유료 호출과 키 전달은 [AI 연결 가이드](ai-api-connection-guide.md)를 따른다.
 일반 개발 명령에 운영 키·RDS 주소를 넣지 않는다. 인증 생략용 개발 실행기를 운영에 배포하지 않는다.
@@ -101,6 +102,8 @@ BE/.venv/Scripts/python.exe -m unittest discover -s BE/tests -v
 PostgreSQL 통합 테스트에는 별도 폐기 가능한 loopback 서버와 `FRAMEWORK_TEST_ADMIN_DSN`이 필요하다.
 [BE 통합 테스트 설정](../BE/README.md#schema-compatibility-and-integration-tests)을 따른다.
 DSN 미설정으로 건너뛴 테스트는 통과 건수로 합산하지 않는다. 운영 RDS 주소로 실행하지 않는다.
+
+연동 설정 브라우저 QA는 `BE/buddy_local.py --reset`을 띄운 뒤 FE에서 `node tests/browser-connections.mjs`(Playwright)를 실행한다. 저장을 하므로 다시 돌리기 전에 `--reset`한다.
 
 브라우저 QA의 UI 공통 검사와 한계는 [디자인 시스템](grc-operations-dashboard-design-system.md#ui-검사-재실행)에 있다.
 AI 자동 검증·live smoke는 [AI 연결 가이드](ai-api-connection-guide.md)로 분리한다.

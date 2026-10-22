@@ -63,7 +63,7 @@ class GlossaryTest(unittest.TestCase):
         self.assertEqual(plain["cause"], "config_missing")  # missing settings are fixed before anything else
         self.assertEqual(plain["keys"], ["NETBOX_API_URL", "NETBOX_API_TOKEN", "NETBOX_CA_BUNDLE"])
         self.assertEqual(plain["text"], "네트워크 자산 대장의 승인 기준선(NetBox): 접속 설정이 비어 있어 아직 확인을 못 하고 있어요. "
-                                        "NetBox 접속 주소·접속 토큰·인증서 묶음 등을 커넥터 설정에 등록해야 해요")
+                                        "NetBox 접속 주소·접속 토큰·인증서 묶음 등을 연동 설정 화면에서 채워야 해요")
         self.assertIn("SNS-C-01", plain["meaning"])
         self.assertNotRegex(plain["text"], r"[A-Z]+_[A-Z]+")  # no raw setting keys in the sentence itself
         self.assertEqual(glossary.josa("토큰", "을", "를"), "토큰을")

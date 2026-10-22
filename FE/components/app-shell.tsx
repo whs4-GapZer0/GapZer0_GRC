@@ -6,6 +6,7 @@ import {
   FileCheck2,
   LayoutDashboard,
   Network,
+  PlugZap,
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
@@ -40,7 +41,7 @@ import {
 
 type AppShellProps = {
   children: ReactNode;
-  current: "overview" | "common-controls" | "instances" | "evidence" | "internal-management" | "improvements";
+  current: "overview" | "common-controls" | "instances" | "evidence" | "internal-management" | "improvements" | "connections";
   title: string;
 };
 
@@ -51,6 +52,10 @@ const programNavigation = [
   { id: "evidence", href: "/evidence", label: "증적 관리", icon: FileCheck2 },
   { id: "internal-management", href: "/internal-management", label: "사내 관리", icon: Network },
   { id: "improvements", href: "/improvements", label: "개선·예외", icon: AlertTriangle },
+] as const;
+
+const settingsNavigation = [
+  { id: "connections", href: "/connections", label: "연동 설정", icon: PlugZap },
 ] as const;
 
 export function AppShell({ children, current, title }: AppShellProps) {
@@ -72,6 +77,26 @@ export function AppShell({ children, current, title }: AppShellProps) {
             <SidebarGroupContent>
               <SidebarMenu>
                 {programNavigation.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <SidebarMenuItem key={item.id}>
+                      <SidebarMenuButton asChild isActive={current === item.id} tooltip={item.label}>
+                        <a href={item.href}>
+                          <Icon aria-hidden="true" />
+                          <span>{item.label}</span>
+                        </a>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+          <SidebarGroup>
+            <SidebarGroupLabel>SETTINGS</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {settingsNavigation.map((item) => {
                   const Icon = item.icon;
                   return (
                     <SidebarMenuItem key={item.id}>

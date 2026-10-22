@@ -460,6 +460,8 @@ Resources:
                     if [ ! -s /opt/gapzero/auth/session-secret ]; then umask 077; head -c 48 /dev/urandom | base64 | tr -d "\n" > /opt/gapzero/auth/session-secret; fi
                     write_deployment_value .allowed_subjects_b64 /opt/gapzero/auth/allowed-subjects
                     write_deployment_value .allowed_domains_b64 /opt/gapzero/auth/allowed-domains
+                    # 연동 관리자 is optional: an older configuration without the key means nobody may change connector settings.
+                    jq -r '.connection_admins_b64 // ""' <<< "$runtime_deployment_config" | base64 --decode > /opt/gapzero/auth/connection-admins
                     unset runtime_deployment_config
                     # Read the independently managed AI secret at deployment.
                     # SSM receives no key/config values; validation has no network.
@@ -470,8 +472,8 @@ Resources:
                     trap 'rm -f "$ai_runtime_env_file"' EXIT
                     aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id '${AIAssistConfigurationSecret}' --query SecretString --output text \
                       | docker run --rm -i --network none "$api_image" python ai_assist_runtime_env.py > "$ai_runtime_env_file"
-                    chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains
-                    chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains
+                    chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains /opt/gapzero/auth/connection-admins
+                    chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains /opt/gapzero/auth/connection-admins
                     docker network inspect gapzero-network >/dev/null 2>&1 || docker network create gapzero-network
                     case "$database_action" in
                       bootstrap) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "DB_ADMIN_SECRET_ARN=$db_admin_secret_arn" "$api_image" python database.py bootstrap ;;
@@ -483,7 +485,7 @@ Resources:
                     docker rm -f gapzero-proxy || true
                     docker rm -f gapzero-grc || true
                     docker rm -f gapzero-api || true
-                    docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped --env-file "$ai_runtime_env_file" -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
+                    docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped --env-file "$ai_runtime_env_file" -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -e "GAPZERO_CONNECTION_ADMINS_FILE=/opt/gapzero/auth/connection-admins" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
                     rm -f "$ai_runtime_env_file"
                     trap - EXIT
                     docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped "$app_image"
@@ -594,10 +596,14 @@ Resources:
               - Sid: AssumeOnlyChibboPostureReadRole
                 Effect: Allow
                 Action: sts:AssumeRole
-                Resource: !If
-                  - HasChibboTargetReadRoleArn
-                  - !Ref ChibboTargetReadRoleArn
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
+                Resource:
+                  - !If
+                    - HasChibboTargetReadRoleArn
+                    - !Ref ChibboTargetReadRoleArn
+                    - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
+                  # 연동 설정's one-click role: a fixed name in any account, and its trust policy
+                  # additionally requires GapZer0's External ID.
+                  - !Sub 'arn:${AWS::Partition}:iam::*:role/GapZer0Collector'
               - Sid: ReadAwsBackupContinuityState
                 Effect: Allow
                 Action:
@@ -641,6 +647,17 @@ Resources:
                 # The connector secret predates this stack and must remain
                 # independently managed: stack updates must never replace or
                 # initialize its live provider credentials.
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'
+              - Sid: WriteConnectorSettingsFromConnectionScreen
+                Effect: Allow
+                # 연동 설정 merges a connection admin's changed keys into the same
+                # two secrets (a new version each time; the stack still never
+                # writes them). The API checks the admin list before writing.
+                Action:
+                  - secretsmanager:PutSecretValue
+                  - secretsmanager:DescribeSecret
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'

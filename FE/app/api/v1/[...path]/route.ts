@@ -19,7 +19,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     }
     const upstream = await fetch(url, {
       method: request.method, headers, cache: "no-store", redirect: "manual",
-      body: request.method === "POST" ? await request.text() : undefined,
+      body: request.method === "POST" || request.method === "PUT" ? await request.text() : undefined,
       signal: AbortSignal.timeout(aiGeneration ? 60000 : 15000),
     });
     const responseHeaders = new Headers({ "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
@@ -34,3 +34,5 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
 }
 export const GET = proxy;
 export const POST = proxy;
+// 연동 설정 saves with PUT (production nginx sends /api/ straight to the API; this proxy is for local runs).
+export const PUT = proxy;

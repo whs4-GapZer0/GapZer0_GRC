@@ -9,7 +9,9 @@
 Then run the frontend with GRC_API_ORIGIN=http://127.0.0.1:5081. The server
 acts as the seeded person (육은서) on loopback only. It never loads BE/.env,
 AWS or connector credentials. NVD lookups go to the public NVD API; without
-internet the bundled NVD fixtures are used and labelled as such. AI narration
+internet the bundled NVD fixtures are used and labelled as such. 연동 설정 stores
+its values in a demo-only table and answers tests from connections_demo.py (fixed
+"데모" answers; the seeded person is a connection admin). AI narration
 is used only when GAPZERO_AI_* variables are set in this process. With
 --stub-ai the agent, queue order and plain-words steps are answered by the
 fixed rules in buddy_stub_ai.py (every plan says "데모 플래너"), so the whole
@@ -79,6 +81,7 @@ def prepare(dsn: str, reset: bool):
                 db.execute(migration.read_text(encoding="utf-8"))
                 db.execute("INSERT INTO gapzero.schema_migrations (version) VALUES (%s)", (migration.name,))
     os.environ["DATABASE_URL"] = target
+    seed_connections(factory)
     from buddy_demo import seed_scenario
     with factory() as db:
         instance_id = db.execute("SELECT instance_id FROM gapzero.buddy_demo_fixture").fetchone()[0]
@@ -88,6 +91,32 @@ def prepare(dsn: str, reset: bool):
         with factory() as db:
             db.execute("UPDATE gapzero.buddy_demo_fixture SET instance_id = %s", (instance_id,))
     return factory, instance_id
+
+
+def seed_connections(factory) -> None:
+    """연동 설정 demo: the two connector secrets live in a demo-only table, seeded once (a few cards half done)."""
+    from connections_demo import SEED
+    from gapzero.connections.store import LocalSecretStore
+
+    with factory() as db:
+        LocalSecretStore.create_table(db)
+        for name, body in SEED.items():
+            db.execute(f"INSERT INTO {LocalSecretStore.TABLE} (name, body) VALUES (%s, %s::jsonb) ON CONFLICT (name) DO NOTHING",
+                       (name, json.dumps(body, ensure_ascii=False)))
+
+
+def connection_config(factory) -> dict:
+    import connections_demo
+    from buddy_demo import ACTOR_EMAIL
+    from gapzero.connections.store import LocalSecretStore
+
+    return {
+        "CONNECTION_SECRET_STORE": LocalSecretStore(factory), "CONNECTION_ADMINS": ACTOR_EMAIL,
+        # The deployment's own settings, as the demo pretends them; this process's environment is never read.
+        "CONNECTION_ENVIRON": {**connections_demo.ENVIRON, "DEPENDENCY_TRACK_URL": "https://dtrack.buddy-demo.test"},
+        "CONNECTION_PROBE_TRANSPORT": connections_demo.transport, "CONNECTION_PROBE_RESOLVE": connections_demo.resolve,
+        "CONNECTION_AWS_FACTORY": connections_demo.aws_factory, "CONNECTION_GOOGLE_TOKEN": connections_demo.google_token,
+    }
 
 
 def install_demo_storage(factory) -> None:
@@ -131,6 +160,7 @@ def build_app(factory, offline: bool, stub_ai: bool = False):
         "DOMAIN_STORE": Store(connection_factory=factory), "FRAMEWORK_READER": PostgresFrameworkReader(factory),
         "BUDDY_WEB_RESEARCH": "false" if offline else "true", "BUDDY_NVD_FIXTURE_DIR": str(FIXTURES),
         "BUDDY_REFERENCE_FIXTURE_DIR": str(FIXTURES.parent / "references"),
+        **connection_config(factory),
     }
     if stub_ai:
         from buddy_stub_ai import DemoAgentModel
