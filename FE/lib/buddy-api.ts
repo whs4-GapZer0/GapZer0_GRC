@@ -151,6 +151,12 @@ export const buddyGuide = z.object({
   why_it_matters: text(2000), common_reasons: z.array(text(400)).max(12), impact: text(600).nullable().optional(),
   prerequisites: z.array(text(400)).max(12), never: z.array(text(400)).max(12),
   references: z.array(reference).max(30), actions: z.array(guideAction).max(4), change_note: text(4000),
+  guideline: z.object({
+    url: httpsUrl, name: text(200), objective: text(700), when: text(500), owner: text(300),
+    implementation: z.array(z.object({ title: text(160), text: text(1000) })).max(12), evidence: z.array(text(400)).max(14),
+    laws: z.array(z.object({ text: text(400), links: z.array(z.object({ label: text(200), url: httpsUrl })).max(3) })).max(8),
+    commit: text(40),
+  }).nullable().optional(),
   freshness: z.object({ generated_at: z.string(), playbook_version: text(80), seed_commit: text(40).nullable().optional(), unavailable_sources: z.array(text(40)) }),
 });
 
@@ -179,6 +185,48 @@ export type FixLocationInput = {
   location_key?: string; base_version: number; status?: "active" | "retired"; kind?: BuddyFixLocation["kind"];
   title?: string; change?: string; route?: string; asset?: string; note?: string;
   pointer?: Record<string, string | string[]>; match?: { source?: string; cause?: string; rule_id?: string };
+};
+
+/* ── 에이전트 ───────────────────────────────────────────────────────────── */
+
+const source = z.union([
+  z.object({ label: text(200), url: httpsUrl }).strict(),
+  z.object({ label: text(200), href: localHref }).strict(),
+]);
+const agentStep = z.object({
+  ordinal: z.number().int().nonnegative(), kind: z.enum(["plan", "tool", "answer", "note"]), label: text(300),
+  tool: z.string().regex(/^[a-z_]{2,40}$/).nullable(), sources: z.array(source).max(10), error: z.boolean(), plan: z.array(text(80)).max(6),
+});
+const agentAnswer = z.object({
+  text: text(1600), citations: z.array(source).max(8), proposals: z.array(buddyDraft).max(3), follow_ups: z.array(text(80)).max(4),
+  mode: z.enum(["llm", "rules"]), note: text(200), focus: z.array(text(20)).max(8),
+});
+export const agentRun = z.object({
+  run_id: z.string().regex(/^run_[0-9a-f]{20}$/), thread_id: z.string().regex(/^thr_[0-9a-f]{20}$/), question: text(600),
+  status: z.enum(["running", "done", "failed"]), mode: z.enum(["llm", "rules"]), page: text(30), steps: z.array(agentStep).max(41),
+  answer: agentAnswer.nullable(), created_at: z.string(), finished_at: z.string().nullable(),
+});
+export const agentThread = z.object({ thread_id: z.string().regex(/^thr_[0-9a-f]{20}$/), runs: z.array(agentRun).max(12) });
+export const pageBrief = z.object({
+  page: text(30), title: text(200), context: z.record(z.unknown()),
+  facts: z.array(z.object({ text: text(220), tone: z.enum(["neutral", "fail", "pending"]), href: localHref.nullable() })).max(8),
+  records: z.record(z.unknown()), suggestions: z.array(text(80)).max(6), sources: z.array(z.object({ label: text(200), url: httpsUrl })).max(6),
+});
+export const queueOrder = z.object({
+  source: z.enum(["ai", "rules"]), order: z.array(z.object({ id: text(80), why: text(160), rule_rank: z.number().int().positive() })).max(10),
+  first: z.object({ id: text(80), action: z.string().regex(/^(guide|open|draft:[a-z_]{3,40})$/), why: text(200) }).nullable(),
+  fingerprint: z.string().nullable(), message: text(200),
+});
+
+export type AgentRun = z.infer<typeof agentRun>;
+export type AgentStep = z.infer<typeof agentStep>;
+export type AgentSource = z.infer<typeof source>;
+export type AgentThread = z.infer<typeof agentThread>;
+export type PageBrief = z.infer<typeof pageBrief>;
+export type QueueOrder = z.infer<typeof queueOrder>;
+export type PageContext = {
+  page: "overview" | "control" | "instance" | "instances" | "evidence" | "audit_package" | "internal_management" | "improvements" | "catalog" | "catalog_control" | "other";
+  instance_control_id?: string; instance_id?: string; evidence_id?: string; issue_id?: string; release_id?: string; control_key?: string; tab?: string; title?: string;
 };
 
 export type BuddyFeed = z.infer<typeof buddyFeed>;
@@ -285,4 +333,34 @@ export async function saveFixLocation(instanceControlId: string, body: FixLocati
   init.headers = { ...(init.headers as Record<string, string>), "Idempotency-Key": idempotencyKey };
   const saved = await call(`${controlPath(instanceControlId)}/fix-locations`, init);
   return parse(z.object({ instance_control_id: id, location_key: text(90), version: z.number().int(), status: z.enum(["active", "retired"]) }).strict(), saved);
+}
+
+export async function startAgentRun(question: string, context: PageContext | null, threadId: string | null): Promise<{ run_id: string; thread_id: string }> {
+  const text = question.trim();
+  if (!text || text.length > 500) throw new BuddyError(422, "질문은 500자 안으로 적어 주세요.");
+  const body: Record<string, unknown> = { question: text, context: context ?? { page: "other" } };
+  if (threadId) body.thread_id = threadId;
+  const started = await call("/buddy/agent/runs", jsonPost(body));
+  return parse(z.object({ run_id: z.string().regex(/^run_[0-9a-f]{20}$/), thread_id: z.string().regex(/^thr_[0-9a-f]{20}$/), status: z.literal("running") }).strict(), started);
+}
+
+export async function getAgentRun(runId: string, signal?: AbortSignal): Promise<AgentRun> {
+  if (!/^run_[0-9a-f]{20}$/.test(runId)) throw new BuddyError(404, "요청을 찾지 못했어요.");
+  return parse(agentRun, await call(`/buddy/agent/runs/${runId}`, { signal }));
+}
+
+export async function getAgentThread(): Promise<AgentThread> {
+  return parse(agentThread, await call("/buddy/agent/thread"));
+}
+
+export async function newAgentThread(): Promise<AgentThread> {
+  return parse(agentThread, await call("/buddy/agent/thread", jsonPost({})));
+}
+
+export async function readPageContext(context: PageContext, signal?: AbortSignal): Promise<PageBrief> {
+  return parse(pageBrief, await call("/buddy/page-context", { ...jsonPost({ context }), signal }));
+}
+
+export async function orderQueue(scope: BuddyScope): Promise<QueueOrder> {
+  return parse(queueOrder, await call("/buddy/queue/order", jsonPost({ scope }), 30_000));
 }

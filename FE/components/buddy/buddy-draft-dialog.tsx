@@ -3,10 +3,12 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Lock } from "lucide-react";
 import { FormField } from "@/components/form-field";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { BuddyDraft } from "@/lib/buddy-api";
 import { approvedMessage, draftBody, draftLabels } from "@/lib/buddy-model";
@@ -46,7 +48,7 @@ function DraftForm({ draft, onClose, onApproved }: { draft: BuddyDraft; onClose:
   return (
     <>
       <form id="buddy-draft-form" onSubmit={approve} className="grid gap-4">
-        <p className="buddy-guard flex items-start gap-2"><Lock className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />아직 아무것도 바뀌지 않았어요. 확인하고 승인하면 그때 등록돼요.</p>
+        <Alert role="note"><Lock aria-hidden="true" /><AlertDescription>아직 아무것도 바뀌지 않았어요. 확인하고 승인하면 그때 등록돼요.</AlertDescription></Alert>
         <p className="text-sm">{draft.summary}</p>
         <fieldset disabled={busy || !draft.can_execute} className="grid min-w-0 gap-3">
           {draft.fields.map(field => {
@@ -76,7 +78,7 @@ function DraftForm({ draft, onClose, onApproved }: { draft: BuddyDraft; onClose:
           {draft.basis.map(line => <p key={line}>초안 근거: {line}</p>)}
         </div>
         {!draft.can_execute && <p role="status" className="text-sm text-judgment-pending-foreground">이 업무의 담당자만 등록할 수 있어요. 초안 내용을 담당자에게 전달해 주세요.</p>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       </form>
       <DialogFooter>
         <Button variant="outline" type="button" onClick={onClose} disabled={busy}>닫기</Button>
@@ -101,9 +103,9 @@ export function BuddyDraftDialog({ state, onClose, onApproved }: { state: DraftS
             {draft ? `${draft.control.key} ${draft.control.title} · ${draft.control.instance_name}` : "비서냥이 초안을 만들고 있어요."}
           </DialogDescription>
         </DialogHeader>
-        {state?.status === "loading" && <p role="status" className="text-sm text-muted-foreground">기존 기록을 읽어 초안을 만드는 중이에요.</p>}
+        {state?.status === "loading" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner className="size-4" aria-label="만드는 중" />기존 기록을 읽어 초안을 만드는 중이에요.</p>}
         {state?.status === "error" && <>
-          <p role="alert" className="text-sm text-destructive">{state.message}</p>
+          <Alert variant="destructive"><AlertDescription>{state.message}</AlertDescription></Alert>
           <DialogFooter><Button variant="outline" type="button" onClick={onClose}>닫기</Button></DialogFooter>
         </>}
         {draft && <DraftForm key={`${draft.kind}:${draft.generated_at}`} draft={draft} onClose={onClose} onApproved={onApproved} />}

@@ -16,6 +16,7 @@ import type { EvidenceDetail, EvidenceLibraryItem, EvidenceVersionDetail } from 
 import { EVIDENCE_API_MODE, getEvidence, getEvidenceDownload, listEvidence } from "@/lib/api-evidence-service";
 import { contentStatusLabel, formatBytes, formatDate, formatDateTime, shortDigest, sourceLabel, webLink } from "@/lib/evidence-display";
 import { cn } from "@/lib/utils";
+import { announceBuddySelection } from "@/lib/buddy-context";
 
 /** Asset key prefix the verification worker gives to the snapshot it keeps for each automatic test run. */
 const SNAPSHOT_PREFIX = "LIVE-VERIFICATION-";
@@ -47,6 +48,11 @@ export function EvidenceManagementPage({ initialItems, initialDetail, instances,
   const [detail, setDetail] = useState<EvidenceDetail | null>(initialDetail);
   const [notice, setNotice] = useState<Notice>(initialNotice);
   const requestedEvidence = searchParams.get("evidence");
+  const detailId = detail?.id;
+  const detailTitle = detail?.title;
+  useEffect(() => {
+    announceBuddySelection(detailId ? { evidence_id: detailId, title: detailTitle } : null);
+  }, [detailId, detailTitle]);
   useEffect(() => {
     if (!requestedEvidence) return;
     let cancelled = false;

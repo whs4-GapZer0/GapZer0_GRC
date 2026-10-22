@@ -33,22 +33,24 @@ REJECTED_REFERENCE_TAGS = frozenset({"Exploit", "Broken Link"})
 
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])")
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_ARN = re.compile(r"\barn:aws[\w-]*:[\w-]*:[\w-]*:\d{0,12}:\S+", re.IGNORECASE)
+# ASCII boundaries instead of \b: Korean particles attach to identifiers ("chibbo-prod-db와", "example.com에").
+_EMAIL = re.compile(r"[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_ARN = re.compile(r"(?<![A-Za-z0-9])arn:aws[A-Za-z0-9-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:\d{0,12}:[^\s가-힣]+", re.IGNORECASE)
 _AWS_ACCOUNT = re.compile(r"(?<!\d)\d{12}(?!\d)")
-_AWS_KEY = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bsk-[A-Za-z0-9_-]{8,}")
+_AWS_KEY = re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}")
 _SECRET = re.compile(r"(?i)\b(?:api[_ -]?key|password|passwd|secret|token)\s*[:=]\s*\S+")
 _URL = re.compile(r"\bhttps?://[^\s<>\"']+", re.IGNORECASE)
 # host-like tokens: at least one dot and a letter label, or internal suffixes.
-_FQDN = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24})\b", re.IGNORECASE)
-_INTERNAL_SUFFIX = re.compile(r"\b[\w-]+\.(?:local|lan|internal|intra|corp|home|localdomain)\b", re.IGNORECASE)
+_FQDN = re.compile(r"(?<![A-Za-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24})(?![A-Za-z0-9-])", re.IGNORECASE)
+_INTERNAL_SUFFIX = re.compile(r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_-]+\.)+(?:local|lan|internal|intra|corp|home|localdomain)(?![A-Za-z0-9.-])", re.IGNORECASE)
 # hyphenated machine-like names: chibbo-prod-db, web-01, ip-10-0-3-15
-_HOSTNAME = re.compile(r"\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*-)[a-z0-9]+(?:-[a-z0-9]+){1,6}\b")
+_HOSTNAME = re.compile(r"(?<![a-z0-9-])(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*-)[a-z0-9]+(?:-[a-z0-9]+){1,6}(?![a-z0-9-])")
 _HOST_HINT = re.compile(r"(?:prod|prd|stg|stage|dev|db|web|app|api|srv|svr|host|node|was|ip|vm|ec2|k8s|internal|corp)", re.IGNORECASE)
 # Words that are public vocabulary even when they contain a dot or hyphen.
 _PUBLIC_TERMS = frozenset({
     "cve", "nvd", "cvss", "x86-64", "arm64", "e.g", "i.e", "node.js", "next.js", "vue.js", "react.js",
     "nuxt.js", "express.js", "asp.net", "vb.net", "log4j-core", "spring-core", "openssh-server",
+    "anywhere-ipv4", "anywhere-ipv6",
 })
 
 DETECTOR_LABELS = {

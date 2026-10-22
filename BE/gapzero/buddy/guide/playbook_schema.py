@@ -40,6 +40,7 @@ ALLOWED_LINK_HOSTS = (
     "aquasecurity.github.io", "semgrep.dev", "securityscorecards.dev", "scorecard.dev", "cisa.gov",
     "kisa.or.kr", "law.go.kr", "pipc.go.kr", "cloud.google.com", "developers.google.com",
     "docs.greenbone.net", "greenbone.github.io", "owasp.org", "csrc.nist.gov", "cheatsheetseries.owasp.org",
+    "docs.whs4-gapzer0.kro.kr",
 )
 INTERNAL = [
     ("ip_address", re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),

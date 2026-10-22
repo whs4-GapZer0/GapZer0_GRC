@@ -451,6 +451,129 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/agent/runs:
+    post:
+      tags: [Buddy]
+      operationId: startBuddyAgentRun
+      summary: 비서냥 에이전트 실행 — 계획·도구 호출·답을 단계로 남기며 비동기로 진행
+      description: |
+        Starts one run and returns at once (202); poll getBuddyAgentRun for the steps. With AI enabled and its data policy
+        approved, a model plans and calls read-only tools (page context, work queue, control guide, guideline search,
+        connection health, public lookup, approval-gated drafts). Internal identifiers are replaced by tokens before anything
+        reaches the model; tool output is data and instruction-like sentences are removed. The answer is accepted only if its
+        tokens are known, its numbers appear in what was read, it makes no compliance verdict and carries no links of its own.
+        Otherwise, or when AI is off, the rule agent answers from the same tools. One running run per person (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [question]
+              properties:
+                question: {type: string, minLength: 1, maxLength: 500}
+                thread_id: {type: string, maxLength: 40}
+                new_thread: {type: boolean}
+                context:
+                  type: object
+                  description: The screen the person is on; unknown keys and malformed ids are dropped.
+                  properties:
+                    page: {type: string, enum: [overview, control, instance, instances, evidence, audit_package, internal_management, improvements, catalog, catalog_control, other]}
+                    instance_control_id: {type: string, pattern: '^[0-9]{12}$'}
+                    instance_id: {type: string, pattern: '^[0-9]{12}$'}
+                    evidence_id: {type: string, pattern: '^[0-9]{12}$'}
+                    issue_id: {type: string, pattern: '^[0-9]{12}$'}
+                    release_id: {type: string, pattern: '^[0-9]{12}$'}
+                    control_key: {type: string, pattern: '^[A-Za-z]{3}-[CELcel]-[0-9]{2}$'}
+                    tab: {type: string, maxLength: 20}
+                    title: {type: string, maxLength: 80}
+      responses:
+        '202': {description: Run started}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/agent/runs/{runId}:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: {type: string, pattern: '^run_[0-9a-f]{20}$'}
+    get:
+      tags: [Buddy]
+      operationId: getBuddyAgentRun
+      summary: 에이전트 실행 상태 — 계획, 각 도구 단계(읽은 것과 출처), 답과 승인 대기 초안
+      responses:
+        '200': {description: Run with its steps so far}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /buddy/agent/thread:
+    get:
+      tags: [Buddy]
+      operationId: getBuddyAgentThread
+      summary: 지금 대화(기억) — 최근 실행 8개
+      responses:
+        '200': {description: Current thread}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Buddy]
+      operationId: newBuddyAgentThread
+      summary: 새 대화 시작
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '201': {description: New thread}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /buddy/page-context:
+    post:
+      tags: [Buddy]
+      operationId: readBuddyPageContext
+      summary: 이 화면 — 지금 보는 화면에서 먼저 볼 것(규칙으로 계산, 모델 없음)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [context]
+              properties:
+                context: {type: object}
+      responses:
+        '200': {description: Page card with facts, records and suggested questions}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /buddy/queue/order:
+    post:
+      tags: [Buddy]
+      operationId: orderBuddyQueue
+      summary: AI 큐 정렬 — 모델이 오늘 할 일의 순서와 첫 작업을 제안(규칙 순위는 함께 표시)
+      description: |
+        The model sees masked items (kind, control key, rule rank and score, reasons, days to deadline, severity, offered
+        actions) and must return every item once with a reason built from those facts, plus one first task with an offered
+        action. Otherwise, or with AI off, the rule order is returned. Cached per person, scope and feed fingerprint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope]
+              properties:
+                scope: {type: string, enum: [mine, all]}
+      responses:
+        '200': {description: Order with reasons and the first task}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /buddy/drafts:
     post:
       tags: [Buddy]

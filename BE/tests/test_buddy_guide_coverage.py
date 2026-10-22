@@ -51,6 +51,8 @@ class GuideCoverageTest(unittest.TestCase):
                                               *[problem["explain"] for problem in failed["problems"]]]), r"\{[a-z_]+\}")
                 self.assertTrue(failed["criteria"])
                 self.assertTrue(failed["fix_locations"], "no fix location in the seed map")
+                self.assertTrue(failed["guideline"]["url"].endswith("#" + key.lower()))
+                self.assertTrue(failed["guideline"]["implementation"])
                 self.assertTrue(all(ref["kind"] in {"cve", "ghsa", "cwe", "prowler"} for ref in failed["references"] if ref["type"] == "public_id"))
                 if row["mapped_isms_p_items"]:
                     self.assertTrue(any(ref["type"] == "isms_p" and ref["title"] for ref in failed["references"]))

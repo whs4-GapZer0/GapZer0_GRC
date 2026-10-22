@@ -27,6 +27,7 @@ from .research import CveResearcher, ResearchSettings
 from .references import ReferenceResearcher, enabled_sources
 from .signals import PostgresBuddyReader
 from .guide import handlers as guide_handlers
+from .agent import handlers as agent_handlers
 
 
 def _db_errors(handler: Callable[[], Any]) -> Callable[[], Any]:
@@ -199,4 +200,10 @@ HANDLERS = {
     "getBuddyControlGuide": _db_errors(guide_handlers.get_guide),
     "saveBuddyFixLocation": _db_errors(guide_handlers.save_fix_location),
     "polishBuddyGuide": _db_errors(guide_handlers.polish_guide),
+    "startBuddyAgentRun": _db_errors(agent_handlers.start_run),
+    "getBuddyAgentRun": _db_errors(agent_handlers.get_run),
+    "getBuddyAgentThread": _db_errors(agent_handlers.get_thread),
+    "newBuddyAgentThread": _db_errors(agent_handlers.new_thread),
+    "readBuddyPageContext": _db_errors(agent_handlers.page_context),
+    "orderBuddyQueue": _db_errors(agent_handlers.queue_order),
 }

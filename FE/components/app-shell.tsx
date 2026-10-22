@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { Suspense, type CSSProperties, type ReactNode } from "react";
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -115,7 +115,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
         </header>
         <main className="dashboard-shell">{children}</main>
       </SidebarInset>
-      <BiseoNyang />
+      <Suspense fallback={null}><BiseoNyang /></Suspense>
     </SidebarProvider>
   );
 }

@@ -1,5 +1,6 @@
-// Browser QA for 비서냥 against `python BE/buddy_local.py --reset` and a FE server on loopback.
+// Browser QA for 비서냥 against `python BE/buddy_local.py --reset --stub-ai` and a FE server on loopback.
 //   GRC_TEST_BASE_URL=http://localhost:5173 BUDDY_SCREENSHOTS=/tmp/shots node tests/browser-buddy.mjs
+// Run the BE with --stub-ai so the agent path is exercised by the local demo planner (not a model).
 // Approving drafts and saving a fix location write to the synthetic demo DB; rerun BE/buddy_local.py --reset afterwards.
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -38,12 +39,14 @@ try {
   await bubble.getByRole('button', { name: '지금 볼게요' }).click();
   const panel = page.getByRole('complementary', { name: '비서냥' });
   await panel.waitFor();
-  await panel.getByText(/오늘 할 일 3건/).waitFor();
-  const chatLog = panel.getByRole('region', { name: '비서냥과 대화' });
+  const queueTab = panel.getByRole('tab', { name: /오늘 할 일/ });
+  const chatTab = panel.getByRole('tab', { name: '대화' });
+  assert.equal(await queueTab.getAttribute('aria-selected'), 'true', 'a bubble opens the queue');
   await page.waitForTimeout(450); // slide-in finished
-  const items = panel.locator('li.buddy-item');
-  assert.equal(await items.count(), 3);
-  // Background enrichment looks the CVE up once; the next check re-ranks the KEV failure to the top.
+  const items = panel.locator('[data-slot=item][data-focus]');
+  await items.first().waitFor();
+  // Rule order first: background enrichment looks the CVE up once; the next check re-ranks the KEV failure to the top.
+  await panel.getByRole('radio', { name: '규칙 순서' }).click();
   for (let attempt = 0; attempt < 15 && !/TVM-C-01/.test(await items.first().textContent()); attempt += 1) {
     await panel.getByRole('button', { name: '지금 다시 확인' }).click();
     await page.waitForTimeout(1000);
@@ -51,16 +54,27 @@ try {
   const first = await items.first().textContent();
   assert.match(first, /TVM-C-01/, 'the KEV failure is ranked first after enrichment');
   assert.match(first, /실제 악용 확인\(KEV\)/);
-  await shot(page, '02-panel-top3');
+  // 비서냥 순서: the model may move items within the rule guards; the rule rank stays visible and one first step is offered.
+  await panel.getByRole('radio', { name: '비서냥 순서' }).click();
+  const firstStep = panel.getByLabel('먼저 이것부터');
+  await firstStep.waitFor();
+  await page.waitForTimeout(300);
+  await shot(page, '02-panel-queue-ai-order');
 
-  // 길잡이: why, steps in our infrastructure, where, how it is re-checked.
-  await items.first().getByRole('button', { name: '길잡이' }).click();
-  const guide = panel.locator('article.buddy-guide');
+  // 길잡이: why, steps in our infrastructure, where, how it is re-checked, and what the GapZer0 Guideline asks.
+  await items.filter({ hasText: 'TVM-C-01' }).first().getByRole('button', { name: '길잡이' }).click();
+  const guide = panel.locator('article');
   await guide.getByRole('heading', { level: 3, name: /TVM-C-01/ }).waitFor();
-  for (const title of ['왜 이런 판정인가요', '이렇게 고쳐요', '고칠 곳', '통과 조건']) await guide.getByRole('heading', { level: 4, name: title }).waitFor();
+  for (const title of ['왜 이런 판정인가요', '이렇게 고쳐요', '고칠 곳', '통과 조건', 'GapZer0 가이드라인 기준']) await guide.getByRole('heading', { level: 4, name: title }).waitFor();
   await guide.getByText(/^확인:/).waitFor();
   assert.equal(await guide.getByRole('heading', { level: 3 }).evaluate(element => element === document.activeElement), true, 'focus lands on the guide title');
+  const docs = await guide.getByRole('link', { name: /문서에서 보기/ }).getAttribute('href');
+  assert.match(docs, /^https:\/\/docs\.whs4-gapzer0\.kro\.kr\/controls\/.*#tvm-c-01$/);
+  await guide.getByRole('button', { name: /이행 단계 \d+/ }).click();
+  await guide.getByText('남길 증적').waitFor();
   await shot(page, '03-guide-tvm');
+  await guide.getByRole('heading', { level: 4, name: 'GapZer0 가이드라인 기준' }).scrollIntoViewIfNeeded();
+  await shot(page, '03b-guide-guideline');
 
   // Public lookups send only the identifier, and the card says what was sent.
   await guide.getByRole('button', { name: '공개 정보 찾아보기' }).first().click();
@@ -68,9 +82,9 @@ try {
   await page.waitForTimeout(300);
   await shot(page, '04-guide-lookup');
 
-  // 쉬운 말로 보기: AI is off in the demo, so the rules text stays and the cat says so.
+  // 쉬운 말로 보기 goes through the same guarded model call.
   await guide.getByRole('switch', { name: '쉬운 말로 보기' }).click();
-  await guide.getByText('AI 문장 다듬기가 꺼져 있어 원래 문장을 보여 드려요.').waitFor();
+  await page.waitForFunction(() => document.querySelector('[role=switch][id^=plain-]')?.getAttribute('aria-checked') === 'true' && !document.querySelector('[aria-label="다듬는 중"]'));
 
   // Drafts from the guide: the issue description carries the guide's steps.
   await guide.getByRole('button', { name: '개선과제로 넘기기' }).click();
@@ -81,16 +95,12 @@ try {
   assert.match(await issueDialog.getByRole('textbox', { name: '내용' }).inputValue(), /조치 계획\(초안\)\n1\. /);
   await shot(page, '05-draft-issue');
   await issueDialog.getByRole('button', { name: '승인하고 등록' }).click();
-  await chatLog.getByText('개선과제를 등록했어요', { exact: false }).waitFor().catch(async () => {
-    await panel.getByRole('button', { name: '오늘 할 일' }).click();
-    await chatLog.getByText('개선과제를 등록했어요', { exact: false }).waitFor();
-  });
-  if (await guide.count()) await panel.getByRole('button', { name: '오늘 할 일' }).click();
+  await panel.getByRole('status').filter({ hasText: '개선과제를 등록했어요' }).waitFor();
+  await panel.getByRole('button', { name: '돌아가기' }).click();
 
-  // Exception draft: the reason is the person's to write.
-  const more = panel.getByRole('button', { name: /나머지 .*건 더 보기/ });
-  if (await more.count()) await more.click();
-  const ledger = panel.locator('li.buddy-item').filter({ hasText: 'CON-C-02' }).filter({ hasText: '실패' }).first();
+  // Exception draft from the guide: the reason is the person's to write.
+  await queueTab.click();
+  const ledger = items.filter({ hasText: 'CON-C-02' }).filter({ hasText: '실패' }).first();
   await ledger.getByRole('button', { name: '길잡이' }).click();
   await guide.getByRole('heading', { level: 3, name: /CON-C-02/ }).waitFor();
   await guide.getByText('관리대장 규칙').first().waitFor();
@@ -104,49 +114,117 @@ try {
   await exceptionDialog.getByRole('alert').getByText('예외 사유를 적어 주세요.').waitFor();
   await exceptionDialog.getByRole('combobox', { name: '예외 종류' }).selectOption('compensating_control');
   await exceptionDialog.getByRole('textbox', { name: '보완 통제' }).waitFor();
+  await shot(page, '07-draft-exception');
+  await exceptionDialog.getByRole('button', { name: '닫기' }).first().click();
+  await exceptionDialog.waitFor({ state: 'hidden' });
+  await panel.getByRole('button', { name: '돌아가기' }).click();
+
+  // 대화: the agent plans, reads with tools, cites what it read.
+  await chatTab.click();
+  await panel.getByLabel('이 화면').getByText(/이 화면 · /).waitFor();
+  const composer = panel.getByRole('textbox', { name: '비서냥에게 묻기' });
+  const runs = panel.locator('[data-run]');
+  const ask = async (question) => {
+    const before = await runs.count();
+    await composer.fill(question);
+    await panel.getByRole('button', { name: '보내기' }).click();
+    const run = runs.nth(before);
+    await run.waitFor();
+    await page.waitForFunction(index => document.querySelectorAll('[data-run]')[index]?.getAttribute('data-status') !== 'running', before, { timeout: 30_000 });
+    return run;
+  };
+  const control = await ask('SNS-C-01 어떻게 고쳐?');
+  await control.getByText(/^계획: 데모 플래너/).waitFor();
+  await control.getByText(/SNS-C-01 길잡이/).first().waitFor();
+  assert.equal(await control.getAttribute('data-status'), 'done');
+  await control.getByText('AI가 계획').waitFor();
+  const cited = await control.getByLabel('근거').getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
+  assert.ok(cited.some(href => href.startsWith('/control-items/')) && cited.some(href => href.startsWith('https://docs.whs4-gapzer0.kro.kr/')), JSON.stringify(cited));
+  await control.getByRole('button', { name: /살펴본 것/ }).last().click();
+  await control.getByLabel('근거').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await shot(page, '08-agent-control');
+
+  // A draft proposal waits for approval in the same dialog; nothing changes before 승인하고 등록.
+  const draft = await ask('CON-C-02 예외 초안 만들어줘');
+  await draft.getByRole('button', { name: '검토하고 승인' }).waitFor();
+  assert.match(await draft.locator('[data-slot=item-title]').first().textContent(), /CON-C-02 예외/);
+  await draft.locator('[data-run] li, [data-slot=item]').last().scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await shot(page, '09-agent-proposal');
+  await draft.getByRole('button', { name: '검토하고 승인' }).click();
+  await exceptionDialog.waitFor();
   await exceptionDialog.getByRole('combobox', { name: '예외 종류' }).selectOption('risk_acceptance');
   await exceptionDialog.getByRole('textbox', { name: '예외 사유' }).fill('다음 반기 복구 훈련 전까지 일일 백업 성공 알림을 매일 확인해 위험을 낮춥니다.');
-  await shot(page, '07-draft-exception');
   await exceptionDialog.getByRole('button', { name: '승인하고 등록' }).click();
   await exceptionDialog.waitFor({ state: 'hidden' });
-  await panel.getByRole('button', { name: '오늘 할 일' }).click();
-  await chatLog.getByText('예외 검토를 등록했어요', { exact: false }).waitFor();
+  await panel.getByRole('status').filter({ hasText: '예외 검토를 등록했어요' }).waitFor();
 
-  // A control question answers with the guide's first steps.
-  await panel.getByRole('textbox', { name: '비서냥에게 묻기' }).fill('SNS-C-01 어떻게 고쳐?');
-  await panel.getByRole('button', { name: '보내기' }).click();
-  const answer = chatLog.locator('div.grid').filter({ has: page.getByRole('button', { name: '길잡이 열기' }) }).last();
-  await answer.waitFor();
-  await answer.getByText(/^확인:/).waitFor();
-  await page.waitForTimeout(700);
-  await shot(page, '08-ask-control');
+  // Memory: the conversation is kept until 새 대화.
+  await panel.getByText(/이 대화를 기억해요 · 요청 2개/).waitFor();
+  await panel.getByRole('button', { name: '새 대화' }).click();
+  await panel.getByText('무엇을 도와드릴까요?').waitFor();
+  assert.equal(await runs.count(), 0);
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
 
-  // Internal identifiers in a question never leave.
-  await panel.getByRole('textbox', { name: '비서냥에게 묻기' }).fill('10.0.3.15 chibbo-prod-db WebLogic 패치 방법');
-  await panel.getByRole('button', { name: '보내기' }).click();
-  await chatLog.getByText(/서버 IP나 이름으로는 밖에서 찾지 않아요/).waitFor();
+  // 사내 관리: the whole screen is read, including which evidence sources are unstable right now.
+  await page.goto(base + '/internal-management');
+  await launcher.click();
+  await panel.waitFor();
+  const here = panel.getByLabel('이 화면');
+  await here.getByText(/이 화면 · 사내 관리/).waitFor();
+  await here.getByText(/NetBox network baseline/).first().waitFor();
+  // What is picked on the map (the first item by default) is named in the chip. The demo map is SAMPLE DATA, so the
+  // server-side reading of the picked evidence or source is covered by test_buddy_agent_postgres instead.
+  await panel.getByText(/이 화면: 사내 관리 · ./).waitFor();
+  await page.waitForTimeout(300);
+  await shot(page, '10-internal-context');
+  await here.getByRole('button', { name: '지금 연결이 불안정한 증적 알려줘' }).click();
+  const unstable = runs.first();
+  await unstable.waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-run]')?.getAttribute('data-status') !== 'running', null, { timeout: 30_000 });
+  await unstable.getByText(/NetBox network baseline/).first().waitFor();
+  await unstable.getByText(/NETBOX_API_URL/).first().waitFor();
+  assert.ok((await unstable.locator('li').allTextContents()).some(text => /연결 상태/.test(text)), 'the connection tool step is shown');
+  await page.waitForTimeout(400);
+  await shot(page, '11-internal-agent');
+  // Without the screen: the chip can be removed, and the next question goes without context.
+  await panel.getByRole('button', { name: '이 화면 정보 빼고 묻기' }).click();
+  await panel.getByRole('button', { name: '이 화면 정보 함께 보내기' }).waitFor();
+  await panel.getByRole('button', { name: '새 대화' }).click();
+  await page.keyboard.press('Escape');
 
-  // Fix-location map: the assignee edits, a version is kept.
-  await answer.getByRole('button', { name: '길잡이 열기' }).click();
+  // Fix-location map on SNS-C-01: the assignee edits, a version is kept.
+  const feedNow = await page.evaluate(async () => (await (await fetch('/api/v1/buddy/feed?scope=all')).json()).items);
+  const sns = feedNow.find(item => item.control.key === 'SNS-C-01')?.control.id;
+  assert.ok(sns, 'SNS-C-01 is in the queue');
+  await page.goto(`${base}/control-items/${sns}`);
+  await page.getByRole('button', { name: '어떻게 고치나요?' }).click();
+  await panel.waitFor();
   await guide.getByRole('heading', { level: 3, name: /SNS-C-01/ }).waitFor();
-  const location = guide.locator('li.buddy-location').first();
-  const locationTitle = (await location.locator('p').first().textContent()).trim();
+  const location = guide.locator('li[data-used]').first();
+  const locationTitle = (await location.locator('[data-slot=item-title]').textContent()).trim();
   await location.getByRole('button', { name: /고치기$/ }).click();
   const locationDialog = page.getByRole('dialog', { name: '고칠 곳 고치기' });
   await locationDialog.waitFor();
   await locationDialog.getByRole('textbox', { name: '바꿀 내용' }).fill('공개 서브넷 NACL은 443과 반환 포트만 허용하고, 나머지 공개 인바운드는 지워요.');
   await page.waitForTimeout(300);
-  await shot(page, '09-fix-location-edit');
+  await shot(page, '12-fix-location-edit');
   await locationDialog.getByRole('button', { name: '저장' }).click();
   await guide.getByText('고칠 곳을 고쳤어요. 이전 내용은 버전으로 남아요.').waitFor();
-  await guide.locator('li.buddy-location').filter({ hasText: locationTitle }).getByText(/우리 버전 1/).waitFor();
+  await guide.locator('li[data-used]').filter({ hasText: locationTitle }).getByText(/우리 버전 1/).waitFor();
+  // The page context follows the control page.
+  await panel.getByRole('button', { name: '돌아가기' }).click();
+  await chatTab.click();
+  await panel.getByLabel('이 화면').getByText(/이 화면 · .*SNS-C-01|이 화면 · 통제 상세/).waitFor();
 
   // Calm settings and the opt-in fish.
-  await panel.getByRole('button', { name: '오늘 할 일' }).click();
+  await queueTab.click();
+  await panel.getByRole('button', { name: '효과와 설정' }).click();
   await panel.getByRole('switch', { name: /물고기 모으기/ }).click();
   await panel.getByText(/재시험 통과로 닫힌 실패/).waitFor();
-  await shot(page, '10-settings-fish', { clip: { x: 1440 - 450, y: 300, width: 450, height: 600 } });
-
+  await shot(page, '13-settings-fish', { clip: { x: 1440 - 450, y: 300, width: 450, height: 600 } });
   await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'hidden' });
 
@@ -163,17 +241,19 @@ try {
   const header = await page.locator(`[data-buddy-target="control:${iam}"]`).boundingBox();
   const cat = await perch.boundingBox();
   assert.ok(Math.abs(cat.x + cat.width - (header.x + header.width)) < 90 && cat.y + cat.height > header.y - 10 && cat.y < header.y + 40, `perched on the corner: ${JSON.stringify({ cat, header })}`);
-  await shot(page, '11-perch');
+  await shot(page, '14-perch');
   await page.getByRole('button', { name: '돌아가' }).click();
   await perch.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '어떻게 고치나요?' }).click();
   await panel.waitFor();
   await guide.getByRole('heading', { level: 3, name: /IAM-C-03/ }).waitFor();
   await page.waitForTimeout(400);
-  await shot(page, '12-detail-guide');
+  await shot(page, '15-detail-guide');
 
   // Motion off: the card's outline pulses instead of the cat moving.
-  await panel.getByRole('button', { name: '오늘 할 일' }).click();
+  await panel.getByRole('button', { name: '돌아가기' }).click();
+  await queueTab.click();
+  await panel.getByRole('button', { name: '효과와 설정' }).click();
   await panel.getByRole('switch', { name: '위치 알려 줄 때 움직이기' }).click();
   await page.keyboard.press('Escape');
   await page.evaluate(() => { localStorage.removeItem('gapzero.buddy.seen.v1:mine'); sessionStorage.clear(); });
@@ -195,12 +275,16 @@ try {
   await launcher.click();
   await panel.waitFor();
   await page.waitForTimeout(450);
-  await panel.locator('li.buddy-item').first().getByRole('button', { name: '길잡이' }).click();
+  await queueTab.click();
+  await items.first().getByRole('button', { name: '길잡이' }).click();
   await guide.getByRole('heading', { level: 3 }).waitFor();
   const box = await panel.boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 375 && box.y >= 0 && box.y + box.height <= 812, JSON.stringify(box));
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 375), true);
-  await shot(page, '13-mobile-guide');
+  await shot(page, '16-mobile-guide');
+  await panel.getByRole('button', { name: '돌아가기' }).click();
+  await chatTab.click();
+  await shot(page, '17-mobile-chat');
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(base + '/');
@@ -214,5 +298,5 @@ try {
   assert.ok(lookups.length && lookups.every(id => /^(cve|ghsa|cwe|prowler):[A-Za-z0-9_.-]+$/.test(id)), JSON.stringify(lookups));
   const known = /favicon|RSC prefetch setup error|사용자 정보를 불러오지 못했습니다|status of 404/;
   assert.deepEqual(errors.filter(text => !known.test(text)), []);
-  console.log(`PASS: greeting, top three, guide (why/steps/where/verify/criteria), public lookup, plain words fallback, issue and exception drafts, control answer, guarded search, fix-location versioning, fish, perch and pulse, hide/show, mobile, 304 polling. lookups: ${lookups.join(',')}`);
+  console.log(`PASS: greeting, rule and 비서냥 queue order, guide with guideline section, public lookup, plain words, issue and exception drafts, agent run with plan/steps/citations, agent draft proposal approved, memory and new thread, 사내 관리 context with unstable sources, context chip, fix-location versioning, fish, perch and pulse, hide/show, mobile, 304 polling. lookups: ${lookups.join(',')}`);
 } finally { await browser.close(); }

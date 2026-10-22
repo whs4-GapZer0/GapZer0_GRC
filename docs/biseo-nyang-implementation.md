@@ -2,7 +2,13 @@
 
 GapZer0의 모든 화면 오른쪽 아래에 비서냥이 앉아 있다. 비서냥은 매일 쌓이는 판정·기한·증적을 계속 확인하다가 **로그인한 사람이 오늘 먼저 볼 일 3건**을 골라 먼저 말을 건다. 121개 통제 어디서든 **길잡이**를 열면 왜 그런 판정인지, 우리 인프라·절차의 어디를 어떻게 고치는지, 고친 뒤 무엇으로 다시 확인되는지를 보여 준다. 초안까지 준비한다. 순위와 길잡이는 규칙과 검토된 플레이북이 만들고, 판정과 쓰기는 사람이 한다.
 
-기획 배경과 레퍼런스는 프로젝트 문서 `claude/biseo-nyang-pivot-plan-2026-10-22.md`(1차)와 `claude/biseo-nyang-guide-plan-v2-2026-10-22.md`(길잡이)에 있다. 기존 [AI 운영 보조 기능](ai-assist-implementation.md)의 통제 요약은 그대로 두었다. 대시보드의 운영 브리핑 패널은 비서냥으로 바꿨다.
+물어보면 비서냥은 **에이전트**로 일한다. 지금 보는 화면과 질문을 받아 계획을 세우고, 권한 안에서 기록·길잡이·[GapZer0 가이드라인](https://docs.whs4-gapzer0.kro.kr)·공개 정보를 차례로 읽는다. 그다음 근거를 붙여 답하고, 바꿀 일은 승인 대기 초안으로 내놓는다. 할 일 목록은 AI가 규칙 순위를 기준으로 다시 정렬하고 첫 작업을 제안한다. 아래 "에이전트" 절을 본다.
+
+기획 배경과 레퍼런스는 프로젝트 문서에 있다.
+- `claude/biseo-nyang-pivot-plan-2026-10-22.md`(1차)
+- `claude/biseo-nyang-guide-plan-v2-2026-10-22.md`(길잡이)
+- `claude/biseo-nyang-agent-plan-v3-2026-10-23.md`(에이전트)
+- `claude/biseo-nyang-agent-ux-research-2026-10-23.md`(조사) 기존 [AI 운영 보조 기능](ai-assist-implementation.md)의 통제 요약은 그대로 두었다. 대시보드의 운영 브리핑 패널은 비서냥으로 바꿨다.
 
 ## 화면
 
@@ -13,14 +19,21 @@ GapZer0의 모든 화면 오른쪽 아래에 비서냥이 앉아 있다. 비서�
 | 어디예요? | 말풍선의 항목이 지금 화면에 있으면(`data-buddy-target="control:<id>"`) [어디예요?]가 뜬다. 누르면 그 카드의 오른쪽 위 모서리로 한 번 뛰어가 앉고 7초 뒤(또는 [돌아가]·Esc) 돌아온다. "위치 알려 줄 때 움직이기"를 끄거나 `prefers-reduced-motion`이면 고양이는 움직이지 않고 카드 테두리만 깜박인다. 화면에 없으면 [지금 볼게요]로 패널을 연다. |
 | 길잡이 | 오늘 할 일·대화·통제 상세 머리글의 [어떻게 고치나요?]에서 연다. 패널 안에서 열리므로 화면 배치는 바뀌지 않는다. 아래 "길잡이" 절 참고. |
 | 표정 | 기한 초과=걱정(!), 미판정 실패=식은땀, 할 일 없음=반짝 웃음, 확인 중=생각(?), 밤 22~07시=졸림(zzz), 쓰다듬기=하트. |
-| 패널 | 화면을 가리지 않는 오른쪽 도킹 패널이다. 비서냥 카드와 상태 막대(기한 초과·판정 기다리는 실패·재시험 대기·기한/만료 임박), 오늘 할 일, 효과 지표, 대화 순서로 배치한다. |
-| 오늘 할 일 | 순위, 통제 번호, 한 줄 설명, 이유 칩을 보여 주고 [길잡이] [개선과제로 넘기기 등 초안] [열기] 버튼을 둔다. 내 담당/전체를 바꿀 수 있다. |
-| 대화 | 빠른 질문 칩과 입력창이 있다. 통제 번호(예: SNS-C-01), CVE 번호, "오늘 뭐부터", "왜 이게 먼저야", "이번 주 기한"을 알아듣는다. |
-| 초안 | 대화상자에서 고친 뒤 [승인하고 등록]을 누르면 기존 쓰기 API가 실행된다. 담당자가 아니면 버튼이 꺼진다. |
+| 패널 | 화면을 가리지 않는 오른쪽 도킹 패널이다. 비서냥 머리글(내 담당/전체) 아래에 **대화**와 **오늘 할 일** 탭이 있고, 입력창은 맨 아래에 있다. 런처로 열면 대화, 말풍선으로 열면 오늘 할 일이 열린다. |
+| 이 화면 | 대화 탭 맨 위 카드다. 서버가 지금 화면에서 계산한 사실(예: 사내 관리의 불안정한 수집 원천과 필요한 설정)과 그 화면에 맞는 추천 질문을 보여 준다. 대화가 시작되면 사실은 접힌다. |
+| 대화 | 질문 하나가 실행(run) 하나다. 비서냥의 계획, 도구 단계마다 한 줄과 "살펴본 것"(출처), 답, 근거 칩, 초안 제안, 이어서 물어볼 질문을 보여 준다. 진행 중에는 단계가 0.6초마다 차례로 나타난다. 바닥 칩은 "AI가 계획" 또는 "규칙으로 계획"이다. |
+| 문맥 칩 | 입력창 위의 "이 화면: 사내 관리 ×". ×를 누르면 다음 질문은 화면 정보 없이 간다. |
+| 기억 | "이 대화를 기억해요 · 요청 n개"와 [새 대화]. 대화는 사람별로 서버에 남는다. |
+| 오늘 할 일 | 상태 막대(기한 초과·판정 기다리는 실패·재시험 대기·기한/만료 임박), "비서냥 순서 / 규칙 순서" 전환, 맨 위 "먼저 이것부터" 카드가 있다. 항목마다 순위, 통제 번호, AI가 붙인 이유(또는 규칙 문장), 이유 칩, 규칙 순위와 다르면 "규칙 N위" 배지, [길잡이] [초안] [열기]가 있다. 효과 지표와 설정은 "효과와 설정"에 접혀 있다. |
+| 초안 | 길잡이·오늘 할 일·대화의 초안 제안에서 [검토하고 승인]을 누르면 같은 대화상자가 열린다. 고친 뒤 [승인하고 등록]을 눌러야 기존 쓰기 API가 실행된다. 담당자가 아니면 버튼이 꺼진다. |
 | 숨기기 | "잠깐 숨기기"를 누르면 작은 알약 버튼으로 줄어든다. 이 설정은 이 브라우저에만 기억된다. |
 | 물고기(선택) | 기본은 꺼져 있다. 켜면 오늘 **통과한 시험으로 닫힌 실패** 수만큼 물고기를 보여 준다(`effect.verified_today`). 연속 기록·순위표는 없다. |
 
 `prefers-reduced-motion`이면 깜박임·귀·꼬리·말풍선·점프 애니메이션을 끈다. 모바일(40rem 이하)에서는 패널이 화면 아래를 채운다.
+
+패널·길잡이·초안·참고 카드는 GRC가 쓰는 shadcn 컴포넌트로만 만든다: Card, Tabs, ToggleGroup, Item, Badge, Alert, Collapsible, Progress, Empty, Message·Bubble, Spinner, Switch. 판정 색은 `judgment-*` 토큰을 쓴다(`components/buddy/buddy-ui.tsx`의 `ToneBadge`). `globals.css`에 남은 비서냥 전용 CSS는 고양이 그림, 도크·런처·말풍선, 패널 위치, 점프·깜박임 애니메이션뿐이다.
+
+목록 화면은 사람이 고른 기록을 `announceBuddySelection`으로 알린다(통제 카탈로그의 열린 통제, 개선·예외의 선택 과제, 증적 관리의 열린 증적, 사내 관리의 선택 증적). 브라우저 밖으로 나가는 것은 화면 이름, 12자리 기록 ID, 통제 키, 제목뿐이다.
 
 ## 상시 수집과 실시간 갱신
 
@@ -120,6 +133,101 @@ GapZer0의 모든 화면 오른쪽 아래에 비서냥이 앉아 있다. 비서�
 
 AI는 **검토된 플레이북 단계의 문장만** 다듬는다. 모델에 가는 것은 값을 채우기 전의 플레이북 문장이고, 영문·숫자·자리표시자·조직 이름(인스턴스·사람 이름과 그 첫 단어)은 모두 `⟦n⟧` 토큰으로 바꾼다. 조직이 직접 적은 고칠 곳 단계는 보내지 않는다. 결과는 토큰을 같은 횟수로 지켰고, 숫자·링크·판정어를 새로 넣지 않았고, 짧을 때만 쓴다. 아니면 그 단계는 원래 문장을 쓴다. 받아들인 문장은 프로세스 안에 문장별로 캐시한다. AI가 꺼져 있거나 한도를 넘으면 "원래 문장을 보여 드려요"라고 말한다.
 
+## 에이전트 (`gapzero/buddy/agent/`)
+
+### 실행 흐름
+
+1. `POST /buddy/agent/runs {question, context, thread_id?}`를 부르면 실행을 만들고 바로 202를 돌려준다. 실행은 백그라운드 스레드(최대 4개)에서 돈다. 한 사람은 실행을 한 번에 하나만 가질 수 있다(그 밖에는 409 `BUDDY_AGENT_BUSY`, 3분 지나면 끝난 것으로 본다).
+2. 서버가 화면 문맥을 계산한다(`pages.py`, 모델 없음). 대화 기억(최근 6발화)과 최근 실행의 관련 통제 키(focus)도 함께 쓴다.
+3. AI가 켜져 있고 한도 안이면 **LLM 루프**를 돈다(`runner.py`). 모델은 매 턴 `{plan, action}` JSON(strict schema)을 낸다. `action.kind`는 `tool`(도구 이름과 인자) 또는 `answer`(답, 인용 출처 ID, 초안 참조, 이어질 질문)다. 도구는 최대 5번, 답은 1번이다.
+4. 각 도구의 결과는 `buddy.agent_steps`에 한 단계로 남는다. FE는 0.6초마다 `GET /buddy/agent/runs/{runId}`로 진행을 그린다.
+5. 답을 검증한다. 하나라도 걸리면 같은 관찰로 **규칙 에이전트**(`rules.py`)가 답하고, 그 사실을 바닥 칩에 적는다. AI가 꺼져 있거나 한도를 넘어도 규칙 에이전트가 같은 도구로 답한다.
+   - 모르는 토큰이 없다.
+   - 모델이 만든 링크가 없다.
+   - 판정을 단정하는 말이 없다(`VERDICT`).
+   - 숫자는 읽은 것 안에 있어야 한다. 12 이하의 작은 수만 예외다.
+   - 1500자 이하다.
+
+### 도구 (`tools.py`, 모두 읽기 전용, 사용자 범위)
+
+| 도구 | 하는 일 |
+| --- | --- |
+| `page_context` | 지금 화면의 사실과 기록 |
+| `work_queue(filter, scope)` | 피드 항목(기한 초과·임박·실패·증적·검토·재시험) |
+| `find_controls(query)` | 질문에 맞는 통제(가이드라인 색인 검색) |
+| `control_guide(control_key\|instance_control_id)` | 길잡이 요약: 원인, 단계, 확인, 고칠 곳, 초안 |
+| `guideline_search(query, control_key)` | GapZer0 가이드라인 본문 검색 |
+| `connection_health(instance_id)` | 최근 스냅샷 기준 불안정한 수집 원천 |
+| `public_lookup(id)` | 공개 식별자 조회(기존 `references.py`, 공개 ID만 밖으로 나간다) |
+| `prepare_draft(kind, target_id)` | 승인 대기 초안(기존 `drafts.py`). 승인은 도구로 주지 않는다. |
+
+### 가림(masking, `masking.py`)
+
+실행마다 `Masker` 하나를 쓴다. 같은 값(대소문자 무시)은 같은 타입 토큰이 된다(`⟦HOST1⟧`, `⟦IP1⟧`, `⟦PERSON1⟧`, `⟦ORG1⟧`, `⟦ACCOUNT1⟧`…). 같은 값에 같은 토큰을 써야 모델이 여러 단계에서 같은 대상을 따라갈 수 있다.
+- 가리는 대상: 인스턴스·조직 이름, 사람 이름, 그리고 아웃바운드 가드가 찾는 모든 사내 식별자.
+- 가리지 않는 것: 통제 키, 규칙 ID, CVE·GHSA. 공개 어휘로 보호한다.
+- 토큰을 되돌리는 곳: 화면에 보일 때, 그리고 도구 인자로 쓸 때. 12자리 기록 ID도 계정 번호처럼 가려지고, 모델이 토큰을 돌려주면 그 자리에서 되돌린다.
+- 탐지 정규식의 경계는 ASCII로 정했다. 그래서 "chibbo-prod-db와"처럼 한글 조사가 붙은 식별자도 잡는다. 이 수정은 기존 아웃바운드 가드에도 적용된다.
+- 도구 결과의 문자열은 지시처럼 읽히는 문장을 지우고 길이를 자른 뒤 모델에 보낸다.
+
+### 화면 문맥 (`pages.py`)
+
+브라우저는 URL에서 읽은 화면 이름과 ID만 보낸다(`lib/buddy-page-context.ts`). 서버는 알려진 키와 형식만 남긴다(`clean_context`).
+
+| 화면 | 비서냥이 아는 것 |
+| --- | --- |
+| 운영 개요·인스턴스 목록 | 내 큐 집계와 상위 3건 |
+| 인스턴스 상세 | 판정 분포, 이 인스턴스의 불안정한 수집 원천 |
+| 통제 상세 | 길잡이 요약(원인, 첫 단계, 확인), 가이드라인 링크 |
+| 프레임워크 항목·통제 카탈로그 | 가이드라인의 이행 단계·증적, 내 인스턴스의 해당 통제 상태 |
+| 증적 관리·감사 증적 묶음 | 2주 안에 만료되는 증적, 반려·보완 요청, 선택한 증적의 연결 통제 |
+| **사내 관리** | 최근 스냅샷에서 불안정한 수집 원천(아래 원인)과 필요한 설정 이름, 실패 통제가 많은 증적. 지도에서 고른 증적(연결 통제·실패 수)이나 수집 원천(연결 상태)을 맨 위에 둔다. |
+| 개선·예외 | 기한 지난 개선과제, 재시험 단계, 2주 안에 재검토할 예외 |
+
+사내 관리의 불안정 원인은 다음과 같다: 설정 없음, 권한 부족, 연결 실패, 원천 없음, 오래됨, 범위 미완, 형식 오류, 미연결, 수집 밀림. "수집 밀림"은 `snapshots.next_scheduled_at`이 지났는데 새 스냅샷이 없는 경우다.
+
+### 기억 (`store.py`, 마이그레이션 `0045_buddy_agent.sql`)
+
+- `buddy.agent_threads`: 사람별 대화.
+- `buddy.agent_messages`: 질문과 답. 추가만 된다.
+- `buddy.agent_runs`: 질문, 화면 문맥, 방식, 상태, 답.
+- `buddy.agent_steps`: 계획·도구·답 단계. 추가만 된다.
+
+모델에는 최근 6발화를 가려서 보낸다. 다른 사람의 실행과 대화는 읽을 수 없다(404). [새 대화]는 새 스레드를 만든다.
+
+### 할 일 AI 정렬 (`queue.py`, `POST /buddy/queue/order`)
+
+모델은 가린 항목만 본다: 종류, 통제 키, 규칙 순위·점수, 이유, 기한까지 남은 일수, 심각도, KEV 여부, 할 수 있는 동작. 모델은 모든 항목을 한 번씩 담은 순서와 항목별 이유, 첫 작업 하나를 낸다. 아래 검증을 하나라도 통과하지 못하면 결과 전체를 버리고 규칙 순서를 쓴다.
+- 이유에는 그 항목의 사실 안에 있는 숫자만 쓴다.
+- 판정어와 링크를 쓰지 않는다.
+- 어떤 항목도 규칙 순위에서 4칸 넘게 움직이지 않는다.
+- 기한이 지난 일은 아래로 내려가지 않는다.
+- 첫 작업은 그 항목에 있는 동작(길잡이·초안·열기) 중 하나다.
+
+결과는 피드 지문별로 `buddy.queue_orders`에 캐시한다. 화면에는 AI 순서와 함께 "규칙 N위"를 보여 주고, "규칙 순서"로 바로 돌아갈 수 있다.
+
+### 비용
+
+실행 한 번은 AI 요청 한 건으로 예약된다(`operation='buddy_agent'`). 입력·출력·시간 한도는 호출 6번분이다. 사람별·전체 하루 상한에 `GAPZERO_BUDDY_AGENT_DAILY_LIMIT`(기본 40)를 더한다. 큐 정렬은 피드가 바뀔 때만 한 번 부른다(`operation='buddy_queue'`).
+
+## GapZer0 가이드라인 색인 (`gapzero/buddy/guideline/`)
+
+[docs.whs4-gapzer0.kro.kr](https://docs.whs4-gapzer0.kro.kr)의 원본 저장소 `whs4-GapZer0/GapZer0_Guideline`(Jekyll GitBook)을 색인한 `guideline_index.json`을 저장소에 함께 둔다. 실행 중에는 외부 요청을 하지 않는다.
+- 121개 통제마다 다음 필드를 담는다: 목적, 통제 문장, 적용 조건, 범위, 법령(링크), 책임, 이해관계자, ISMS-P·CSF 매핑, Implementation Guide 단계, Evidence.
+- 용어집·활용 방법·자가 진단 등 21쪽도 담는다.
+- 인용 링크는 kramdown 자동 앵커로 만든다(예: `…/controls/identity-access-management/common/#iam-c-03`).
+
+검색(`search.py`)은 한글 2글자 조각과 영문 단어에 대한 BM25다. 동의어를 더하고 제목에는 가중치 2를 준다. 길잡이에는 "GapZer0 가이드라인 기준" 절(목적, 적용 조건, 책임, 이행 단계, 남길 증적, 관련 법령, 문서 링크)이 들어간다.
+
+문서가 바뀌면 저장소를 받아 다시 만든다. 결과 파일에는 원본 커밋이 기록된다.
+
+```bash
+git clone https://github.com/whs4-GapZer0/GapZer0_Guideline /tmp/guideline
+cd BE && python -m gapzero.buddy.guideline.sync /tmp/guideline
+```
+
+플레이북 링크 허용 호스트에 `docs.whs4-gapzer0.kro.kr`을 더했다. 길잡이가 플레이북 링크를 버리던 문제(`guards.allowed_reference`를 잘못 쓰던 것)도 `engine.doc_link`로 고쳤다.
+
 ## 하네스(가드레일)
 
 | 장치 | 위험(OWASP LLM 2026) | 구현 |
@@ -128,6 +236,8 @@ AI는 **검토된 플레이북 단계의 문장만** 다듬는다. 모델에 가
 | 아웃바운드 가드 (`guards.py`) | LLM02 사내 정보 유출 | 외부 요청은 `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-…` 템플릿 하나뿐이다. 질문이나 실패 근거에서 IP·호스트명·사내 도메인·이메일·계정 ID·ARN·비밀값·인스턴스/사용자 이름을 탐지해 걸러 낸다. 기록에는 범주만 남기고 원문은 남기지 않는다. |
 | 인바운드 가드 | LLM01 오염된 지시, LLM07 오답 | 정해진 필드만 읽는다: 설명, CVSS, KEV, CWE, CPE 범위, 참고 링크. 지시처럼 읽히는 문장과 HTML은 지운다. 링크는 허용 도메인(NVD·CVE.org·CISA·KISA)이나 NVD의 Patch·Vendor Advisory·Mitigation 태그가 붙은 것만 남기고, Exploit·Broken Link는 버린다. 링크는 모두 https로 바꿔 내보내고, FE도 https가 아니면 받지 않는다. 정해진 모양이 아닌 응답은 통째로 쓰지 않는다(`malformed`). 조치 단계는 모델이 아니라 이 필드로 규칙이 만든다. |
 | 승인 게이트 (`drafts.py`) | LLM03 | 초안은 기존 API 요청 데이터일 뿐이다(`requires_approval: true`). 사람이 승인하면 FE가 Idempotency-Key를 붙여 기존 쓰기 API를 부르고, 그 API가 담당자를 다시 검사한다. 키는 창 하나에 하나라서, 응답을 못 받고 다시 눌러도 두 번 등록되지 않는다. 읽을 수 없는 인스턴스의 대상은 상태와 관계없이 404다. 409는 범위 안의 대상에만 돌려준다. |
+| 에이전트 도구 (`agent/tools.py`) | LLM06 과도한 권한 | 도구는 모두 읽기 전용이고 로그인한 사람의 범위 안에서만 돈다. 인자는 문서화된 이름의 짧은 문자열만 받는다. 범용 SQL·임의 URL·셸·승인 API는 도구로 주지 않는다. 초안은 승인 대기로만 나온다. |
+| 가림·답 검증 (`agent/masking.py`, `runner.py`) | LLM02, LLM07 | 사내 식별자는 타입 토큰으로 가린다. 모르는 토큰, 모델이 만든 링크, 판정 단정, 읽지 않은 숫자가 있으면 답을 버리고 규칙 답을 쓴다. 모델의 추론 전문은 보이지 않고 단계 라벨만 보인다. |
 | AI 한마디 (`narrator.py`, 선택) | LLM07 | `GAPZERO_AI_*`가 켜져 있을 때만 쓴다. 불투명 토큰과 신호 코드만 보내 "왜 먼저인지"를 한 문장으로 받는다. NFKC 정규화 뒤 숫자·한글 수사·판정어를 막고, 실패하면 규칙 문장으로 대신한다. 예산은 기존 `ai_assist.requests`를 함께 쓴다(`operation='buddy'`). |
 
 ## API (OpenAPI `Buddy` 태그)
@@ -142,6 +252,11 @@ AI는 **검토된 플레이북 단계의 문장만** 다듬는다. 모델에 가
 | `POST /buddy/guide/{instanceControlId}/fix-locations` | 고칠 곳 지도의 새 버전(담당자만, Idempotency-Key, `base_version`). 201·403·404·409·422. |
 | `POST /buddy/guide/{instanceControlId}/polish` | 쉬운 말로 보기. `source`는 `ai` 또는 `rules`. |
 | `POST /buddy/references {id: "kind:identifier"}` | 공개 식별자 하나를 조회한다. `outbound`에는 호스트와 실제로 보낸 경로만 들어간다. |
+| `POST /buddy/agent/runs {question, context, thread_id?, new_thread?}` | 에이전트 실행을 시작한다. 202 `{run_id, thread_id, status: "running"}`. 409 `BUDDY_AGENT_BUSY`. |
+| `GET /buddy/agent/runs/{runId}` | 실행 상태, 단계(`plan`·`tool`·`answer`·`note`, 라벨, 출처), 답(본문, 인용, 초안 제안, 이어질 질문, 방식). |
+| `GET /buddy/agent/thread`, `POST /buddy/agent/thread` | 최근 대화(실행 최대 12개) 읽기, 새 대화 시작(201). |
+| `POST /buddy/page-context {context}` | 화면 문맥: 사실(최대 8, 어조·앱 안 링크), 기록, 추천 질문, 가이드라인 출처. |
+| `POST /buddy/queue/order {scope}` | 할 일 AI 정렬: `source`(`ai`·`rules`), 순서와 이유, 규칙 순위, 첫 작업. |
 
 효과 지표는 다음 세 가지다.
 - 지난 90일 동안 실패가 시작된 커밋부터 첫 통과 커밋까지 걸린 평균 일수
@@ -160,7 +275,8 @@ DB를 읽지 못하면 모든 비서냥 API가 503 `BUDDY_DATA_UNAVAILABLE`을 �
 | `GAPZERO_BUDDY_RESEARCH_DAILY_LIMIT` | `40` | 사람별 하루 외부 조회 상한. 백그라운드 보강은 이 값의 3배까지 쓴다. |
 | `GAPZERO_BUDDY_NVD_API_KEY` | 없음 | NVD 공개 API 키(선택). 조회 한도를 늘린다. |
 | `GAPZERO_BUDDY_REFERENCE_SOURCES` | `osv,mitre,prowler_hub` | 켜 둘 공개 식별자 출처. CVE(NVD)는 `GAPZERO_BUDDY_WEB_RESEARCH`를 따른다. |
-| `GAPZERO_AI_*` | 기존과 같음 | 켜져 있으면 "왜 먼저야?"에 AI 한마디를 쓰고, 길잡이의 "쉬운 말로 보기"를 쓸 수 있다. |
+| `GAPZERO_AI_*` | 기존과 같음 | 켜져 있으면 에이전트가 LLM으로 계획하고, 할 일을 AI로 정렬하고, "왜 먼저야?"에 AI 한마디를 쓰고, 길잡이의 "쉬운 말로 보기"를 쓸 수 있다. 꺼져 있으면 모두 규칙으로 동작한다. |
+| `GAPZERO_BUDDY_AGENT_DAILY_LIMIT` | `40` | 에이전트 실행에 더해 주는 사람별 하루 AI 요청 상한. |
 
 마이그레이션 `0043_buddy_harness.sql`은 다음을 만든다.
 - `buddy.cve_cache`: 공개 CVE 필드
@@ -169,11 +285,14 @@ DB를 읽지 못하면 모든 비서냥 API가 503 `BUDDY_DATA_UNAVAILABLE`을 �
 
 마이그레이션 `0044_buddy_guide.sql`은 실패 이유 색인 두 표, `buddy.fix_location_versions`, `buddy.reference_cache`를 만들고 `buddy.guard_events`에 `identifier`(예: `prowler:s3_bucket_public_access`)를 더한다.
 
+마이그레이션 `0045_buddy_agent.sql`은 `buddy.agent_threads`, `buddy.agent_runs`, `buddy.agent_steps`(추가만), `buddy.agent_messages`(추가만), `buddy.queue_orders`를 만들고 `ai_assist.requests.operation`에 `buddy_agent`, `buddy_queue`를 더한다.
+
 ## 로컬에서 확인하기
 
 ```bash
 docker compose -f docker-compose.ai-local.yml up -d --wait   # 127.0.0.1:15441 가상 PostgreSQL
 python BE/buddy_local.py --reset                              # 마이그레이션 + 덱 장면 시드 + http://127.0.0.1:5081
+python BE/buddy_local.py --reset --stub-ai                    # 위와 같고, 에이전트를 로컬 데모 플래너로 돌린다
 cd FE && GRC_API_ORIGIN=http://127.0.0.1:5081 npm run dev     # http://localhost:5173
 ```
 
@@ -192,13 +311,15 @@ cd FE && GRC_API_ORIGIN=http://127.0.0.1:5081 npm run dev     # http://localhost
 
 자동 수집 장면(IAM-C-03, TVM-C-01, SNS-C-01, TVM-E-03, IEM-C-07, CON-C-02)은 실제 스냅샷과 같은 모양이다: 건수만 적힌 시험 결과, 스냅샷 문서, 원천 색인, 실패 이유 색인. 로컬에는 증적 버킷이 없으므로 `buddy_local.py`가 데모 DB의 `gapzero.buddy_demo_objects`에서 `synthetic/` 문서만 대신 읽어 준다.
 
+`--stub-ai`를 주면 키 없이 에이전트 경로 전체를 확인할 수 있다: 계획, 도구 호출, 가림, 답 검증, 인용, 초안 제안, 큐 정렬 가드. `BE/buddy_stub_ai.py`의 고정 규칙이 모델 대신 답하고, 모든 계획은 "데모 플래너"로 시작한다. **모델이 아니다.** 실제 모델로 보려면 `GAPZERO_AI_*`를 설정하고 `--stub-ai` 없이 실행한다. 이 옵션이 없고 AI 설정도 없으면 규칙 에이전트가 답한다("규칙으로 계획").
+
 `--offline`을 주면 NVD와 공개 식별자 출처를 부르지 않고 `BE/tests/fixtures/nvd`·`BE/tests/fixtures/references`의 실제 응답 사본을 쓴다. 화면에는 "오프라인 예시 데이터"로 표시된다. `--check`는 피드를 출력하고 끝난다. 승인하면 데모 DB에 실제로 쓰이므로 다시 시작할 때는 `--reset`을 쓴다.
 
 ## 검증
 
-- BE: `test_buddy`(가드·파서·우선순위·내레이터·HTTP), `test_buddy_postgres`(실제 마이그레이션·범위·읽기 전용·보강·승인 흐름·예외 초안), `test_buddy_guide_postgres`(길잡이·고칠 곳 버전·쉬운 말로 보기·공개 조회), `test_buddy_guide_coverage`(121개 통제 전부, 모든 원천×원인 조합이 화면 제약 안), `test_buddy_references`, `test_snapshot_findings`. Postgres 테스트는 `FRAMEWORK_TEST_ADMIN_DSN`이 필요하다.
-- FE: `npm run test:ai`(buddy.test.mjs 포함), `npx tsc --noEmit`, `npm run lint`, `npm run build`
-- 브라우저: `GRC_TEST_BASE_URL=http://localhost:5173 node tests/browser-buddy.mjs`(로컬 실행기 + FE 서버 필요, `BUDDY_SCREENSHOTS`로 캡처 저장)
+- BE: `test_buddy_agent`(가림·검증·규칙 계획), `test_buddy_agent_postgres`(화면 문맥·규칙 에이전트·초안 제안·모델 루프 가림과 인용·검증 실패 시 규칙 답·기억과 사생활·실행 하나씩·큐 정렬 검증과 캐시·로컬 데모 플래너 전체 경로), `test_buddy`(가드·파서·우선순위·내레이터·HTTP), `test_buddy_postgres`(실제 마이그레이션·범위·읽기 전용·보강·승인 흐름·예외 초안), `test_buddy_guide_postgres`(길잡이·고칠 곳 버전·쉬운 말로 보기·공개 조회), `test_buddy_guide_coverage`(121개 통제 전부, 모든 원천×원인 조합이 화면 제약 안), `test_buddy_references`, `test_snapshot_findings`. Postgres 테스트는 `FRAMEWORK_TEST_ADMIN_DSN`이 필요하다.
+- FE: `npm run test:ai`(buddy.test.mjs: 화면 문맥 URL 매핑, 실행·출처 스키마, 큐 정렬 동작 제한 포함), `npx tsc --noEmit`, `npm run lint`, `npm run build`, `npm run qa:design-system`
+- 브라우저: `GRC_TEST_BASE_URL=http://localhost:5173 node tests/browser-buddy.mjs`(`buddy_local.py --reset --stub-ai` + FE 서버 필요, `BUDDY_SCREENSHOTS`로 캡처 저장)
 
 ## 한계
 
@@ -209,3 +330,7 @@ cd FE && GRC_API_ORIGIN=http://127.0.0.1:5081 npm run dev     # http://localhost
 - 일부 원천의 권한 이름은 문서를 열 수 없어 단계 문장에만 적고 `permissions` 목록에는 넣지 않았다(Wazuh, NetBox, GitHub 일부, Azure Backup).
 - 서버 푸시(SSE) 대신 30초 폴링을 쓴다. gunicorn 스레드를 오래 잡지 않기 위해서다.
 - 판정·담당자 지정·재시험 실행은 기존 화면과 API의 규칙을 그대로 따른다. 비서냥은 그 규칙을 바꾸지 않는다.
+- 에이전트의 LLM 경로는 로컬 데모 플래너와 각본 모델(테스트)로만 검증했다. 실제 모델의 계획 품질은 키를 넣고 확인해야 한다. 검증에 걸리면 규칙 답으로 돌아간다.
+- 가이드라인 색인은 커밋 `72cebf0` 기준이다. 문서가 바뀌면 `sync`로 다시 만들어야 한다. 실행 중에 문서 사이트를 읽지는 않는다.
+- 실행은 프로세스 안의 스레드에서 돈다. 서버가 실행 도중 재시작되면 그 실행은 3분 뒤 끝난 것으로 보고 새로 물을 수 있다.
+- 비서냥은 먼저 말을 걸 때 지금처럼 규칙만 쓴다. 화면에 들어올 때마다 AI를 부르지 않는다.

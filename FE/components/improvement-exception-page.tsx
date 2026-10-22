@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useLocalWorkflow } from "@/hooks/use-local-workflow";
 import { createIssue, exceptionReview, statusLabel, todayInSeoul, transition, type Command, type ControlOption, type Issue } from "@/lib/local-workflow";
+import { announceBuddySelection } from "@/lib/buddy-context";
 
 function Details({ issue, run, now }: { issue: Issue; run: (command: Command) => void; now: Date }) {
   const [note, setNote] = useState("");
@@ -95,6 +96,12 @@ export function ImprovementExceptionPage({ controls, initialControlId, initialNo
   const visible = records.filter(record => (instanceFilter === "all" || record.instanceId === instanceFilter) &&
     (filter === "all" || (filter === "open" ? record.state !== "closed" : filter === "exceptions" ? !!record.exception && record.exception.status !== "rejected" : filter === "review" ? !!exceptionReview(record, now) : record.state === "closed")));
   const selected = visible.find(record => record.id === selectedId) ?? visible[0];
+  const selectedIssue = selected?.id;
+  const selectedInstance = selected?.instanceId;
+  const selectedTitle = selected?.controlTitle;
+  useEffect(() => {
+    announceBuddySelection(selectedIssue ? { issue_id: selectedIssue, instance_id: selectedInstance, title: selectedTitle } : null);
+  }, [selectedIssue, selectedInstance, selectedTitle]);
   const instanceOptions = Array.from(new Map(controls.map(control => [control.instanceId, control.instanceName])).entries());
   function attempt(action: () => void) {
     setFailure(""); setNotice("");

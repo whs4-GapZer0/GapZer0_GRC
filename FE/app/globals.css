@@ -606,9 +606,9 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .town-block { transition: none; } }
 
 /* ── AI 비서냥 ─────────────────────────────────────────────────────────────
-   "반반 치즈": an orange cap over a white face. The cat's orange is the
-   companion's only accent, used sparingly (rank, focus, guard rule) so it reads
-   as a separate voice without competing with judgment colors on the dashboards.
+   "반반 치즈": an orange cap over a white face. Only the cat itself, its dock,
+   speech bubbles and the perch hop live here; the panel, guide and drafts use
+   the shared shadcn components and tokens like every other GRC screen.
    Text on the accent uses the deeper --buddy-accent-strong for AA contrast. */
 :root {
   --nyang-line: #5e3a29;
@@ -670,34 +670,11 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .buddy-bubble-text { font-size: .875rem; font-weight: 600; line-height: 1.55; letter-spacing: -0.015em; color: var(--foreground); }
 @keyframes buddy-bubble-in { from { opacity: 0; transform: translateY(6px) scale(.85); } to { opacity: 1; transform: none; } }
 
-.buddy-panel { position: fixed; top: 4.6rem; right: 1rem; bottom: 1rem; z-index: 45; display: flex; width: min(26.5rem, calc(100vw - 2rem)); flex-direction: column; overflow: hidden; border: 1px solid var(--buddy-paper-edge); border-radius: 1.5rem; background: var(--card); box-shadow: var(--buddy-shadow); animation: buddy-panel-in 260ms cubic-bezier(.2, .9, .3, 1) both; }
+.buddy-panel { position: fixed; top: 4.6rem; right: 1rem; bottom: 1rem; z-index: 45; display: flex; width: min(26.5rem, calc(100vw - 2rem)); flex-direction: column; box-shadow: var(--buddy-shadow); animation: buddy-panel-in 260ms cubic-bezier(.2, .9, .3, 1) both; }
 @keyframes buddy-panel-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
-.buddy-card { position: relative; background: var(--buddy-paper); border-bottom: 1px solid var(--buddy-paper-edge); padding: 1rem 1.1rem .9rem; }
-.buddy-pet { height: auto; border-radius: 1.2rem; padding: .15rem; background: transparent; }
-.buddy-pet:hover { background: var(--buddy-accent-soft); }
-.buddy-stat-track { height: .5rem; overflow: hidden; border-radius: 999px; background: color-mix(in oklab, var(--nyang-line) 9%, white); }
-.buddy-stat-fill { height: 100%; border-radius: inherit; transition: width 400ms ease; }
-.buddy-stat-fill[data-tone="fail"] { background: var(--destructive); }
-.buddy-stat-fill[data-tone="pending"] { background: var(--chart-3); }
-.buddy-stat-fill[data-tone="teal"] { background: var(--brand-teal); }
-.buddy-stat-fill[data-tone="neutral"] { background: var(--chart-5); }
-.buddy-rank { display: grid; width: 1.6rem; height: 1.6rem; flex: 0 0 auto; place-items: center; border-radius: 999px; background: var(--buddy-accent-soft); color: var(--buddy-accent-strong); font-size: .8rem; font-weight: 800; box-shadow: inset 0 0 0 1.5px var(--buddy-accent); }
-.buddy-item[data-top="true"] .buddy-rank { background: var(--buddy-accent-strong); color: white; box-shadow: none; }
-.buddy-item[data-focus="true"] { border-color: var(--buddy-accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--buddy-accent) 28%, transparent); }
-.buddy-chip { display: inline-flex; align-items: center; border-radius: 999px; background: var(--muted); padding: .1rem .5rem; color: var(--muted-foreground); font-size: .7rem; font-weight: 600; white-space: nowrap; }
-.buddy-chip[data-tone="fail"] { background: var(--judgment-fail-background); color: var(--judgment-fail-foreground); }
-.buddy-chip[data-tone="pending"] { background: var(--judgment-pending-background); color: var(--judgment-pending-foreground); }
-.buddy-chip[data-tone="teal"] { background: var(--accent); color: var(--accent-foreground); }
-.buddy-say { border-radius: .9rem .9rem .9rem .25rem; background: var(--buddy-paper); padding: .55rem .75rem; font-size: .84rem; line-height: 1.55; }
-.buddy-me { margin-left: auto; max-width: 85%; border-radius: .9rem .9rem .25rem .9rem; background: var(--nyang-line); padding: .5rem .75rem; color: white; font-size: .84rem; line-height: 1.5; overflow-wrap: anywhere; }
-.buddy-guard { border-left: 3px solid var(--buddy-accent); background: var(--buddy-paper); padding: .45rem .6rem; font-size: .74rem; line-height: 1.5; color: var(--foreground); }
-.buddy-effect { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
-.buddy-effect > div { border-radius: .8rem; background: var(--buddy-paper); padding: .5rem .6rem; }
-.buddy-effect strong { display: block; font-size: 1rem; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.buddy-effect span { display: block; color: var(--muted-foreground); font-size: .68rem; line-height: 1.35; }
 .buddy-heart { position: absolute; left: 3.4rem; top: 1.5rem; color: var(--nyang-heart); font-size: 1.1rem; pointer-events: none; animation: buddy-heart 1100ms ease-out forwards; }
 @keyframes buddy-heart { from { opacity: 1; transform: translateY(0) scale(.7); } to { opacity: 0; transform: translateY(-38px) scale(1.25); } }
-@media (max-height: 52rem) { .buddy-intro { display: none; } .buddy-card { padding-top: .75rem; padding-bottom: .7rem; } }
+@media (max-height: 52rem) { .buddy-intro { display: none; } }
 @media (max-width: 40rem) {
   .buddy-panel { top: auto; right: .5rem; left: .5rem; bottom: .5rem; width: auto; max-height: calc(100dvh - 1rem); border-radius: 1.25rem; }
   .buddy-dock { right: .75rem; bottom: .75rem; }
@@ -708,17 +685,6 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   .buddy-bubble, .buddy-panel, .buddy-heart, .buddy-launcher, .buddy-perch, .buddy-hop, [data-buddy-pulse="true"] { animation: none; transition: none; }
 }
 
-/* 길잡이 */
-.buddy-guide h4 { letter-spacing: -0.01em; }
-.buddy-problem[data-tone="fail"] { border-left: 3px solid var(--destructive); }
-.buddy-problem[data-tone="pending"] { border-left: 3px solid var(--chart-3); }
-.buddy-location[data-used="true"] { border-color: color-mix(in oklab, var(--buddy-accent) 45%, var(--border)); }
-.buddy-pointer { font-family: var(--font-mono); font-size: .72rem; line-height: 1.5; color: var(--foreground); }
-.buddy-key { border-radius: .35rem; background: var(--muted); padding: .05rem .35rem; font-family: var(--font-mono); font-size: .7rem; }
-.buddy-code { max-height: 16rem; overflow: auto; border-radius: .6rem; background: var(--muted); padding: .5rem .6rem; font-family: var(--font-mono); font-size: .7rem; line-height: 1.5; white-space: pre; }
-.buddy-rank[data-verify="true"] { background: var(--buddy-accent-soft); color: var(--buddy-accent-strong); }
-.buddy-guide-sheet { width: min(32rem, 100vw); max-width: none; }
-@media (min-width: 640px) { .buddy-guide-sheet { max-width: 32rem; } }
 
 /* The calm cat: one hop to a card's corner on request, then home. */
 .buddy-perch { position: fixed; z-index: 41; pointer-events: none; transition: transform 640ms cubic-bezier(.3, .7, .3, 1); }

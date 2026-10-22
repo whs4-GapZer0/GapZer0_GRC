@@ -4,10 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { NyangMascot, nyangBox, type NyangPose } from "@/components/buddy/nyang-mascot";
-import { BuddyPanel, type ChatEntry } from "@/components/buddy/buddy-panel";
+import { BuddyPanel, type PanelTab } from "@/components/buddy/buddy-panel";
 import { BuddyDraftDialog, type DraftState } from "@/components/buddy/buddy-draft-dialog";
+import { useBuddyAgent } from "@/hooks/use-buddy-agent";
 import { useBuddyFeed } from "@/hooks/use-buddy-feed";
-import { askBuddy, BuddyError, draftAction, type BuddyDraft, type BuddyItem, type BuddyScope } from "@/lib/buddy-api";
+import {
+  BuddyError, draftAction, orderQueue, readPageContext, type BuddyDraft, type BuddyItem, type BuddyScope, type PageBrief, type PageContext, type QueueOrder,
+} from "@/lib/buddy-api";
+import { usePageContext } from "@/lib/buddy-context";
 import {
   bubbleFor, buddyTargetFor, FISH_KEY, HIDDEN_KEY, MOTION_KEY, newItems, readPreference, readSeen, resolveMood, writePreference, writeSeen, type Bubble,
 } from "@/lib/buddy-model";
@@ -63,8 +67,14 @@ export function BiseoNyang() {
   const [motion, setMotion] = useState(true);
   const [fish, setFish] = useState(false);
   const [perch, setPerch] = useState<Perch | null>(null);
-  const [chat, setChat] = useState<ChatEntry[]>([{ id: "hello", role: "nyang", text: "통제 번호를 물어보면 왜 그런 판정인지, 어디를 어떻게 고치는지 길잡이를 보여 드려요. 오늘 할 일부터 정리해 드릴 수도 있어요." }]);
-  const [asking, setAsking] = useState(false);
+  const [tab, setTab] = useState<PanelTab>("chat");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [brief, setBrief] = useState<{ key: string; value: PageBrief | null } | null>(null);
+  const [orderMode, setOrderMode] = useState<"ai" | "rules">("ai");
+  const [order, setOrder] = useState<{ key: string; value: QueueOrder | null } | null>(null);
+  const agent = useBuddyAgent(open);
+  const context = usePageContext();
+  const contextKey = JSON.stringify(context);
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [now, setNow] = useState(() => new Date());
   const launcher = useRef<HTMLButtonElement>(null);
@@ -74,11 +84,14 @@ export function BiseoNyang() {
   const lastFingerprint = useRef<string | null>(null);
 
   useEffect(() => {
-    const local = storage("local");
-    try { setHidden(local?.getItem(HIDDEN_KEY) === "1"); } catch { /* per-viewer convenience */ }
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    setMotion(readPreference(local, MOTION_KEY, !reduced));
-    setFish(readPreference(local, FISH_KEY, false));
+    // Per-viewer preferences live in this browser only; read them after the first paint so server and client agree.
+    const restore = window.setTimeout(() => {
+      const local = storage("local");
+      try { setHidden(local?.getItem(HIDDEN_KEY) === "1"); } catch { /* per-viewer convenience */ }
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      setMotion(readPreference(local, MOTION_KEY, !reduced));
+      setFish(readPreference(local, FISH_KEY, false));
+    }, 0);
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     const onOpen = () => { setHidden(false); setOpen(true); setBubble(null); };
     const onGuide = (event: Event) => {
@@ -88,8 +101,35 @@ export function BiseoNyang() {
     };
     window.addEventListener(OPEN_EVENT, onOpen);
     window.addEventListener(GUIDE_EVENT, onGuide);
-    return () => { window.clearInterval(timer); window.removeEventListener(OPEN_EVENT, onOpen); window.removeEventListener(GUIDE_EVENT, onGuide); };
+    return () => { window.clearTimeout(restore); window.clearInterval(timer); window.removeEventListener(OPEN_EVENT, onOpen); window.removeEventListener(GUIDE_EVENT, onGuide); };
   }, []);
+
+  // What this screen shows, computed by the server from the page name and record ids; re-read when the data changes.
+  const fingerprint = feed?.fingerprint ?? null;
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    readPageContext(JSON.parse(contextKey) as PageContext, controller.signal)
+      .then(value => setBrief({ key: contextKey, value }))
+      .catch(() => { if (!controller.signal.aborted) setBrief({ key: contextKey, value: null }); });
+    return () => controller.abort();
+  }, [open, contextKey, fingerprint]);
+
+  // 비서냥 순서: asked only while the queue tab is showing, once per feed version (the server caches it too).
+  const orderKey = `${scope}:${fingerprint ?? ""}`;
+  const canOrder = open && !guideFor && tab === "queue" && orderMode === "ai" && (feed?.items.length ?? 0) >= 2;
+  useEffect(() => {
+    if (!canOrder) return;
+    let live = true;
+    orderQueue(scope)
+      .then(value => { if (live) setOrder({ key: orderKey, value }); })
+      .catch(() => { if (live) setOrder({ key: orderKey, value: null }); });
+    return () => { live = false; };
+  }, [canOrder, orderKey, scope]);
+
+  // A finished run may have refreshed public data (KEV) or prepared drafts; re-read the queue cheaply.
+  const lastStatus = agent.runs[agent.runs.length - 1]?.status;
+  useEffect(() => { if (lastStatus === "done") void refresh(); }, [lastStatus, refresh]);
 
   const clearPerchTimers = useCallback(() => { perchTimers.current.forEach(id => window.clearTimeout(id)); perchTimers.current = []; }, []);
   useEffect(() => clearPerchTimers, [clearPerchTimers]);
@@ -97,21 +137,24 @@ export function BiseoNyang() {
   // Speak first: greet once per browser session, then only when something new arrives.
   useEffect(() => {
     if (!feed || feed.fingerprint === lastFingerprint.current) return;
-    lastFingerprint.current = feed.fingerprint;
-    const local = storage("local");
-    const session = storage("session");
-    const seen = readSeen(local, scope);
-    const greeted = (() => { try { return session?.getItem(GREETED_KEY) === "1"; } catch { return false; } })();
-    const fresh = seen ? newItems(feed, seen) : [];
-    const next = open ? null : bubbleFor(feed, fresh, !greeted);
-    if (!greeted) { try { session?.setItem(GREETED_KEY, "1"); } catch { /* ignore */ } }
-    if (next) {
-      setBubble(next);
-      if (fresh.length || !greeted) setWiggle(value => value + 1);
-      // A new top item earns one hop in place; nothing else moves on its own.
-      if (fresh[0]?.rank === 1) setHop(value => value + 1);
-    }
-    if (open || !seen) writeSeen(local, scope, feed);
+    const speak = window.setTimeout(() => {
+      lastFingerprint.current = feed.fingerprint;
+      const local = storage("local");
+      const session = storage("session");
+      const seen = readSeen(local, scope);
+      const greeted = (() => { try { return session?.getItem(GREETED_KEY) === "1"; } catch { return false; } })();
+      const fresh = seen ? newItems(feed, seen) : [];
+      const next = open ? null : bubbleFor(feed, fresh, !greeted);
+      if (!greeted) { try { session?.setItem(GREETED_KEY, "1"); } catch { /* ignore */ } }
+      if (next) {
+        setBubble(next);
+        if (fresh.length || !greeted) setWiggle(value => value + 1);
+        // A new top item earns one hop in place; nothing else moves on its own.
+        if (fresh[0]?.rank === 1) setHop(value => value + 1);
+      }
+      if (open || !seen) writeSeen(local, scope, feed);
+    }, 0);
+    return () => window.clearTimeout(speak);
   }, [feed, open, scope]);
 
   useEffect(() => {
@@ -155,7 +198,7 @@ export function BiseoNyang() {
     const target = buddyTargetFor(item);
     const element = targetElement(target);
     setBubble(null);
-    if (!element || !target) { setFocusId(item.id); setOpen(true); return; }
+    if (!element || !target) { setFocusId(item.id); setTab("queue"); setOpen(true); return; }
     element.scrollIntoView({ block: "center", behavior: motion ? "smooth" : "auto" });
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     if (!motion || reduced) {
@@ -199,19 +242,9 @@ export function BiseoNyang() {
   function changeMotion(value: boolean) { setMotion(value); writePreference(storage("local"), MOTION_KEY, value); if (!value) goHome(); }
   function changeFish(value: boolean) { setFish(value); writePreference(storage("local"), FISH_KEY, value); }
 
-  async function ask(question: string) {
-    const pendingId = crypto.randomUUID();
-    setChat(entries => [...entries, { id: crypto.randomUUID(), role: "me", text: question }, { id: pendingId, role: "nyang", text: "", pending: true }]);
-    setAsking(true);
-    try {
-      const reply = await askBuddy(question);
-      setChat(entries => entries.map(entry => entry.id === pendingId ? { id: pendingId, role: "nyang", text: reply.message, reply } : entry));
-      if (reply.research?.status === "fresh") void refresh(true);
-    } catch (cause) {
-      setChat(entries => entries.map(entry => entry.id === pendingId ? { id: pendingId, role: "nyang", text: (cause as Error).message } : entry));
-    } finally {
-      setAsking(false);
-    }
+  function ask(question: string, withContext: boolean) {
+    setNotice(null);
+    void agent.ask(question, withContext ? context : null);
   }
 
   // Only the latest request may fill the dialog; a closed dialog stays closed when a late answer lands.
@@ -251,7 +284,7 @@ export function BiseoNyang() {
             <div className="mt-2 flex gap-1.5">
               {canPoint && bubbleItem
                 ? <Button size="xs" onClick={() => showWhere(bubbleItem)}>어디예요?</Button>
-                : <Button size="xs" onClick={() => { setFocusId(bubble.itemId); setOpen(true); setBubble(null); }}>지금 볼게요</Button>}
+                : <Button size="xs" onClick={() => { setFocusId(bubble.itemId); setTab("queue"); setOpen(true); setBubble(null); }}>지금 볼게요</Button>}
               <Button size="xs" variant="ghost" onClick={() => setBubble(null)}>나중에</Button>
             </div>
           </div>
@@ -293,12 +326,17 @@ export function BiseoNyang() {
           feed={feed} error={error && error.status !== 401 ? error.message : null} loading={loading} checkedAt={checkedAt} mood={mood}
           scope={scope} onScope={value => { setScope(value); setFocusId(null); setGuideFor(null); }} onRefresh={() => void refresh()}
           onClose={close} onHide={hide} onPet={pet} hearts={hearts} focusId={focusId}
-          chat={chat} onAsk={question => void ask(question)} asking={asking} onDraft={(kind, target) => void startDraft(kind, target)}
+          tab={tab} onTab={setTab} runs={agent.runs} agentBusy={agent.busy} agentError={agent.error} onAsk={ask}
+          onNewThread={() => { setNotice(null); void agent.reset(); }} notice={notice}
+          context={context} brief={brief?.key === contextKey ? brief.value : null} briefLoading={brief?.key !== contextKey}
+          order={order?.key === orderKey ? order.value : null} orderLoading={canOrder && order?.key !== orderKey}
+          orderMode={orderMode} onOrderMode={setOrderMode}
+          onDraft={(kind, target) => void startDraft(kind, target)} onReview={next => { draftTicket.current += 1; setDraft({ status: "ready", draft: next }); }}
           guideFor={guideFor} onGuide={setGuideFor} motion={motion} onMotion={changeMotion} fish={fish} onFish={changeFish}
         />
       )}
       <BuddyDraftDialog state={draft} onClose={closeDraft}
-        onApproved={message => { closeDraft(); setChat(entries => [...entries, { id: crypto.randomUUID(), role: "nyang", text: message }]); void refresh(true); }} />
+        onApproved={message => { closeDraft(); setNotice(message); void refresh(true); }} />
     </>
   );
 }

@@ -4,12 +4,16 @@
     python BE/buddy_local.py            # migrate, seed the deck scenes, serve on 127.0.0.1:5081
     python BE/buddy_local.py --reset    # drop and reseed the demo database (relative dates restart)
     python BE/buddy_local.py --check    # print the signed-in person's feed and exit
+    python BE/buddy_local.py --stub-ai  # run the agent with the local demo planner instead of a model
 
 Then run the frontend with GRC_API_ORIGIN=http://127.0.0.1:5081. The server
 acts as the seeded person (육은서) on loopback only. It never loads BE/.env,
 AWS or connector credentials. NVD lookups go to the public NVD API; without
 internet the bundled NVD fixtures are used and labelled as such. AI narration
-is used only when GAPZERO_AI_* variables are set in this process.
+is used only when GAPZERO_AI_* variables are set in this process. With
+--stub-ai the agent, queue order and plain-words steps are answered by the
+fixed rules in buddy_stub_ai.py (every plan says "데모 플래너"), so the whole
+agent path can be tried without a key; it is not a model.
 """
 from __future__ import annotations
 
@@ -107,7 +111,15 @@ def install_demo_storage(factory) -> None:
     storage.get_bytes = get_bytes
 
 
-def build_app(factory, offline: bool):
+STUB_AI = {
+    "AI_ENABLED": True, "AI_DATA_POLICY_APPROVED": True, "AI_PROVIDER": "openai", "AI_MODEL": "local-demo-planner",
+    "AI_API_KEY": "local-demo-planner-not-a-key", "AI_USER_DAILY_LIMIT": 400, "AI_GLOBAL_DAILY_LIMIT": 800,
+    "AI_DAILY_TOKEN_LIMIT": 10_000_000, "AI_DAILY_BUDGET_USD": "1", "AI_INPUT_USD_PER_MILLION": "0.1",
+    "AI_OUTPUT_USD_PER_MILLION": "0.5", "AI_CACHE_WRITE_USD_PER_MILLION": "0.125",
+}
+
+
+def build_app(factory, offline: bool, stub_ai: bool = False):
     from app import create_app
     from buddy_demo import ACTOR_EMAIL, ACTOR_NAME
     from domain_store import Store
@@ -120,6 +132,9 @@ def build_app(factory, offline: bool):
         "BUDDY_WEB_RESEARCH": "false" if offline else "true", "BUDDY_NVD_FIXTURE_DIR": str(FIXTURES),
         "BUDDY_REFERENCE_FIXTURE_DIR": str(FIXTURES.parent / "references"),
     }
+    if stub_ai:
+        from buddy_stub_ai import DemoAgentModel
+        config.update(STUB_AI, AI_PROVIDER_ADAPTER=DemoAgentModel())
     return create_app(config=config)
 
 
@@ -129,11 +144,12 @@ def main() -> int:
     parser.add_argument("--reset", action="store_true", help="drop and reseed the marked demo database")
     parser.add_argument("--check", action="store_true", help="print the feed for the demo person and exit")
     parser.add_argument("--offline", action="store_true", help="never call NVD; use bundled fixtures only")
+    parser.add_argument("--stub-ai", action="store_true", help="answer agent calls with the local demo planner (not a model)")
     args = parser.parse_args()
     try:
         factory, instance_id = prepare(os.environ.get("GAPZERO_BUDDY_LOCAL_ADMIN_DSN", DEFAULT_DSN), args.reset)
         install_demo_storage(factory)
-        app = build_app(factory, args.offline)
+        app = build_app(factory, args.offline, args.stub_ai)
     except (ValueError, psycopg.Error) as error:
         print(f"비서냥 local demo failed ({type(error).__name__}): {error if isinstance(error, ValueError) else 'check the local PostgreSQL'}",
               file=sys.stderr)
@@ -148,6 +164,8 @@ def main() -> int:
                          ensure_ascii=False, indent=2))
         return 0 if feed.status_code == 200 else 1
     print(f"비서냥 local demo: instance {instance_id}, acting as the seeded person on http://127.0.0.1:{args.port} (loopback only)")
+    if args.stub_ai:
+        print("AI: local demo planner (buddy_stub_ai.py) answers agent steps. It is fixed rules, not a model.")
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)
     return 0
 

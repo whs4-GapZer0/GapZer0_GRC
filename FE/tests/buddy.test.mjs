@@ -170,3 +170,75 @@ test('every deck guide parses, and feed items carry a guide action', async () =>
   assert.equal(buddyItem.safeParse(item('x', 1, { actions: [{ type: 'open' }, { type: 'guide', target_id: '090001000001' }, { type: 'draft', draft: 'exception_from_alert', target_id: '200000000001' }] })).success, true);
   assert.equal(buddyItem.safeParse(item('x', 1, { actions: [{ type: 'guide', target_id: '../1' }] })).success, false);
 });
+
+/* ── 에이전트 ─────────────────────────────────────────────────────────── */
+
+const { contextFromLocation, pageLabels } = await import('../lib/buddy-page-context.ts');
+const { getAgentRun, orderQueue, readPageContext, startAgentRun } = await import('../lib/buddy-api.ts');
+
+test('the page context carries only the page name and record ids from the URL', () => {
+  const at = (path, query = '') => contextFromLocation(path, new URLSearchParams(query));
+  assert.deepEqual(at('/'), { page: 'overview' });
+  assert.deepEqual(at('/control-items/090001000001', 'tab=issue'), { page: 'control', instance_control_id: '090001000001', tab: 'issue' });
+  assert.deepEqual(at('/control-items/not-an-id'), { page: 'other' });
+  assert.deepEqual(at('/internal-management'), { page: 'internal_management' });
+  assert.deepEqual(at('/evidence', 'evidence=200000000001&instance=030001000001&q=secret'), { page: 'evidence', evidence_id: '200000000001', instance_id: '030001000001' });
+  assert.deepEqual(at('/evidence/audit-package'), { page: 'audit_package' });
+  assert.deepEqual(at('/framework-releases/010000000001', 'control=iam-c-03'), { page: 'catalog_control', control_key: 'IAM-C-03', release_id: '010000000001' });
+  assert.deepEqual(at('/improvements', 'issue=400000000001'), { page: 'improvements', issue_id: '400000000001' });
+  assert.deepEqual(at('/instances'), { page: 'instances' });
+  assert.deepEqual(at('/somewhere/else'), { page: 'other' });
+  for (const page of ['overview', 'control', 'internal_management', 'other']) assert.ok(pageLabels[page]);
+});
+
+const run = (extra = {}) => ({
+  run_id: 'run_' + 'a'.repeat(20), thread_id: 'thr_' + 'b'.repeat(20), question: '사내 관리에서 뭐가 불안정해?', status: 'done', mode: 'llm', page: 'internal_management',
+  steps: [
+    { ordinal: 0, kind: 'plan', label: '계획: 화면 문맥 확인 → 연결 상태 확인', tool: null, sources: [], error: false, plan: ['화면 문맥 확인', '연결 상태 확인'] },
+    { ordinal: 1, kind: 'tool', label: '수집 원천 연결 상태를 확인했어요', tool: 'connection_health',
+      sources: [{ label: 'GapZer0 가이드라인 TVM-C-01', url: 'https://docs.whs4-gapzer0.kro.kr/controls#tvm-c-01' }, { label: '사내 관리', href: '/internal-management' }], error: false, plan: [] },
+  ],
+  answer: { text: 'NetBox 연결이 불안정해요.', citations: [{ label: '사내 관리', href: '/internal-management' }], proposals: [], follow_ups: ['어떤 설정이 필요해?'], mode: 'llm', note: '', focus: ['TVM-C-01'] },
+  created_at: '2026-10-23T01:00:00+00:00', finished_at: '2026-10-23T01:00:04+00:00', ...extra,
+});
+
+test('agent runs render only https or in-app sources', async () => {
+  globalThis.fetch = async () => json(run());
+  const ok = await getAgentRun('run_' + 'a'.repeat(20));
+  assert.equal(ok.steps[1].sources.length, 2);
+  for (const bad of ['javascript:alert(1)', 'http://docs.whs4-gapzer0.kro.kr/', '//evil.test/x']) {
+    const broken = run();
+    broken.answer.citations = [{ label: 'x', url: bad }];
+    globalThis.fetch = async () => json(broken);
+    await assert.rejects(getAgentRun('run_' + 'a'.repeat(20)), error => error.status === 502, bad);
+  }
+  const offsite = run();
+  offsite.answer.citations = [{ label: 'x', href: 'https://evil.test/' }];
+  globalThis.fetch = async () => json(offsite);
+  await assert.rejects(getAgentRun('run_' + 'a'.repeat(20)), error => error.status === 502);
+  await assert.rejects(getAgentRun('../runs'), error => error.status === 404);
+});
+
+test('a question starts a run with the page context and no other fields', async () => {
+  let sent = null;
+  globalThis.fetch = async (url, options) => { sent = [url, JSON.parse(options.body)]; return json({ run_id: 'run_' + 'c'.repeat(20), thread_id: 'thr_' + 'd'.repeat(20), status: 'running' }, 202); };
+  const started = await startAgentRun('  이 화면에서 뭐부터 해?  ', { page: 'internal_management' }, 'thr_' + 'd'.repeat(20));
+  assert.equal(started.run_id, 'run_' + 'c'.repeat(20));
+  assert.deepEqual(sent, ['/api/v1/buddy/agent/runs', { question: '이 화면에서 뭐부터 해?', context: { page: 'internal_management' }, thread_id: 'thr_' + 'd'.repeat(20) }]);
+  globalThis.fetch = async () => { throw new Error('must not fetch'); };
+  await assert.rejects(startAgentRun(' ', null, null), error => error.status === 422);
+});
+
+test('queue order and page facts keep to known actions and in-app links', async () => {
+  const order = { source: 'ai', order: [{ id: 'issue_overdue:1', why: '기한 3일 초과라 먼저예요.', rule_rank: 2 }], first: { id: 'issue_overdue:1', action: 'guide', why: '길잡이부터 열어요.' }, fingerprint: 'f'.repeat(32), message: '' };
+  globalThis.fetch = async () => json(order);
+  assert.equal((await orderQueue('mine')).first.action, 'guide');
+  globalThis.fetch = async () => json({ ...order, first: { ...order.first, action: 'approve' } });
+  await assert.rejects(orderQueue('mine'), error => error.status === 502);
+  const brief = { page: 'internal_management', title: '사내 관리', context: { page: 'internal_management' },
+    facts: [{ text: 'NetBox 연결 실패 3건', tone: 'fail', href: '/internal-management' }], records: {}, suggestions: ['불안정한 연결 알려줘'], sources: [] };
+  globalThis.fetch = async () => json(brief);
+  assert.equal((await readPageContext({ page: 'internal_management' })).facts[0].tone, 'fail');
+  globalThis.fetch = async () => json({ ...brief, facts: [{ ...brief.facts[0], href: 'https://evil.test/' }] });
+  await assert.rejects(readPageContext({ page: 'internal_management' }), error => error.status === 502);
+});

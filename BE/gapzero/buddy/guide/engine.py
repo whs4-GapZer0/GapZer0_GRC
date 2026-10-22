@@ -16,6 +16,14 @@ from gapzero.buddy import guards
 
 from . import locations as fix_locations
 from . import playbooks
+from .playbook_schema import ALLOWED_LINK_HOSTS
+
+
+def doc_link(url: Any) -> str | None:
+    if not isinstance(url, str) or len(url) > 500 or not url.startswith("https://") or any(ch in url for ch in "\"'<>\\ \n"):
+        return None
+    host = url[8:].split("/", 1)[0].split(":", 1)[0].lower()
+    return url if any(host == allowed or host.endswith("." + allowed) for allowed in ALLOWED_LINK_HOSTS) else None
 
 KST = timezone(timedelta(hours=9))
 CAUSE_ORDER = (
@@ -385,11 +393,30 @@ def _references(control: dict[str, Any], control_pb: dict[str, Any], groups: lis
             links += block.get("links") or []
     seen: set[str] = set()
     for link in links:
-        url = guards.allowed_reference(link["url"], [])
+        # Playbook links are reviewed documentation pages (playbook_schema.ALLOWED_LINK_HOSTS), https only.
+        url = doc_link(link.get("url"))
         if url and url not in seen and len(seen) < 6:
             seen.add(url)
             references.append({"type": "link", "label": link["label"], "url": url})
     return references
+
+
+def _guideline(key: str) -> dict[str, Any] | None:
+    """The GapZer0 Guideline's own text for this control (docs.whs4-gapzer0.kro.kr), with its anchor."""
+    from ..guideline import search as guideline
+
+    entry = guideline.control(key)
+    if not entry:
+        return None
+    return {
+        "url": entry["url"], "name": entry.get("name", ""), "objective": entry.get("objective", "")[:600],
+        "when": entry.get("when", "")[:400], "owner": entry.get("owner", "")[:200],
+        "implementation": [{"title": step.get("title", "")[:120], "text": step.get("text", "")[:900]} for step in entry.get("implementation") or []][:10],
+        "evidence": [item[:300] for item in entry.get("evidence") or []][:12],
+        "laws": [{"text": law["text"][:300], "links": [link for link in law.get("links") or [] if doc_link(link["url"])][:2]}
+                 for law in entry.get("laws") or []][:6],
+        "commit": (guideline.source().get("commit") or "")[:12],
+    }
 
 
 def _status(data: dict[str, Any], principal: dict[str, Any]) -> dict[str, Any]:
@@ -486,6 +513,7 @@ def build(data: dict[str, Any], principal: dict[str, Any], *, keep_templates: bo
         "prerequisites": control_pb.get("prerequisites") or [],
         "never": control_pb.get("never") or [],
         "references": _references(control, control_pb, groups),
+        "guideline": _guideline(control["control_key"]),
         "actions": _actions(data, groups, status),
         "change_note": _change_note(control, groups, steps, locations, verify),
         "freshness": {
