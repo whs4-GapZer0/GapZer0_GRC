@@ -57,7 +57,7 @@ jobs:
           # This role is created by infra/aws/bootstrap.yml. The account ID is
           # an identifier, not a credential; no long-lived AWS secret is kept
           # in GitHub.
-          role-to-assume: arn:aws:iam::992764023398:role/gapzero-github-deploy
+          role-to-assume: arn:aws:iam::302795276649:role/gapzero-github-deploy
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Resolve provisioned resource IDs

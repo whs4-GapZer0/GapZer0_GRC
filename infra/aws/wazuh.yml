@@ -19,11 +19,15 @@ Parameters:
     Description: CIDR of endpoints permitted to enroll with and send events to Wazuh.
   InstanceType:
     Type: String
-    Default: t3.xlarge
+    # Wazuh's small single-node recommendation requires 4 vCPUs. t3a.xlarge
+    # is the lowest-cost x86 burstable option available in the selected Seoul
+    # AZs that meets it; use t3.xlarge only where t3a capacity is unavailable.
+    Default: t3a.xlarge
     AllowedValues:
+      - t3a.xlarge
       - t3.xlarge
       - t3.2xlarge
-    Description: Wazuh Docker single-node needs at least four vCPUs and 8 GiB RAM.
+    Description: Wazuh Docker single-node needs at least four vCPUs and 8 GiB RAM; t3a.xlarge is the minimum-cost compatible default.
   WazuhDockerTag:
     Type: String
     Default: v4.14.8
@@ -135,6 +139,10 @@ Resources:
     Properties:
       ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
       InstanceType: !Ref InstanceType
+      # Do not allow sustained indexing bursts to create Unlimited CPU-credit
+      # charges. At this small scale, throttling is preferable to surprise cost.
+      CreditSpecification:
+        CPUCredits: standard
       IamInstanceProfile: !Ref WazuhInstanceProfile
       SubnetId: !Ref SubnetId
       SecurityGroupIds:

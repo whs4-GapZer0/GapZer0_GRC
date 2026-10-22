@@ -12,11 +12,14 @@ Parameters:
     Description: Private/NAT-enabled subnet used for feed and container image downloads.
   InstanceType:
     Type: String
-    Default: t3.large
+    # Greenbone Community's documented minimum is two cores and 4 GiB. This
+    # low-cost default is only for serial, small-scope scans; use t3.large for
+    # feed imports or scanning workloads that exhaust the minimum capacity.
+    Default: t3.medium
     AllowedValues:
       - t3.medium
       - t3.large
-    Description: t3.large provides Greenbone's recommended 2 core/8 GB capacity for initial VT imports.
+    Description: t3.medium is Greenbone Community's 2 core/4 GiB minimum for small, serial scans; t3.large is the feed-import fallback.
   ImageId:
     Type: AWS::EC2::Image::Id
     # Pinned on purpose. A {{resolve:ssm:...current/ami-id}} reference is
@@ -129,6 +132,10 @@ Resources:
     Properties:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
+      # T-family instances default to Unlimited mode. Standard credits cap
+      # burst usage rather than adding unbounded surplus-credit charges.
+      CreditSpecification:
+        CPUCredits: standard
       IamInstanceProfile: !Ref GreenboneInstanceProfile
       SubnetId: !Ref SubnetId
       SecurityGroupIds:
