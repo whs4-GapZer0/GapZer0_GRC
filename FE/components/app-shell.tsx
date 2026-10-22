@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import { BrandMark } from "@/components/brand-mark";
+import { BiseoNyang } from "@/components/buddy/biseo-nyang";
 import { CurrentUserProfileLoader } from "@/components/current-user-profile";
 import { NotificationMenu } from "@/components/notification-menu";
 import { GlobalSearch } from "@/components/global-search";
@@ -114,6 +115,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
         </header>
         <main className="dashboard-shell">{children}</main>
       </SidebarInset>
+      <BiseoNyang />
     </SidebarProvider>
   );
 }

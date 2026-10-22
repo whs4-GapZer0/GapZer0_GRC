@@ -221,6 +221,9 @@ class AIPostgresTest(unittest.TestCase):
         self.assertNotIn("group_counts", str(self.provider.calls))
     def test_scope_not_found_and_empty_instance_without_model(self):
         empty = self.fixture.instance()
+        # Outside the caller's readable instances is the same 404 as a missing target.
+        self.assertEqual(self.post("/instances/" + empty["id"] + "/ai-briefing").status_code, 404)
+        self.principal["instance_ids"].append(empty["id"])
         response = self.post("/instances/" + empty["id"] + "/ai-briefing")
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json["status"], "insufficient_data")

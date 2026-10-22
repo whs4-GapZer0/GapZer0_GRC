@@ -27,6 +27,8 @@ tags:
     description: 기존 Evidence Version에 저장된 Prowler JSON/OCSF 결과를 검증 가능한 시험 결과로 import합니다.
   - name: Issues
     description: 검증 경고에서 생성되는 개선과제·예외와 재시험을 관리합니다.
+  - name: Buddy
+    description: AI 비서냥 — 상시 피드, 대화, 패치 리서처, 초안(승인 게이트). 판정과 쓰기는 하지 않습니다.
 security:
   - iamIdentityCenterSession: []
 paths:
@@ -330,6 +332,101 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/feed:
+    get:
+      tags: [Buddy]
+      operationId: getBuddyFeed
+      summary: 비서냥 상시 피드 — 로그인 사용자가 먼저 볼 일을 규칙으로 정렬
+      description: |
+        Read-only, REPEATABLE READ snapshot of the caller's actionable records (overdue issues, retests,
+        failures without a decision, evidence requests and expiry, exceptions, reviews, pending judgments).
+        Scores are rules, not a model. Supports If-None-Match with a weak ETag; an unchanged feed returns 304.
+      parameters:
+        - {name: scope, in: query, required: false, schema: {type: string, enum: [mine, all], default: mine}}
+        - {name: If-None-Match, in: header, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: Prioritised feed with counts, mood and effect metrics
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyFeed' }
+        '304': {description: Feed unchanged since the given ETag}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/ask:
+    post:
+      tags: [Buddy]
+      operationId: askBuddy
+      summary: 비서냥 대화 — 규칙으로 의도를 해석하고 질문 원문은 외부로 보내지 않음
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [question]
+              properties:
+                question: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': {description: Reply with intent, message, optional items, research or narration}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/research:
+    post:
+      tags: [Buddy]
+      operationId: researchBuddyCve
+      summary: 패치 리서처 — CVE 번호만 허용 출처(NVD)로 조회하고 정해진 필드로 조치 단계를 만듦
+      description: |
+        Outbound guard sends only a templated CVE identifier; internal identifiers in the query are stripped
+        and counted. Inbound guard keeps fixed fields and allowlisted references. Results are cached per CVE.
+        External lookup requires GAPZERO_BUDDY_WEB_RESEARCH=true; otherwise only cached results are returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': {description: Research result or a status explaining why nothing was looked up}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /buddy/drafts:
+    post:
+      tags: [Buddy]
+      operationId: draftBuddyAction
+      summary: 초안 작성기 — 개선과제·조치 시작·재시험 요청·증적 요청 초안(승인 전에는 아무것도 쓰지 않음)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, target_id]
+              properties:
+                kind: {type: string, enum: [issue_from_alert, issue_start, retest_request, evidence_request]}
+                target_id: {type: string, pattern: '^[0-9]{12}$'}
+      responses:
+        '200': {description: Draft request for an existing write API, requires_approval is always true}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /instances:
     get:
       tags: [Organization]
@@ -2166,6 +2263,33 @@ components:
       description: Canonical resource or job URL
       schema: { type: string, format: uri-reference }
   schemas:
+    BuddyFeed:
+      type: object
+      required: [scope, data_as_of, mood, headline, top_line, counts, items, effect, unavailable_sources, fingerprint]
+      properties:
+        scope: {type: string, enum: [mine, all]}
+        data_as_of: {type: string, format: date-time}
+        display_name: {type: string}
+        mood: {type: string, enum: [happy, normal, worried, sweat]}
+        headline: {type: string}
+        top_line: {type: string}
+        counts:
+          type: object
+          properties:
+            overdue: {type: integer}
+            failed: {type: integer}
+            retest: {type: integer}
+            soon: {type: integer}
+            review: {type: integer}
+            pending: {type: integer}
+            total: {type: integer}
+        items:
+          type: array
+          maxItems: 10
+          items: {type: object}
+        effect: {type: object}
+        unavailable_sources: {type: array, items: {type: string}}
+        fingerprint: {type: string}
     ExecutionPermissions:
       type: object
       additionalProperties: false

@@ -40,6 +40,7 @@ from gapzero.prowler.handlers import HANDLERS as PROWLER_HANDLERS
 from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
 from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
 from gapzero.ai_assist.handlers import HANDLERS as AI_HANDLERS
+from gapzero.buddy.handlers import HANDLERS as BUDDY_HANDLERS
 from gapzero.assignments import HANDLERS as ASSIGNMENT_HANDLERS
 from gapzero.notifications import HANDLERS as NOTIFICATION_HANDLERS
 from gapzero.business_audit import HANDLERS as BUSINESS_AUDIT_HANDLERS
@@ -56,6 +57,7 @@ HANDLERS = {
     **RETEST_HANDLERS,
     **VERIFICATION_HANDLERS,
     **AI_HANDLERS,
+    **BUDDY_HANDLERS,
 }
 
 API_PREFIX = "/api/v1"

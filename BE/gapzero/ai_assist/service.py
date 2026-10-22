@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import re
+import unicodedata
 
 from gapzero.errors import ApiProblem
 from .provider import OpenAIResponsesProvider
@@ -79,6 +80,23 @@ def prepare(snapshot):
     return sections, references, facts
 
 
+# Numbers must come from the server. Korean numerals followed by a counter are
+# numbers too, and NFKC folds full-width digits before the check.
+NUMBER_PATTERN = re.compile(
+    r"[0-9<>]|https?://"
+    r"|(?<![가-힣])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|스무|스물|서른|마흔|쉰"
+    r"|[일이삼사오육칠팔구]?(?:십|백|천|만)[일이삼사오육칠팔구]?)\s*(?:건|개|명|곳|가지)",
+    re.IGNORECASE,
+)
+# New judgments (pass/compliance) are the people's and the rules' to make.
+JUDGMENT_PATTERN = re.compile(r"준수|불합격|합격|인증\s*(완료|획득)|감사\s*통과|충족|적합|부합|문제\s*(없|이\s*없)|이상\s*없|안전합니다|통과했")
+
+
+def unsafe_text(text):
+    folded = unicodedata.normalize("NFKC", text)
+    return bool(NUMBER_PATTERN.search(folded) or JUDGMENT_PATTERN.search(folded))
+
+
 def validate_output(output, sections):
     invalid = ApiProblem(502, "AI_INVALID_OUTPUT", "AI 응답의 구조 또는 근거를 검증하지 못했습니다. 결과는 표시하지 않습니다.")
     if not isinstance(output, dict) or set(output) != set(sections):
@@ -95,7 +113,7 @@ def validate_output(output, sections):
         if (len(text) > 400 or len(refs) > 6 or len(set(refs)) != len(refs)
                 or set(refs) - allowed or allowed and (not refs or not text)
                 or not allowed and (text or refs)
-                or re.search(r"[0-9<>]|https?://|준수|불합격|합격|인증\s*(완료|획득)|감사\s*통과", text, re.I)
+                or unsafe_text(text)
                 or len([sentence for sentence in re.split(r"[.!?\n]+", text) if sentence.strip()]) > 2):
             raise invalid
         result[key] = {"summary": text if allowed else "확인 가능한 기록 없음", "reference_ids": refs}

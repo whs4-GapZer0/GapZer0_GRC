@@ -1,0 +1,132 @@
+"""Local 비서냥 demo on a dedicated, marked synthetic PostgreSQL database.
+
+    docker compose -f docker-compose.ai-local.yml up -d --wait
+    python BE/buddy_local.py            # migrate, seed the deck scenes, serve on 127.0.0.1:5081
+    python BE/buddy_local.py --reset    # drop and reseed the demo database (relative dates restart)
+    python BE/buddy_local.py --check    # print the signed-in person's feed and exit
+
+Then run the frontend with GRC_API_ORIGIN=http://127.0.0.1:5081. The server
+acts as the seeded person (육은서) on loopback only. It never loads BE/.env,
+AWS or connector credentials. NVD lookups go to the public NVD API; without
+internet the bundled NVD fixtures are used and labelled as such. AI narration
+is used only when GAPZERO_AI_* variables are set in this process.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.errors import DuplicateDatabase
+
+ROOT = Path(__file__).resolve().parents[1]
+DATABASE = "gapzero_buddy_demo"
+MARKER = "gapzero-buddy-demo/v1"
+DEFAULT_DSN = "postgresql://ai_local:synthetic-only@127.0.0.1:15441/postgres"
+FIXTURES = Path(__file__).resolve().parent / "tests" / "fixtures" / "nvd"
+
+
+def admin_dsn(value: str) -> str:
+    info = conninfo_to_dict(value)
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    if info.get("host") not in loopback or info.get("dbname") != "postgres" or info.get("hostaddr") not in loopback | {None, ""}:
+        raise ValueError("Use a loopback PostgreSQL admin DSN with dbname=postgres.")
+    return make_conninfo(value, connect_timeout=5)
+
+
+def prepare(dsn: str, reset: bool):
+    created = False
+    with psycopg.connect(admin_dsn(dsn), autocommit=True) as admin:
+        exists = admin.execute("SELECT 1 FROM pg_database WHERE datname = %s", (DATABASE,)).fetchone()
+        if exists and reset:
+            with psycopg.connect(make_conninfo(dsn, dbname=DATABASE, connect_timeout=5)) as db:
+                marked = db.execute("SELECT to_regclass('gapzero.buddy_demo_fixture')").fetchone()[0]
+                marker = db.execute("SELECT marker FROM gapzero.buddy_demo_fixture").fetchone()[0] if marked else None
+            if marker != MARKER:
+                raise ValueError("Existing database is not the marked 비서냥 demo database; refusing to drop it.")
+            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(DATABASE)))
+            exists = None
+        if not exists:
+            try:
+                admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(DATABASE)))
+                created = True
+            except DuplicateDatabase:
+                pass
+    target = make_conninfo(dsn, dbname=DATABASE, connect_timeout=5)
+    factory = lambda: psycopg.connect(target)  # noqa: E731
+    with factory() as db:
+        if created:
+            db.execute("CREATE SCHEMA IF NOT EXISTS gapzero")
+            db.execute("CREATE TABLE gapzero.buddy_demo_fixture (singleton boolean PRIMARY KEY CHECK (singleton), marker text NOT NULL, instance_id text)")
+            db.execute("INSERT INTO gapzero.buddy_demo_fixture (singleton, marker) VALUES (true, %s)", (MARKER,))
+        else:
+            marked = db.execute("SELECT to_regclass('gapzero.buddy_demo_fixture')").fetchone()[0]
+            if not marked or db.execute("SELECT marker FROM gapzero.buddy_demo_fixture").fetchone()[0] != MARKER:
+                raise ValueError("Existing database is not the marked 비서냥 demo database.")
+        db.execute("CREATE TABLE IF NOT EXISTS gapzero.schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+        for migration in sorted((ROOT / "database/migrations").glob("*.sql")):
+            if not db.execute("SELECT 1 FROM gapzero.schema_migrations WHERE version = %s", (migration.name,)).fetchone():
+                db.execute(migration.read_text(encoding="utf-8"))
+                db.execute("INSERT INTO gapzero.schema_migrations (version) VALUES (%s)", (migration.name,))
+    os.environ["DATABASE_URL"] = target
+    from buddy_demo import seed_scenario
+    with factory() as db:
+        instance_id = db.execute("SELECT instance_id FROM gapzero.buddy_demo_fixture").fetchone()[0]
+    if not instance_id:
+        scene = seed_scenario(factory)
+        instance_id = scene["instance_id"]
+        with factory() as db:
+            db.execute("UPDATE gapzero.buddy_demo_fixture SET instance_id = %s", (instance_id,))
+    return factory, instance_id
+
+
+def build_app(factory, offline: bool):
+    from app import create_app
+    from buddy_demo import ACTOR_EMAIL, ACTOR_NAME
+    from domain_store import Store
+    from framework_repository import PostgresFrameworkReader
+
+    config = {
+        "LOCAL_POSTGRES_DEMO": True, "LOCAL_POSTGRES_DEMO_EMAIL": ACTOR_EMAIL, "LOCAL_POSTGRES_DEMO_NAME": ACTOR_NAME,
+        "AUTH_ALLOWED_EMAIL_DOMAINS": "buddy-demo.test",
+        "DOMAIN_STORE": Store(connection_factory=factory), "FRAMEWORK_READER": PostgresFrameworkReader(factory),
+        "BUDDY_WEB_RESEARCH": "false" if offline else "true", "BUDDY_NVD_FIXTURE_DIR": str(FIXTURES),
+    }
+    return create_app(config=config)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--port", type=int, default=5081)
+    parser.add_argument("--reset", action="store_true", help="drop and reseed the marked demo database")
+    parser.add_argument("--check", action="store_true", help="print the feed for the demo person and exit")
+    parser.add_argument("--offline", action="store_true", help="never call NVD; use bundled fixtures only")
+    args = parser.parse_args()
+    try:
+        factory, instance_id = prepare(os.environ.get("GAPZERO_BUDDY_LOCAL_ADMIN_DSN", DEFAULT_DSN), args.reset)
+        app = build_app(factory, args.offline)
+    except (ValueError, psycopg.Error) as error:
+        print(f"비서냥 local demo failed ({type(error).__name__}): {error if isinstance(error, ValueError) else 'check the local PostgreSQL'}",
+              file=sys.stderr)
+        return 1
+    if args.check:
+        client = app.test_client()
+        feed = client.get("/api/v1/buddy/feed", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        body = feed.get_json() or {}
+        print(json.dumps({"http_status": feed.status_code, "instance_id": instance_id, "headline": body.get("headline"),
+                          "mood": body.get("mood"), "counts": body.get("counts"),
+                          "top": [(item["control"]["key"], item["kind"], item["reasons"]) for item in body.get("items", [])[:5]]},
+                         ensure_ascii=False, indent=2))
+        return 0 if feed.status_code == 200 else 1
+    print(f"비서냥 local demo: instance {instance_id}, acting as the seeded person on http://127.0.0.1:{args.port} (loopback only)")
+    app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
