@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from gapzero.buddy import guards
+from gapzero.buddy import glossary, guards
 
 from . import locations as fix_locations
 from . import playbooks
@@ -496,12 +496,17 @@ def build(data: dict[str, Any], principal: dict[str, Any], *, keep_templates: bo
     status = _status(data, principal)
     problems = [{key: group[key] for key in ("cause", "label", "explain", "count", "rows", "sources", "setup_keys", "permissions", "rule_ids")}
                 for group in groups]
+    headline = _headline(control, status, groups)
+    # 용어 풀이: the technical words this guide uses, explained from the glossary (never by a model).
+    terms = glossary.find(headline, [(group["label"], group["sources"], group["setup_keys"]) for group in groups],
+                          [step["text"] for step in steps], verify.get("text", ""), limit=8)
     return {
         "instance_control_id": control["id"],
         "control": {"id": control["id"], "key": control["control_key"], "title": control["title"], "domain": control.get("domain") or "",
                     "instance_id": control["instance_id"], "instance_name": control["instance_name"]},
         "status": status,
-        "headline": _headline(control, status, groups),
+        "headline": headline,
+        "terms": [glossary.public(entry) for entry in terms],
         "problems": problems,
         "steps": steps if keep_templates else [{k: v for k, v in step.items() if not k.startswith("_")} for step in steps],
         "verify": verify,

@@ -136,6 +136,9 @@ const reference = z.discriminatedUnion("type", [
   z.object({ type: z.literal("link"), label: text(120), url: httpsUrl }),
 ]);
 const guideAction = z.object({ type: z.literal("draft"), draft: draftKind, target_id: id });
+/** 용어 풀이: from the curated glossary, the reviewed cause texts or the GapZer0 Guideline terms page; never written by a model. */
+const term = z.object({ id: text(120), term: text(160), plain: text(500), url: httpsUrl.optional() }).strict();
+
 export const buddyGuide = z.object({
   instance_control_id: id,
   control: z.object({ id, key: text(20), title: text(300), domain: text(120), instance_id: id, instance_name: text(300) }),
@@ -144,7 +147,7 @@ export const buddyGuide = z.object({
     collection_mode: text(40).nullable().optional(), assignee: z.object({ id: id.nullable(), display_name: text(120) }),
     can_execute: z.boolean(), findings_indexed: z.boolean().nullable(), omitted_count: z.number().int().nonnegative(),
   }),
-  headline: text(400), problems: z.array(problem).max(17), steps: z.array(guideStep).max(12),
+  headline: text(400), terms: z.array(term).max(8).optional(), problems: z.array(problem).max(17), steps: z.array(guideStep).max(12),
   verify: z.object({ text: text(400), how: z.enum(["collection", "reupload", "checklist", "retest", "evidence"]), next_collection_at: z.string().nullable() }),
   fix_locations: z.array(fixLocation).max(40),
   criteria: z.array(z.object({ text: text(2000), origin: text(30), rule_id: text(80).nullable(), violated: z.boolean() })).max(40),
@@ -198,8 +201,8 @@ const agentStep = z.object({
   tool: z.string().regex(/^[a-z_]{2,40}$/).nullable(), sources: z.array(source).max(10), error: z.boolean(), plan: z.array(text(80)).max(6),
 });
 const agentAnswer = z.object({
-  text: text(1600), citations: z.array(source).max(8), proposals: z.array(buddyDraft).max(3), follow_ups: z.array(text(80)).max(4),
-  mode: z.enum(["llm", "rules"]), note: text(200), focus: z.array(text(20)).max(8),
+  text: text(2000), citations: z.array(source).max(8), proposals: z.array(buddyDraft).max(3), follow_ups: z.array(text(80)).max(4),
+  mode: z.enum(["llm", "rules"]), note: text(200), focus: z.array(text(20)).max(8), terms: z.array(term).max(6).optional(),
 });
 export const agentRun = z.object({
   run_id: z.string().regex(/^run_[0-9a-f]{20}$/), thread_id: z.string().regex(/^thr_[0-9a-f]{20}$/), question: text(600),
@@ -219,6 +222,7 @@ export const queueOrder = z.object({
 });
 
 export type AgentRun = z.infer<typeof agentRun>;
+export type BuddyTerm = z.infer<typeof term>;
 export type AgentStep = z.infer<typeof agentStep>;
 export type AgentSource = z.infer<typeof source>;
 export type AgentThread = z.infer<typeof agentThread>;

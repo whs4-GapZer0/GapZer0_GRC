@@ -509,7 +509,7 @@ paths:
       operationId: getBuddyAgentRun
       summary: 에이전트 실행 상태 — 계획, 각 도구 단계(읽은 것과 출처), 답과 승인 대기 초안
       responses:
-        '200': {description: Run with its steps so far}
+        '200': {description: 'Run with its steps so far. answer = {text, citations, proposals, follow_ups, terms (BuddyTerm[]), mode, note, focus}'}
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
   /buddy/agent/thread:
@@ -2568,6 +2568,15 @@ components:
       description: Canonical resource or job URL
       schema: { type: string, format: uri-reference }
   schemas:
+    BuddyTerm:
+      type: object
+      description: 용어 풀이 한 항목. 사람이 쓴 용어 사전·원인 설명·GapZer0 가이드라인 주요 용어·설정 키 풀이에서만 온다(모델이 지어내지 않는다).
+      required: [id, term, plain]
+      properties:
+        id: {type: string, description: 'sys:netbox, cause:config_missing, set:NETBOX_API_TOKEN, guide:4 등'}
+        term: {type: string}
+        plain: {type: string, description: 처음 보는 사람이 바로 이해할 한두 문장}
+        url: {type: string, format: uri, description: 출처가 GapZer0 가이드라인일 때만}
     BuddyGuide:
       type: object
       required: [instance_control_id, control, status, headline, problems, steps, verify, fix_locations, criteria, references, actions, freshness]
@@ -2576,6 +2585,7 @@ components:
         control: {type: object}
         status: {type: object, description: state (failed|inconclusive|blocked|passed|untested), label, assignee, can_execute}
         headline: {type: string}
+        terms: {type: array, maxItems: 8, items: {$ref: '#/components/schemas/BuddyTerm'}, description: 이 길잡이에 나온 기술 용어 풀이}
         problems:
           type: array
           items:

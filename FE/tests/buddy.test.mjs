@@ -219,6 +219,24 @@ test('agent runs render only https or in-app sources', async () => {
   await assert.rejects(getAgentRun('../runs'), error => error.status === 404);
 });
 
+test('용어 풀이 comes only as plain text with an optional https guideline link', async () => {
+  const withTerms = run();
+  withTerms.answer.terms = [
+    { id: 'sys:netbox', term: 'NetBox', plain: '회사의 네트워크·서버·IP 주소를 정리해 두는 자산 대장 시스템이에요.' },
+    { id: 'guide:6', term: 'Control Class(통제 유형)', plain: '분류입니다.', url: 'https://docs.whs4-gapzer0.kro.kr/terms/' },
+  ];
+  globalThis.fetch = async () => json(withTerms);
+  assert.equal((await getAgentRun('run_' + 'a'.repeat(20))).answer.terms.length, 2);
+  for (const bad of [{ id: 'x', term: 'x', plain: 'x', url: 'javascript:alert(1)' }, { id: 'x', term: 'x', plain: 'x', html: '<b>' }]) {
+    const broken = run();
+    broken.answer.terms = [bad];
+    globalThis.fetch = async () => json(broken);
+    await assert.rejects(getAgentRun('run_' + 'a'.repeat(20)), error => error.status === 502, JSON.stringify(bad));
+  }
+  globalThis.fetch = async () => json(run());  // runs saved before terms existed still read
+  assert.equal((await getAgentRun('run_' + 'a'.repeat(20))).answer.terms, undefined);
+});
+
 test('a question starts a run with the page context and no other fields', async () => {
   let sent = null;
   globalThis.fetch = async (url, options) => { sent = [url, JSON.parse(options.body)]; return json({ run_id: 'run_' + 'c'.repeat(20), thread_id: 'thr_' + 'd'.repeat(20), status: 'running' }, 202); };

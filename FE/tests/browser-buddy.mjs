@@ -73,6 +73,7 @@ try {
   await guide.getByRole('button', { name: /이행 단계 \d+/ }).click();
   await guide.getByText('남길 증적').waitFor();
   await shot(page, '03-guide-tvm');
+  await guide.getByRole('button', { name: /용어 풀이/ }).first().waitFor();
   await guide.getByRole('heading', { level: 4, name: 'GapZer0 가이드라인 기준' }).scrollIntoViewIfNeeded();
   await shot(page, '03b-guide-guideline');
 
@@ -174,7 +175,9 @@ try {
   await panel.waitFor();
   const here = panel.getByLabel('이 화면');
   await here.getByText(/이 화면 · 사내 관리/).waitFor();
-  await here.getByText(/NetBox network baseline/).first().waitFor();
+  // Facts are plain sentences: what is wrong and what to do, not raw source names and setting keys.
+  await here.getByText(/^네트워크 자산 대장의 승인 기준선\(NetBox\): 접속 설정이 비어/).first().waitFor();
+  assert.equal(await here.getByText(/NETBOX_API_TOKEN|연동 설정 없음 \d/).count(), 0, 'no raw keys or label-count pairs in the facts');
   // What is picked on the map (the first item by default) is named in the chip. The demo map is SAMPLE DATA, so the
   // server-side reading of the picked evidence or source is covered by test_buddy_agent_postgres instead.
   await panel.getByText(/이 화면: 사내 관리 · ./).waitFor();
@@ -184,8 +187,14 @@ try {
   const unstable = runs.first();
   await unstable.waitFor();
   await page.waitForFunction(() => document.querySelector('[data-run]')?.getAttribute('data-status') !== 'running', null, { timeout: 30_000 });
-  await unstable.getByText(/NetBox network baseline/).first().waitFor();
-  await unstable.getByText(/NETBOX_API_URL/).first().waitFor();
+  // The answer leads with plain words, puts exact setting names in parentheses inside 할 일, and explains the terms.
+  await unstable.getByText(/^자동 확인에 쓰는 연결/).first().waitFor();
+  await unstable.getByText('할 일', { exact: true }).waitFor();
+  await unstable.getByText(/NetBox 접속 주소·접속 토큰.*\(NETBOX_API_URL, NETBOX_API_TOKEN/).waitFor();
+  await unstable.getByRole('button', { name: /용어 풀이/ }).click();
+  const glossary = unstable.getByLabel('용어 풀이');
+  await glossary.getByText('NETBOX_API_URL', { exact: true }).waitFor();
+  await glossary.getByText(/^NetBox 접속 주소: /).waitFor();
   assert.ok((await unstable.locator('li').allTextContents()).some(text => /연결 상태/.test(text)), 'the connection tool step is shown');
   await page.waitForTimeout(400);
   await shot(page, '11-internal-agent');

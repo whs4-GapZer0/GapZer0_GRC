@@ -210,6 +210,47 @@ AI는 **검토된 플레이북 단계의 문장만** 다듬는다. 모델에 가
 
 실행 한 번은 AI 요청 한 건으로 예약된다(`operation='buddy_agent'`). 입력·출력·시간 한도는 호출 6번분이다. 사람별·전체 하루 상한에 `GAPZERO_BUDDY_AGENT_DAILY_LIMIT`(기본 40)를 더한다. 큐 정렬은 피드가 바뀔 때만 한 번 부른다(`operation='buddy_queue'`).
 
+## 쉬운 말 중간다리 (`gapzero/buddy/glossary/`)
+
+비서냥이 읽는 기록에는 수집 원천 이름(`NetBox network baseline`), 원인 코드, 설정 키(`NETBOX_API_TOKEN`), 보안 약어(KEV, CVSS)가 그대로 들어 있다. 비서냥은 이것을 처음 보는 사람도 읽을 수 있는 말로 옮긴다. 기술 이름은 사람이 직접 입력해야 할 때만 괄호 안에 남긴다.
+
+**용어 사전.** 사전 항목은 네 군데에서 온다. 모든 풀이는 사람이 쓰거나 검토한 글이고, 모델이 만든 문장은 없다.
+
+| 출처 | 내용 |
+| --- | --- |
+| `terms.json` | 시스템·보안 용어·GapZer0 상태 81개, 수집 원천 55개의 쉬운 이름, 원인 19개의 "무엇이 / 할 일" |
+| 길잡이 플레이북 `causes.json` | 원인 설명 |
+| GapZer0 가이드라인 "주요 용어" 쪽 | 문서 링크 포함 |
+| 설정 키 풀이 | 이름의 앞(시스템)과 뒤(접속 주소·접속 토큰·인증서 묶음…)를 나눠 만든다 |
+
+`find()`는 글에 나온 용어를 찾는다.
+- 순서: 설정 키를 먼저 찾고, 그다음 시스템, 보안 용어, 원인, 상태 순이다.
+- 한글 용어는 단어 시작에서만 찾는다. 그래서 "리포트" 안의 "포트"는 잡지 않는다.
+- 늘 쓰는 말(증적, 인스턴스)은 사람이 물을 때만 풀이한다.
+
+**수집 원천 상태 문장.** `describe_health()`·`group_health()`는 불안정한 수집 원천을 "무엇이 / 할 일" 한 줄로 쓰고, 같은 문제끼리 묶는다. "이 화면" 사실, 규칙 답, 모델에 보내는 관찰이 모두 같은 문장을 쓴다.
+
+| 예전 | 지금 |
+| --- | --- |
+| `NetBox network baseline: 연동 설정 없음 4, 미연결 1, 수집이 밀림 1 · 필요한 설정 NETBOX_API_TOKEN, …` | `네트워크 자산 대장의 승인 기준선(NetBox): 접속 설정이 비어 있어 아직 확인을 못 하고 있어요. NetBox 접속 주소·접속 토큰·기준선 범위 ID 등을 커넥터 설정에 등록해야 해요` |
+
+**프롬프트.** `runner.INSTRUCTIONS`는 비서냥의 첫째 일을 "기술 기록과 사람 사이의 중간다리"로 정한다. 답의 형식은 다음과 같다.
+
+1. 첫 줄은 일상어로 무슨 일인지 쓴다. 도구 이름, 코드, 영어 약어는 쓰지 않는다.
+2. 업무에 어떤 영향인지 1~2문장으로 쓴다.
+3. `할 일` 아래에 번호를 붙여 3개까지 쓴다. 쉬운 말을 먼저 쓰고, 정확한 이름은 괄호 안에 넣는다.
+4. 기술 용어가 처음 나오면 `glossary` 항목으로 짧게 풀이한다. 정의를 지어내지 않는다.
+5. 원본 목록이나 "라벨 숫자" 쌍을 그대로 붙이지 않고, 비슷한 것끼리 묶는다.
+
+프롬프트에는 나쁜 예와 좋은 예가 함께 들어 있다. 모델에 보내는 것과 화면에 보이는 것은 다음과 같다.
+- 모델은 가린 글에서 찾은 용어 사전 최대 20개를 함께 받는다. 사전 항목에 링크는 넣지 않는다.
+- 모델은 쓴 용어의 ID를 `terms`에 담는다. 화면에는 받은 사전에 있던 ID만 "용어 풀이"로 보인다(최대 6개). 사전 풀이 속 숫자는 답 검증에서 "읽은 숫자"로 친다.
+- 큐 정렬 이유, "왜 먼저야" 한마디, 쉬운 말로 보기 프롬프트에도 같은 규칙을 넣었다(예: KEV 대신 "실제 공격에 쓰이는 취약점이라 먼저예요").
+
+**AI가 꺼져 있을 때.** 규칙 에이전트와 로컬 데모 플래너도 같은 형식으로 답한다: 요약, 의미, `할 일`, 괄호 속 설정 이름.
+
+**화면.** 답은 문단·목록·`할 일` 머리로 나눠 보여 준다(`AnswerText`). 답 아래와 길잡이 머리글 아래에는 "용어 풀이: NetBox · 접속 주소 …"가 접혀 있다(`TermList`). 가이드라인 용어에는 문서 링크가 붙는다.
+
 ## GapZer0 가이드라인 색인 (`gapzero/buddy/guideline/`)
 
 [docs.whs4-gapzer0.kro.kr](https://docs.whs4-gapzer0.kro.kr)의 원본 저장소 `whs4-GapZer0/GapZer0_Guideline`(Jekyll GitBook)을 색인한 `guideline_index.json`을 저장소에 함께 둔다. 실행 중에는 외부 요청을 하지 않는다.
@@ -317,7 +358,7 @@ cd FE && GRC_API_ORIGIN=http://127.0.0.1:5081 npm run dev     # http://localhost
 
 ## 검증
 
-- BE: `test_buddy_agent`(가림·검증·규칙 계획), `test_buddy_agent_postgres`(화면 문맥·규칙 에이전트·초안 제안·모델 루프 가림과 인용·검증 실패 시 규칙 답·기억과 사생활·실행 하나씩·큐 정렬 검증과 캐시·로컬 데모 플래너 전체 경로), `test_buddy`(가드·파서·우선순위·내레이터·HTTP), `test_buddy_postgres`(실제 마이그레이션·범위·읽기 전용·보강·승인 흐름·예외 초안), `test_buddy_guide_postgres`(길잡이·고칠 곳 버전·쉬운 말로 보기·공개 조회), `test_buddy_guide_coverage`(121개 통제 전부, 모든 원천×원인 조합이 화면 제약 안), `test_buddy_references`, `test_snapshot_findings`. Postgres 테스트는 `FRAMEWORK_TEST_ADMIN_DSN`이 필요하다.
+- BE: `test_buddy_glossary`(모든 수집 원천·원인·설정 키에 쉬운 말이 있음, 풀이에 숫자·링크 없음, 단어 경계, 상태 문장, 프롬프트 규칙), `test_buddy_agent`(가림·검증·규칙 계획), `test_buddy_agent_postgres`(화면 문맥·규칙 에이전트·초안 제안·모델 루프 가림과 인용·검증 실패 시 규칙 답·기억과 사생활·실행 하나씩·큐 정렬 검증과 캐시·로컬 데모 플래너 전체 경로), `test_buddy`(가드·파서·우선순위·내레이터·HTTP), `test_buddy_postgres`(실제 마이그레이션·범위·읽기 전용·보강·승인 흐름·예외 초안), `test_buddy_guide_postgres`(길잡이·고칠 곳 버전·쉬운 말로 보기·공개 조회), `test_buddy_guide_coverage`(121개 통제 전부, 모든 원천×원인 조합이 화면 제약 안), `test_buddy_references`, `test_snapshot_findings`. Postgres 테스트는 `FRAMEWORK_TEST_ADMIN_DSN`이 필요하다.
 - FE: `npm run test:ai`(buddy.test.mjs: 화면 문맥 URL 매핑, 실행·출처 스키마, 큐 정렬 동작 제한 포함), `npx tsc --noEmit`, `npm run lint`, `npm run build`, `npm run qa:design-system`
 - 브라우저: `GRC_TEST_BASE_URL=http://localhost:5173 node tests/browser-buddy.mjs`(`buddy_local.py --reset --stub-ai` + FE 서버 필요, `BUDDY_SCREENSHOTS`로 캡처 저장)
 

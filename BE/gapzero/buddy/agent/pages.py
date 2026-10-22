@@ -19,6 +19,7 @@ from psycopg.rows import dict_row
 from gapzero.verification import snapshots
 
 from ..connection import connect
+from .. import glossary
 from ..guideline import search as guideline
 
 KST = timezone(timedelta(hours=9))
@@ -258,8 +259,8 @@ class PageReader:
         self._fact(brief, "통제 " + ", ".join(f"{labels.get(k, k)} {v}" for k, v in sorted(counts.items(), key=lambda p: -p[1])), "neutral")
         unstable = connection_health(cursor, instances, now, instance_id)
         brief["records"]["unstable_sources"] = unstable[:6]
-        for item in unstable[:3]:
-            self._fact(brief, f"불안정한 원천 {item['source']}: " + ", ".join(f"{p['label']} {p['count']}" for p in item["problems"][:2]), "pending")
+        for group in glossary.group_health(unstable, limit=3):
+            self._fact(brief, group["text"], "pending")
 
     def _internal_management(self, cursor, brief, context, instances, now) -> None:
         brief["title"] = "사내 관리"
@@ -267,10 +268,9 @@ class PageReader:
         brief["records"]["unstable_sources"] = unstable[:10]
         if not unstable:
             self._fact(brief, "최근 수집에서 연결이 불안정한 원천은 없어요.", "neutral")
-        for item in unstable[:5]:
-            detail = ", ".join(f"{p['label']} {p['count']}" for p in item["problems"][:3])
-            keys = f" · 필요한 설정 {', '.join(item['setup_keys'][:3])}" if item["setup_keys"] else ""
-            self._fact(brief, f"{item['source']}: {detail} (통제 {item['control_count']}개){keys}", "pending")
+        # Sources with the same problem share one line, so the same fix is not repeated.
+        for group in glossary.group_health(unstable, limit=5):
+            self._fact(brief, group["text"], "pending")
         cursor.execute(
             """SELECT a.id, a.title, count(DISTINCT l.instance_control_id) AS controls,
                       count(DISTINCT l.instance_control_id) FILTER (WHERE s.latest_judgment = 'failed') AS failed
@@ -291,10 +291,10 @@ class PageReader:
         picked = (context.get("title") or "").strip().casefold()
         source = next((item for item in unstable if picked and item["source"].casefold() == picked), None) if not context.get("evidence_id") else None
         if source:
-            detail = ", ".join(f"{p['label']} {p['count']}" for p in source["problems"][:3])
-            keys = f" · 필요한 설정 {', '.join(source['setup_keys'][:3])}" if source["setup_keys"] else ""
+            described = glossary.describe_health(source)
             brief["records"]["selected_source"] = source
-            brief["facts"].insert(0, {"text": f"선택한 수집 원천 '{source['source']}': {detail}{keys}"[:200], "tone": "fail", "href": None})
+            brief["facts"] = [fact for fact in brief["facts"] if fact["text"] != described["text"]]
+            brief["facts"].insert(0, {"text": f"고른 원천 · {described['text']}"[:200], "tone": "fail", "href": None})
             del brief["facts"][8:]
         elif picked and not context.get("evidence_id"):
             cursor.execute(
@@ -310,7 +310,7 @@ class PageReader:
             if row and row["controls"]:
                 last = row["last"].astimezone(KST).strftime("%m월 %d일 %H:%M")
                 brief["records"]["selected_source"] = {"source": row["source"], "problems": [], "control_count": int(row["controls"]), "last_collected": row["last"].isoformat()}
-                brief["facts"].insert(0, {"text": f"선택한 수집 원천 '{row['source']}': 최근 수집에서 불안정한 신호는 없어요(통제 {int(row['controls'])}개, 마지막 수집 {last})"[:200],
+                brief["facts"].insert(0, {"text": f"고른 원천 · {glossary.source_label(row['source'])}: 최근 수집은 제때 잘 되고 있어요(통제 {int(row['controls'])}개, 마지막 수집 {last})"[:200],
                                           "tone": "neutral", "href": None})
                 del brief["facts"][8:]
 
@@ -335,7 +335,8 @@ class PageReader:
         selected = {"evidence_id": row["id"], "title": row["title"], "controls": int(row["controls"]), "failed": int(row["failed"]),
                     "control_keys": sorted(row["keys"] or [])[:10]}
         brief["records"]["selected"] = selected
-        text = f"선택한 증적 '{row['title']}': 통제 {selected['controls']}개에 연결" + (f", 그중 실패 {selected['failed']}개" if selected["failed"] else "")
+        text = (f"고른 증적 · '{row['title']}': 통제 {selected['controls']}개가 이 증적을 근거로 써요"
+                + (f". 그중 {selected['failed']}개가 지금 실패예요" if selected["failed"] else ""))
         brief["facts"].insert(0, {"text": text[:200], "tone": "fail" if selected["failed"] else "neutral", "href": f"/evidence?evidence={row['id']}"})
         del brief["facts"][8:]
 

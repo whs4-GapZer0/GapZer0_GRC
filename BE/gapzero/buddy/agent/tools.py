@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from gapzero.errors import ApiProblem
 
-from .. import guards
+from .. import glossary, guards
 from ..guideline import search as guideline
 from . import pages
 
@@ -155,7 +155,8 @@ class Toolbox:
         view = {
             "control": key, "title": guide["control"]["title"], "instance": guide["control"]["instance_name"],
             "state": guide["status"]["state"], "assignee_is_me": guide["status"]["can_execute"], "headline": guide["headline"],
-            "problems": [{"cause": p["cause"], "label": p["label"], "count": p["count"], "sources": p["sources"][:3],
+            "problems": [{"cause": p["cause"], "label": p["label"], "meaning": (glossary.get(f"cause:{p['cause']}") or {}).get("plain", ""),
+                          "count": p["count"], "sources": [glossary.source_label(name) for name in p["sources"][:3]],
                           "examples": [row.get("summary", "")[:200] for row in p["rows"][:2]], "setup_keys": p["setup_keys"][:6]}
                          for p in guide["problems"][:5]],
             "steps": [step["text"][:300] for step in guide["steps"][:8]], "verify": guide["verify"]["text"],
@@ -185,8 +186,14 @@ class Toolbox:
         if instance_id and not ID12.match(instance_id):
             raise ToolError("instance_id must be 12 digits")
         unstable = self.deps["health"](instance_id or None)
-        view = [{"source": item["source"], "problems": [f"{p['label']} {p['count']}" for p in item["problems"]],
-                 "controls": item["controls"], "setup_keys": item["setup_keys"], "last_collected": item["last_collected"]} for item in unstable[:8]]
+        view = []
+        for item in unstable[:8]:
+            plain = glossary.describe_health(item)
+            # The plain lines come first so the model leads with them; the technical names stay for the parentheses.
+            view.append({"plain_name": plain["label"], "cause": plain["cause"], "what": plain["what"], "meaning": plain["meaning"], "todo": plain["todo"],
+                         "source": item["source"], "problems": [f"{p['label']} {p['count']}" for p in item["problems"]],
+                         "controls": item["controls"], "setup_keys": plain["keys"] or item["setup_keys"], "setup_plain": plain["settings"],
+                         "last_collected": item["last_collected"]})
         return Observation(label=f"수집 원천 연결 상태를 봤어요(불안정 {len(unstable)}곳)", model={"unstable_sources": view},
                            sources=[{"label": "사내 관리", "href": "/internal-management"}],
                            focus=[key for item in unstable[:2] for key in item["controls"][:1]])

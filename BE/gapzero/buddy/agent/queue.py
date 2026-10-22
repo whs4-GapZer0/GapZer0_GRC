@@ -36,7 +36,11 @@ INSTRUCTIONS = (
     "whether the person can act on it themselves (mine). `rule_rank` is the baseline; move an item only for a reason in its "
     "facts. For every item write one short Korean reason (under 40 characters, 해요체) using only its facts. Then choose "
     "`first`: the item to start now and one of its `actions` (guide = open the remediation guide, draft:<kind> = prepare "
-    "that draft, open = open the record), with a one-sentence Korean reason. Return every ref exactly once."
+    "that draft, open = open the record), with a one-sentence Korean reason. Return every ref exactly once.\n"
+    "Write the reasons for a person who does not know security jargon: say why it matters in everyday words, not the code. "
+    "For example '실제 공격에 쓰이는 취약점이라 먼저예요' rather than 'KEV', '고칠 기한이 지났어요' rather than 'overdue', "
+    "'아직 아무도 원인을 정하지 않았어요' rather than '후속 판정 없음'. If a technical name helps, put it in parentheses after "
+    "the plain words."
 )
 
 

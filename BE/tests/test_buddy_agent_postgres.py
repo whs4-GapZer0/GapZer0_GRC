@@ -31,12 +31,12 @@ class ScriptedModel:
 
 def tool(name, **args):
     return {"plan": ["화면 읽기", "가이드라인 찾기", "답하기"], "action": {"kind": "tool", "tool": name, "args": json.dumps(args, ensure_ascii=False),
-                                                                    "answer": "", "cite": [], "proposals": [], "next": []}}
+                                                                    "answer": "", "cite": [], "proposals": [], "next": [], "terms": []}}
 
 
-def answer(text, cite=(), proposals=(), next_=()):
+def answer(text, cite=(), proposals=(), next_=(), terms=()):
     return {"plan": [], "action": {"kind": "answer", "tool": "", "args": "", "answer": text, "cite": list(cite),
-                                   "proposals": list(proposals), "next": list(next_)}}
+                                   "proposals": list(proposals), "next": list(next_), "terms": list(terms)}}
 
 
 @unittest.skipUnless(pg.ADMIN_DSN, "Set FRAMEWORK_TEST_ADMIN_DSN for disposable local PostgreSQL")
@@ -78,23 +78,23 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         self.assertIn("NetBox network baseline", unstable)
         self.assertIn("config_missing", [problem["cause"] for problem in unstable["NetBox network baseline"]["problems"]])
         self.assertIn("NETBOX_API_URL", unstable["NetBox network baseline"]["setup_keys"])
-        self.assertTrue(any("NetBox network baseline" in fact["text"] for fact in internal["facts"]))
+        self.assertTrue(any(fact["text"].startswith("네트워크 자산 대장의 승인 기준선(NetBox): 접속 설정이 비어") and "NetBox 접속 주소" in fact["text"] for fact in internal["facts"]), internal["facts"])
         self.assertIn("지금 연결이 불안정한 증적 알려줘", internal["suggestions"])
         with self.fixture.factory() as db:
             picked = db.execute("""SELECT a.id, a.title FROM evidence.evidence_assets a
                                    JOIN evidence.control_evidence_links l ON l.evidence_asset_id = a.id AND l.unlinked_at IS NULL
                                    WHERE a.owner_instance_id = %s ORDER BY a.id LIMIT 1""", (self.instance,)).fetchone()
         chosen = self.post("/buddy/page-context", {"context": {"page": "internal_management", "evidence_id": picked[0]}}).json
-        self.assertTrue(chosen["facts"][0]["text"].startswith(f"선택한 증적 '{picked[1]}'"), chosen["facts"][0])
+        self.assertTrue(chosen["facts"][0]["text"].startswith(f"고른 증적 · '{picked[1]}'"), chosen["facts"][0])
         self.assertGreaterEqual(chosen["records"]["selected"]["controls"], 1)
         source = self.post("/buddy/page-context", {"context": {"page": "internal_management", "title": "NetBox network baseline"}}).json
-        self.assertTrue(source["facts"][0]["text"].startswith("선택한 수집 원천 'NetBox network baseline'"), source["facts"][0])
+        self.assertTrue(source["facts"][0]["text"].startswith("고른 원천 · 네트워크 자산 대장의 승인 기준선(NetBox): 접속 설정이 비어"), source["facts"][0])
         with self.fixture.factory() as db:
             stable = db.execute("""SELECT src.source FROM testing.live_verification_snapshot_sources src
                                    WHERE src.source <> 'NetBox network baseline' ORDER BY src.source LIMIT 1""").fetchone()
         if stable:
             calm = self.post("/buddy/page-context", {"context": {"page": "internal_management", "title": stable[0]}}).json
-            self.assertTrue(calm["facts"][0]["text"].startswith(f"선택한 수집 원천 '{stable[0]}'"), calm["facts"][0])
+            self.assertTrue(calm["facts"][0]["text"].startswith("고른 원천 · ") and "제때 잘 되고" in calm["facts"][0]["text"], calm["facts"][0])
         evidence = self.post("/buddy/page-context", {"context": {"page": "evidence"}}).json
         self.assertTrue(evidence["records"]["expiring"])
         improvements = self.post("/buddy/page-context", {"context": {"page": "improvements"}}).json
@@ -116,7 +116,15 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         self.assertEqual((kinds[0], kinds[-1]), ("plan", "answer"))
         tools = [step["tool"] for step in run["steps"] if step["kind"] == "tool"]
         self.assertEqual(tools[:2], ["page_context", "connection_health"])
-        self.assertIn("NetBox network baseline", run["answer"]["text"])
+        text = run["answer"]["text"]
+        self.assertTrue(text.startswith("자동 확인에 쓰는 연결"), text)
+        self.assertIn("네트워크 자산 대장의 승인 기준선(NetBox): 접속 설정이 비어", text)
+        self.assertIn("할 일\n1. 네트워크 자산 대장의 승인 기준선: NetBox 접속 주소·접속 토큰", text)
+        self.assertIn("(NETBOX_API_URL, NETBOX_API_TOKEN", text)  # the exact names only in parentheses, after the plain words
+        self.assertNotIn("연동 설정 없음 4", text)
+        terms = {term["id"] for term in run["answer"]["terms"]}
+        self.assertIn("set:NETBOX_API_URL", terms)
+        self.assertTrue(terms & {"sys:netbox", "sys:security-group", "sys:nacl", "sys:greenbone"}, terms)
         control = self.run_agent("IAM-C-03 왜 실패했어?")
         self.assertIn("control_guide", [step["tool"] for step in control["steps"]])
         self.assertTrue(control["answer"]["text"].startswith("IAM-C-03"))
@@ -229,6 +237,24 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         self.fixture.app.config["AI_ENABLED"] = False
         self.assertEqual(self.post("/buddy/queue/order", {"scope": "mine"}).json["source"], "rules")
 
+    def test_model_gets_a_glossary_and_only_its_terms_reach_the_screen(self):
+        def final(payload):
+            ids = {entry["id"]: entry for entry in payload["glossary"]}
+            self.assertIn("set:NETBOX_API_URL", ids)
+            self.assertIn("sys:netbox", ids)
+            self.assertTrue(ids["sys:netbox"]["plain"])
+            self.assertNotIn("url", ids["sys:netbox"])  # no links go to the model
+            health = payload["observations"][-1]["result"]["unstable_sources"][0]
+            self.assertEqual(health["plain_name"], "네트워크 자산 대장의 승인 기준선(NetBox)")  # plain fields lead
+            return answer("네트워크 자산 대장(NetBox, 회사 네트워크와 서버 목록을 적어 두는 대장)과 아직 연결되지 않았어요.\n할 일\n"
+                          "1. NetBox 접속 주소와 접속 토큰(NETBOX_API_URL, NETBOX_API_TOKEN)을 커넥터 설정에 등록해요.",
+                          terms=["sys:netbox", "set:NETBOX_API_URL", "made:up"])
+        self.enable_ai(ScriptedModel([tool("connection_health"), final]))
+        run = self.run_agent("연결 불안정한 거 알려줘", {"page": "internal_management"})
+        self.assertEqual(run["answer"]["mode"], "llm", run["answer"])
+        self.assertEqual([term["id"] for term in run["answer"]["terms"]], ["sys:netbox", "set:NETBOX_API_URL"])
+        self.assertTrue(run["answer"]["terms"][1]["plain"].startswith("NetBox 접속 주소:"))
+
     def test_local_demo_planner_runs_the_whole_agent_path(self):
         from buddy_stub_ai import DemoAgentModel
         model = DemoAgentModel()
@@ -237,8 +263,14 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         self.assertEqual(run["answer"]["mode"], "llm", run["answer"])
         self.assertTrue(run["steps"][0]["label"].startswith("계획: 데모 플래너"))
         self.assertIn("connection_health", [step["tool"] for step in run["steps"]])
-        self.assertIn("NetBox network baseline", run["answer"]["text"])
-        self.assertIn("NETBOX_API_URL", run["answer"]["text"])
+        text = run["answer"]["text"]
+        self.assertIn("네트워크 자산 대장의 승인 기준선(NetBox): 접속 설정이 비어", text)
+        self.assertIn("할 일\n1. ", text)
+        self.assertIn("(NETBOX_API_URL", text)
+        self.assertNotIn("NetBox network baseline", text)
+        terms = [term["id"] for term in run["answer"]["terms"]]
+        self.assertTrue({"set:NETBOX_API_URL", "sys:netbox"} <= set(terms), terms)
+        self.assertTrue(all(term["plain"] for term in run["answer"]["terms"]))
         self.assertTrue(run["answer"]["citations"])
         for internal in INTERNAL:
             self.assertNotIn(internal, json.dumps([step for step in run["steps"] if step["kind"] == "plan"], ensure_ascii=False))

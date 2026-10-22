@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { BuddyReferenceCard } from "@/components/buddy/buddy-reference-card";
-import { Code, CodeBlock, Fold, StepText, ToneBadge } from "@/components/buddy/buddy-ui";
+import { Code, CodeBlock, Fold, StepText, TermList, ToneBadge } from "@/components/buddy/buddy-ui";
 import { BuddyFixLocationDialog, type FixLocationEdit } from "@/components/buddy/buddy-fix-location-dialog";
 import {
   fetchGuide, lookupReference, polishGuide, type BuddyDraft, type BuddyGuide as Guide, type BuddyGuideReference,
@@ -146,6 +146,7 @@ export function BuddyGuide({ instanceControlId, onDraft, onBack }: {
           <span>{guide.control.instance_name}</span>
         </p>
         <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm leading-relaxed">{guide.headline}</p>
+        <TermList terms={guide.terms ?? []} />
       </header>
 
       {guide.problems.length > 0 && (

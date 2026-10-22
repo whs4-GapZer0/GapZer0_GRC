@@ -10,6 +10,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/co
 import { Message, MessageAvatar, MessageContent, MessageFooter } from "@/components/ui/message";
 import { Spinner } from "@/components/ui/spinner";
 import { NyangMascot } from "@/components/buddy/nyang-mascot";
+import { AnswerText, TermList } from "@/components/buddy/buddy-ui";
 import type { AgentRun, AgentSource, AgentStep, BuddyDraft } from "@/lib/buddy-api";
 import { draftLabels } from "@/lib/buddy-model";
 import { pageLabels } from "@/lib/buddy-context";
@@ -90,7 +91,8 @@ export function AgentRunView({ run, onAsk, onReview, busy }: {
           </section>
           {answer && (
             <>
-              <Bubble variant="muted"><BubbleContent className="whitespace-pre-line">{answer.text}</BubbleContent></Bubble>
+              <Bubble variant="muted"><BubbleContent><AnswerText text={answer.text} /></BubbleContent></Bubble>
+              <TermList terms={answer.terms ?? []} />
               {answer.citations.length > 0 && (
                 <div className="flex flex-wrap gap-1" aria-label="근거">
                   {answer.citations.map(source => <SourceLink key={"url" in source ? source.url + source.label : source.href + source.label} source={source} />)}

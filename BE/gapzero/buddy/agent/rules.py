@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .. import glossary
+
 CONTROL = re.compile(r"\b([A-Za-z]{3})-([CELcel])-([0-9]{2})\b")
 PUBLIC = re.compile(r"\b(CVE-\d{4}-\d{4,7}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}|CWE-\d{1,5})\b", re.IGNORECASE)
 HERE = re.compile(r"이 화면|여기|이거|이것|이 통제|이 증적|이 인스턴스|지금 보는|현재 화면")
@@ -99,57 +101,81 @@ def draft_step(question: str, recorded: list[Any]) -> dict[str, Any] | None:
 
 
 def answer(question: str, recorded: list[Any], brief: dict[str, Any] | None) -> tuple[str, list[str]]:
+    """The rule agent's answer in the same shape the model is asked for: what is going on in plain words,
+    what it means for the work, then at most three numbered things to do. Technical names only in parentheses."""
     lines: list[str] = []
+    todo: list[str] = []
+    after: list[str] = []
     follow: list[str] = []
+    tools = {record.tool for record in recorded if record.observation is not None}
     for record in recorded:
         if record.observation is None:
-            lines.append(f"{record.tool} 확인 중 문제가 있었어요: {record.error}")
+            lines.append("기록 하나를 읽지 못했어요. 잠시 뒤 다시 물어봐 주세요.")
             continue
         view = record.observation.model
         if record.tool == "page_context":
             facts = view.get("facts") or []
-            if facts:
-                lines.append(f"{view.get('title') or '이 화면'}에서 먼저 볼 것: " + " / ".join(facts[:3]))
+            # The screen's own facts are the answer only when nothing more specific was read.
+            if facts and not tools & {"connection_health", "control_guide", "work_queue"}:
+                lines.append(f"{view.get('title') or '이 화면'}에서 먼저 볼 것이에요.")
+                lines += [f"- {fact}" for fact in facts[:3]]
         elif record.tool == "control_guide":
             lines.append(view["headline"])
-            if view.get("steps"):
-                lines += [f"{index}. {step}" for index, step in enumerate(view["steps"][:3], start=1)]
-            lines.append(f"확인: {view.get('verify', '')}")
+            meaning = next((problem["meaning"] for problem in view.get("problems") or [] if problem.get("meaning")), "")
+            if meaning:
+                lines.append(f"무슨 뜻이냐면, {meaning}")
+            todo += [step for step in view.get("steps") or []][:3]
+            if view.get("verify"):
+                after.append(f"고친 뒤에는 이렇게 확인돼요: {view['verify']}")
             follow.append(f"{view['control']} 가이드라인 증적 기준 알려줘")
         elif record.tool == "work_queue":
             items = view.get("items") or []
             if not items:
-                lines.append("지금 해당하는 일은 없어요.")
-            for item in items[:3]:
-                reason = f" ({', '.join(item['reasons'][:2])})" if item.get("reasons") else ""
-                lines.append(f"{item['rank']}순위 {item['control']} {item['title']}{reason}")
+                lines.append("지금 챙길 일은 없어요.")
+            else:
+                lines.append(f"오늘 먼저 볼 일 {min(len(items), 3)}건이에요. 순서는 기한과 위험도로 정했어요.")
+                for item in items[:3]:
+                    reason = f": {item['reasons'][0]}" if item.get("reasons") else ""
+                    lines.append(f"- {item['control']} {item['title']}{reason}")
+                follow.append("1순위 길잡이 보여줘")
         elif record.tool == "connection_health":
             sources = view.get("unstable_sources") or []
             if not sources:
-                lines.append("최근 수집에서 연결이 불안정한 원천은 없어요.")
-            for item in sources[:4]:
-                keys = f" · 필요한 설정 {', '.join(item['setup_keys'][:3])}" if item.get("setup_keys") else ""
-                lines.append(f"{item['source']}: {', '.join(item['problems'][:2])}{keys}")
-            if sources:
-                follow.append(f"{sources[0]['source']} 어떻게 고쳐?")
+                lines.append("최근 수집에서 연결이 불안정한 원천은 없어요. 자동 확인이 제때 돌고 있어요.")
+            else:
+                lines.append(f"자동 확인에 쓰는 연결 {len(sources)}곳이 불안정해요. 이 연결에 기대는 통제는 새 정보로 확인하지 못해서 "
+                             "판정 보류로 남거나 지난 결과가 그대로 보여요.")
+                for group in glossary.group_described(sources):
+                    lines.append(f"- {group['names']}: {group['what']}")
+                    todo.append(group["step"])
+                follow.append(f"{glossary.short_name(sources[0]['plain_name'])} 연결은 누가 고쳐?")
         elif record.tool == "guideline_search":
             passages = view.get("passages") or []
             if passages:
                 top = passages[0]
-                lines.append(f"가이드라인 '{top['title']}': {top['text'][:220]}")
+                lines.append(f"GapZer0 가이드라인 「{top['title']}」에 이렇게 나와 있어요.")
+                lines.append(top["text"][:260])
             else:
-                lines.append("가이드라인에서 맞는 부분을 찾지 못했어요.")
+                lines.append("가이드라인에서 맞는 부분을 찾지 못했어요. 통제 번호로 다시 물어봐 주세요.")
         elif record.tool == "public_lookup":
-            lines.append(f"{view.get('title') or view.get('id')}: {(view.get('summary') or view.get('message') or '')[:200]}")
-            lines += [f"- {step}" for step in (view.get("steps") or [])[:3]]
+            lines.append(f"공개 취약점 정보 {view.get('id') or ''}를 찾아봤어요. 아래는 공개 자료의 요약이에요.".replace("  ", " "))
+            if view.get("summary") or view.get("message"):
+                lines.append((view.get("summary") or view.get("message") or "")[:220])
+            todo += [step for step in (view.get("steps") or [])][:3]
         elif record.tool == "find_controls":
-            lines.append("관련 통제: " + ", ".join(f"{item['control_key']} {item['name']}" for item in view.get("controls") or []))
+            controls = view.get("controls") or []
+            if controls:
+                lines.append("이 질문과 관련된 통제예요.")
+                lines += [f"- {item['control_key']} {item['name']}" for item in controls[:3]]
         elif record.tool == "prepare_draft":
-            lines.append(f"{view['control']} {view['title']}을 준비했어요. 확인하고 승인해야 등록돼요.")
-    if DRAFT.search(question or "") and not any(record.tool == "prepare_draft" for record in recorded):
-        drafts = _drafts_from(recorded)
-        if drafts:
-            lines.append("초안이 필요하면 아래 길잡이나 할 일의 초안 버튼을 눌러 주세요.")
+            lines.append(f"{view['control']} {view['title']}을 준비했어요. 내용을 확인하고 승인해야 등록되고, 그 전에는 아무것도 바뀌지 않아요.")
+    if DRAFT.search(question or "") and "prepare_draft" not in tools and _drafts_from(recorded):
+        after.append("초안이 필요하면 길잡이나 오늘 할 일의 초안 버튼을 눌러 주세요.")
     if not lines:
         lines.append("제가 찾을 수 있는 기록이 없었어요. 통제 번호나 화면 이름으로 다시 물어봐 주세요.")
-    return "\n".join(lines)[:1500], follow[:3] or (brief or {}).get("suggestions", [])[:2]
+    text = "\n".join(lines)
+    if todo:
+        text += "\n할 일\n" + "\n".join(f"{index}. {step}" for index, step in enumerate(todo[:3], start=1))
+    if after:
+        text += "\n" + "\n".join(after)
+    return text[:1800], follow[:3] or (brief or {}).get("suggestions", [])[:2]

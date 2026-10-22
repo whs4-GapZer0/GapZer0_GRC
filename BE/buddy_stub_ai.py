@@ -16,6 +16,7 @@ import json
 import re
 from typing import Any
 
+from gapzero.buddy import glossary
 from gapzero.buddy.agent.rules import DRAFT_WORDS
 from gapzero.errors import ApiProblem
 
@@ -36,6 +37,30 @@ TOOL_LABELS = {
 def _call(tool: str, args: dict[str, str], plan: list[str]) -> dict[str, Any]:
     return {"plan": plan, "action": {"kind": "tool", "tool": tool, "args": json.dumps(args, ensure_ascii=False),
                                      "answer": "", "cite": [], "proposals": [], "next": []}}
+
+
+def _mentions(text: str, entry: dict[str, Any]) -> bool:
+    """Whether the answer uses a glossary term: its name, or the part before the parentheses."""
+    names = {entry.get("term") or "", (entry.get("term") or "").split("(")[0].strip()}
+    return any(len(name) >= 2 and name in text for name in names)
+
+
+def _position(text: str, entry: dict[str, Any]) -> int:
+    names = [entry.get("term") or "", (entry.get("term") or "").split("(")[0].strip()]
+    return min((text.find(name) for name in names if len(name) >= 2 and name in text), default=len(text))
+
+
+def plain_reason(reason: str) -> str:
+    """Rule reasons in everyday words; the numbers stay as they were read."""
+    for pattern, plain in ((r"KEV", "실제 공격에 쓰이는 취약점이에요"), (r"(\d+)일 초과", r"고칠 기한이 \1일 지났어요"),
+                           (r"기한 지남|초과", "고칠 기한이 지났어요"), (r"D-(\d+)", r"기한이 \1일 남았어요"), (r"오늘", "오늘이 기한이에요"),
+                           (r"매우 높음", "피해가 아주 클 수 있어요"), (r"높음", "피해가 클 수 있어요"),
+                           (r"후속 판정", "아직 아무도 원인을 정하지 않았어요"), (r"재시험", "고친 뒤 확인만 남았어요"),
+                           (r"만료", "증적 유효기간이 끝나 가요"), (r"보류", "아직 판정하지 못했어요")):
+        match = re.search(pattern, reason)
+        if match:
+            return match.expand(plain) if "\\" in plain else plain
+    return reason
 
 
 def _short(text: Any, limit: int = 120) -> str:
@@ -111,10 +136,14 @@ class DemoAgentModel:
         return next((offer for offer in offers if offer[0] == wanted), offers[0] if offers else None)
 
     def answer(self, payload: dict[str, Any], observations: list[dict[str, Any]]) -> dict[str, Any]:
+        """Writes the way the instructions ask a model to: plain summary, what it means, then at most three things to do."""
         lines: list[str] = []
+        todo: list[str] = []
+        after: list[str] = []
         cite: list[str] = []
         proposals: list[str] = []
         follow: list[str] = []
+        tools = {o.get("tool") for o in observations if isinstance(o.get("result"), dict)}
         for item in observations:
             result, tool = item.get("result"), item.get("tool")
             if not isinstance(result, dict):
@@ -123,41 +152,62 @@ class DemoAgentModel:
                 cite += [source["id"] for source in item.get("sources") or []][:2]
             if item.get("has_draft"):
                 proposals.append(item["ref"])
-            if tool == "page_context" and result.get("facts") and "connection_health" not in {o.get("tool") for o in observations}:
-                lines.append("이 화면에서 본 것: " + " / ".join(_short(fact, 70) for fact in result["facts"][:3]))
+            if tool == "page_context" and result.get("facts") and not tools & {"connection_health", "control_guide", "work_queue"}:
+                lines.append("이 화면에서 먼저 볼 것이에요.")
+                lines += [f"- {_short(fact, 90)}" for fact in result["facts"][:3]]
             elif tool == "connection_health":
                 unstable = result.get("unstable_sources") or []
                 if not unstable:
-                    lines.append("최근 수집 기록에서는 불안정한 연결을 찾지 못했어요.")
-                for source in unstable[:3]:
-                    keys = ", ".join((source.get("setup_keys") or [])[:3])
-                    lines.append(f"{source.get('source')}: {', '.join(source.get('problems') or [])[:80]}"
-                                 + (f" · 필요한 설정 {keys}" if keys else "") + (f" · 영향 통제 {', '.join(source.get('controls')[:3])}" if source.get("controls") else ""))
-                follow.append("이 연결을 고치려면 어디부터 봐?")
+                    lines.append("최근 수집에서 연결이 불안정한 곳은 없어요. 자동 확인이 제때 돌고 있어요.")
+                    continue
+                lines.append(f"자동 확인에 쓰는 연결 몇 곳이 불안정해서, 그 연결에 기대는 통제를 새 정보로 확인하지 못하고 있어요.")
+                lines.append("이대로 두면 해당 통제는 판정 보류로 남거나 지난 결과가 그대로 보여요.")
+                for group in glossary.group_described(unstable):
+                    lines.append(f"- {group['names']}: {group['what']}")
+                    todo.append(group["step"])
+                follow.append("이 연결은 누가 고쳐야 해?")
             elif tool == "work_queue":
-                for entry in (result.get("items") or [])[:3]:
+                entries = (result.get("items") or [])[:3]
+                if entries:
+                    lines.append("오늘은 기한이 지났거나 위험이 큰 일부터 보면 돼요.")
+                for entry in entries:
                     reason = (entry.get("reasons") or [""])[0]
-                    lines.append(f"{entry.get('rank')}순위 {entry.get('control') or ''} {_short(entry.get('title'), 50)}" + (f" ({reason})" if reason else ""))
+                    lines.append(f"- {entry.get('control') or ''} {_short(entry.get('title'), 50)}" + (f": {plain_reason(reason)}" if reason else ""))
                 follow.append("1순위 길잡이 보여줘")
             elif tool == "control_guide":
-                lines.append(f"{result.get('control')} 길잡이: {_short(result.get('headline'), 140)}")
-                if result.get("steps"):
-                    lines.append("먼저 할 일: " + _short(result["steps"][0], 160))
+                lines.append(_short(result.get("headline"), 160))
+                meaning = next((problem.get("meaning") for problem in result.get("problems") or [] if problem.get("meaning")), "")
+                if meaning:
+                    lines.append(f"무슨 뜻이냐면, {_short(meaning, 160)}")
+                todo += [_short(step, 160) for step in (result.get("steps") or [])[:3]]
                 if result.get("verify"):
-                    lines.append("확인 방법: " + _short(result["verify"], 120))
+                    after.append("고친 뒤에는 이렇게 확인돼요: " + _short(result["verify"], 120))
                 follow.append("가이드라인 기준 증적은 뭐야?")
             elif tool == "guideline_search":
-                for passage in (result.get("passages") or [])[:2]:
-                    lines.append(f"가이드라인 「{_short(passage.get('title'), 40)} · {_short(passage.get('section'), 30)}」: {_short(passage.get('text'), 150)}")
+                passages = (result.get("passages") or [])[:1]
+                for passage in passages:
+                    lines.append(f"GapZer0 가이드라인 「{_short(passage.get('title'), 40)}」에 이렇게 나와 있어요.")
+                    lines.append(_short(passage.get("text"), 220))
             elif tool == "public_lookup":
-                lines.append(f"공개 정보 {result.get('id') or ''}: {_short(result.get('summary') or result.get('message'), 160)}")
+                lines.append("공개 취약점 정보를 찾아봤어요. 아래는 공개 자료의 요약이에요.")
+                lines.append(_short(result.get("summary") or result.get("message"), 180))
             elif tool == "prepare_draft":
-                lines.append(f"{result.get('control')} {result.get('title')} 초안을 준비했어요. 검토하고 승인해야 등록돼요.")
+                lines.append(f"{result.get('control')} {result.get('title')}을 준비했어요. 확인하고 승인해야 등록되고, 그 전에는 아무것도 바뀌지 않아요.")
         if not lines:
             lines.append("읽은 기록에서 답할 만한 내용을 찾지 못했어요. 통제 번호나 화면을 알려 주세요.")
-        text = "\n".join(lines)[:1400]
+        text = "\n".join(lines)
+        if todo:
+            text += "\n할 일\n" + "\n".join(f"{index}. {step}" for index, step in enumerate(todo[:3], start=1))
+        if after:
+            text += "\n" + "\n".join(after)
+        text = text[:1700]
+        used = [entry for entry in payload.get("glossary") or [] if _mentions(text, entry)]
+        # Setting keys first (people must type them exactly), then in the order the answer uses them.
+        used.sort(key=lambda entry: (not entry["id"].startswith("set:"), _position(text, entry)))
+        settings = [entry["id"] for entry in used if entry["id"].startswith("set:")][:2]
+        terms = (settings + [entry["id"] for entry in used if not entry["id"].startswith("set:")])[:6]
         return {"plan": [], "action": {"kind": "answer", "tool": "", "args": "", "answer": text, "cite": cite[:6],
-                                       "proposals": proposals[:2], "next": follow[:3]}}
+                                       "proposals": proposals[:2], "next": follow[:3], "terms": terms}}
 
     # -- queue -----------------------------------------------------------------------------
     def queue_order(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -177,9 +227,9 @@ class DemoAgentModel:
                 moved.add(item["ref"])
 
         def why(item: dict[str, Any]) -> str:
-            reason = _short((item.get("reasons") or [item.get("kind_label") or ""])[0], 50)
+            reason = plain_reason(_short((item.get("reasons") or [item.get("kind_label") or ""])[0], 50))
             if item["ref"] in moved:
-                return f"앞당겼어요: {reason}" if reason else "앞당겼어요"
+                return f"앞당겼어요. {reason}" if reason else "앞당겼어요"
             return reason or "규칙 순서 그대로예요"
 
         top = order[0] if order else None
@@ -187,5 +237,6 @@ class DemoAgentModel:
         if top:
             action = (top.get("actions") or ["open"])[0]
             reason = (top.get("reasons") or [""])[0]
-            first = {"ref": top["ref"], "action": action, "why": _short(f"{top.get('control') or ''} · {reason}" if reason else "규칙 1순위예요", 130)}
+            first = {"ref": top["ref"], "action": action,
+                     "why": _short(f"{top.get('control') or ''}부터 해요. {plain_reason(reason)}" if reason else "규칙 1순위부터 해요", 130)}
         return {"order": [{"ref": item["ref"], "why": why(item)} for item in order], "first": first}
