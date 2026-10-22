@@ -34,7 +34,7 @@ env:
   # This ARN identifies the one deployment-configuration secret; it is not a
   # credential.  Use the ARN rather than the friendly name so Secrets Manager
   # evaluates it against the GitHub deploy role's resource-scoped policy.
-  RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ARN: arn:aws:secretsmanager:ap-northeast-2:992764023398:secret:gapzero/runtime-deployment-configuration-3p5BLf
+  RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ID: gapzero/runtime-deployment-configuration
   # GRC team operating hours in KST, as space-separated [start, end) hour
   # windows. The gapzero-cost-saving EventBridge Scheduler schedules start
   # gapzero-web at 09:00 and 21:00 and stop it at 13:00 and 00:00 (see
@@ -223,7 +223,7 @@ jobs:
             allowed_domains_b64: env.allowed_domains_b64
           }' > "$runtime_deployment_config_file"
           aws secretsmanager put-secret-value \
-            --secret-id "$RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ARN" \
+            --secret-id "$RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ID" \
             --secret-string "file://$runtime_deployment_config_file" >/dev/null
           rm -f "$runtime_deployment_config_file"
           trap - EXIT
