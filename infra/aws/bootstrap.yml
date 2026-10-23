@@ -1336,6 +1336,7 @@ Resources:
                   - cloudformation:DescribeStackResources
                   - cloudformation:DescribeStacks
                   - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplateSummary
                 Resource: '*'
               - Sid: StageOnlyCloudFormationTemplates
                 Effect: Allow
