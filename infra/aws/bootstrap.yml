@@ -682,16 +682,30 @@ Resources:
                     # them in the new account's live AWSLogs prefix.
                     if [ -d "$source_bucket_root/AWSLogs" ]; then aws s3 sync "$source_bucket_root/AWSLogs/" "s3://$evidence_bucket/$restore_prefix/source-AWSLogs/" --only-show-errors; fi
 
+                    # pg_restore --clean drops objects one by one. That can
+                    # conflict with FK dependencies introduced by a newer app
+                    # revision, so reset the archive-owned schemas as units
+                    # and restore into the resulting empty namespace instead.
+                    # The list is fixed from the verified archive, never from
+                    # input to this command.
+                    reset_restore_schemas() {
+                      local schema_name
+                      for schema_name in ai_assist audit catalog evidence gapzero grc iam prowler testing workflow workflow_api; do
+                        docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 \
+                          psql --host "$db_host" --username "$db_user" --dbname gapzero --set ON_ERROR_STOP=1 --command "DROP SCHEMA IF EXISTS \"$schema_name\" CASCADE;"
+                      done
+                    }
                     restore_database() {
+                      local restore_dump="$1"
+                      reset_restore_schemas
                       docker run --rm --network gapzero-backend -e PGPASSWORD -v "$work_dir:/restore:ro" postgres:18 \
-                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/d/gapzero.dump
+                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --no-owner --no-privileges --exit-on-error --single-transaction "$restore_dump"
                     }
                     docker stop gapzero-api >/dev/null
                     api_stopped=true
-                    if ! restore_database; then
+                    if ! restore_database /restore/d/gapzero.dump; then
                       echo 'RDS restore failed; restoring the pre-restore logical backup.' >&2
-                      docker run --rm --network gapzero-backend -e PGPASSWORD -v "$work_dir:/restore:ro" postgres:18 \
-                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/pre-restore-gapzero.dump
+                      restore_database /restore/pre-restore-gapzero.dump
                       exit 1
                     fi
                     docker start gapzero-api >/dev/null
