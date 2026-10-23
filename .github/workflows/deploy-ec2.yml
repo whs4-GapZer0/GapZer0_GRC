@@ -32,6 +32,7 @@ env:
   DB_NAME: gapzero
   PUBLIC_DOMAIN: whs4-gapzer0.kro.kr
   CLOUD_FORMATION_EXECUTION_ROLE_ARN: arn:aws:iam::302795276649:role/gapzero-cloudformation-execution
+  CLOUD_FORMATION_TEMPLATE_BUCKET: gapzero-evidence-302795276649-ap-northeast-2
   # This ARN identifies the one deployment-configuration secret; it is not a
   # credential.  Use the ARN rather than the friendly name so Secrets Manager
   # evaluates it against the GitHub deploy role's resource-scoped policy.
@@ -137,6 +138,8 @@ jobs:
           aws cloudformation deploy \
             --stack-name gapzero-bootstrap \
             --template-file infra/aws/bootstrap.yml \
+            --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
+            --s3-prefix temporary/cloudformation-templates/bootstrap \
             --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
@@ -234,6 +237,8 @@ jobs:
           aws cloudformation deploy \
             --stack-name gapzero-wazuh \
             --template-file infra/aws/wazuh.yml \
+            --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
+            --s3-prefix temporary/cloudformation-templates/wazuh \
             --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \

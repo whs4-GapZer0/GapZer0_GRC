@@ -238,6 +238,11 @@ Resources:
             Status: Enabled
             ExpirationInDays: 1
             NoncurrentVersionExpirationInDays: 1
+          - Id: DeleteCloudFormationTemplatesAfterOneDay
+            Prefix: temporary/cloudformation-templates/
+            Status: Enabled
+            ExpirationInDays: 1
+            NoncurrentVersionExpirationInDays: 1
       LoggingConfiguration:
         DestinationBucketName: !Ref AccessLogBucket
         LogFilePrefix: evidence-bucket/
@@ -1130,7 +1135,7 @@ Resources:
                   - s3:DeleteBucket
                   - s3:DeleteBucketPolicy
                   - s3:GetBucketEncryption
-                  - s3:GetBucketLifecycleConfiguration
+                  - s3:GetLifecycleConfiguration
                   - s3:GetBucketLogging
                   - s3:GetBucketOwnershipControls
                   - s3:GetBucketPolicy
@@ -1138,7 +1143,7 @@ Resources:
                   - s3:GetBucketVersioning
                   - s3:ListBucket
                   - s3:PutBucketEncryption
-                  - s3:PutBucketLifecycleConfiguration
+                  - s3:PutLifecycleConfiguration
                   - s3:PutBucketLogging
                   - s3:PutBucketOwnershipControls
                   - s3:PutBucketPolicy
@@ -1156,6 +1161,10 @@ Resources:
                   - secretsmanager:UntagResource
                   - secretsmanager:UpdateSecret
                 Resource: '*'
+              - Sid: ReadStagedCloudFormationTemplates
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${EvidenceBucket.Arn}/temporary/cloudformation-templates/*'
               - Sid: ManageGapZer0RolesProfilesAndPolicies
                 Effect: Allow
                 Action:
@@ -1328,6 +1337,12 @@ Resources:
                   - cloudformation:DescribeStacks
                   - cloudformation:ExecuteChangeSet
                 Resource: '*'
+              - Sid: StageOnlyCloudFormationTemplates
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub '${EvidenceBucket.Arn}/temporary/cloudformation-templates/*'
               - Sid: PassOnlyCloudFormationExecutionRole
                 Effect: Allow
                 Action: iam:PassRole
