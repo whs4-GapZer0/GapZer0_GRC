@@ -131,6 +131,19 @@ def _http(steps: Steps, step_id: str, label: str, call: Callable[[], Any], *, ok
     return result
 
 
+def _entra_registration_report_requires_premium(error: ProbeError) -> bool:
+    """Whether Graph refused the registration report because this is an Entra Free tenant."""
+
+    body = error.body
+    graph_error = body.get("error") if isinstance(body, Mapping) else None
+    return (
+        error.kind == "http"
+        and error.status == 403
+        and isinstance(graph_error, Mapping)
+        and graph_error.get("code") == "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
+    )
+
+
 def _require(steps: Steps, ctx: Context, keys: list[tuple[str, str]]) -> None:
     missing = [(key, label) for key, label in keys if not ctx.get(key)]
     if missing:
@@ -366,12 +379,37 @@ def test_entra(ctx: Context, steps: Steps) -> None:
     token = _ms_token(ctx, steps, "ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET",
                       f"{origin.group(0) if origin else GRAPH_DEFAULT}/.default", "앱 로그인")
     headers = {"Authorization": f"Bearer {token}"}
-    _http(steps, "users", "직원 계정 목록", lambda: ctx.http.json("GET", f"{api}/users?$top=1&$select=id", headers=headers),
-          ok="읽을 수 있어요.", permission="앱에 User.Read.All 응용 프로그램 권한을 주고 관리자 동의를 해요.",
-          url_field="GRAPH_API_URL", not_found="Graph 주소가 맞지 않아요. 보통은 비워 두면 돼요.")
-    _http(steps, "methods", "로그인 수단(다중 인증)",
-          lambda: ctx.http.json("GET", f"{api}/reports/authenticationMethods/userRegistrationDetails?$top=1", headers=headers),
-          ok="읽을 수 있어요.", permission="AuditLog.Read.All 또는 UserAuthenticationMethod.Read.All 권한에 관리자 동의를 해요.", soft=True)
+    users = _http(steps, "users", "직원 계정 목록", lambda: ctx.http.json("GET", f"{api}/users?$top=1&$select=id", headers=headers),
+                  ok="읽을 수 있어요.", permission="앱에 User.Read.All 응용 프로그램 권한을 주고 관리자 동의를 해요.",
+                  url_field="GRAPH_API_URL", not_found="Graph 주소가 맞지 않아요. 보통은 비워 두면 돼요.")
+    methods_url = f"{api}/reports/authenticationMethods/userRegistrationDetails?$top=1"
+    try:
+        ctx.http.json("GET", methods_url, headers=headers)
+    except ProbeError as error:
+        if not _entra_registration_report_requires_premium(error):
+            message, hint, target = _translate(
+                error, url_field=None, secret_field=None, ca_field=None,
+                permission="AuditLog.Read.All 또는 UserAuthenticationMethod.Read.All 권한에 관리자 동의를 해요.",
+            )
+            steps.add("methods", "로그인 수단(다중 인증)", "warn", message, hint, target)
+        else:
+            # The collector has the same Entra Free fallback: it reads active
+            # directory roles and then each administrator's method objects.
+            _http(steps, "roles", "관리자 역할 목록",
+                  lambda: ctx.http.json("GET", f"{api}/directoryRoles?$top=1&$select=id", headers=headers),
+                  ok="Entra ID Free 테넌트라 관리자 역할 목록을 읽어 대체 확인해요.",
+                  permission="RoleManagement.Read.Directory 권한에 관리자 동의를 해요.", soft=True)
+            rows = users.get("value") if isinstance(users, Mapping) else None
+            first_user = next((row.get("id") for row in rows or [] if isinstance(row, Mapping) and isinstance(row.get("id"), str)), None)
+            if first_user:
+                _http(steps, "methods", "로그인 수단(다중 인증)",
+                      lambda: ctx.http.json("GET", f"{api}/users/{quote(first_user, safe='')}/authentication/methods", headers=headers),
+                      ok="Entra ID Free 테넌트라 사용자 인증 수단으로 읽기 권한을 확인했어요.",
+                      permission="UserAuthenticationMethod.Read.All 권한에 관리자 동의를 해요.", soft=True)
+            else:
+                steps.add("methods", "로그인 수단(다중 인증)", "warn", "사용자 계정이 없어 Entra Free 대체 조회를 시험하지 못했어요.")
+    else:
+        steps.ok("methods", "로그인 수단(다중 인증)", "읽을 수 있어요.")
     _http(steps, "audit", "관리 작업 기록", lambda: ctx.http.json("GET", f"{api}/auditLogs/directoryAudits?$top=1", headers=headers),
           ok="읽을 수 있어요.", permission="AuditLog.Read.All 권한에 관리자 동의를 해요.", soft=True)
 

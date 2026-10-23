@@ -229,6 +229,24 @@ class ProbeStepsTest(unittest.TestCase):
         self.assertIn("'값'", wrong.items[0].hint)
         self.assertEqual(probes.discover("tenant_from_domain", ctx({}), param="eunseo@buddy-demo.test"), [{"value": demo.TENANT, "label": "buddy-demo.test의 조직 ID"}])
 
+    def test_entra_checks_free_tenant_mfa_through_role_and_method_apis(self):
+        values = {"ENTRA_TENANT_ID": demo.TENANT, "ENTRA_CLIENT_ID": "0f8fad5b-d9cb-469f-a165-70867728950e", "ENTRA_CLIENT_SECRET": "demo-entra-xyz"}
+
+        def free_tenant(request):
+            if request.url.startswith("https://graph.microsoft.com/v1.0/users?"):
+                return HttpResponse(200, b'{"value":[{"id":"user-1"}]}')
+            if "/reports/authenticationMethods/userRegistrationDetails" in request.url:
+                return HttpResponse(403, b'{"error":{"code":"Authentication_RequestFromNonPremiumTenantOrB2CTenant"}}')
+            if request.url.startswith("https://graph.microsoft.com/v1.0/directoryRoles?"):
+                return HttpResponse(200, b'{"value":[{"id":"role-1"}]}')
+            if request.url.endswith("/users/user-1/authentication/methods"):
+                return HttpResponse(200, b'{"value":[{"@odata.type":"#microsoft.graph.microsoftAuthenticatorAuthenticationMethod"}]}')
+            return demo.transport(request)
+
+        steps = probes.run_test("entra", ctx(values, transport=free_tenant))
+        self.assertEqual([item.status for item in steps.items], ["ok", "ok", "ok", "ok", "ok"])
+        self.assertEqual([item.id for item in steps.items], ["token", "users", "roles", "methods", "audit"])
+
     def test_secrets_never_appear_in_steps(self):
         values = {**self.NETBOX, "NETBOX_API_TOKEN": "nbt_supersecretvalue"}
         for system in ("netbox", "github", "wazuh", "dependency_track"):
