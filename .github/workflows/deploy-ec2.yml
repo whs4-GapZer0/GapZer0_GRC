@@ -588,8 +588,27 @@ jobs:
         run: |
           set -euo pipefail
 
+          scheduler_stack='gapzero-live-verification-scheduler'
+          set +e
+          scheduler_status="$(aws cloudformation describe-stacks \
+            --stack-name "$scheduler_stack" \
+            --query 'Stacks[0].StackStatus' \
+            --output text 2>&1)"
+          describe_exit=$?
+          set -e
+
+          if [ "$describe_exit" -eq 0 ] && [ "$scheduler_status" = 'ROLLBACK_COMPLETE' ]; then
+            # CloudFormation cannot update a fully rolled-back stack. This name is
+            # the scheduler-only stack and the rollback has already removed its resources.
+            aws cloudformation delete-stack --stack-name "$scheduler_stack"
+            aws cloudformation wait stack-delete-complete --stack-name "$scheduler_stack"
+          elif [ "$describe_exit" -ne 0 ] && [[ "$scheduler_status" != *'does not exist'* ]]; then
+            printf '%s\n' "$scheduler_status" >&2
+            exit "$describe_exit"
+          fi
+
           aws cloudformation deploy \
-            --stack-name gapzero-live-verification-scheduler \
+            --stack-name "$scheduler_stack" \
             --template-file infra/aws/snapshot-scheduler.yml \
             --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
             --s3-prefix temporary/cloudformation-templates/live-verification-scheduler \

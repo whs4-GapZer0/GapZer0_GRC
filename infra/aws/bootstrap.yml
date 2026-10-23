@@ -1460,6 +1460,8 @@ Resources:
                   - ssm:DescribeDocument
                   - ssm:GetParameters
                   - ssm:ListDocumentVersions
+                  - ssm:AddTagsToResource
+                  - ssm:RemoveTagsFromResource
                   - ssm:UpdateDocument
                   - ssm:UpdateDocumentDefaultVersion
                 Resource: '*'
@@ -1554,6 +1556,7 @@ Resources:
                 Action:
                   - cloudformation:CreateChangeSet
                   - cloudformation:DeleteChangeSet
+                  - cloudformation:DeleteStack
                   - cloudformation:DescribeChangeSet
                   - cloudformation:DescribeStackEvents
                   - cloudformation:DescribeStackResources
