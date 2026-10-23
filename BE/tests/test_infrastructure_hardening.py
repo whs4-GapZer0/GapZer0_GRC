@@ -71,9 +71,18 @@ class BootstrapHardeningTest(unittest.TestCase):
         self.assertEqual(policy["Effect"], "Deny")
         self.assertIn("backup:DeleteRecoveryPoint", policy["Action"])
 
-    def test_deploy_role_cannot_publish_reports_and_report_role_cannot_deploy(self):
+    def test_deploy_role_stages_only_its_fixed_recovery_payload_and_report_role_cannot_deploy(self):
         deploy = _statements(self.resources["GitHubDeployRole"])
-        self.assertFalse(any(action.startswith("s3:") for statement in deploy for action in _actions(statement)))
+        s3_statements = [statement for statement in deploy if any(action.startswith("s3:") for action in _actions(statement))]
+        self.assertEqual(
+            {statement["Sid"] for statement in s3_statements},
+            {"StageOnlyCloudFormationTemplates", "StageOnlyVerifiedArchiveRecoveryPayload"},
+        )
+        recovery = next(statement for statement in s3_statements if statement["Sid"] == "StageOnlyVerifiedArchiveRecoveryPayload")
+        self.assertEqual(
+            recovery["Resource"],
+            {"!Sub": "${EvidenceBucket.Arn}/evidence/restore/20261017/gapzero-archive-20261017.tgz"},
+        )
         report = _statements(self.resources["GitHubReportPublisherRole"])
         actions = {action for statement in report for action in _actions(statement)}
         self.assertEqual(actions, {
@@ -109,6 +118,18 @@ class BootstrapHardeningTest(unittest.TestCase):
         ):
             self.assertEqual(statements[sid]["Effect"], "Deny", sid)
         self.assertEqual(statements["DenyPermanentEvidenceVersionDeletion"]["Action"], "s3:DeleteObjectVersion")
+
+    def test_archive_recovery_is_a_fixed_command_with_a_digest_parameter(self):
+        document = self.resources["GapZer0ArchiveRestoreCommandDocument"]["Properties"]
+        self.assertEqual(document["Name"], "gapzero-restore-grc-archive")
+        self.assertEqual(document["UpdateMethod"], "NewVersion")
+        parameter = document["Content"]["parameters"]["ExpectedArchiveSha256"]
+        self.assertEqual(parameter["interpolationType"], "ENV_VAR")
+        self.assertEqual(parameter["allowedPattern"], "^[0-9a-f]{64}$")
+        script = document["Content"]["mainSteps"][0]["inputs"]["runCommand"][0]["!Sub"]
+        self.assertIn("archive_key='evidence/restore/20261017/gapzero-archive-20261017.tgz'", script)
+        self.assertIn("Archive digest verification failed.", script)
+        self.assertNotIn("AWS-RunShellScript", script)
 
     def test_evidence_bucket_access_is_logged(self):
         logging = self.resources["EvidenceBucket"]["Properties"]["LoggingConfiguration"]

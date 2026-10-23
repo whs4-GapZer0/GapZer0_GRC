@@ -331,6 +331,7 @@ Resources:
                 aws:PrincipalArn:
                   - !GetAtt WebRuntimeRole.Arn
                   - !GetAtt GitHubReportPublisherRole.Arn
+                  - !GetAtt GitHubDeployRole.Arn
           - Sid: OnlyKnownSourcesWriteExports
             Effect: Deny
             Principal: '*'
@@ -566,6 +567,166 @@ Resources:
                     docker builder prune --all --force || true
                     docker system df
 
+  GapZer0ArchiveRestoreCommandDocument:
+    Type: AWS::SSM::Document
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          Fixed, one-purpose recovery command. It restores the verified
+          2026-10-17 GapZer0 archive without accepting arbitrary commands,
+          endpoints, credentials, or object paths.
+    Properties:
+      Name: gapzero-restore-grc-archive
+      DocumentType: Command
+      DocumentFormat: YAML
+      UpdateMethod: NewVersion
+      TargetType: /AWS::EC2::Instance
+      Content:
+        schemaVersion: '2.2'
+        description: Restore the verified GapZer0 GRC archive after a local PostgreSQL 18 preflight.
+        parameters:
+          ExpectedArchiveSha256:
+            type: String
+            description: SHA-256 of the archive uploaded by the fixed recovery workflow.
+            interpolationType: ENV_VAR
+            allowedPattern: '^[0-9a-f]{64}$'
+        mainSteps:
+          - action: aws:runShellScript
+            name: restoreVerifiedArchive
+            precondition:
+              StringEquals:
+                - platformType
+                - Linux
+            inputs:
+              timeoutSeconds: '1800'
+              runCommand:
+                - !Sub |
+                    set -euo pipefail
+                    archive_key='evidence/restore/20261017/gapzero-archive-20261017.tgz'
+                    restore_prefix='evidence/restore/20261017'
+                    evidence_bucket='${EvidenceBucket}'
+                    db_host='${Database.Endpoint.Address}'
+                    db_secret_arn='${ApplicationDatabaseSecret}'
+                    expected_sha256="$SSM_ExpectedArchiveSha256"
+                    work_dir="$(mktemp -d /var/tmp/gapzero-restore.XXXXXX)"
+                    api_stopped=false
+                    preflight_container='gapzero-archive-preflight'
+                    preflight_network='gapzero-archive-preflight-net'
+
+                    cleanup() {
+                      docker rm -f "$preflight_container" >/dev/null 2>&1 || true
+                      docker network rm "$preflight_network" >/dev/null 2>&1 || true
+                      if [ "$api_stopped" = true ]; then docker start gapzero-api >/dev/null 2>&1 || true; fi
+                      rm -rf "$work_dir"
+                      unset PGPASSWORD db_password app_secret
+                    }
+                    trap cleanup EXIT
+
+                    archive_file="$work_dir/archive.tgz"
+                    aws s3 cp "s3://$evidence_bucket/$archive_key" "$archive_file" --only-show-errors
+                    actual_sha256="$(sha256sum "$archive_file" | awk '{print $1}')"
+                    [ "$actual_sha256" = "$expected_sha256" ] || { echo 'Archive digest verification failed.' >&2; exit 1; }
+                    tar -xzf "$archive_file" -C "$work_dir"
+                    dump_file="$work_dir/backup/dumps/rds/grc-gapzero-rds.tgz"
+                    [ -f "$dump_file" ] || { echo 'The expected GRC database archive is missing.' >&2; exit 1; }
+                    tar -xzf "$dump_file" -C "$work_dir"
+                    database_dump="$work_dir/d/gapzero.dump"
+                    [ -f "$database_dump" ] || { echo 'The expected gapzero.dump is missing.' >&2; exit 1; }
+
+                    # The archive was made by PostgreSQL 18. Verify it with the
+                    # matching client and restore it only into an isolated,
+                    # non-networked temporary database before touching RDS.
+                    docker pull postgres:18 >/dev/null
+                    docker run --rm --network none -v "$work_dir:/restore:ro" postgres:18 pg_restore --list /restore/gapzero.dump >/dev/null
+                    docker network create --internal "$preflight_network" >/dev/null
+                    docker run -d --rm --name "$preflight_container" --network "$preflight_network" -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18 >/dev/null
+                    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+                      if docker run --rm --network "$preflight_network" postgres:18 pg_isready -h "$preflight_container" -U postgres >/dev/null 2>&1; then break; fi
+                      [ "$attempt" = 12 ] && { echo 'Archive preflight database did not become ready.' >&2; exit 1; }
+                      sleep 2
+                    done
+                    docker run --rm --network "$preflight_network" -v "$work_dir:/restore:ro" postgres:18 \
+                      pg_restore --host "$preflight_container" --username postgres --dbname postgres --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/gapzero.dump
+                    preflight_instances="$(docker run --rm --network "$preflight_network" postgres:18 psql --host "$preflight_container" --username postgres --dbname postgres --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT id || ':' || name FROM grc.instances WHERE id IN ('032037214549','036282962276','038485873836','033957805657','033659450142') ORDER BY id;")"
+                    expected_instances=$'032037214549:치뽀 자산관리 시스템\n033659450142:치뽀 사내 HR 시스템\n033957805657:치뽀컴퍼니 주식회사\n036282962276:치뽀 채용지원 서비스\n038485873836:치뽀 채용관리 플랫폼 시스템'
+                    [ "$preflight_instances" = "$expected_instances" ] || { echo 'Archive preflight did not contain the expected five instances.' >&2; exit 1; }
+                    docker rm -f "$preflight_container" >/dev/null
+                    docker network rm "$preflight_network" >/dev/null
+
+                    app_secret="$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id "$db_secret_arn" --query SecretString --output text)"
+                    db_user="$(jq -er '.username' <<<"$app_secret")"
+                    db_password="$(jq -er '.password' <<<"$app_secret")"
+                    export PGPASSWORD="$db_password"
+                    current_backup="$work_dir/pre-restore-gapzero.dump"
+                    docker run --rm --network gapzero-backend -e PGPASSWORD -v "$work_dir:/restore" postgres:18 \
+                      pg_dump --host "$db_host" --username "$db_user" --dbname gapzero --format=custom --file /restore/pre-restore-gapzero.dump
+                    current_backup_sha256="$(sha256sum "$current_backup" | awk '{print $1}')"
+                    aws s3 cp "$current_backup" "s3://$evidence_bucket/$restore_prefix/pre-restore-gapzero.dump" --only-show-errors
+                    printf 'Current database backup uploaded: sha256=%s\n' "$current_backup_sha256"
+
+                    # Upload objects before the database points to them. No
+                    # delete is used; S3 versioning preserves current objects
+                    # when an archived key already exists.
+                    source_bucket_root="$work_dir/backup/s3/gapzero-evidence"
+                    [ -d "$source_bucket_root/evidence" ] || { echo 'Archive evidence directory is missing.' >&2; exit 1; }
+                    # Trivy's two live report keys retain their dedicated
+                    # publisher. Keep their old copies in recovery storage
+                    # rather than allowing the web runtime to impersonate it.
+                    if [ -d "$source_bucket_root/evidence/trivy" ]; then aws s3 sync "$source_bucket_root/evidence/trivy/" "s3://$evidence_bucket/$restore_prefix/source-trivy/" --only-show-errors; fi
+                    aws s3 sync "$source_bucket_root/evidence/" "s3://$evidence_bucket/evidence/" --exclude 'trivy/*' --only-show-errors
+                    if [ -d "$source_bucket_root/exports" ]; then aws s3 sync "$source_bucket_root/exports/" "s3://$evidence_bucket/exports/" --only-show-errors; fi
+                    # Preserve old-account CloudTrail objects without placing
+                    # them in the new account's live AWSLogs prefix.
+                    if [ -d "$source_bucket_root/AWSLogs" ]; then aws s3 sync "$source_bucket_root/AWSLogs/" "s3://$evidence_bucket/$restore_prefix/source-AWSLogs/" --only-show-errors; fi
+
+                    restore_database() {
+                      docker run --rm --network gapzero-backend -e PGPASSWORD -v "$work_dir:/restore:ro" postgres:18 \
+                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/gapzero.dump
+                    }
+                    docker stop gapzero-api >/dev/null
+                    api_stopped=true
+                    if ! restore_database; then
+                      echo 'RDS restore failed; restoring the pre-restore logical backup.' >&2
+                      docker run --rm --network gapzero-backend -e PGPASSWORD -v "$work_dir:/restore:ro" postgres:18 \
+                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/pre-restore-gapzero.dump
+                      exit 1
+                    fi
+                    docker start gapzero-api >/dev/null
+                    api_stopped=false
+                    docker exec gapzero-api python database.py migrate
+
+                    # S3 version IDs are unique to the old account's bucket.
+                    # New copies are protected by this bucket's versioning;
+                    # remove stale foreign IDs so restored evidence resolves
+                    # to those new current objects instead of a non-existent
+                    # version in the previous account.
+                    docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --set ON_ERROR_STOP=1 --command "UPDATE evidence.evidence_versions SET metadata=COALESCE(metadata,'{}'::jsonb)-'storage_version_id' WHERE storage_reference IS NOT NULL AND metadata ? 'storage_version_id';"
+
+                    restored_instances="$(docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT id || ':' || name FROM grc.instances WHERE id IN ('032037214549','036282962276','038485873836','033957805657','033659450142') ORDER BY id;")"
+                    [ "$restored_instances" = "$expected_instances" ] || { echo 'RDS restore verification did not find the expected five instances.' >&2; exit 1; }
+                    stored_evidence_count="$(docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT count(*) FROM evidence.evidence_versions WHERE storage_reference IS NOT NULL;")"
+                    [ "$stored_evidence_count" -gt 0 ] || { echo 'RDS restore verification found no stored evidence references.' >&2; exit 1; }
+                    aws s3api head-object --bucket "$evidence_bucket" --key evidence/trivy/eol/latest.json >/dev/null
+                    printf 'Restored instance IDs and names:\n%s\nStored evidence references: %s\n' "$restored_instances" "$stored_evidence_count"
+
+                    # This is a real, read-only Test & Review run. Missing
+                    # connector credentials are reported by the worker as
+                    # unavailable; the recovery itself remains valid.
+                    if systemctl cat gapzero-snapshot-worker.service >/dev/null 2>&1; then
+                      if ! systemctl start gapzero-snapshot-worker.service; then
+                        echo 'Test & Review snapshot worker failed; restored data remains available.' >&2
+                      fi
+                      systemctl --no-pager --full status gapzero-snapshot-worker.service || true
+                    else
+                      echo 'Test & Review worker is not installed; skipping live connector probe.' >&2
+                    fi
+                    source_results="$(docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT DISTINCT ON (source) source || ':' || judgment || ':observations=' || observation_count || ':unconnected=' || unconnected_count FROM testing.live_verification_snapshot_sources ORDER BY source, test_run_id DESC;")"
+                    if [ -n "$source_results" ]; then
+                      printf 'Latest Test & Review source results:\n%s\n' "$source_results"
+                    else
+                      echo 'Latest Test & Review source results: none recorded'
+                    fi
+
   WebRuntimeRole:
     Type: AWS::IAM::Role
     Metadata:
@@ -615,6 +776,15 @@ Resources:
                 Resource:
                   - !Sub '${EvidenceBucket.Arn}/evidence/*'
                   - !Sub '${EvidenceBucket.Arn}/exports/*'
+              - Sid: ListOnlyEvidenceAndExportsPrefixes
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt EvidenceBucket.Arn
+                Condition:
+                  StringLike:
+                    's3:prefix':
+                      - evidence/*
+                      - exports/*
               - Sid: ReadOnlyApplicationDatabaseSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
@@ -1326,6 +1496,13 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${GapZer0DeploymentCommandDocument}'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${GapZer0ArchiveRestoreCommandDocument}'
+              - Sid: StageOnlyVerifiedArchiveRecoveryPayload
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub '${EvidenceBucket.Arn}/evidence/restore/20261017/gapzero-archive-20261017.tgz'
               - Sid: DeployOnlyGapZer0CloudFormationStacks
                 Effect: Allow
                 Action:
