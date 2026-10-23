@@ -17,7 +17,7 @@ import { loadDashboard } from "@/lib/dashboard-service";
 import { buildDashboard, daysAway, filterTasks, seoulDay, type DashboardSource, type DashboardTask, type TaskFilter } from "@/lib/dashboard-model";
 import { frameworkCatalog, frameworkStats } from "@/lib/framework-catalog";
 import { matchesMapping } from "@/lib/catalog-mapping";
-import { AiAssistantSheet } from "@/components/ai-assistant-sheet";
+import { BuddyOpenButton } from "@/components/buddy/buddy-open-button";
 
 const selectionKey = "gapzero.dashboard.instance.v1";
 const percent = (count: number, total: number) => total ? `${Math.round(count / total * 100)}%` : "—";
@@ -150,7 +150,7 @@ export function OperationsDashboard() {
     <section className="space-y-4" aria-labelledby="dashboard-title">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div><p className="eyebrow">GRC OPERATIONS</p><h1 id="dashboard-title" className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">운영 개요</h1><p className="mt-2 text-sm text-muted-foreground">인스턴스의 운영 상태를 확인하고, 필요한 조치로 이어가세요.</p></div>
-        <AiAssistantSheet instance={instance} />
+        <BuddyOpenButton />
       </div>
       <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border bg-card p-4">
         <FormField label="조회 인스턴스" className="w-full max-w-md"><NativeSelect aria-label="조회 인스턴스" value={selected} disabled={!instances} onChange={event => selectInstance(event.target.value)}><NativeSelectOption value="">인스턴스를 선택하세요</NativeSelectOption>{instances?.map(item => <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>)}</NativeSelect></FormField>

@@ -7,6 +7,7 @@ change an observation's judgment.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable
 
 
@@ -20,7 +21,11 @@ OPTIONAL_STRING_FIELDS = (
     # kept once as confidential evidence (verification/connector_evidence.py)
     # and credential_report_sha256 matches that Evidence Version's digest.
     "credential_kinds", "credential_report_sha256", "credential_report_generated_at",
+    # Why a row is not a pass (findings.CAUSES); the guide falls back to reading
+    # the message when a collector does not say.
+    "cause",
 )
+SETUP_KEY = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 JUDGMENTS = frozenset({"passed", "failed", "inconclusive"})
 
 
@@ -44,6 +49,11 @@ def normalize_observation(value: object) -> dict[str, Any] | None:
         optional = value.get(field)
         if isinstance(optional, str) and optional.strip():
             observation[field] = optional
+    keys = value.get("setup_keys")
+    if isinstance(keys, list):
+        names = [key for key in keys if isinstance(key, str) and SETUP_KEY.match(key)][:12]
+        if names:
+            observation["setup_keys"] = names
     if isinstance(value.get("simulated"), bool):
         observation["simulated"] = value["simulated"]
     return observation

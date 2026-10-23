@@ -604,3 +604,97 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .town-legend-note { margin-left: auto; color: #7b8996; }
 @media (max-width: 1100px) { .town-stage { grid-template-columns: 1fr; height: auto; } .town-canvas { height: 32rem; } .town-panel { border-left: 0; border-top: 1px solid var(--border); max-height: none; } .town-legend-note { margin-left: 0; flex-basis: 100%; } }
 @media (prefers-reduced-motion: reduce) { .town-block { transition: none; } }
+
+/* ── AI 비서냥 ─────────────────────────────────────────────────────────────
+   "반반 치즈": an orange cap over a white face. Only the cat itself, its dock,
+   speech bubbles and the perch hop live here; the panel, guide and drafts use
+   the shared shadcn components and tokens like every other GRC screen.
+   Text on the accent uses the deeper --buddy-accent-strong for AA contrast. */
+:root {
+  --nyang-line: #5e3a29;
+  --nyang-fur: #fffaf3;
+  --nyang-cap: #f6a85e;
+  --nyang-cap-deep: #e3843a;
+  --nyang-inner: #f8b4b4;
+  --nyang-blush: #f6919c;
+  --nyang-nose: #ef8796;
+  --nyang-mouth: #d65a4f;
+  --nyang-tongue: #f5a3a8;
+  --nyang-eye: #2a170f;
+  --nyang-iris: #a3622f;
+  --nyang-shine: #ffffff;
+  --nyang-sweat: #8cc8f5;
+  --nyang-sparkle: #f6c443;
+  --nyang-heart: #f06f8f;
+  --nyang-alert: var(--destructive);
+  --nyang-ground: rgb(94 58 41 / 16%);
+  --buddy-accent: #e3843a;
+  --buddy-accent-strong: #a14e17;
+  --buddy-accent-soft: #fdebd9;
+  --buddy-paper: #fff8f1;
+  --buddy-paper-edge: #f1dfcc;
+  --buddy-shadow: 0 18px 48px rgb(74 44 24 / 16%), 0 2px 6px rgb(74 44 24 / 8%);
+}
+
+.nyang { display: block; overflow: visible; }
+.nyang .nyang-ground { fill: var(--nyang-ground); }
+.nyang .nyang-glyph { fill: var(--nyang-line); font-weight: 800; font-family: var(--font-sans); }
+.nyang .nyang-eyes { transform-box: fill-box; transform-origin: center; animation: nyang-blink 6s infinite; }
+.nyang .nyang-ear { transform-box: fill-box; }
+.nyang .nyang-ear-left { transform-origin: 80% 100%; }
+.nyang .nyang-ear-right { transform-origin: 20% 100%; }
+.nyang .nyang-tail { transform-box: fill-box; transform-origin: 0% 100%; }
+.nyang .nyang-tail-sway { animation: nyang-tail 4.8s ease-in-out infinite; }
+.nyang .nyang-breathe { animation: nyang-breathe 3.6s ease-in-out infinite; }
+.nyang[data-wiggle="true"] .nyang-ear-left { animation: nyang-ear-left 900ms ease-in-out 1; }
+.nyang[data-wiggle="true"] .nyang-ear-right { animation: nyang-ear-right 900ms ease-in-out 1; }
+.nyang .nyang-mark { transform-box: fill-box; transform-origin: center bottom; animation: nyang-mark-pop 420ms cubic-bezier(.2, 1.4, .4, 1) both; }
+@keyframes nyang-blink { 0%, 95%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.1); } }
+@keyframes nyang-tail { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-7deg); } }
+@keyframes nyang-breathe { 0%, 100% { transform: translate(-4px, -30px) rotate(-7deg) scale(1.06); } 50% { transform: translate(-4px, -29px) rotate(-7deg) scale(1.06); } }
+@keyframes nyang-ear-left { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-12deg); } 45% { transform: rotate(6deg); } 70% { transform: rotate(-6deg); } }
+@keyframes nyang-ear-right { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(12deg); } 45% { transform: rotate(-6deg); } 70% { transform: rotate(6deg); } }
+@keyframes nyang-mark-pop { from { opacity: 0; transform: translateY(4px) scale(.6); } to { opacity: 1; transform: none; } }
+
+.buddy-dock { position: fixed; right: 1.25rem; bottom: 1rem; z-index: 40; display: flex; flex-direction: column; align-items: flex-end; gap: .5rem; pointer-events: none; }
+.buddy-dock > * { pointer-events: auto; }
+.buddy-launcher { position: relative; height: auto; border-radius: 999px; padding: 0; background: transparent; transition: transform 160ms ease; }
+.buddy-launcher:hover { background: transparent; transform: translateY(-2px); }
+.buddy-launcher:focus-visible { outline: 3px solid var(--ring); outline-offset: 4px; }
+.buddy-badge { position: absolute; top: .35rem; right: .1rem; display: grid; min-width: 1.45rem; height: 1.45rem; place-items: center; border: 2px solid var(--card); border-radius: 999px; background: var(--brand-teal); padding: 0 .3rem; color: white; font-size: .72rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.buddy-badge[data-alert="true"] { background: var(--destructive); }
+.buddy-bubble { position: relative; max-width: min(21rem, calc(100vw - 2.5rem)); border: 1px solid var(--buddy-paper-edge); border-radius: 1.15rem 1.15rem .35rem 1.15rem; background: var(--card); padding: .85rem 1rem .75rem; box-shadow: var(--buddy-shadow); transform-origin: bottom right; animation: buddy-bubble-in 360ms cubic-bezier(.2, 1.3, .4, 1) both; }
+.buddy-bubble[data-tone="alert"] { border-color: color-mix(in oklab, var(--destructive) 30%, var(--border)); }
+.buddy-bubble::after { content: ""; position: absolute; right: 1.6rem; bottom: -.45rem; width: .9rem; height: .9rem; border-right: 1px solid var(--buddy-paper-edge); border-bottom: 1px solid var(--buddy-paper-edge); background: var(--card); transform: rotate(45deg); }
+.buddy-bubble[data-tone="alert"]::after { border-bottom-color: color-mix(in oklab, var(--destructive) 30%, var(--border)); border-right-color: color-mix(in oklab, var(--destructive) 30%, var(--border)); }
+.buddy-bubble-text { font-size: .875rem; font-weight: 600; line-height: 1.55; letter-spacing: -0.015em; color: var(--foreground); }
+@keyframes buddy-bubble-in { from { opacity: 0; transform: translateY(6px) scale(.85); } to { opacity: 1; transform: none; } }
+
+.buddy-panel { position: fixed; top: 4.6rem; right: 1rem; bottom: 1rem; z-index: 45; display: flex; width: min(26.5rem, calc(100vw - 2rem)); flex-direction: column; box-shadow: var(--buddy-shadow); animation: buddy-panel-in 260ms cubic-bezier(.2, .9, .3, 1) both; }
+@keyframes buddy-panel-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+.buddy-heart { position: absolute; left: 3.4rem; top: 1.5rem; color: var(--nyang-heart); font-size: 1.1rem; pointer-events: none; animation: buddy-heart 1100ms ease-out forwards; }
+@keyframes buddy-heart { from { opacity: 1; transform: translateY(0) scale(.7); } to { opacity: 0; transform: translateY(-38px) scale(1.25); } }
+@media (max-height: 52rem) { .buddy-intro { display: none; } }
+@media (max-width: 40rem) {
+  .buddy-panel { top: auto; right: .5rem; left: .5rem; bottom: .5rem; width: auto; max-height: calc(100dvh - 1rem); border-radius: 1.25rem; }
+  .buddy-dock { right: .75rem; bottom: .75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nyang .nyang-eyes, .nyang[data-wiggle="true"] .nyang-ear-left, .nyang[data-wiggle="true"] .nyang-ear-right, .nyang .nyang-mark,
+  .nyang .nyang-tail-sway, .nyang .nyang-breathe,
+  .buddy-bubble, .buddy-panel, .buddy-heart, .buddy-launcher, .buddy-perch, .buddy-hop, [data-buddy-pulse="true"] { animation: none; transition: none; }
+}
+
+
+/* The calm cat: one hop to a card's corner on request, then home. */
+.buddy-perch { position: fixed; z-index: 41; pointer-events: none; transition: transform 640ms cubic-bezier(.3, .7, .3, 1); }
+.buddy-perch[data-phase="hop"] { animation: buddy-hop 640ms cubic-bezier(.3, .7, .3, 1); }
+@keyframes buddy-hop { 0% { translate: 0 0; } 45% { translate: 0 -38px; } 100% { translate: 0 0; } }
+.buddy-launcher[data-hop="true"] { animation: buddy-hop-once 520ms cubic-bezier(.3, .7, .3, 1) 1; }
+@keyframes buddy-hop-once { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-14px); } }
+[data-buddy-pulse="true"] { outline: 3px solid color-mix(in oklab, var(--buddy-accent) 70%, transparent); outline-offset: 3px; border-radius: .75rem; animation: buddy-pulse 1.4s ease-in-out 3; }
+@keyframes buddy-pulse { 0%, 100% { outline-color: color-mix(in oklab, var(--buddy-accent) 70%, transparent); } 50% { outline-color: color-mix(in oklab, var(--buddy-accent) 15%, transparent); } }
+.buddy-perch-bubble { position: fixed; z-index: 41; width: min(18rem, calc(100vw - 1rem)); border-radius: 1.15rem 1.15rem .35rem 1.15rem; }
+.buddy-perch-bubble::after { right: -.45rem; bottom: 1.1rem; transform: rotate(-45deg); }
+.buddy-fish { display: inline-flex; align-items: center; gap: .15rem; color: var(--buddy-accent-strong); }
+@media (prefers-reduced-motion: reduce) { .buddy-perch, .buddy-perch[data-phase="hop"], .buddy-launcher[data-hop="true"] { animation: none; transition: none; } }

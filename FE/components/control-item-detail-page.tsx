@@ -23,6 +23,7 @@ import { NetBoxNetworkBaselineSummary } from "@/components/netbox-network-baseli
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { BuddyGuideButton } from "@/components/buddy/buddy-guide-button";
 import { findCommonControl, findControlItem } from "@/lib/grc-mock-data";
 import { getTestReviewDomainMode } from "@/lib/test-review-domain-mode";
 
@@ -408,10 +409,10 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   }, [activeTab, neighbors.next, neighbors.previous, router, searchParamString]);
 
   return <div className="space-y-5">
-    <section className="operation-detail-header rounded-xl border bg-card shadow-xs">
+    <section className="operation-detail-header rounded-xl border bg-card shadow-xs" data-buddy-target={`control:${identity.id}`}>
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0"><p className="eyebrow">통제 항목 상세</p><h1 className="operation-detail-title">{control.id} · {control.title}</h1><p className="operation-detail-description">{control.summary}</p></div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><Button asChild variant="outline"><a href={`/instances/${instance.id}`}><ArrowLeft aria-hidden="true" /> 조직 범위 관리</a></Button></div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2"><Badge className="max-w-full whitespace-normal text-left" variant="secondary">{instance.id} · {instance.name}</Badge><BuddyGuideButton instanceControlId={identity.id} /><Button asChild variant="outline"><a href={`/instances/${instance.id}`}><ArrowLeft aria-hidden="true" /> 조직 범위 관리</a></Button></div>
       </div>
     </section>
 

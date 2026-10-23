@@ -10,7 +10,10 @@ from auth import AuthenticatedActor
 class AccountLinkTest(unittest.TestCase):
     def resolve(self, users, roles=None, grants=None, email="Member@Example.test"):
         cursor = MagicMock()
-        cursor.fetchall.side_effect = [users, [{"id": "030001000001"}, {"id": "030001000002"}]]
+        instances = [{"id": "030001000001"}, {"id": "030001000002"}]
+        # The lock-free lookup, then (unless it settles the request) the locked one.
+        fast = all(user.get("display_name") == "Member" and user.get("status") == "active" for user in users) and len(users) == 1
+        cursor.fetchall.side_effect = [users, instances] if fast else [users, users, instances]
         db = MagicMock()
         db.__enter__.return_value = db
         db.cursor.return_value.__enter__.return_value = cursor
@@ -44,6 +47,19 @@ class AccountLinkTest(unittest.TestCase):
         principal, cursor = self.resolve([{"id":"inactive","status":"inactive"}])
         self.assertEqual(principal["actor_id"], "inactive")
         self.assertTrue(any("status='active'" in call.args[0] for call in cursor.execute.call_args_list))
+
+    def test_current_active_account_skips_the_registration_lock(self):
+        principal, cursor = self.resolve([{"id": "steady", "status": "active", "display_name": "Member"}])
+        self.assertEqual(principal["actor_id"], "steady")
+        self.assertEqual(len(principal["instance_ids"]), 2)
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertFalse(any("advisory" in sql or "UPDATE" in sql or "INSERT" in sql for sql in statements))
+
+    def test_renamed_account_still_refreshes_under_the_lock(self):
+        _, cursor = self.resolve([{"id": "renamed", "status": "active", "display_name": "Old name"}])
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertTrue(any("advisory" in sql for sql in statements))
+        self.assertTrue(any("UPDATE iam.users" in sql for sql in statements))
 
     def test_normalized_duplicates_fail_closed(self):
         with self.assertRaises(ApplicationAccountError):

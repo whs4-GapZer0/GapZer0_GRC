@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, FileCheck2, GitFork, LayoutList, Map as MapIcon, Search, ShieldAlert } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
@@ -19,6 +19,7 @@ import type { EvidenceControlJudgment, EvidenceControlMapItem, EvidenceControlMa
 import { InternalManagementMap } from "@/components/internal-management-map";
 import { EVIDENCE_API_MODE } from "@/lib/api-evidence-service";
 import { MOCK_NOW } from "@/lib/evidence-mock-data";
+import { announceBuddySelection } from "@/lib/buddy-context";
 
 type ResultFilter = "all" | EvidenceControlJudgment;
 
@@ -45,6 +46,11 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
     return queryMatches && resultMatches;
   }), [initialData.items, query, result]);
   const selected = visibleItems.find((item) => item.evidenceId === selectedEvidenceId) ?? visibleItems[0] ?? null;
+  const selectedId = selected?.evidenceId;
+  const selectedTitle = selected?.title;
+  useEffect(() => {
+    announceBuddySelection(selectedId ? { evidence_id: selectedId, title: selectedTitle } : null);
+  }, [selectedId, selectedTitle]);
   const metrics = useMemo(() => {
     const relations = initialData.items.flatMap((item) => item.relations);
     return {

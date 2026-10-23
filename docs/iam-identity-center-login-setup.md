@@ -78,6 +78,7 @@ root volume에만 남으며 GitHub Actions와 SSM Run Command에는 전달되지
 | `GAPZERO_SAML_IDP_METADATA_B64` | 내려받은 IdP metadata XML을 Base64 한 줄로 인코딩한 값 |
 | `GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS` | 허용할 내부 메일 도메인. 예: `example.com` |
 | `GAPZERO_AUTH_ALLOWED_SUBJECTS` | 도메인 예외가 필요한 정확한 이메일의 쉼표 목록. 예: `partner@example.org` |
+| `GAPZERO_CONNECTION_ADMINS` (선택) | [연동 설정](connections-implementation.md)에서 값을 보고·시험하고·저장할 연동 관리자 이메일(또는 SAML subject)의 쉼표 목록. 비우면 모두 보기 전용 |
 
 도메인과 사용자 목록 중 하나 이상은 반드시 설정한다. 둘 다 비어 있으면 앱은 **fail closed**로 동작해 어떤 사용자도 로그인시키지 않는다.
 

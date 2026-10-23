@@ -179,6 +179,8 @@ jobs:
           SAML_METADATA_B64: ${{ secrets.GAPZERO_SAML_IDP_METADATA_B64 }}
           AUTH_ALLOWED_SUBJECTS: ${{ secrets.GAPZERO_AUTH_ALLOWED_SUBJECTS }}
           AUTH_ALLOWED_EMAIL_DOMAINS: ${{ secrets.GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS }}
+          # 연동 관리자 (optional): emails or SAML subjects who may change connector settings on screen.
+          CONNECTION_ADMINS: ${{ secrets.GAPZERO_CONNECTION_ADMINS }}
         shell: bash
         run: |
           set -euo pipefail
@@ -209,7 +211,8 @@ jobs:
           # temporary file keeps values out of both shell arguments and logs.
           allowed_subjects_b64="$(printf %s "$AUTH_ALLOWED_SUBJECTS" | base64 | tr -d '\n')"
           allowed_domains_b64="$(printf %s "$AUTH_ALLOWED_EMAIL_DOMAINS" | base64 | tr -d '\n')"
-          export allowed_subjects_b64 allowed_domains_b64
+          connection_admins_b64="$(printf %s "${CONNECTION_ADMINS:-}" | base64 | tr -d '\n')"
+          export allowed_subjects_b64 allowed_domains_b64 connection_admins_b64
           runtime_deployment_config_file="$(mktemp)"
           chmod 600 "$runtime_deployment_config_file"
           trap 'rm -f "$runtime_deployment_config_file"' EXIT
@@ -220,7 +223,8 @@ jobs:
             tls_private_key_b64: env.TLS_PRIVATE_KEY_B64,
             saml_metadata_b64: env.SAML_METADATA_B64,
             allowed_subjects_b64: env.allowed_subjects_b64,
-            allowed_domains_b64: env.allowed_domains_b64
+            allowed_domains_b64: env.allowed_domains_b64,
+            connection_admins_b64: env.connection_admins_b64
           }' > "$runtime_deployment_config_file"
           aws secretsmanager put-secret-value \
             --secret-id "$RUNTIME_DEPLOYMENT_CONFIGURATION_SECRET_ID" \

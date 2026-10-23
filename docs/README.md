@@ -48,6 +48,7 @@
 | [재시험 계약](retest-contract.md) | 단일 템플릿·수동/자동/하이브리드·이력·상태 전환 |
 | [업무 감사 기록](business-audit.md) | 감사 기록 저장·조회·범위와 한계 |
 | [공통 알림](notifications-implementation.md) | 수신자별 업무 알림·읽음 처리·검증 절차 |
+| [AI 비서냥](biseo-nyang-implementation.md) | 상주형 비서 에이전트: 화면 문맥 인식·계획과 도구 실행·가림과 답 검증·대화 기억·할 일 AI 정렬·GapZer0 가이드라인 색인, 상시 피드·규칙 우선순위·121개 통제 길잡이·공개 식별자 조회·가드레일·초안 승인·로컬 데모 |
 | [AI 운영 보조 기능](ai-assist-implementation.md) | 수동 생성·DB 근거·API·검증 경계 |
 | [AI 연결 가이드](ai-api-connection-guide.md) | 가상 데이터 로컬 검증·비밀키·예산·승인 후 활성화 |
 | [AWS AI 활성화 전달문](ai-aws-server-handoff.txt) | 서버 담당자에게 전달할 적용 순서·설정·준비 검사·완료 기준 |
@@ -56,6 +57,7 @@
 
 | 문서 | 용도와 적용 범위 |
 | --- | --- |
+| [연동 설정](connections-implementation.md) | 화면에서 증적 연결: 카드 13개·값 규칙·연결 테스트·클릭 한 번 AWS 역할·연동 관리자·배포 준비 |
 | [실제 보안 수집기·Test & Review](live-security-connectors-test-review-addendum.md) | 제공자 설정·관측·오류·Actions 증적 계약 |
 | [Google Drive 증적 수집기](google-sheets-ledger-collector.md) | WIF·대장 규칙·원본 보관·인스턴스 canary |
 | [연동 원본 증적](connector-source-evidence.md) | 원본 Evidence Version과 소스 색인 |

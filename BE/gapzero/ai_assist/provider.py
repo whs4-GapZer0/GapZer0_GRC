@@ -112,8 +112,19 @@ class OpenAIResponsesProvider:
         return body
 
     def generate(self, settings, sections):
+        return self._send(settings, self.body(settings, sections))
+
+    def generate_structured(self, settings, *, instructions, payload, schema, name):
+        """Same transport and failure rules for another fixed task and schema."""
+        body = {"model": settings.model, "store": False, "service_tier": "default", "instructions": instructions,
+                "input": json.dumps(payload, ensure_ascii=False), "max_output_tokens": settings.output_tokens,
+                "text": {"format": {"type": "json_schema", "name": name, "strict": True, "schema": schema}}}
+        if settings.model == "gpt-6-luna":
+            body["reasoning"] = {"effort": "none"}
+        return self._send(settings, body)
+
+    def _send(self, settings, body):
         self.last_diagnostic = None
-        body = self.body(settings, sections)
         request = Request("https://api.openai.com/v1/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
                           headers={"Authorization": "Bearer " + settings.api_key, "Content-Type": "application/json"})
         try:

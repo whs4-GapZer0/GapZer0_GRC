@@ -136,7 +136,9 @@ class PostgresAIReader:
                         cursor.execute("SELECT id AS instance_id FROM grc.instances WHERE id=%s", (target_id,))
                         row = cursor.fetchone()
                         instance_id = row["instance_id"] if row else None
-                    if not instance_id or not principal.get("actor_id"):
+                    # Same 404 for a missing target and one outside the caller's readable scope.
+                    readable = {str(item) for item in principal.get("instance_ids") or []}
+                    if not instance_id or not principal.get("actor_id") or instance_id not in readable:
                         raise ApiProblem(404, "AI_TARGET_NOT_FOUND", "조회 가능한 대상을 찾을 수 없습니다.")
                     window = windows(now)
                     params = {"instance": instance_id, "control": target_id if kind == "control" else None,

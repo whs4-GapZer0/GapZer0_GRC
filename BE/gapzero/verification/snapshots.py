@@ -21,7 +21,7 @@ import psycopg
 
 from gapzero import ids, storage
 from gapzero.verification.connector_contract import normalize_observations
-from gapzero.verification import live
+from gapzero.verification import findings, live
 
 
 Connection = psycopg.Connection[dict[str, Any]]
@@ -1127,6 +1127,20 @@ def _record_sources_quietly(connection: Connection, test_run_id: str, observatio
             record_snapshot_sources(connection, test_run_id, observations)
     except psycopg.Error:
         pass
+    # The finding index (0044) for 비서냥 길잡이: same rule, its own savepoint.
+    findings.record_quietly(connection, test_run_id, observations)
+
+
+def index_missing_snapshot_findings(connection: Connection, **options: Any) -> dict[str, int]:
+    """Index the problem observations of each control's latest pre-0044 snapshot."""
+
+    return findings.index_missing_snapshot_findings(
+        connection,
+        load_observations=stored_snapshot_observations,
+        unavailable_errors=(StoredSnapshotUnavailable,),
+        transient_errors=(OSError, BotoCoreError, ClientError),
+        **options,
+    )
 
 
 def due_controls(

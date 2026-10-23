@@ -27,6 +27,10 @@ tags:
     description: 기존 Evidence Version에 저장된 Prowler JSON/OCSF 결과를 검증 가능한 시험 결과로 import합니다.
   - name: Issues
     description: 검증 경고에서 생성되는 개선과제·예외와 재시험을 관리합니다.
+  - name: Buddy
+    description: AI 비서냥 — 상시 피드, 대화, 패치 리서처, 초안(승인 게이트). 판정과 쓰기는 하지 않습니다.
+  - name: Connections
+    description: 연동 설정 — 증적 수집 시스템을 화면에서 연결합니다. 값은 수집기가 읽는 Secrets Manager JSON에 저장되고, 이력에는 키와 힌트만 남습니다.
 security:
   - iamIdentityCenterSession: []
 paths:
@@ -327,6 +331,406 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '503':
           description: Disabled or unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/feed:
+    get:
+      tags: [Buddy]
+      operationId: getBuddyFeed
+      summary: 비서냥 상시 피드 — 로그인 사용자가 먼저 볼 일을 규칙으로 정렬
+      description: |
+        Read-only, REPEATABLE READ snapshot of the caller's actionable records (overdue issues, retests,
+        failures without a decision, evidence requests and expiry, exceptions, reviews, pending judgments).
+        Scores are rules, not a model. Supports If-None-Match with a weak ETag; an unchanged feed returns 304.
+      parameters:
+        - {name: scope, in: query, required: false, schema: {type: string, enum: [mine, all], default: mine}}
+        - {name: If-None-Match, in: header, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: Prioritised feed with counts, mood and effect metrics
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyFeed' }
+        '304': {description: Feed unchanged since the given ETag}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/ask:
+    post:
+      tags: [Buddy]
+      operationId: askBuddy
+      summary: 비서냥 대화 — 규칙으로 의도를 해석하고 질문 원문은 외부로 보내지 않음
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [question]
+              properties:
+                question: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': {description: Reply with intent, message, optional items, research or narration}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/research:
+    post:
+      tags: [Buddy]
+      operationId: researchBuddyCve
+      summary: 패치 리서처 — CVE 번호만 허용 출처(NVD)로 조회하고 정해진 필드로 조치 단계를 만듦
+      description: |
+        Outbound guard sends only a templated CVE identifier; internal identifiers in the query are stripped
+        and counted. Inbound guard keeps fixed fields and allowlisted references. Results are cached per CVE.
+        External lookup requires GAPZERO_BUDDY_WEB_RESEARCH=true; otherwise only cached results are returned.
+        Every attempt counts toward the daily limit. Unknown CVEs are not asked again for 6 hours, and NVD
+        failures pause lookups for 10 minutes (30 after 403/429/503).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': {description: Research result or a status explaining why nothing was looked up}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/references:
+    post:
+      tags: [Buddy]
+      operationId: lookupBuddyReference
+      summary: 공개 식별자 조회 — CVE(NVD), GHSA(OSV), CWE(MITRE), Prowler 점검(Prowler Hub)
+      description: |
+        Only a templated URL with a strictly matched public identifier leaves, to one allowlisted host per kind
+        (services.nvd.nist.gov, api.osv.dev, cwe-api.mitre.org, hub.prowler.com), with no redirects, a 3 MB cap and a
+        deadline. The response names the host and the exact path sent. Inbound text keeps fixed fields only, with
+        markup and instruction-like sentences removed; links only to allowlisted documentation hosts, https only.
+        Results are cached per identifier for 7 days. The daily per-person limit is shared with CVE research.
+        Unknown identifiers are not asked again for 6 hours; a failing host pauses for 10 minutes (30 after
+        403/429/503). External lookup requires GAPZERO_BUDDY_WEB_RESEARCH=true and the source in
+        GAPZERO_BUDDY_REFERENCE_SOURCES (osv, mitre, prowler_hub); otherwise only cached or labelled fixture results.
+        Prowler Hub content is Apache-2.0 and is shown with that attribution.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id]
+              properties:
+                id:
+                  type: string
+                  minLength: 5
+                  maxLength: 160
+                  pattern: '^(cve|ghsa|cwe|prowler):'
+                  description: kind-prefixed public identifier, e.g. prowler:s3_bucket_public_access, cwe:798
+      responses:
+        '200': {description: Lookup result or a status explaining why nothing was looked up}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/agent/runs:
+    post:
+      tags: [Buddy]
+      operationId: startBuddyAgentRun
+      summary: 비서냥 에이전트 실행 — 계획·도구 호출·답을 단계로 남기며 비동기로 진행
+      description: |
+        Starts one run and returns at once (202); poll getBuddyAgentRun for the steps. With AI enabled and its data policy
+        approved, a model plans and calls read-only tools (page context, work queue, control guide, guideline search,
+        connection health, public lookup, approval-gated drafts). Internal identifiers are replaced by tokens before anything
+        reaches the model; tool output is data and instruction-like sentences are removed. The answer is accepted only if its
+        tokens are known, its numbers appear in what was read, it makes no compliance verdict and carries no links of its own.
+        Otherwise, or when AI is off, the rule agent answers from the same tools. One running run per person (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [question]
+              properties:
+                question: {type: string, minLength: 1, maxLength: 500}
+                thread_id: {type: string, maxLength: 40}
+                new_thread: {type: boolean}
+                context:
+                  type: object
+                  description: The screen the person is on; unknown keys and malformed ids are dropped.
+                  properties:
+                    page: {type: string, enum: [overview, control, instance, instances, evidence, audit_package, internal_management, improvements, catalog, catalog_control, other]}
+                    instance_control_id: {type: string, pattern: '^[0-9]{12}$'}
+                    instance_id: {type: string, pattern: '^[0-9]{12}$'}
+                    evidence_id: {type: string, pattern: '^[0-9]{12}$'}
+                    issue_id: {type: string, pattern: '^[0-9]{12}$'}
+                    release_id: {type: string, pattern: '^[0-9]{12}$'}
+                    control_key: {type: string, pattern: '^[A-Za-z]{3}-[CELcel]-[0-9]{2}$'}
+                    tab: {type: string, maxLength: 20}
+                    title: {type: string, maxLength: 80}
+      responses:
+        '202': {description: Run started}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/agent/runs/{runId}:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: {type: string, pattern: '^run_[0-9a-f]{20}$'}
+    get:
+      tags: [Buddy]
+      operationId: getBuddyAgentRun
+      summary: 에이전트 실행 상태 — 계획, 각 도구 단계(읽은 것과 출처), 답과 승인 대기 초안
+      responses:
+        '200': {description: 'Run with its steps so far. answer = {text, citations, proposals, follow_ups, terms (BuddyTerm[]), mode, note, focus}'}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /buddy/agent/thread:
+    get:
+      tags: [Buddy]
+      operationId: getBuddyAgentThread
+      summary: 지금 대화(기억) — 최근 실행 8개
+      responses:
+        '200': {description: Current thread}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Buddy]
+      operationId: newBuddyAgentThread
+      summary: 새 대화 시작
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '201': {description: New thread}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /buddy/page-context:
+    post:
+      tags: [Buddy]
+      operationId: readBuddyPageContext
+      summary: 이 화면 — 지금 보는 화면에서 먼저 볼 것(규칙으로 계산, 모델 없음)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [context]
+              properties:
+                context: {type: object}
+      responses:
+        '200': {description: Page card with facts, records and suggested questions}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /buddy/queue/order:
+    post:
+      tags: [Buddy]
+      operationId: orderBuddyQueue
+      summary: AI 큐 정렬 — 모델이 오늘 할 일의 순서와 첫 작업을 제안(규칙 순위는 함께 표시)
+      description: |
+        The model sees masked items (kind, control key, rule rank and score, reasons, days to deadline, severity, offered
+        actions) and must return every item once with a reason built from those facts, plus one first task with an offered
+        action. Otherwise, or with AI off, the rule order is returned. Cached per person, scope and feed fingerprint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope]
+              properties:
+                scope: {type: string, enum: [mine, all]}
+      responses:
+        '200': {description: Order with reasons and the first task}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /buddy/drafts:
+    post:
+      tags: [Buddy]
+      operationId: draftBuddyAction
+      summary: 초안 작성기 — 개선과제·조치 시작·재시험 요청·증적 요청 초안(승인 전에는 아무것도 쓰지 않음)
+      description: |
+        Targets outside the caller's readable instances are 404 whatever their state; 409 is returned
+        only for readable targets whose state has moved on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, target_id]
+              properties:
+                kind: {type: string, enum: [issue_from_alert, exception_from_alert, issue_start, retest_request, evidence_request]}
+                target_id: {type: string, pattern: '^[0-9]{12}$'}
+      responses:
+        '200': {description: Draft request for an existing write API, requires_approval is always true}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/guide/{instanceControlId}:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    get:
+      tags: [Buddy]
+      operationId: getBuddyControlGuide
+      summary: 길잡이 — 우리 환경에서 왜 실패했는지, 어디를 어떻게 고치는지, 어떻게 다시 확인되는지
+      description: |
+        Read-only. Problems come from the snapshot finding index (0044), manual checklists, evidence and
+        workflow records; steps come from the organization's fix-location map and reviewed playbooks.
+        Observation text and fix locations are internal and are never sent outside or to a model.
+      responses:
+        '200':
+          description: Guide for one Instance Control
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyGuide' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /buddy/guide/{instanceControlId}/fix-locations:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Buddy]
+      operationId: saveBuddyFixLocation
+      summary: 고칠 곳 지도 — 이 인스턴스의 고칠 곳을 덮어쓰기·추가·숨기기(버전이 남음)
+      description: |
+        Only the Instance Control's assignee. Appends a version for this instance; base_version must equal
+        the version the editor saw (0 for a default or a new location), otherwise 409.
+      x-authorization-policy: saml-member-read-or-business-assignee-execute
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_version]
+              properties:
+                location_key: {type: string, pattern: '^[a-z0-9][a-z0-9.-]{2,80}$', description: Omit to add a new location}
+                base_version: {type: integer, minimum: 0}
+                status: {type: string, enum: [active, retired]}
+                kind: {type: string, enum: [iac, app_ci, repo_governance, ledger, external, grc_setting, procedure]}
+                match:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    source: {type: string, maxLength: 200}
+                    cause: {type: string}
+                    rule_id: {type: string, maxLength: 200}
+                title: {type: string, maxLength: 80}
+                pointer: {type: object, description: 'repo {path, class, construct, property} | drive {file, tab, columns} | external {system, screen, item} | grc_setting {store, keys}'}
+                change: {type: string, maxLength: 240}
+                route: {type: string, maxLength: 160}
+                asset: {type: string, pattern: '^A-[0-9]{2}$'}
+                note: {type: string, maxLength: 240}
+      responses:
+        '201':
+          description: Saved version
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  instance_control_id: {type: string}
+                  location_key: {type: string}
+                  version: {type: integer}
+                  status: {type: string, enum: [active, retired]}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /buddy/guide/{instanceControlId}/polish:
+    parameters:
+      - $ref: '#/components/parameters/InstanceControlId'
+    post:
+      tags: [Buddy]
+      operationId: polishBuddyGuide
+      summary: 쉬운 말로 보기 — 검토된 표준 단계 문장만 AI가 다듬음(값·고칠 곳은 보내지 않음)
+      description: |
+        The model sees only the reviewed playbook template of each standard step, with every Latin-script run,
+        number and placeholder replaced by an opaque token; the organization's own fix-location steps are never
+        sent. A rewording is used only if it keeps every token, adds no number, link or judgment and stays short;
+        otherwise that step keeps the rules text. Returns source "rules" when AI is off or over its limit.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '200':
+          description: Steps with the reworded text where accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [instance_control_id, source, steps]
+                properties:
+                  instance_control_id: {type: string}
+                  source: {type: string, enum: [ai, rules]}
+                  message: {type: string}
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        order: {type: integer}
+                        text: {type: string}
+                        original: {type: string}
+                        polished: {type: boolean}
+                        origin: {type: string}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Operational DB unavailable
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -1557,6 +1961,190 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '501':
           $ref: '#/components/responses/PostgresRequired'
+  /connections:
+    get:
+      tags: [Connections]
+      operationId: listConnections
+      summary: 연결 카드 목록 — 상태, 비어 있는 항목, 여는 통제 수, 다음 추천 연결
+      description: |
+        Every signed-in member sees status only (연결됨 / 일부만 연결됨 / 연결 안 됨) and which items are missing;
+        values and secret hints are never in this response. can_manage says whether the caller is a connection admin.
+      x-authorization-policy: saml-member-read
+      responses:
+        '200':
+          description: Connection cards
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503':
+          description: Secret store or operational DB unavailable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /connections/aws/role-template:
+    get:
+      tags: [Connections]
+      operationId: getAwsCollectorRoleTemplate
+      summary: 클릭 한 번 역할 만들기 — GapZer0Collector 읽기 전용 역할 CloudFormation 템플릿
+      description: |
+        SecurityAudit plus CloudWatch Logs Insights queries and the IAM credential report. For a connection admin the
+        TrustedPrincipalArn and ExternalId parameters carry defaults, so uploading the file in the console needs no typing.
+      x-authorization-policy: saml-member-read
+      responses:
+        '200':
+          description: CloudFormation YAML (attachment)
+          content:
+            application/x-yaml:
+              schema: {type: string}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /connections/{systemId}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionSystemId'
+    get:
+      tags: [Connections]
+      operationId: getConnection
+      summary: 연결 하나 — 칸 설명, 값의 출처(환경변수·저장값·기본값), 준비물·권한, 이력, AWS 역할 만들기 정보
+      description: |
+        Plain values and secret hints (…last 4) are returned only to connection admins; a secret value is never returned.
+        A key set by an environment variable is shown with source env and cannot be changed on screen.
+        For an admin opening the AWS card, GapZer0 creates its External ID once (immutable) for the one-click role.
+      x-authorization-policy: saml-member-read
+      responses:
+        '200':
+          description: One connection
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Connections]
+      operationId: saveConnection
+      summary: 저장 — 바뀐 칸만 수집기가 읽는 비밀 JSON에 합쳐 씀(다음 수집부터 적용)
+      description: |
+        Connection admins only. base_version must equal the version the editor saw, otherwise 409
+        CONNECTION_VERSION_CONFLICT. Secrets go only in `secrets` (write-only); `clear` removes keys. Keys set by an
+        environment variable return 409 CONNECTION_ENV_OVERRIDE. Only changed keys are merged into the current JSON,
+        so keys written by others (the Wazuh node) stay. History stores which keys changed and secret hints, never values.
+        Idempotency-Key replays the stored result for the same body.
+      x-authorization-policy: connection-admin
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_version]
+              properties:
+                base_version: {type: string, pattern: '^[0-9a-f]{24}$'}
+                values: {type: object, additionalProperties: {type: [string, 'null'], maxLength: 64000}}
+                secrets: {type: object, additionalProperties: {type: [string, 'null'], maxLength: 64000}}
+                clear: {type: array, maxItems: 40, items: {type: string}}
+      responses:
+        '200':
+          description: Saved keys and the refreshed connection
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [saved, connection]
+                properties:
+                  saved: {type: object, description: 'system, changed, cleared, changed_labels, cleared_labels, event_id, applies'}
+                  connection: { $ref: '#/components/schemas/ConnectionDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503':
+          description: Secret store unavailable or not writable
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /connections/{systemId}/test:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionSystemId'
+    post:
+      tags: [Connections]
+      operationId: testConnection
+      summary: 연결 테스트 — 주소·연결·인증서·인증·권한을 단계별로 읽기 요청으로 확인(저장하지 않음)
+      description: |
+        Connection admins only. Optional values/secrets test what is on screen before saving. Only https; loopback,
+        link-local (instance metadata), multicast and reserved addresses are refused and redirects are not followed.
+        Each step says in plain words what failed and which field to fix. The outcome is kept in history.
+      x-authorization-policy: connection-admin
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                values: {type: object, additionalProperties: {type: [string, 'null']}}
+                secrets: {type: object, additionalProperties: {type: [string, 'null']}}
+      responses:
+        '200':
+          description: Test steps
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionTest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /connections/{systemId}/discover:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionSystemId'
+    post:
+      tags: [Connections]
+      operationId: discoverConnectionOptions
+      summary: 목록에서 고르기 — 연결된 시스템에서 리전·로그 그룹·저장소·기준선·프로젝트·보관소 목록을 읽어 옴
+      x-authorization-policy: connection-admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [list]
+              properties:
+                list:
+                  type: string
+                  enum: [aws_regions, aws_log_groups, aws_backup_resources, github_owners, github_repos, github_repo_names,
+                         netbox_contexts, netbox_tenants, dtrack_projects, azure_vaults, tenant_from_domain]
+                values: {type: object, additionalProperties: {type: [string, 'null']}}
+                secrets: {type: object, additionalProperties: {type: [string, 'null']}}
+                param: {type: string, maxLength: 253, description: tenant_from_domain의 회사 도메인}
+      responses:
+        '200':
+          description: Options to pick from (at most 200)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [system, list, options]
+                properties:
+                  system: {type: string}
+                  list: {type: string}
+                  options:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      required: [value, label]
+                      properties:
+                        value: {type: string}
+                        label: {type: string}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
 components:
   securitySchemes:
     iamIdentityCenterSession:
@@ -1610,6 +2198,14 @@ components:
       schema:
         type: string
         format: date-time
+    ConnectionSystemId:
+      name: systemId
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [aws, entra, github, wazuh, google_drive, netbox, scanner_reports, aws_backup, dependency_track, osm, scorecard,
+               azure_backup, thingsboard]
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2166,6 +2762,166 @@ components:
       description: Canonical resource or job URL
       schema: { type: string, format: uri-reference }
   schemas:
+    ConnectionStatus:
+      type: object
+      required: [code, label, missing, env_overrides]
+      properties:
+        code: {type: string, enum: [connected, partial, missing]}
+        label: {type: string}
+        missing: {type: array, items: {type: string}, description: 비어 있는 필수 칸 이름}
+        env_overrides: {type: array, items: {type: string}, description: 환경변수가 정해 화면에서 바꿀 수 없는 키}
+    ConnectionCard:
+      type: object
+      required: [id, name, technical, summary, order, needs, status, controls, control_count]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        technical: {type: string}
+        summary: {type: string}
+        order: {type: integer}
+        needs: {type: array, items: {type: string}}
+        status: { $ref: '#/components/schemas/ConnectionStatus' }
+        controls: {type: array, items: {type: string}}
+        control_count: {type: integer}
+        last_test: {type: [object, 'null'], description: 'outcome, at, actor'}
+        last_save: {type: [object, 'null'], description: 'at, actor'}
+    ConnectionList:
+      type: object
+      required: [can_manage, store, summary, systems]
+      properties:
+        can_manage: {type: boolean}
+        store: {type: object, description: 'label, available {security, wazuh}, writable (false when the deployment has no settings writer role: view and test only)'}
+        summary: {type: object, description: 'controls_total, controls_ready, connected, partial, missing, total, next {system, gain}'}
+        systems: {type: array, items: { $ref: '#/components/schemas/ConnectionCard' }}
+    ConnectionField:
+      type: object
+      required: [key, label, help, kind, required, advanced, source, configured, editable]
+      properties:
+        key: {type: string}
+        label: {type: string}
+        help: {type: string}
+        kind: {type: string, enum: [text, url, secret, number, pem, json, list, csv, generated]}
+        required: {type: boolean}
+        advanced: {type: boolean}
+        default: {type: string}
+        example: {type: string}
+        discover: {type: [string, 'null']}
+        one_of: {type: [string, 'null']}
+        deployment: {type: boolean}
+        group: {type: string}
+        source: {type: string, enum: [env, secret, default, unset]}
+        configured: {type: boolean}
+        editable: {type: boolean}
+        value: {type: [string, 'null'], description: 연동 관리자에게만, 비밀이 아닌 칸만}
+        hint: {type: string, description: 비밀 칸의 끝 네 글자(연동 관리자에게만)}
+    ConnectionDetail:
+      type: object
+      required: [system, can_manage, version, fields, prerequisites, permissions, docs, needs, controls, history, store]
+      properties:
+        system: { $ref: '#/components/schemas/ConnectionCard' }
+        can_manage: {type: boolean}
+        version: {type: string}
+        fields: {type: array, items: { $ref: '#/components/schemas/ConnectionField' }}
+        prerequisites: {type: array, items: {type: string}}
+        permissions: {type: array, items: {type: string}}
+        docs: {type: array, items: {type: object}}
+        needs: {type: array, items: {type: object}}
+        controls: {type: array, items: {type: object}}
+        history: {type: array, items: {type: object}}
+        store: {type: object}
+        aws: {type: [object, 'null'], description: 'role_name, external_id, trusted_principal, ready, quick_create_url, console_url, template_file, cli_command'}
+        google: {type: [object, 'null'], description: service_account_email}
+    ConnectionTest:
+      type: object
+      required: [system, outcome, steps, tested_at, unsaved]
+      properties:
+        system: {type: string}
+        outcome: {type: string, enum: [ok, warn, fail]}
+        tested_at: {type: string, format: date-time}
+        unsaved: {type: boolean}
+        steps:
+          type: array
+          items:
+            type: object
+            required: [id, label, status, message]
+            properties:
+              id: {type: string}
+              label: {type: string}
+              status: {type: string, enum: [ok, warn, fail, skip]}
+              message: {type: string}
+              hint: {type: string}
+              field: {type: [string, 'null']}
+    BuddyTerm:
+      type: object
+      description: 용어 풀이 한 항목. 사람이 쓴 용어 사전·원인 설명·GapZer0 가이드라인 주요 용어·설정 키 풀이에서만 온다(모델이 지어내지 않는다).
+      required: [id, term, plain]
+      properties:
+        id: {type: string, description: 'sys:netbox, cause:config_missing, set:NETBOX_API_TOKEN, guide:4 등'}
+        term: {type: string}
+        plain: {type: string, description: 처음 보는 사람이 바로 이해할 한두 문장}
+        url: {type: string, format: uri, description: 출처가 GapZer0 가이드라인일 때만}
+    BuddyGuide:
+      type: object
+      required: [instance_control_id, control, status, headline, problems, steps, verify, fix_locations, criteria, references, actions, freshness]
+      properties:
+        instance_control_id: {type: string}
+        control: {type: object}
+        status: {type: object, description: state (failed|inconclusive|blocked|passed|untested), label, assignee, can_execute}
+        headline: {type: string}
+        terms: {type: array, maxItems: 8, items: {$ref: '#/components/schemas/BuddyTerm'}, description: 이 길잡이에 나온 기술 용어 풀이}
+        problems:
+          type: array
+          items:
+            type: object
+            properties:
+              cause: {type: string, enum: [violation, config_missing, permission_denied, network_unreachable, source_stale, source_absent, evidence_missing, format_error, scope_incomplete, checklist_unchecked, evidence_rejected, evidence_expired, evidence_due, deadline_overdue, retest_due, exception_review, unknown]}
+              label: {type: string}
+              count: {type: integer}
+              rows: {type: array, items: {type: object}}
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              order: {type: integer}
+              text: {type: string}
+              origin: {type: string}
+              cause: {type: string}
+              location_key: {type: string, nullable: true}
+        verify: {type: object}
+        fix_locations: {type: array, items: {type: object}}
+        criteria: {type: array, items: {type: object}}
+        references: {type: array, items: {type: object}}
+        actions: {type: array, items: {type: object}}
+        change_note: {type: string}
+        freshness: {type: object}
+    BuddyFeed:
+      type: object
+      required: [scope, data_as_of, mood, headline, top_line, counts, items, effect, unavailable_sources, fingerprint]
+      properties:
+        scope: {type: string, enum: [mine, all]}
+        data_as_of: {type: string, format: date-time}
+        display_name: {type: string}
+        mood: {type: string, enum: [happy, normal, worried, sweat]}
+        headline: {type: string}
+        top_line: {type: string}
+        counts:
+          type: object
+          properties:
+            overdue: {type: integer}
+            failed: {type: integer}
+            retest: {type: integer}
+            soon: {type: integer}
+            review: {type: integer}
+            pending: {type: integer}
+            total: {type: integer}
+        items:
+          type: array
+          maxItems: 10
+          items: {type: object}
+        effect: {type: object}
+        unavailable_sources: {type: array, items: {type: string}}
+        fingerprint: {type: string}
     ExecutionPermissions:
       type: object
       additionalProperties: false

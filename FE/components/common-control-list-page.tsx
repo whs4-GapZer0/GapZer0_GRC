@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronDown, RotateCcw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import { FrameworkReleaseBadge, ReleaseHistory } from "@/components/framework-na
 import { CommonControlDetail } from "@/components/common-control-detail";
 import type { FrameworkRelease } from "@/lib/api-framework-service";
 import { sortFrameworkControls } from "@/lib/framework-order";
+import { announceBuddySelection } from "@/lib/buddy-context";
 
 const classes = { common: "Common", enhancement: "Enhancement", local: "Local" } as const;
 const classDescriptions = {
@@ -40,6 +41,12 @@ export function CommonControlListPage({ release }: { release: FrameworkRelease }
   const requested = params.get("control");
   const controls = useMemo(() => sortFrameworkControls(release.common_controls), [release.common_controls]);
   const active = controls.find(control => control.id === (selected ?? requested) || control.control_key === (selected ?? requested));
+  // 비서냥 reads the open control from here; only its key and title leave this page.
+  const activeKey = active?.control_key;
+  const activeTitle = active?.title;
+  useEffect(() => {
+    announceBuddySelection(activeKey ? { control_key: activeKey, title: activeTitle } : null);
+  }, [activeKey, activeTitle]);
   const validClass = Object.keys(classes).includes(selectedClass) ? selectedClass : "all";
   const activeMapping = mappingOptions.find(option => option.value !== "all" && option.value === mapping);
   const keyword = query.trim().toLowerCase();

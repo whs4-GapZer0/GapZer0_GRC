@@ -40,9 +40,11 @@ from gapzero.prowler.handlers import HANDLERS as PROWLER_HANDLERS
 from gapzero.retests.handlers import HANDLERS as RETEST_HANDLERS
 from gapzero.verification.handlers import HANDLERS as VERIFICATION_HANDLERS
 from gapzero.ai_assist.handlers import HANDLERS as AI_HANDLERS
+from gapzero.buddy.handlers import HANDLERS as BUDDY_HANDLERS
 from gapzero.assignments import HANDLERS as ASSIGNMENT_HANDLERS
 from gapzero.notifications import HANDLERS as NOTIFICATION_HANDLERS
 from gapzero.business_audit import HANDLERS as BUSINESS_AUDIT_HANDLERS
+from gapzero.connections.handlers import HANDLERS as CONNECTION_HANDLERS
 
 # operationId -> view function for PostgreSQL-backed operations. Add each area's
 # handlers here; unlisted operations stay 501 (the SAML guard still applies).
@@ -56,6 +58,8 @@ HANDLERS = {
     **RETEST_HANDLERS,
     **VERIFICATION_HANDLERS,
     **AI_HANDLERS,
+    **BUDDY_HANDLERS,
+    **CONNECTION_HANDLERS,
 }
 
 API_PREFIX = "/api/v1"
@@ -280,6 +284,10 @@ def create_app(
                 "AUTH_ALLOWED_EMAIL_DOMAINS",
                 "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS",
             )
+        ),
+        # 연동 관리자: emails or SAML subjects allowed to change connector settings.
+        CONNECTION_ADMINS=parse_csv(
+            (setting_value(app.config, "CONNECTION_ADMINS", "GAPZERO_CONNECTION_ADMINS") or "").replace("\n", ",")
         ),
     )
 

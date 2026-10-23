@@ -133,17 +133,55 @@ worker finds no running target outside the windows, so no snapshots are taken
 then.
 
 The EC2 public address changes after every stop/start. Do not attach an Elastic
-IP. The runtime uses IMDSv2 with a hop limit of two so Docker containers can
-obtain only the EC2 role's scoped credentials. The session-signing secret
-persists on the encrypted root volume for the host's lifetime and is never
-stored in the repository or GitHub Actions.
+IP. The runtime uses IMDSv2 with a hop limit of two so the API container (one
+bridge hop away) can obtain the EC2 role's scoped credentials. The
+session-signing secret persists on the encrypted root volume for the host's
+lifetime and is never stored in the repository or GitHub Actions.
 
-The deployment starts three containers on an internal Docker network:
+The deployment starts three containers on three Docker bridges:
 
-- `gapzero-grc`: the Node.js frontend;
+| Bridge | Members | Egress | Instance metadata |
+| --- | --- | --- | --- |
+| `gapzero-backend` (`gz-backend`) | API, migrations, snapshot worker | yes | yes |
+| `gapzero-web` (`gz-web`, internal) | API, frontend, proxy | none | no |
+| `gapzero-ingress` (`gz-ingress`) | proxy (published 80/443) | yes | no |
+
+- `gapzero-grc`: the Node.js frontend, on `gapzero-web` only (no AWS, no internet);
 - `gapzero-api`: the Flask API, reachable only through the proxy; and
 - `gapzero-proxy`: the public TLS endpoint. It forwards `/api/*` to Flask and
   all other requests to the frontend.
+
+`gapzero-imds-guard.service` adds a `GAPZERO-IMDS` chain to the mangle
+table's `PREROUTING` (a table Docker never edits): packets to 169.254.169.254
+are accepted only from `gz-backend` and dropped from every other bridge,
+including the default `bridge`. The unit runs before `docker.service` at boot
+and Docker requires it, so no container starts before the rule exists (and
+Docker does not start if the rule cannot be added). Rules are only added,
+never flushed. Each deployment then fails unless throwaway containers on
+`gapzero-ingress` and `bridge` and the frontend container cannot reach instance
+metadata and the API can obtain the role.
+
+### Connector settings writes (연동 설정)
+
+The EC2 role reads `gapzero/security-connectors` and `gapzero/wazuh-connector`
+and is explicitly denied every Secrets Manager write. A connection admin's save
+borrows `gapzero-connector-settings-writer` for 15 minutes (session name
+`gapzero-connection-save-*`, the admin's email as STS source identity, shown in
+CloudTrail) and adds one secret version with it; that role can do nothing
+else. Each connector secret also has a resource policy that refuses value
+changes from anyone except that writer, the Wazuh node (Wazuh secret only),
+IAM Identity Center roles and the account root (`ConnectorSecretOperatorPrincipalArn`,
+in both stacks, adds a break-glass principal). Operators can still change or
+remove the policies themselves. Set `ManageSecurityConnectorSecretPolicy=false`
+only while `gapzero/security-connectors` does not exist yet.
+
+IAM cannot tell the API process from other code running in the API or worker
+containers, and the source identity is whatever the caller asserts. If that code
+is compromised it can borrow the writer role under a made-up name. Set
+`ConnectorSecretChangeTopicArn` to an SNS topic (its policy must allow
+`events.amazonaws.com` to publish) to receive every connector secret value or
+policy change and compare it with the screen's history; earlier versions stay
+in Secrets Manager for rollback.
 
 ## Private Wazuh connector
 

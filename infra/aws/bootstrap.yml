@@ -56,6 +56,28 @@ Parameters:
       Immutable GitHub OIDC subject of the Trivy report jobs. They run in the
       gapzer0-report-publisher environment, so their token cannot satisfy the
       deployment role's branch subject and vice versa.
+  ManageSecurityConnectorSecretPolicy:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: >-
+      Attach the write lock (resource policy) to the existing gapzero/security-connectors
+      secret. Set 'false' only while that independently managed secret does not exist yet.
+  ConnectorSecretOperatorPrincipalArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional extra principal ARN (pattern) allowed to change connector secret values by hand,
+      e.g. a break-glass role. IAM Identity Center roles and the account root are always allowed.
+  ConnectorSecretChangeTopicArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional SNS topic that receives every change to a connector secret's value or policy
+      (from CloudTrail), to compare with the 연동 설정 history. The topic policy must allow
+      events.amazonaws.com to publish.
   WebInstanceAmiId:
     Type: AWS::EC2::Image::Id
     Default: ami-0870825cefcaafcc8
@@ -66,6 +88,9 @@ Parameters:
 Conditions:
   AllowDatabaseBootstrapAdminSecretAccess: !Equals [!Ref AllowDatabaseBootstrapAdminSecretAccess, 'true']
   HasChibboTargetReadRoleArn: !Not [!Equals [!Ref ChibboTargetReadRoleArn, '']]
+  ManageSecurityConnectorSecretPolicy: !Equals [!Ref ManageSecurityConnectorSecretPolicy, 'true']
+  HasConnectorSecretOperatorPrincipalArn: !Not [!Equals [!Ref ConnectorSecretOperatorPrincipalArn, '']]
+  HasConnectorSecretChangeTopicArn: !Not [!Equals [!Ref ConnectorSecretChangeTopicArn, '']]
 
 Resources:
   GitHubActionsOidcProvider:
@@ -460,6 +485,8 @@ Resources:
                     if [ ! -s /opt/gapzero/auth/session-secret ]; then umask 077; head -c 48 /dev/urandom | base64 | tr -d "\n" > /opt/gapzero/auth/session-secret; fi
                     write_deployment_value .allowed_subjects_b64 /opt/gapzero/auth/allowed-subjects
                     write_deployment_value .allowed_domains_b64 /opt/gapzero/auth/allowed-domains
+                    # 연동 관리자 is optional: an older configuration without the key means nobody may change connector settings.
+                    jq -r '.connection_admins_b64 // ""' <<< "$runtime_deployment_config" | base64 --decode > /opt/gapzero/auth/connection-admins
                     unset runtime_deployment_config
                     # Read the independently managed AI secret at deployment.
                     # SSM receives no key/config values; validation has no network.
@@ -470,25 +497,75 @@ Resources:
                     trap 'rm -f "$ai_runtime_env_file"' EXIT
                     aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id '${AIAssistConfigurationSecret}' --query SecretString --output text \
                       | docker run --rm -i --network none "$api_image" python ai_assist_runtime_env.py > "$ai_runtime_env_file"
-                    chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains
-                    chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains
-                    docker network inspect gapzero-network >/dev/null 2>&1 || docker network create gapzero-network
+                    chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains /opt/gapzero/auth/connection-admins
+                    chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains /opt/gapzero/auth/connection-admins
+                    # Three bridges, so only the API side can obtain the instance role:
+                    #   gapzero-backend (gz-backend): API, migrations, snapshot worker; egress and metadata allowed.
+                    #   gapzero-web (gz-web, internal): API <-> frontend <-> proxy; no egress at all.
+                    #   gapzero-ingress (gz-ingress): the proxy's published ports only; metadata refused.
+                    docker network inspect gapzero-backend >/dev/null 2>&1 || docker network create --driver bridge -o com.docker.network.bridge.name=gz-backend gapzero-backend
+                    docker network inspect gapzero-web >/dev/null 2>&1 || docker network create --driver bridge --internal -o com.docker.network.bridge.name=gz-web gapzero-web
+                    docker network inspect gapzero-ingress >/dev/null 2>&1 || docker network create --driver bridge -o com.docker.network.bridge.name=gz-ingress gapzero-ingress
+                    for bridge in gapzero-backend:gz-backend gapzero-web:gz-web gapzero-ingress:gz-ingress; do
+                      test "$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "${!bridge%%:*}")" = "${!bridge#*:}" \
+                        || { echo "Docker network ${!bridge%%:*} must use bridge ${!bridge#*:}; remove it and redeploy" >&2; exit 1; }
+                    done
+                    test "$(docker network inspect -f '{{.Internal}}' gapzero-web)" = true || { echo "gapzero-web must be an internal network" >&2; exit 1; }
+                    # Instance metadata (the instance role) is reachable from the backend bridge only.
+                    # The rule sits in the mangle table's PREROUTING, which Docker never touches, so it
+                    # does not depend on Docker's chains. Its unit runs before docker.service at boot
+                    # (no container starts before it) and rules are only added, never flushed.
+                    command -v iptables >/dev/null
+                    install -d -m 755 /usr/local/libexec
+                    printf '%s\n' '#!/bin/sh' 'set -eu' \
+                      'iptables -t mangle -N GAPZERO-IMDS 2>/dev/null || true' \
+                      'iptables -t mangle -C GAPZERO-IMDS -i gz-backend -j RETURN 2>/dev/null || iptables -t mangle -I GAPZERO-IMDS 1 -i gz-backend -j RETURN' \
+                      'iptables -t mangle -C GAPZERO-IMDS -j DROP 2>/dev/null || iptables -t mangle -A GAPZERO-IMDS -j DROP' \
+                      'iptables -t mangle -C PREROUTING -d 169.254.169.254/32 -j GAPZERO-IMDS 2>/dev/null || iptables -t mangle -I PREROUTING 1 -d 169.254.169.254/32 -j GAPZERO-IMDS' \
+                      'if command -v ip6tables >/dev/null 2>&1; then ip6tables -t mangle -C PREROUTING -d fd00:ec2::254/128 -j DROP 2>/dev/null || ip6tables -t mangle -I PREROUTING 1 -d fd00:ec2::254/128 -j DROP; fi' \
+                      > /usr/local/libexec/gapzero-imds-guard
+                    chmod 755 /usr/local/libexec/gapzero-imds-guard
+                    printf '%s\n' '[Unit]' 'Description=GapZer0: only the backend container bridge may reach instance metadata' 'DefaultDependencies=no' 'After=local-fs.target' 'Before=docker.service network-pre.target' 'Wants=network-pre.target' '' '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' 'ExecStart=/usr/local/libexec/gapzero-imds-guard' '' '[Install]' 'WantedBy=multi-user.target' 'RequiredBy=docker.service' > /etc/systemd/system/gapzero-imds-guard.service
+                    chmod 644 /etc/systemd/system/gapzero-imds-guard.service
+                    systemctl daemon-reload
+                    systemctl enable gapzero-imds-guard.service
+                    systemctl restart gapzero-imds-guard.service
                     case "$database_action" in
-                      bootstrap) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "DB_ADMIN_SECRET_ARN=$db_admin_secret_arn" "$api_image" python database.py bootstrap ;;
-                      migrate) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" "$api_image" python database.py migrate ;;
-                      inspect) docker run --rm --network gapzero-network -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" "$api_image" python database.py inspect ;;
+                      bootstrap) docker run --rm --network gapzero-backend -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "DB_ADMIN_SECRET_ARN=$db_admin_secret_arn" "$api_image" python database.py bootstrap ;;
+                      migrate) docker run --rm --network gapzero-backend -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" "$api_image" python database.py migrate ;;
+                      inspect) docker run --rm --network gapzero-backend -e "AWS_REGION=${AWS::Region}" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" "$api_image" python database.py inspect ;;
                       none) ;;
                       *) echo "Unsupported database action" >&2; exit 2 ;;
                     esac
                     docker rm -f gapzero-proxy || true
                     docker rm -f gapzero-grc || true
                     docker rm -f gapzero-api || true
-                    docker run -d --name gapzero-api --network gapzero-network --restart unless-stopped --env-file "$ai_runtime_env_file" -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
+                    docker create --name gapzero-api --network gapzero-backend --restart unless-stopped --env-file "$ai_runtime_env_file" -e "GAPZERO_CONNECTOR_WRITER_ROLE_ARN=${ConnectorSettingsWriterRole.Arn}" -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -e "GAPZERO_CONNECTION_ADMINS_FILE=/opt/gapzero/auth/connection-admins" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
+                    docker network connect gapzero-web gapzero-api
+                    docker start gapzero-api
                     rm -f "$ai_runtime_env_file"
                     trap - EXIT
-                    docker run -d --name gapzero-grc --network gapzero-network --restart unless-stopped "$app_image"
-                    docker run -d --name gapzero-proxy --network gapzero-network --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro "$proxy_image"
-                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-network -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e WAZUH_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
+                    # The frontend has no AWS or internet access: it only talks to the API over gapzero-web.
+                    docker run -d --name gapzero-grc --network gapzero-web --restart unless-stopped "$app_image"
+                    docker create --name gapzero-proxy --network gapzero-ingress --restart unless-stopped -p 80:80 -p 443:443 -v /opt/gapzero/tls:/etc/nginx/tls:ro "$proxy_image"
+                    docker network connect gapzero-web gapzero-proxy
+                    docker start gapzero-proxy
+                    docker network rm gapzero-network >/dev/null 2>&1 || true
+                    # Fail the deployment if the separation does not hold: the frontend must not reach
+                    # instance metadata, and the API must still obtain the instance role.
+                    # Exit 3 means "could not connect"; anything else (reached it, or the check itself failed) stops the deployment.
+                    # The ingress and default bridges have a gateway, so they show whether the metadata rule itself holds.
+                    metadata_probe="$(printf '%s\n' 'import sys, urllib.request as u, urllib.error as e' 'try:' ' u.urlopen(u.Request("http://169.254.169.254/latest/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}), timeout=3)' 'except e.HTTPError:' ' pass' 'except Exception:' ' sys.exit(3)' 'sys.exit(10)')"
+                    for network in gapzero-ingress bridge; do
+                      metadata_rc=0
+                      docker run --rm --network "$network" "$api_image" python -c "$metadata_probe" || metadata_rc=$?
+                      [ "$metadata_rc" = 3 ] || { echo "Metadata isolation check failed on $network (exit $metadata_rc)" >&2; exit 1; }
+                    done
+                    frontend_metadata=0
+                    docker exec gapzero-grc node -e "fetch('http://169.254.169.254/latest/api/token',{method:'PUT',headers:{'X-aws-ec2-metadata-token-ttl-seconds':'60'},signal:AbortSignal.timeout(3000)}).then(()=>process.exit(10),()=>process.exit(3))" || frontend_metadata=$?
+                    [ "$frontend_metadata" = 3 ] || { echo "Frontend metadata isolation check failed (exit $frontend_metadata)" >&2; exit 1; }
+                    for attempt in 1 2 3 4 5 6; do docker exec gapzero-api python -c "import boto3; boto3.client('sts', region_name='${AWS::Region}').get_caller_identity()" && break; [ "$attempt" = 6 ] && { echo "API container cannot obtain the instance role" >&2; exit 1; }; sleep 5; done
+                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-backend -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e WAZUH_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
                     printf %s "$snapshot_worker_unit" > /etc/systemd/system/gapzero-snapshot-worker.service
                     chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service
                     systemctl daemon-reload
@@ -594,10 +671,14 @@ Resources:
               - Sid: AssumeOnlyChibboPostureReadRole
                 Effect: Allow
                 Action: sts:AssumeRole
-                Resource: !If
-                  - HasChibboTargetReadRoleArn
-                  - !Ref ChibboTargetReadRoleArn
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
+                Resource:
+                  - !If
+                    - HasChibboTargetReadRoleArn
+                    - !Ref ChibboTargetReadRoleArn
+                    - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/GapZeroReadOnlyRole'
+                  # 연동 설정's one-click role: a fixed name in any account, and its trust policy
+                  # additionally requires GapZer0's External ID.
+                  - !Sub 'arn:${AWS::Partition}:iam::*:role/GapZer0Collector'
               - Sid: ReadAwsBackupContinuityState
                 Effect: Allow
                 Action:
@@ -644,6 +725,154 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'
+              - Sid: AssumeConnectorSettingsWriterOnSave
+                Effect: Allow
+                # 연동 설정 never writes with the instance role. On a connection
+                # admin's save the API borrows the writer role for 15 minutes,
+                # naming the admin as the source identity (kept in CloudTrail).
+                Action:
+                  - sts:AssumeRole
+                  - sts:SetSourceIdentity
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gapzero-connector-settings-writer'
+        - PolicyName: NeverChangeSecretsWithTheInstanceRole
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DenyEverySecretWrite
+                Effect: Deny
+                # Every container that can reach instance metadata gets this
+                # role, so it may read the secrets it needs and change none.
+                Action:
+                  - secretsmanager:PutSecretValue
+                  - secretsmanager:UpdateSecret
+                  - secretsmanager:UpdateSecretVersionStage
+                  - secretsmanager:RestoreSecret
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:PutResourcePolicy
+                  - secretsmanager:DeleteResourcePolicy
+                  - secretsmanager:RotateSecret
+                  - secretsmanager:CancelRotateSecret
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                  - secretsmanager:ReplicateSecretToRegions
+                  - secretsmanager:RemoveRegionsFromReplication
+                  - secretsmanager:StopReplicationToReplica
+                Resource: '*'
+
+  ConnectorSettingsWriterRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          The only workload identity that may add connector secret versions. The API borrows it
+          for one save, on behalf of a named connection admin; nothing else can assume it.
+    Properties:
+      RoleName: gapzero-connector-settings-writer
+      Description: GapZer0 connection settings save. Adds versions to the two connector secrets only.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyTheApiForANamedAdmin
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt WebRuntimeRole.Arn
+            Action: sts:AssumeRole
+            Condition:
+              StringLike:
+                sts:RoleSessionName: gapzero-connection-save-*
+                sts:SourceIdentity: '?*@?*'
+          - Sid: TheAdminIsRecordedAsSourceIdentity
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt WebRuntimeRole.Arn
+            Action: sts:SetSourceIdentity
+            Condition:
+              StringLike:
+                sts:SourceIdentity: '?*@?*'
+      Policies:
+        - PolicyName: AddConnectorSecretVersionsOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: PutConnectorSecretValues
+                Effect: Allow
+                Action: secretsmanager:PutSecretValue
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  SecurityConnectorSecretWriteLock:
+    Type: AWS::SecretsManager::ResourcePolicy
+    Condition: ManageSecurityConnectorSecretPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          Second lock on the independently managed connector secret: even if an identity
+          policy allowed it, only the settings writer, IAM Identity Center operators, the
+          account root and the optional break-glass principal may change its value.
+          Operators can still manage this policy itself. The stack never reads or writes the value.
+    Properties:
+      SecretId: gapzero/security-connectors
+      BlockPublicPolicy: true
+      ResourcePolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyTheSettingsWriterOrOperatorsChangeValues
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - secretsmanager:PutSecretValue
+              - secretsmanager:UpdateSecret
+              - secretsmanager:UpdateSecretVersionStage
+              - secretsmanager:RestoreSecret
+            Resource: '*'
+            Condition:
+              ArnNotLike:
+                aws:PrincipalArn:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gapzero-connector-settings-writer'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+                  - !If [HasConnectorSecretOperatorPrincipalArn, !Ref ConnectorSecretOperatorPrincipalArn, !Ref AWS::NoValue]
+
+  ConnectorSecretChangeAlert:
+    Type: AWS::Events::Rule
+    Condition: HasConnectorSecretChangeTopicArn
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          Detection for what IAM cannot prevent: code running in the API or a worker container could
+          borrow the writer role with a made-up admin name. Every value or policy change to a connector
+          secret is sent to the topic, so it can be matched against the screen's history.
+    Properties:
+      Description: Connector secret value or policy changed (compare with GapZer0 connection settings history)
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.secretsmanager
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventSource:
+            - secretsmanager.amazonaws.com
+          eventName:
+            - PutSecretValue
+            - UpdateSecret
+            - UpdateSecretVersionStage
+            - RestoreSecret
+            - PutResourcePolicy
+            - DeleteResourcePolicy
+          requestParameters:
+            secretId:
+              - wildcard: '*gapzero/security-connectors*'
+              - wildcard: '*gapzero/wazuh-connector*'
+      Targets:
+        - Id: connector-secret-change
+          Arn: !Ref ConnectorSecretChangeTopicArn
 
   WebInstanceProfile:
     Type: AWS::IAM::InstanceProfile
