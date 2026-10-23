@@ -38,9 +38,10 @@ CAUSE_ORDER = ("config_missing", "permission_denied", "network_unreachable", "so
 SETTING_RANK = ("URL", "TOKEN", "KEY", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET", "TENANT_ID", "REGION", "ROLE_ARN")
 
 
-# How a final digit or Latin letter is read aloud: 0 영, 1 일, 3 삼, 6 육, 7 칠, 8 팔 and L 엘, M 엠, N 엔, R 알 end in a
-# consonant ("IAM-C-03은", "CVE-2017-10271을"); the rest do not ("SNS-C-02는", "NVD를").
-_FINAL_READING = set("013678lmnrLMNR")
+# How a final digit or Latin letter is read aloud: 0 영, 1 일, 3 삼, 6 육, 7 칠, 8 팔 and L 엘, M 엠, N 엔 end in a
+# consonant ("IAM-C-03은", "CVE-2017-10271을", "Control을"); the rest do not ("SNS-C-02는", "NVD를"). A final r is
+# left out: words like Prowler, Docker, Scanner are read without one ("Prowler를").
+_FINAL_READING = set("013678lmnLMN")
 
 
 def josa(word: str, with_final: str, without_final: str) -> str:

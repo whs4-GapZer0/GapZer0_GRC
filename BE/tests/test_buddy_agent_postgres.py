@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from buddy_demo import ACTOR, COLLEAGUE, seed_scenario
+from gapzero.errors import ApiProblem
 from gapzero.buddy.drafts import DraftWriter
 from gapzero.buddy.signals import PostgresBuddyReader
 from gapzero.buddy.agent.store import RunStore
@@ -155,6 +156,28 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         self.assertEqual(text.count("IAM-C-03 퇴사자 계정 비활성화"), 1, text)
         self.assertEqual(text.count("건 있어요."), 2, text)
 
+    def test_long_requests_are_shortened_after_masking(self):
+        # Cutting before masking left the start of an identifier the masker no longer recognises ("alice" of an
+        # e-mail address, "10.20" of an IP). Each identifier here straddles the 500-character memory cut.
+        memory = [{"role": "person", "content": "가" * 492 + " " + identifier + " 끝"}
+                  for identifier in ("alice.kim@chibbo-hr.co.kr", "10.20.30.44", "arn:aws:iam::123456789012:role/Admin")]
+        seen = []
+
+        def look(payload):
+            seen.append(json.dumps(payload["memory"], ensure_ascii=False))
+            return answer("기록을 확인했어요.")
+        self.enable_ai(ScriptedModel([look]))
+        from gapzero.buddy.agent import runner
+        with patch.object(runner.AgentRun, "_fit", lambda self, _memory, focus, remaining, budget:
+                          self._payload(memory, focus, remaining, 160)):
+            self.run_agent("기록 알려줘")
+        for fragment in ("alice", "10.20", "123456", "chibbo"):
+            self.assertNotIn(fragment, seen[0])
+        self.assertNotRegex(seen[0], r"⟦[A-Z0-9]*\"")  # no token cut in half
+        masker = runner.Masker([], [])
+        observation = runner.clean(masker.mask_obj({"summary": "나" * 150 + " 10.20.30.44 서버"}), 160)
+        self.assertNotIn("10.2", observation["summary"])
+
     def test_model_loop_does_not_repeat_a_read_or_overrun_its_tool_budget(self):
         repeat = ScriptedModel([tool("work_queue", filter="overdue"), tool("work_queue", filter="overdue"),
                                 answer("기한이 지난 일부터 보면 돼요.")])
@@ -163,6 +186,21 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         self.assertEqual(run["answer"]["mode"], "llm", run["answer"])
         self.assertEqual([step["tool"] for step in run["steps"] if step["kind"] == "tool"], ["work_queue"])  # read once
         self.assertIn("already read as r1", json.dumps(repeat.payloads[-1][1]["observations"], ensure_ascii=False))
+        # A read that failed may be tried again; only a successful one is "already read".
+        flaky = {"calls": 0}
+        from gapzero.buddy.agent.tools import Toolbox
+        original = Toolbox.connection_health
+
+        def once_down(toolbox, instance_id=""):
+            flaky["calls"] += 1
+            if flaky["calls"] == 1:
+                raise ApiProblem(503, "BUDDY_DB_UNAVAILABLE", "잠시 읽을 수 없어요.")
+            return original(toolbox, instance_id)
+        retry = ScriptedModel([tool("connection_health"), tool("connection_health"), answer("연결 상태를 다시 읽었어요.")])
+        self.enable_ai(retry)
+        with patch.object(Toolbox, "connection_health", once_down):
+            self.run_agent("연결 상태 알려줘")
+        self.assertEqual(flaky["calls"], 2)
         greedy = ScriptedModel([tool("guideline_search", query=f"질문 {index}") for index in range(6)])
         self.enable_ai(greedy)
         run = self.run_agent("가이드라인 계속 찾아 줘")
@@ -193,7 +231,19 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         unknown = self.enable_ai(Metered([tool("work_queue", filter="all"), answer("오늘은 첫 번째 일부터 보면 돼요.")],
                                          [{"input_tokens": 3000, "output_tokens": 100}, None]))
         self.run_agent("오늘 뭐부터 하면 돼?")
-        unknown.settle.assert_not_called()  # a call without reported usage keeps the whole reservation
+        # A call without reported usage keeps one whole call's worst case (32000 + 2000); calls never made cost nothing.
+        self.assertEqual(unknown.settle.call_args.args[2:], (3100 + 34000, 425 + 5000))
+
+        class Down:
+            last_usage = None
+
+            def generate_structured(self, settings, **kwargs):
+                raise ApiProblem(503, "AI_PROVIDER_UNAVAILABLE", "timeout")
+
+        outage = self.enable_ai(Down())
+        run = self.run_agent("오늘 뭐부터 하면 돼?")
+        self.assertEqual(run["answer"]["note"], "AI 응답을 받지 못해 규칙으로 마무리했어요.")
+        self.assertEqual(outage.settle.call_args.args[2:], (34000, 5000))  # an outage holds one call, not six
 
     def test_rule_agent_prepares_the_requested_draft_and_nothing_changes(self):
         with self.fixture.factory() as db:

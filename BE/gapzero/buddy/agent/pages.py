@@ -44,6 +44,19 @@ def kst_date(value: Any) -> str | None:
     return (moment - timedelta(seconds=1)).astimezone(KST).strftime("%Y-%m-%d")
 
 
+# Deadline-like instants in page records; the model gets the Seoul day each one is due instead of a UTC timestamp.
+INSTANT_KEYS = {"due_at", "edge", "expires_at", "review_at", "retest_due_at"}
+
+
+def dates_kst(value: Any) -> Any:
+    if isinstance(value, list):
+        return [dates_kst(item) for item in value]
+    if isinstance(value, dict):
+        return {key: (kst_date(item) or item) if key in INSTANT_KEYS and isinstance(item, str) else dates_kst(item)
+                for key, item in value.items() if key != "due_date_kst"}
+    return value
+
+
 PAGES = {"overview", "control", "instance", "instances", "evidence", "audit_package", "internal_management", "improvements",
          "catalog", "catalog_control", "other"}
 ID12 = re.compile(r"^[0-9]{12}$")
@@ -209,8 +222,7 @@ class PageReader:
         feed = self.feed("mine")
         counts = feed.get("counts") or {}
         brief["records"]["queue"] = [{"id": item["id"], "kind": item["kind_label"], "control": item["control"]["key"], "title": item["title"],
-                                       "reasons": item["reasons"], "due_at": item.get("due_at"),
-                                       "due_date_kst": kst_date(item.get("due_at")), "href": item["href"]} for item in feed.get("items", [])[:5]]
+                                       "reasons": item["reasons"], "due_at": item.get("due_at"), "href": item["href"]} for item in feed.get("items", [])[:5]]
         parts = [f"{label} {counts.get(key, 0)}건" for key, label in (("overdue", "기한 초과"), ("failed", "판정 기다리는 실패"),
                                                                     ("retest", "재시험 대기"), ("soon", "기한·만료 임박")) if counts.get(key)]
         self._fact(brief, "내 담당: " + (", ".join(parts) if parts else "급한 일이 없어요"), "fail" if counts.get("overdue") else "neutral")
@@ -414,8 +426,7 @@ class PageReader:
                ORDER BY edge LIMIT 5""", (instances, now))
         exceptions = cursor.fetchall()
         brief["records"].update({
-            "overdue": [{"issue_id": r["id"], "control": r["control_key"], "title": r["title"], "due_at": _iso(r["due_at"]),
-                         "due_date_kst": kst_date(r["due_at"])} for r in overdue[:8]],
+            "overdue": [{"issue_id": r["id"], "control": r["control_key"], "title": r["title"], "due_at": _iso(r["due_at"])} for r in overdue[:8]],
             "retest": [{"issue_id": r["id"], "control": r["control_key"], "title": r["title"], "status": r["status"]} for r in retest[:8]],
             "exceptions": [{"exception_id": r["id"], "control": r["control_key"], "edge": _iso(r["edge"])} for r in exceptions],
         })

@@ -28,7 +28,8 @@ EVIDENCE = re.compile(r"증적|증거")
 TODAY = re.compile(r"뭐부터|오늘|우선|할 일|급한|먼저")
 URGENT = re.compile(r"급해|급한|먼저|우선")
 GUIDE = re.compile(r"가이드|뜻|뭐야|무엇|용어|어떻게|방법|기준|이행|차이")
-GREETING = re.compile(r"^\s*(?:안녕|하이|헬로|반가워|반갑|고마워|고맙|감사|hi\b|hello\b)", re.IGNORECASE)
+# "감사" alone is an audit and "하이" starts 하이브리드: only the thanking forms and real greetings count.
+GREETING = re.compile(r"^\s*(?:안녕|헬로|반가워|반갑|고마워|고맙|감사(?:합니다|해요|해)|하이(?:\s|$|~|!)|hi\b|hello\b)", re.IGNORECASE)
 DRAFT = re.compile(r"초안|등록해|요청해|만들어|넘겨|예외")
 WHY = re.compile(r"왜|원인|이유|실패")
 FIND = re.compile(r"(어떤|무슨|어느|관련(된)?|해당(하는)?)\s*통제|통제\s*(번호|가 뭐|는 뭐)")
@@ -77,7 +78,8 @@ def plan(question: str, context: dict[str, Any], brief: dict[str, Any] | None, f
     on_record = bool(context.get("instance_control_id"))
     if not keys and not on_record and HERE.search(text) and context.get("control_key"):
         keys = [context["control_key"]]
-    referred = not keys and not on_record and bool(REFER.search(text)) and bool(focus)
+    own_subject = bool(TODAY.search(text) or DUE.search(text) or CONNECTION.search(text))  # "아까 그거 말고 오늘 할 일 알려줘"
+    referred = not keys and not on_record and bool(REFER.search(text)) and bool(focus) and not own_subject
     if referred:
         keys = focus[:1]  # "아까 그거": the control the last answers were about
     publics = PUBLIC.findall(text)[:2]
@@ -224,12 +226,15 @@ def _rank_line(guides: list[dict[str, Any]], queue: list[Any]) -> str | None:
         for item in (record.observation.model or {}).get("items") or []:
             if item.get("control") and item["control"] not in ranks:
                 ranks[item["control"]] = int(item.get("rank") or 0)
-    keys = [view["control"] for view in guides]
+    keys = list(dict.fromkeys(view["control"] for view in guides))
     known = [key for key in keys if key in ranks]
     if len(known) < 2:
         missing = [key for key in keys if key not in ranks]
         if missing and known:
             return f"오늘 할 일 순서로는 {glossary.josa(known[0], '이', '가')} 먼저예요({ranks[known[0]]}위). {', '.join(missing)}에는 지금 걸린 할 일이 없어요."
+        if missing:
+            return (f"{glossary.josa(' · '.join(missing), '은', '는')} 지금 오늘 할 일에 걸린 항목이 없어서 순서로는 비교할 수 없어요. "
+                    "위의 상태를 보고 판정이 나쁜 쪽부터 보면 돼요.")
         return None
     known.sort(key=lambda key: ranks[key])
     return (f"오늘 할 일 순서로는 {glossary.josa(known[0], '이', '가')} {ranks[known[0]]}위, {known[1]} {ranks[known[1]]}위라서 "
@@ -249,21 +254,33 @@ def answer(question: str, recorded: list[Any], brief: dict[str, Any] | None) -> 
     evidence_question = _evidence_question(question or "")
     guides = [record.observation.model for record in read if record.tool == "control_guide"]
     queue = [record for record in read if record.tool == "work_queue"]
-    compare = len(guides) >= 2
+    compare = len({view["control"] for view in guides}) >= 2
     for record in recorded:
         if record.observation is not None:
             continue
         key = record.args.get("control_key")
         if record.tool == "control_guide" and key and "not in the person's instances" in (record.error or ""):
             lines.append(f"{glossary.josa(key, '은', '는')} 내가 볼 수 있는 인스턴스에 없는 통제라서 길잡이는 열 수 없어요.")
+        elif record.tool == "prepare_draft" and getattr(record, "failure", "unavailable") == "unavailable":
+            lines.append(f"초안을 준비하지 못했어요. {record.error or '잠시 뒤 다시 시도해 주세요.'}".strip())
         elif getattr(record, "failure", "unavailable") == "unavailable" and not any("읽지 못했어요" in line for line in lines):
             lines.append("기록 하나를 읽지 못했어요. 잠시 뒤 다시 물어봐 주세요.")
     if is_greeting(question):
         return INTRO, INTRO_NEXT
     if EXCEPTION_HOWTO.search(question or "") and not guides:
         return EXCEPTION_HELP, (brief or {}).get("suggestions", [])[:2]
+    written: set[Any] = set()
     for record in read:
         view = record.observation.model
+        # Each record is written once, however often it was read: after a model run falls back here, the model's
+        # reads and the rule plan's reads can cover the same control, guideline question or identifier.
+        if record.tool == "guideline_search" and not (view.get("passages") or []):
+            continue
+        same = {"control_guide": view.get("control"), "public_lookup": view.get("id"),
+                "prepare_draft": (view.get("kind"), view.get("control"))}.get(record.tool, "")
+        if (record.tool, same) in written:
+            continue
+        written.add((record.tool, same))
         if record.tool == "page_context":
             facts = view.get("facts") or []
             # The screen's own facts are the answer only when nothing more specific was read.
@@ -339,7 +356,7 @@ def answer(question: str, recorded: list[Any], brief: dict[str, Any] | None) -> 
             lines.append(f"{view['control']} {glossary.josa(view['title'], '을', '를')} 준비했어요. 내용을 확인하고 승인해야 등록되고, 그 전에는 아무것도 바뀌지 않아요.")
     if compare and not queue:
         lines.append("어느 쪽이 먼저인지는 기한과 위험도로 정한 오늘 할 일 순서를 보면 돼요.")
-    if DRAFT.search(question or "") and "prepare_draft" not in tools:
+    if DRAFT.search(question or "") and not any(record.tool == "prepare_draft" for record in recorded):
         wanted = wanted_draft(question)
         if wanted and guides:
             keys = ", ".join(view["control"] for view in guides)

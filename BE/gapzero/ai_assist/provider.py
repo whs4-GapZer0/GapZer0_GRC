@@ -2,6 +2,7 @@
 import json
 import socket
 import ssl
+import threading
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
@@ -136,8 +137,18 @@ class OpenAIResponsesProvider:
     def __init__(self, *, diagnostics=False):
         self.diagnostics = diagnostics
         self.last_diagnostic = None
-        # Token counts of the last completed call as the provider reported them (never the text), or None.
-        self.last_usage = None
+        self._calls = threading.local()
+
+    @property
+    def last_usage(self):
+        """Token counts of this thread's last completed call as the provider reported them (never the text), or None.
+
+        Per thread, so runs that share one provider (the local demo server) never read each other's usage."""
+        return getattr(self._calls, "usage", None)
+
+    @last_usage.setter
+    def last_usage(self, value):
+        self._calls.usage = value
 
     @staticmethod
     def body(settings, sections):

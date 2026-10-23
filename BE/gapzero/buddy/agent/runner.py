@@ -35,7 +35,7 @@ from .. import glossary, guards
 from . import rules
 from .masking import TOKEN, Masker
 from .store import RunStore
-from .tools import Observation, ToolError, Toolbox
+from .tools import Observation, ToolError, Toolbox, ToolUnavailable
 
 LOG = logging.getLogger("gapzero.buddy")
 KST = timezone(timedelta(hours=9))
@@ -47,11 +47,12 @@ AGENT_INPUT_BYTES = 32000
 MAX_ANSWER = 1800
 MAX_TERMS = 6
 # Citation marks some models write into the text itself ("citepage", "【r1.1】", "[근거: …]"); citations belong in `cite`.
-CITE_MARKS = re.compile(r"\s*(?:【[^】]{0,40}】|\[(?:근거|출처|source)[^\]]{0,60}\]|\(\s*cite[^)]{0,40}\)"
+CITE_MARKS = re.compile(r"[ \t]*(?:【[^】]{0,40}】|\[(?:근거|출처|source)[^\]]{0,60}\]|\(\s*cite[^)]{0,40}\)"
                         r"|(?<![A-Za-z])cite(?:page|turn\w*|_\w+)|(?<![A-Za-z])turn\d+(?:search|view|fetch|news)\d+)", re.IGNORECASE)
 VERDICT = re.compile(r"준수(하고|합니다|해요|함|하고 있)|적합(합니다|해요|함|으로 판정)|합격|인증\s*(완료|획득)|감사\s*통과|문제\s*(없|이\s*없)|이상\s*없|안전합니다")
 URL = re.compile(r"https?://|www\.", re.IGNORECASE)
 NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+PARTIAL_TOKEN = re.compile(r"⟦[A-Z0-9]{0,11}$")  # a mask token cut in half at the end of a shortened string
 # Why the rules answered instead of the model, said under the answer. The common case (AI not switched on) says so too,
 # so a rule answer is never mistaken for the agent's normal behaviour.
 AI_OFF_NOTES = {
@@ -157,10 +158,14 @@ def output_schema(tool_names: list[str]) -> dict[str, Any]:
 
 
 def clean(value: Any, limit: int = 600) -> Any:
-    """Observation data: instruction-like sentences removed, strings bounded, nesting kept."""
+    """Observation data: instruction-like sentences removed, strings bounded, nesting kept.
+
+    Give it text that is already masked: cutting first would leave the start of an internal name
+    ("alice" of an e-mail address, "10.2" of an IP) that the masker no longer recognises.
+    """
     if isinstance(value, str):
         text, _ = guards.redact_instructions(guards.normalize(value))
-        return text[:limit]
+        return PARTIAL_TOKEN.sub("", text[:limit])
     if isinstance(value, list):
         return [clean(item, limit) for item in value[:12]]
     if isinstance(value, dict):
@@ -209,6 +214,9 @@ class AgentRun:
                 "ref": ref, "args": args, "sources": observation.sources[:8],
                 "proposal": observation.proposal is not None,
             })
+        except ToolUnavailable as error:
+            record = Recorded(ref, tool, args, None, str(error)[:200], "unavailable")
+            self.step("tool", f"{self.toolbox.tools[tool].title}: {str(error)[:80]}", tool, {"ref": ref, "args": args, "error": str(error)[:200]})
         except ToolError as error:
             record = Recorded(ref, tool, args, None, str(error)[:200], "invalid")
             self.step("tool", f"{self.toolbox.tools[tool].title if tool in self.toolbox.tools else tool}: 확인하지 못했어요", tool,
@@ -332,17 +340,20 @@ class AgentRun:
                 pass
 
     def _settle(self, settings: Any, key: str) -> None:
-        """Bring the run's reservation down to the tokens the provider reported, when it reported every call.
+        """Bring the run's reservation down to what it can have cost.
 
-        A call that failed or returned no usage may still have been charged, so then the full reservation stays.
+        A call the provider reported counts as reported. A call that failed or reported nothing may still have
+        been charged, so it keeps a whole call's worst case. Calls the run never made cost nothing, so a run
+        that stops early (an answer after two calls, or a provider outage on the first) frees the rest.
         """
         settle = getattr(self.usage, "settle", None)
-        if not callable(settle) or not self.model_calls or len(self.spent) != self.model_calls:
+        if not callable(settle):
             return
-        tokens_in = sum(item["input_tokens"] for item in self.spent)
-        tokens_out = sum(item["output_tokens"] for item in self.spent)
-        cost = (Decimal(tokens_in) * max(settings.input_rate, settings.cache_write_rate)
-                + Decimal(tokens_out) * settings.output_rate).to_integral_value(rounding=ROUND_CEILING)
+        unknown = self.model_calls - len(self.spent)
+        rate_in = max(settings.input_rate, settings.cache_write_rate)
+        tokens_in = sum(item["input_tokens"] for item in self.spent) + unknown * settings.input_bytes
+        tokens_out = sum(item["output_tokens"] for item in self.spent) + unknown * settings.output_tokens
+        cost = (Decimal(tokens_in) * rate_in + Decimal(tokens_out) * settings.output_rate).to_integral_value(rounding=ROUND_CEILING)
         settle(self.principal["actor_id"], key, tokens_in + tokens_out, int(cost))
 
     def _fit(self, memory: list[dict[str, Any]], focus: list[str], remaining: int, budget: int) -> dict[str, Any]:
@@ -366,7 +377,7 @@ class AgentRun:
         for record in self.recorded:
             entry: dict[str, Any] = {"ref": record.ref, "tool": record.tool, "args": mask(record.args)}
             if record.observation:
-                entry["result"] = mask(clean(record.observation.model, limit))
+                entry["result"] = clean(mask(record.observation.model), limit)
                 entry["sources"] = [{"id": f"{record.ref}.{index}", "label": mask(source.get("label", ""))}
                                     for index, source in enumerate(record.observation.sources, start=1)]
                 entry["has_draft"] = record.observation.proposal is not None
@@ -383,7 +394,7 @@ class AgentRun:
         return {
             "today": today.strftime("%Y-%m-%d") + " " + "월화수목금토일"[today.weekday()] + "요일",
             "page": page,
-            "memory": [{"role": item["role"], "text": mask(item["content"][:500])} for item in memory[-6:]],
+            "memory": [{"role": item["role"], "text": clean(mask(item["content"]), 500)} for item in memory[-6:]],
             "focus": focus, "question": question, "tools": self.toolbox.describe(),
             "observations": observations, "remaining_tool_calls": remaining,
             "glossary": [{"id": entry["id"], "term": entry["term"], "plain": entry["plain"]} for entry in current],
@@ -420,7 +431,8 @@ class AgentRun:
                     self.recorded.append(Recorded(f"r{len(self.recorded) + 1}", action["tool"], {}, None, "args must be a JSON object", "model"))
                     continue
                 args = {key: self.masker.unmask(value) if isinstance(value, str) else value for key, value in args.items()}
-                earlier = next((record for record in self.recorded if record.tool == action["tool"] and record.args == args), None)
+                earlier = next((record for record in self.recorded
+                                if record.tool == action["tool"] and record.args == args and record.observation is not None), None)
                 if earlier is not None:
                     # The same read twice adds nothing; point the model at what it already has.
                     self.recorded.append(Recorded(f"r{len(self.recorded) + 1}", action["tool"], args, None,
@@ -452,7 +464,7 @@ class AgentRun:
         parts += [self.masker.mask(fact["text"]) for fact in brief.get("facts", [])]
         for record in self.recorded:
             if record.observation:
-                parts.append(json.dumps(self.masker.mask_obj(clean(record.observation.model)), ensure_ascii=False))
+                parts.append(json.dumps(clean(self.masker.mask_obj(record.observation.model)), ensure_ascii=False))
         parts += [entry["plain"] for entry in self.offered_terms.values()]
         return " ".join(parts)
 
@@ -475,14 +487,18 @@ class AgentRun:
         if self.masker.unknown_tokens(masked):
             return None, "unknown_token"
         known = self._known_text()
-        for number in NUMBER.findall(TOKEN.sub(" ", masked)):
+        plain = TOKEN.sub(" ", masked)
+        for match in NUMBER.finditer(plain):
+            number = match.group(0)
             if len(number) <= 2 and number.isdigit() and int(number) <= 12:
                 continue  # list numbering and small counts that the steps show anyway
             if number not in known:
-                return None, "unread_number"
+                # Logged without the number itself: its length and the unit after it (일, 월, 건, %) are enough to tune.
+                return None, f"unread_number(len={len(number)}, unit={plain[match.end():match.end() + 1].strip() or '-'})"
         follow_ups = []
         for item in action.get("next") or []:
-            if isinstance(item, str) and 2 <= len(item) <= 60 and not URL.search(item) and not self.masker.unknown_tokens(item):
+            if (isinstance(item, str) and 2 <= len(item) <= 60 and not URL.search(item) and not VERDICT.search(item)
+                    and not self.masker.unknown_tokens(item)):
                 follow_ups.append(self.masker.unmask(item))
         refs = [ref for ref in action.get("proposals") or [] if isinstance(ref, str)]
         cite = [ref for ref in action.get("cite") or [] if isinstance(ref, str)]

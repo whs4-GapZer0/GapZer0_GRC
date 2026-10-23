@@ -32,6 +32,10 @@ class ToolError(ValueError):
     """Bad arguments from the model: reported back to it as an observation, never raised to the person."""
 
 
+class ToolUnavailable(ToolError):
+    """The record exists in principle but could not be read or prepared just now (the reason is a person-facing detail)."""
+
+
 @dataclass
 class Observation:
     label: str
@@ -96,7 +100,7 @@ class Toolbox:
         brief = self.deps["page"](self.page_context)
         label = f"이 화면({brief.get('title') or '현재 화면'})을 읽었어요"
         return Observation(label=label[:120], model={"page": brief["page"], "title": brief["title"], "facts": [f["text"] for f in brief["facts"]],
-                                                     "records": brief["records"]},
+                                                     "records": pages.dates_kst(brief["records"])},
                            sources=[{"label": fact["text"][:60], "href": fact["href"]} for fact in brief["facts"] if fact.get("href")][:6]
                            + [{"label": source["label"], "url": source["url"]} for source in brief.get("sources") or []])
 
@@ -153,7 +157,7 @@ class Toolbox:
         try:
             guide = self.deps["guide"](control_id)
         except ApiProblem as problem:
-            raise ToolError(problem.detail) from None
+            raise ToolUnavailable(problem.detail) from None
         key = guide["control"]["key"]
         view = {
             "control": key, "title": guide["control"]["title"], "instance": guide["control"]["instance_name"],
@@ -225,7 +229,7 @@ class Toolbox:
         try:
             draft = self.deps["draft"](kind, target_id)
         except ApiProblem as problem:
-            raise ToolError(problem.detail) from None
+            raise ToolUnavailable(problem.detail) from None
         view = {"kind": kind, "control": draft["control"]["key"], "title": draft["title"], "summary": draft["summary"],
                 "can_execute": draft["can_execute"], "assignee": draft["assignee"]["display_name"]}
         return Observation(label=f"{draft['control']['key']} {glossary.josa(draft['title'], '을', '를')} 준비했어요(승인 전에는 아무것도 바뀌지 않아요)", model=view,
