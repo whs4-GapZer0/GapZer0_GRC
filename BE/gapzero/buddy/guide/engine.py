@@ -436,10 +436,11 @@ def _status(data: dict[str, Any], principal: dict[str, Any]) -> dict[str, Any]:
 
 
 def _headline(control: dict[str, Any], status: dict[str, Any], groups: list[dict[str, Any]]) -> str:
+    key, state = glossary.josa(control["control_key"], "은", "는"), glossary.josa(status["label"], "이에요", "예요")
     if not groups:
-        return f"{control['control_key']}은(는) 지금 {status['label']}이에요. 아래 통과 조건을 계속 지키면 돼요."
+        return f"{key} 지금 {state}. 아래 통과 조건을 계속 지키면 돼요."
     parts = [f"{group['label']} {group['count']}건" for group in groups[:3]]
-    return f"{control['control_key']}은(는) {', '.join(parts)} 때문에 {status['label']}이에요."
+    return f"{key} {', '.join(parts)} 때문에 {state}."
 
 
 def _actions(data: dict[str, Any], groups: list[dict[str, Any]], status: dict[str, Any]) -> list[dict[str, Any]]:

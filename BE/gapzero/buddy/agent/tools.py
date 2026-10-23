@@ -23,6 +23,9 @@ CONTROL_KEY = re.compile(r"^[A-Z]{3}-[CEL]-[0-9]{2}$")
 ID12 = re.compile(r"^[0-9]{12}$")
 DRAFT_KINDS = ("issue_from_alert", "exception_from_alert", "issue_start", "retest_request", "evidence_request")
 QUEUE_FILTERS = ("all", "overdue", "due_soon", "failures", "evidence", "reviews", "retest")
+# The filters in the person's words: shown in the visible steps and the rule answers instead of the filter names.
+QUEUE_PLAIN = {"all": "할 일", "overdue": "기한이 지난 일", "due_soon": "기한이 다가오는 일", "retest": "재시험할 일",
+               "failures": "아직 원인을 정하지 않은 실패", "evidence": "증적 할 일", "reviews": "검토할 일"}
 
 
 class ToolError(ValueError):
@@ -109,10 +112,10 @@ class Toolbox:
         items = [item for item in feed.get("items", []) if kinds(item["kind"])]
         view = [{"ref": item["id"], "rank": item["rank"], "kind": item["kind_label"], "control": item["control"]["key"],
                  "instance_control_id": item["control"]["id"], "title": item["title"], "reasons": item["reasons"],
-                 "due_at": item.get("due_at"), "severity": item.get("severity"), "mine": item["assigned_to_me"],
+                 "due_date_kst": pages.kst_date(item.get("due_at")), "severity": item.get("severity"), "mine": item["assigned_to_me"],
                  "drafts": [f"{a['draft']}:{a['target_id']}" for a in item["actions"] if a["type"] == "draft"]} for item in items[:8]]
-        return Observation(label=f"할 일 {len(items)}건을 확인했어요" + ("" if filter == "all" else f"({filter})"),
-                           model={"counts": feed.get("counts"), "items": view},
+        return Observation(label=f"{QUEUE_PLAIN[filter]} {len(items)}건을 확인했어요" + (" (모두 보기)" if scope == "all" else ""),
+                           model={"filter": filter, "total": len(items), "counts": feed.get("counts"), "items": view},
                            sources=[{"label": f"{item['control']['key']} {item['title']}"[:60], "href": item["href"]} for item in items[:6]],
                            focus=[item["control"]["key"] for item in items[:3] if item["control"]["key"]])
 
@@ -177,7 +180,7 @@ class Toolbox:
         if not query and not key:
             raise ToolError("query or control_key required")
         hits = guideline.search(query or key or "", control_key=key, limit=5)
-        view = [{"title": hit["title"], "section": hit["section"], "text": hit["text"][:500]} for hit in hits]
+        view = [{"title": hit["title"], "section": hit["section"], "control": hit["control"] or "", "text": hit["text"][:500]} for hit in hits]
         return Observation(label=f"가이드라인에서 {len(hits)}곳을 찾았어요" + (f"({key})" if key else ""), model={"passages": view},
                            sources=[{"label": hit["title"][:60], "url": hit["url"]} for hit in hits],
                            focus=[hit["control"] for hit in hits[:2] if hit["control"]])
@@ -211,7 +214,7 @@ class Toolbox:
             view["cvss"], view["kev"] = facts.get("score"), bool(facts.get("kev"))
         sources = [{"label": f"{result.get('source_label') or 'NVD'} {result.get('id') or id}", "url": result["page"]}] if result.get("page") else []
         sent = (result.get("outbound") or {}).get("sent")
-        label = f"공개 정보 {result.get('id') or id}를 찾았어요" if found else f"{id} 공개 정보: {result.get('message') or result.get('status')}"
+        label = f"공개 정보 {glossary.josa(result.get('id') or id, '을', '를')} 찾았어요" if found else f"{id} 공개 정보: {result.get('message') or result.get('status')}"
         if sent:
             label += f" · 밖으로 보낸 것: {sent}"
         return Observation(label=label[:160], model=view, sources=sources)
@@ -225,7 +228,7 @@ class Toolbox:
             raise ToolError(problem.detail) from None
         view = {"kind": kind, "control": draft["control"]["key"], "title": draft["title"], "summary": draft["summary"],
                 "can_execute": draft["can_execute"], "assignee": draft["assignee"]["display_name"]}
-        return Observation(label=f"{draft['control']['key']} {draft['title']}을 준비했어요(승인 전에는 아무것도 바뀌지 않아요)", model=view,
+        return Observation(label=f"{draft['control']['key']} {glossary.josa(draft['title'], '을', '를')} 준비했어요(승인 전에는 아무것도 바뀌지 않아요)", model=view,
                            proposal=draft, focus=[draft["control"]["key"]])
 
 

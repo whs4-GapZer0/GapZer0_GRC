@@ -47,6 +47,7 @@ def plain(markdown: str) -> str:
     text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
     text = re.sub(r"`([^`]+)`", r"\1", text)
     text = re.sub(r"<[^>]{1,200}>", " ", text)
+    text = re.sub(r"(?m)^\s*\{:[^}]*\}\s*$", "", text)  # kramdown attribute lines
     text = re.sub(r"[ \t]+", " ", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 

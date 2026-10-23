@@ -132,6 +132,69 @@ class BuddyAgentPostgresTest(unittest.TestCase):
         terms = self.run_agent("Control Class가 뭐야?")
         self.assertTrue(any(source.get("url", "").startswith("https://docs.whs4-gapzer0.kro.kr/terms/") for source in terms["answer"]["citations"]))
 
+    def test_rule_answer_says_why_ai_is_off_and_never_repeats_itself(self):
+        from gapzero.buddy.agent.runner import AI_OFF_NOTES
+        # The reported screen: a person with no work asks about deadlines while AI is not switched on.
+        self.fixture.app.config.update(AI_ENABLED="false")
+        self.principal["instance_ids"] = []
+        run = self.run_agent("이번 주 기한 있는 거 있어?")
+        self.assertEqual(run["answer"]["text"], "기한이 지난 일이나 기한이 다가오는 일은 지금 없어요.")
+        labels = [step["label"] for step in run["steps"]]
+        self.assertEqual(labels[:3], ["계획: 기한 지난 일 확인 → 기한이 다가오는 일 확인", "기한이 지난 일 0건을 확인했어요",
+                                      "기한이 다가오는 일 0건을 확인했어요"])
+        self.assertEqual(run["answer"]["note"], AI_OFF_NOTES["AI_DISABLED"])
+        self.fixture.app.config.update(AI_ENABLED="true", AI_DATA_POLICY_APPROVED="false")
+        self.assertEqual(self.run_agent("오늘 뭐부터 하면 돼?")["answer"]["note"], AI_OFF_NOTES["AI_DATA_POLICY_NOT_APPROVED"])
+        self.fixture.app.config.update(CONFIG, AI_API_KEY="")
+        self.assertEqual(self.run_agent("오늘 뭐부터 하면 돼?")["answer"]["note"], AI_OFF_NOTES["AI_NOT_CONFIGURED"])
+        # With work, each item is listed once and overdue work comes first.
+        self.principal["instance_ids"] = [self.instance]
+        self.fixture.app.config.update(AI_ENABLED="false")
+        text = self.run_agent("이번 주 기한 정리해 줘")["answer"]["text"]
+        self.assertTrue(text.startswith("기한이 지난 일이 "), text)
+        self.assertEqual(text.count("IAM-C-03 퇴사자 계정 비활성화"), 1, text)
+        self.assertEqual(text.count("건 있어요."), 2, text)
+
+    def test_model_loop_does_not_repeat_a_read_or_overrun_its_tool_budget(self):
+        repeat = ScriptedModel([tool("work_queue", filter="overdue"), tool("work_queue", filter="overdue"),
+                                answer("기한이 지난 일부터 보면 돼요.")])
+        self.enable_ai(repeat)
+        run = self.run_agent("기한 지난 거 있어?")
+        self.assertEqual(run["answer"]["mode"], "llm", run["answer"])
+        self.assertEqual([step["tool"] for step in run["steps"] if step["kind"] == "tool"], ["work_queue"])  # read once
+        self.assertIn("already read as r1", json.dumps(repeat.payloads[-1][1]["observations"], ensure_ascii=False))
+        greedy = ScriptedModel([tool("guideline_search", query=f"질문 {index}") for index in range(6)])
+        self.enable_ai(greedy)
+        run = self.run_agent("가이드라인 계속 찾아 줘")
+        self.assertEqual(run["answer"]["mode"], "rules")
+        self.assertEqual(run["answer"]["note"], "AI가 정해진 횟수 안에 답하지 못해 규칙으로 정리했어요.")
+        self.assertNotIn("읽지 못했어요", run["answer"]["text"])
+
+    def test_reservation_is_settled_to_reported_usage_only_when_every_call_reported(self):
+        class Metered(ScriptedModel):
+            def __init__(self, outputs, usage):
+                super().__init__(outputs)
+                self.usage = list(usage)
+                self.last_usage = None
+
+            def generate_structured(self, settings, **kwargs):
+                self.last_usage = self.usage.pop(0)
+                return super().generate_structured(settings, **kwargs)
+
+        usage = self.enable_ai(Metered([tool("work_queue", filter="all"), answer("오늘은 첫 번째 일부터 보면 돼요.")],
+                                       [{"input_tokens": 3000, "output_tokens": 100}, {"input_tokens": 5000, "output_tokens": 300}]))
+        self.assertEqual(self.run_agent("오늘 뭐부터 하면 돼?")["answer"]["mode"], "llm")
+        actor, key, tokens, micro_usd = usage.settle.call_args.args
+        self.assertEqual((actor, tokens), (ACTOR, 8400))
+        self.assertEqual(micro_usd, 1200)  # 8000 × 0.125 (the higher of input and cache-write rates) + 400 × 0.5
+        self.assertEqual(usage.settle.call_args.args[1], usage.reserve.call_args.args[1])
+        reserved = usage.reserve.call_args.args[4]
+        self.assertEqual((reserved.input_bytes, reserved.output_tokens), (32000 * 6, 2000 * 6))
+        unknown = self.enable_ai(Metered([tool("work_queue", filter="all"), answer("오늘은 첫 번째 일부터 보면 돼요.")],
+                                         [{"input_tokens": 3000, "output_tokens": 100}, None]))
+        self.run_agent("오늘 뭐부터 하면 돼?")
+        unknown.settle.assert_not_called()  # a call without reported usage keeps the whole reservation
+
     def test_rule_agent_prepares_the_requested_draft_and_nothing_changes(self):
         with self.fixture.factory() as db:
             before = db.execute("SELECT count(*) FROM workflow.exceptions").fetchone()[0]

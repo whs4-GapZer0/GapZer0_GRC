@@ -23,6 +23,27 @@ from .. import glossary
 from ..guideline import search as guideline
 
 KST = timezone(timedelta(hours=9))
+
+
+def kst_date(value: Any) -> str | None:
+    """A stored deadline as the last Seoul calendar day it is due ("2026-10-28"), never a UTC timestamp.
+
+    Deadlines are instants: the screens save a due date as 23:59:59 in Seoul, and an evidence version valid
+    until 10-28 is due at 10-29 00:00 in Seoul. One second before the instant is the day it is due on.
+    """
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value:
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return (moment - timedelta(seconds=1)).astimezone(KST).strftime("%Y-%m-%d")
+
+
 PAGES = {"overview", "control", "instance", "instances", "evidence", "audit_package", "internal_management", "improvements",
          "catalog", "catalog_control", "other"}
 ID12 = re.compile(r"^[0-9]{12}$")
@@ -188,7 +209,8 @@ class PageReader:
         feed = self.feed("mine")
         counts = feed.get("counts") or {}
         brief["records"]["queue"] = [{"id": item["id"], "kind": item["kind_label"], "control": item["control"]["key"], "title": item["title"],
-                                       "reasons": item["reasons"], "due_at": item.get("due_at"), "href": item["href"]} for item in feed.get("items", [])[:5]]
+                                       "reasons": item["reasons"], "due_at": item.get("due_at"),
+                                       "due_date_kst": kst_date(item.get("due_at")), "href": item["href"]} for item in feed.get("items", [])[:5]]
         parts = [f"{label} {counts.get(key, 0)}건" for key, label in (("overdue", "기한 초과"), ("failed", "판정 기다리는 실패"),
                                                                     ("retest", "재시험 대기"), ("soon", "기한·만료 임박")) if counts.get(key)]
         self._fact(brief, "내 담당: " + (", ".join(parts) if parts else "급한 일이 없어요"), "fail" if counts.get("overdue") else "neutral")
@@ -392,7 +414,8 @@ class PageReader:
                ORDER BY edge LIMIT 5""", (instances, now))
         exceptions = cursor.fetchall()
         brief["records"].update({
-            "overdue": [{"issue_id": r["id"], "control": r["control_key"], "title": r["title"], "due_at": _iso(r["due_at"])} for r in overdue[:8]],
+            "overdue": [{"issue_id": r["id"], "control": r["control_key"], "title": r["title"], "due_at": _iso(r["due_at"]),
+                         "due_date_kst": kst_date(r["due_at"])} for r in overdue[:8]],
             "retest": [{"issue_id": r["id"], "control": r["control_key"], "title": r["title"], "status": r["status"]} for r in retest[:8]],
             "exceptions": [{"exception_id": r["id"], "control": r["control_key"], "edge": _iso(r["edge"])} for r in exceptions],
         })

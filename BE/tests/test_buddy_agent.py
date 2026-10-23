@@ -45,7 +45,92 @@ class RulePlannerTest(unittest.TestCase):
         self.assertEqual(self.tools("아까 그거 이 화면 기준으로", {"page": "overview"}, None, ["IAM-C-03"])[0][0], "page_context")
 
 
+    def test_control_keys_and_identifiers_with_a_korean_particle_are_recognised(self):
+        self.assertIn(("control_guide", {"control_key": "IAM-C-03"}), self.tools("IAM-C-03은 왜 실패했어?"))
+        both = self.tools("TVM-C-01이랑 IAM-C-03 중에 뭐가 더 급해?")
+        self.assertIn(("control_guide", {"control_key": "TVM-C-01"}), both)
+        self.assertIn(("control_guide", {"control_key": "IAM-C-03"}), both)
+        self.assertIn(("work_queue", {"filter": "all"}), both)  # the queue order answers which comes first
+        cve = self.tools("CVE-2017-10271을 어떻게 막아?")
+        self.assertIn(("public_lookup", {"id": "cve:CVE-2017-10271"}), cve)
+        self.assertNotIn("guideline_search", [tool for tool, _ in cve])  # 어떻게 + CVE is the public record, not a guideline passage
+
+    def test_greetings_references_and_deadlines_get_their_own_plans(self):
+        self.assertEqual(self.tools("안녕"), [("page_context", {})])
+        self.assertIn(("control_guide", {"control_key": "IAM-C-03"}), self.tools("아까 그거 다시 쉽게 설명해 줘", focus=["IAM-C-03"]))
+        due = self.tools("이번 주 기한 있는 거 있어?")
+        self.assertEqual(due, [("work_queue", {"filter": "overdue"}), ("work_queue", {"filter": "due_soon"})])
+        self.assertEqual(self.tools("곧 만료되는 증적 있어?"), [("work_queue", {"filter": "evidence"})])
+        self.assertIn(("find_controls", {"query": "퇴사자 계정 정리는 어떤 통제야?"}), self.tools("퇴사자 계정 정리는 어떤 통제야?"))
+        labels = [step["label"] for step in rules.plan("이번 주 기한 있는 거 있어?", {"page": "overview"}, None, [])]
+        self.assertEqual(labels, ["기한 지난 일 확인", "기한이 다가오는 일 확인"])
+
+
+def recorded(tool, model, **args):
+    from gapzero.buddy.agent.runner import Recorded
+    from gapzero.buddy.agent.tools import Observation
+    return Recorded("r1", tool, args, Observation(label="", model=model))
+
+
+def queue_item(ref, control, title, reason):
+    return {"ref": ref, "rank": int(ref), "control": control, "title": title, "reasons": [reason], "drafts": []}
+
+
+class RuleAnswerTest(unittest.TestCase):
+    def test_two_empty_deadline_reads_are_said_once(self):
+        # The screenshot: 기한 확인 → 기한 지난 일 확인, both empty, answered "지금 챙길 일은 없어요." twice.
+        text, follow = rules.answer("이번 주 기한 있는 거 있어?", [
+            recorded("work_queue", {"filter": "overdue", "total": 0, "items": []}, filter="overdue"),
+            recorded("work_queue", {"filter": "due_soon", "total": 0, "items": []}, filter="due_soon"),
+        ], {"suggestions": ["오늘 뭐부터 하면 돼?"]})
+        self.assertEqual(text, "기한이 지난 일이나 기한이 다가오는 일은 지금 없어요.")
+        self.assertEqual(follow, ["오늘 뭐부터 하면 돼?"])
+        empty, _ = rules.answer("오늘 뭐부터 하면 돼?", [recorded("work_queue", {"total": 0, "items": []}, filter="all")], None)
+        self.assertEqual(empty, "지금 챙길 일은 없어요.")
+
+    def test_deadline_reads_become_one_block_overdue_first_each_item_once(self):
+        due = [queue_item("3", "SNS-C-01", "SSH 포트 외부 개방 차단", "재시험 기한 D-1")]
+        overdue = [queue_item("1", "IAM-C-03", "퇴사자 계정 비활성화", "기한 3일 초과")]
+        text, follow = rules.answer("이번 주 기한 정리해 줘", [
+            recorded("work_queue", {"total": 1, "items": due}, filter="due_soon"),
+            recorded("work_queue", {"total": 1, "items": overdue}, filter="overdue"),
+        ], None)
+        self.assertEqual(text.splitlines(), [
+            "기한이 지난 일이 1건 있어요.", "- IAM-C-03 퇴사자 계정 비활성화: 기한 3일 초과",
+            "기한이 다가오는 일이 1건 있어요.", "- SNS-C-01 SSH 포트 외부 개방 차단: 재시험 기한 D-1",
+        ])
+        self.assertEqual(follow, ["IAM-C-03 어떻게 고쳐?"])
+        half, _ = rules.answer("기한 지난 일 있어?", [
+            recorded("work_queue", {"total": 0, "items": []}, filter="overdue"),
+            recorded("work_queue", {"total": 1, "items": due}, filter="due_soon"),
+        ], None)
+        self.assertTrue(half.startswith("기한이 지난 일은 없어요.\n기한이 다가오는 일이 1건 있어요."), half)
+        self.assertEqual(half.count("SNS-C-01"), 1)
+
+    def test_greeting_and_certification_questions(self):
+        text, follow = rules.answer("안녕", [recorded("page_context", {"facts": ["사실"], "title": "운영 개요"})], None)
+        self.assertTrue(text.startswith("안녕하세요, 비서냥이에요."), text)
+        self.assertEqual(follow, rules.INTRO_NEXT)
+        verdict, _ = rules.answer("이 일 끝내면 ISMS-P 인증 통과할 수 있어?", [recorded("work_queue", {"total": 0, "items": []}, filter="all")], None)
+        self.assertTrue(verdict.startswith("인증 심사를 통과할지는 제가 판단할 수 없어요."), verdict)
+
+    def test_korean_particles_follow_how_the_word_is_read(self):
+        from gapzero.buddy import glossary
+        self.assertEqual(glossary.josa("IAM-C-03", "은", "는"), "IAM-C-03은")
+        self.assertEqual(glossary.josa("SNS-C-02", "은", "는"), "SNS-C-02는")
+        self.assertEqual(glossary.josa("CVE-2017-10271", "을", "를"), "CVE-2017-10271을")
+        self.assertEqual(glossary.josa("NVD", "을", "를"), "NVD를")
+        self.assertEqual(glossary.josa("개선 필요", "이에요", "예요"), "개선 필요예요")
+        self.assertEqual(rules.excerpt("가. " * 10 + "업무 편의를 위해 필요 이상의 권한을 주지 않습니다.", 40), ("가. " * 10).strip())
+
+
 class PageContextTest(unittest.TestCase):
+    def test_deadlines_reach_the_model_as_the_seoul_day_they_are_due(self):
+        self.assertEqual(pages.kst_date("2026-10-28T14:59:59+00:00"), "2026-10-28")  # saved as 23:59:59 in Seoul
+        self.assertEqual(pages.kst_date("2026-10-28T15:00:00+00:00"), "2026-10-28")  # evidence valid until 10-28
+        self.assertEqual(pages.kst_date("2026-10-29T03:00:00+00:00"), "2026-10-29")
+        self.assertIsNone(pages.kst_date("not a date"))
+
     def test_only_known_keys_with_strict_formats_survive(self):
         cleaned = pages.clean_context({"page": "control", "instance_control_id": "090001000001", "evidence_id": "1; drop",
                                        "control_key": "iam-c-03", "tab": "test", "title": " 제목 ", "extra": "x"})

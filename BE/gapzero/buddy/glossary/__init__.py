@@ -38,18 +38,23 @@ CAUSE_ORDER = ("config_missing", "permission_denied", "network_unreachable", "so
 SETTING_RANK = ("URL", "TOKEN", "KEY", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET", "TENANT_ID", "REGION", "ROLE_ARN")
 
 
+# How a final digit or Latin letter is read aloud: 0 영, 1 일, 3 삼, 6 육, 7 칠, 8 팔 and L 엘, M 엠, N 엔, R 알 end in a
+# consonant ("IAM-C-03은", "CVE-2017-10271을"); the rest do not ("SNS-C-02는", "NVD를").
+_FINAL_READING = set("013678lmnrLMNR")
+
+
 def josa(word: str, with_final: str, without_final: str) -> str:
-    """Korean particle after a word: 을/를, 이/가, 은/는, 과/와. Non-Hangul endings are read as having no final consonant."""
+    """Korean particle after a word: 을/를, 이/가, 은/는, 과/와, 이에요/예요. Digits and Latin letters are read aloud."""
     last = word.rstrip(" )")[-1:] if word else ""
     if "가" <= last <= "힣":
         return word + (with_final if (ord(last) - 0xAC00) % 28 else without_final)
-    return word + without_final
+    return word + (with_final if last in _FINAL_READING else without_final)
 
 
 def _first_sentences(text: str, limit: int = 180) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     out = ""
-    for sentence in re.split(r"(?<=[.다요])\s+", text):
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
         if out and len(out) + len(sentence) + 1 > limit:
             break
         out = f"{out} {sentence}".strip()
