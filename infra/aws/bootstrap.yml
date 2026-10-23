@@ -713,12 +713,16 @@ Resources:
                     # New copies are protected by this bucket's versioning;
                     # remove stale foreign IDs so restored evidence resolves
                     # to those new current objects instead of a non-existent
-                    # version in the previous account. Do this while the API
-                    # is stopped: a dump-created immutability trigger protects
-                    # later application writes, but must not block this
-                    # one-time cross-account recovery rewrite. Transactional
-                    # trigger re-enablement means an error rolls it back too.
-                    docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --set ON_ERROR_STOP=1 --command "BEGIN; ALTER TABLE evidence.evidence_versions DISABLE TRIGGER USER; UPDATE evidence.evidence_versions SET metadata=COALESCE(metadata,'{}'::jsonb)-'storage_version_id' WHERE storage_reference IS NOT NULL AND metadata ? 'storage_version_id'; ALTER TABLE evidence.evidence_versions ENABLE TRIGGER USER; COMMIT;"
+                    # version in the previous account. Archived Trivy reports
+                    # remain under the recovery prefix because only the
+                    # dedicated scanner may write its live paths; remap those
+                    # references to the preserved objects. Do this while the
+                    # API is stopped: a dump-created immutability trigger
+                    # protects later application writes, but must not block
+                    # this one-time cross-account recovery rewrite.
+                    # Transactional trigger re-enablement means an error rolls
+                    # it back too.
+                    docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --set ON_ERROR_STOP=1 --command "BEGIN; ALTER TABLE evidence.evidence_versions DISABLE TRIGGER USER; UPDATE evidence.evidence_versions SET metadata=COALESCE(metadata,'{}'::jsonb)-'storage_version_id', storage_reference=CASE WHEN storage_reference LIKE 'evidence/trivy/%' THEN '$restore_prefix/source-trivy/' || substring(storage_reference FROM length('evidence/trivy/') + 1) ELSE storage_reference END WHERE storage_reference IS NOT NULL AND (metadata ? 'storage_version_id' OR storage_reference LIKE 'evidence/trivy/%'); ALTER TABLE evidence.evidence_versions ENABLE TRIGGER USER; COMMIT;"
 
                     docker start gapzero-api >/dev/null
                     api_stopped=false
@@ -728,7 +732,7 @@ Resources:
                     [ "$restored_instances" = "$expected_instances" ] || { echo 'RDS restore verification did not find the expected five instances.' >&2; exit 1; }
                     stored_evidence_count="$(docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT count(*) FROM evidence.evidence_versions WHERE storage_reference IS NOT NULL;")"
                     [ "$stored_evidence_count" -gt 0 ] || { echo 'RDS restore verification found no stored evidence references.' >&2; exit 1; }
-                    aws s3api head-object --bucket "$evidence_bucket" --key evidence/trivy/eol/latest.json >/dev/null
+                    aws s3api head-object --bucket "$evidence_bucket" --key "$restore_prefix/source-trivy/eol/latest.json" >/dev/null
                     printf 'Restored instance IDs and names:\n%s\nStored evidence references: %s\n' "$restored_instances" "$stored_evidence_count"
 
                     # This is a real, read-only Test & Review run. Missing
