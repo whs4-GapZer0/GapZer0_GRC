@@ -535,3 +535,75 @@ jobs:
             echo "::warning::Could not stop gapzero-web after deployment. Check that gapzero-github-deploy has ec2:StopInstances (infra/aws/bootstrap.yml). It stays running until the next scheduled stop."
             echo "- WARNING: could not stop gapzero-web; it stays running until the next scheduled stop." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  schedules:
+    name: Restore cost and collection schedules
+    needs: deploy
+    if: github.event_name == 'push' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Assume the GitHub OIDC deployment role
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: arn:aws:iam::302795276649:role/gapzero-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve the only instance the schedules may control
+        id: resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          instance_id="$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=${EC2_NAME_TAG}" \
+                      'Name=instance-state-name,Values=pending,running,stopping,stopped' \
+            --query 'Reservations[].Instances[].InstanceId | [0]' \
+            --output text)"
+          test -n "$instance_id" && test "$instance_id" != None
+          echo "instance_id=$instance_id" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the operating-hours schedules
+        env:
+          INSTANCE_ID: ${{ steps.resources.outputs.instance_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws cloudformation deploy \
+            --stack-name gapzero-cost-scheduler \
+            --template-file infra/aws/cost-scheduler.yml \
+            --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
+            --s3-prefix temporary/cloudformation-templates/cost-scheduler \
+            --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides "WebInstanceId=$INSTANCE_ID"
+
+      - name: Deploy the due-collection scheduler
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws cloudformation deploy \
+            --stack-name gapzero-live-verification-scheduler \
+            --template-file infra/aws/snapshot-scheduler.yml \
+            --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
+            --s3-prefix temporary/cloudformation-templates/live-verification-scheduler \
+            --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides 'ScheduleState=ENABLED'
+
+      - name: Publish schedule summary
+        shell: bash
+        run: |
+          {
+            echo '### GapZer0 schedules restored'
+            echo
+            echo '- `gapzero-web`: starts at 09:00 and 21:00 KST, stops at 13:00 and 00:00 KST.'
+            echo '- Live verification: starts only during those windows, every 15 minutes from :15; the worker collects only controls that are due.'
+          } >> "$GITHUB_STEP_SUMMARY"

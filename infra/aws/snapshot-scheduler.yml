@@ -106,10 +106,15 @@ Resources:
     Properties:
       Name: gapzero-live-verification-snapshot-worker-every-15-minutes
       GroupName: !Ref SnapshotWorkerScheduleGroup
-      Description: Starts the GapZer0 snapshot worker; the application decides which controls are due.
+      Description: Starts the GapZer0 snapshot worker during GRC operating hours; the application decides which controls are due.
       FlexibleTimeWindow:
         Mode: 'OFF'
-      ScheduleExpression: rate(15 minutes)
+      # Run only after the web instance has had time to boot in each of the
+      # cost-controlled operating windows: 09:15-12:45 and 21:15-23:45 KST.
+      # Per-control timing stays in the database; this merely wakes the
+      # worker often enough to process controls that are actually due.
+      ScheduleExpression: cron(15/15 9-12,21-23 ? * * *)
+      ScheduleExpressionTimezone: Asia/Seoul
       State: !Ref ScheduleState
       Target:
         Arn: arn:aws:scheduler:::aws-sdk:ssm:sendCommand

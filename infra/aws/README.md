@@ -145,16 +145,17 @@ on with `aws s3control put-public-access-block` (see the remediation runbook).
 
 `snapshot-scheduler.yml` moves the periodic live-verification trigger out of
 the EC2 host. It creates one EventBridge Scheduler schedule that calls a fixed
-SSM Command document every 15 minutes. The application remains the source of
-truth for which controls are due. The schedule can reach only EC2 instances
+SSM Command document every 15 minutes during the operating windows (from :15
+through :45). The application remains the source of truth for which controls
+are due, so a wake-up does not make every control collect. The schedule can reach only EC2 instances
 tagged `GapZer0SnapshotScheduler=true`; the bootstrap template applies that
-tag to `gapzero-web`. Deploy the scheduler stack with `ScheduleState=DISABLED`,
-validate its SSM document once, then update it with `ScheduleState=ENABLED` and
-disable the legacy systemd timer. The Scheduler payload contains no credentials
-or output-destination settings: Systems Manager retains command execution
-metadata, and the worker records verification snapshots as application
-evidence. Failed Scheduler deliveries go to its dedicated encrypted SQS
-dead-letter queue.
+tag to `gapzero-web`. The main-branch deployment updates it with
+`ScheduleState=ENABLED` after the app deploy and disables no host timer because
+the worker has no periodic systemd timer. The Scheduler payload contains no
+credentials or output-destination settings: Systems Manager retains command
+execution metadata, and the worker records verification snapshots as
+application evidence. Failed Scheduler deliveries go to its dedicated
+encrypted SQS dead-letter queue.
 
 Create the stack in `ap-northeast-2` with the default repository and `main`
 branch parameters. The workflow starts the EC2 instance and RDS instance when
@@ -163,11 +164,11 @@ explicit operational action.
 
 ### Operating hours
 
-To control infrastructure cost, the GRC team runs `gapzero-web` and the lab
-instances only from 09:00 to 13:00 and from 21:00 to 24:00 KST (decided
-2026-10-06). Two EventBridge Scheduler schedules in the `gapzero-cost-saving`
-group enforce this. They were created with the AWS CLI and are not yet in a
-CloudFormation template (security review I-3):
+To control infrastructure cost, the GRC team runs `gapzero-web` only from
+09:00 to 13:00 and from 21:00 to 24:00 KST (decided 2026-10-06). Two
+EventBridge Scheduler schedules in the `gapzero-cost-saving` group enforce
+this. They are managed by `cost-scheduler.yml` and are updated after each
+successful main-branch app deployment:
 
 | Schedule | Expression (Asia/Seoul) | Action |
 | --- | --- | --- |
