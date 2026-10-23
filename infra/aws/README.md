@@ -3,17 +3,18 @@
 `bootstrap.yml` creates the Seoul-region MVP infrastructure used by the GitHub
 workflow:
 
-- `gapzero-web`: Amazon Linux 2023 `t3.micro`, HTTP only, no SSH ingress.
+- `gapzero-web`: Amazon Linux 2023 `t3.small`, HTTP only, no SSH ingress.
 - `gapzero-rds`: private, single-AZ PostgreSQL `db.t3.micro`, 20 GiB gp3.
   Its RDS-managed administrator secret is used only for a one-time database
   bootstrap; normal API runtime access is an app-only secret. Deletion
-  protection is on, automated backups are kept for 7 days, and the
-  `gapzero-rds-daily` AWS Backup plan keeps a daily recovery point for 35 days
-  in `gapzero-backup-vault` (07:00 KST, outside the RDS automated backup
-  window). The vault's access policy denies manual deletion and a governance
-  vault lock keeps every point for at least 7 days; an administrator can
-  still remove both, so restrict `backup:DeleteBackupVaultLockConfiguration`
-  and `backup:PutBackupVaultAccessPolicy`.
+  protection is on and automated backups are kept for 1 day in this free-tier
+  account. Set
+  `EnableExtendedRdsBackups=true` only when a 35-day daily AWS Backup plan is
+  required: it creates `gapzero-backup-vault` and incurs additional backup
+  storage charges. Its access policy denies manual deletion and a governance
+  vault lock keeps every point for at least 7 days; an administrator can still
+  remove both, so restrict `backup:DeleteBackupVaultLockConfiguration` and
+  `backup:PutBackupVaultAccessPolicy`.
   Application and migration connections verify the server certificate
   (`sslmode=verify-full`) against the bundled ap-northeast-2 RDS root CAs in
   `BE/certs/`.
@@ -31,9 +32,13 @@ workflow:
   authorization allowlist values. GitHub Actions writes a new encrypted
   version from its protected secrets; EC2 reads it directly. SSM Run Command
   payloads carry only this secret's ARN, never configuration values.
-- `gapzero/ai-assist`: independently operator-managed AI API key and spending
-  configuration, initially disabled. The EC2 role reads it; GitHub deployment
-  never writes it. Only the API receives a validated temporary env file.
+- `gapzero/ai-assist`: optional independently operator-managed AI API key and
+  spending configuration. This stack never creates the secret, so a disabled
+  AI feature has no Secrets Manager charge. After local synthetic validation
+  and internal data approval, an operator may create the secret; the EC2 role
+  then reads it while GitHub deployment never writes it. Otherwise the runtime
+  supplies a generated disabled configuration. Only the API receives a
+  validated temporary env file.
   Hong Seokhyeon manages the OpenAI key and billing; the AWS operator manages
   server configuration and deployment. See the
   [AI connection guide](../../docs/ai-api-connection-guide.md) for local synthetic
@@ -47,6 +52,7 @@ Release gate: apply the `bootstrap.yml` update and verify the deployment secret,
 the fixed SSM document, and the GitHub role policy before merging a workflow
 that references them. A main-branch deployment then writes the current protected
 configuration to Secrets Manager before invoking the document.
+
 - `gapzero-grc`: immutable-tag ECR repository. The deployment workflow stores
   the frontend, Flask API, and Nginx images here with distinct immutable tags.
 - `/opt/gapzero/auth/session-secret`: a 64-character Flask session-signing
@@ -58,6 +64,64 @@ configuration to Secrets Manager before invoking the document.
   subject). The report workflows cannot assume the deployment role, and the
   deployment role cannot write report objects. Every workflow action is pinned
   to a commit SHA.
+
+## Main-branch deployment sequence
+
+Every push to `main` now runs the following jobs in order:
+
+1. Updates `gapzero-bootstrap`. The workflow checks whether the independently
+   managed `gapzero/security-connectors` secret exists. If it does not, it
+   passes `ManageSecurityConnectorSecretPolicy=false`; it never creates or
+   initializes that credential secret. If the secret exists but has an
+   out-of-band resource policy, the job stops rather than replacing it.
+2. Updates `gapzero-wazuh` only when `GAPZERO_WAZUH_ENABLED=true` is a GitHub
+   repository variable. Before creating any Wazuh resource it verifies the
+   selected subnet does not auto-assign public IP addresses, routes its default
+   traffic through an available NAT Gateway, and belongs to the web runtime's
+   VPC. The required variables are `GAPZERO_WAZUH_SUBNET_ID` and
+   `GAPZERO_WAZUH_AGENT_INGRESS_CIDR`.
+3. Builds and deploys the application only after the preceding required jobs
+   succeed. With Wazuh unset or `false`, the Wazuh job succeeds as a deliberate
+   no-op and creates no EC2 instance, NAT Gateway, or subnet.
+
+The Wazuh worker always requests the smallest supported node,
+`t3a.xlarge` with standard CPU credits. It does not choose a default-VPC public
+subnet automatically. A private subnet itself has no hourly charge, but the
+required NAT Gateway does; do not enable Wazuh until its network and operating
+schedule have been intentionally provisioned.
+
+### Connector secret guard and notification
+
+The bootstrap stack never owns the value of `gapzero/security-connectors`. When
+the secret exists, `ManageSecurityConnectorSecretPolicy=true` attaches a
+resource policy that denies direct changes unless the caller is the GitHub
+deployment path, CloudFormation, or the exact IAM user ARN supplied through
+`ConnectorSecretOperatorPrincipalArn`. It is an exception to a deny, not an
+allow grant: that IAM user still needs its own least-privilege Secrets Manager
+identity policy.
+
+Secret-change notification is opt-in. Set the GitHub repository variable
+`GAPZERO_CONNECTOR_SECRET_CHANGE_TOPIC_ARN` to an existing same-account SNS
+topic ARN; the workflow passes it to `ConnectorSecretChangeTopicArn` and
+creates one EventBridge rule for `AWSCURRENT` label updates. It creates neither
+an SNS topic nor a subscription when the variable is empty. The topic remains
+operator-owned, so its policy must allow the EventBridge service principal to
+publish, scoped at least to this account:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": { "Service": "events.amazonaws.com" },
+  "Action": "sns:Publish",
+  "Resource": "TOPIC_ARN",
+  "Condition": { "StringEquals": { "aws:SourceAccount": "302795276649" } }
+}
+```
+
+Set `GAPZERO_CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN` only to the exact IAM
+user who must edit the connector secret manually. Leave both connector
+repository variables empty when alerts and manual secret writes are not needed;
+that keeps the alerting resources absent.
 
 ## Account security baseline
 

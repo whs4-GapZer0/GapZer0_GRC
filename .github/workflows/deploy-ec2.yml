@@ -31,6 +31,7 @@ env:
   RDS_IDENTIFIER: gapzero-rds
   DB_NAME: gapzero
   PUBLIC_DOMAIN: whs4-gapzer0.kro.kr
+  CLOUD_FORMATION_EXECUTION_ROLE_ARN: arn:aws:iam::302795276649:role/gapzero-cloudformation-execution
   # This ARN identifies the one deployment-configuration secret; it is not a
   # credential.  Use the ARN rather than the friendly name so Secrets Manager
   # evaluates it against the GitHub deploy role's resource-scoped policy.
@@ -43,8 +44,212 @@ env:
   OPERATING_HOURS_KST: "9-13 21-24"
 
 jobs:
+  bootstrap:
+    name: Update bootstrap stack
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Assume the GitHub OIDC deployment role
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: arn:aws:iam::302795276649:role/gapzero-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Select a safe connector-secret policy mode
+        id: connector_secret
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          describe_error="$(mktemp)"
+          policy_error="$(mktemp)"
+          trap 'rm -f "$describe_error" "$policy_error"' EXIT
+
+          if aws secretsmanager describe-secret --secret-id gapzero/security-connectors >/dev/null 2>"$describe_error"; then
+            if aws secretsmanager get-resource-policy --secret-id gapzero/security-connectors >/dev/null 2>"$policy_error"; then
+              if aws cloudformation describe-stack-resources \
+                --stack-name gapzero-bootstrap \
+                --logical-resource-id SecurityConnectorSecretWriteLock \
+                --query 'StackResources[0].LogicalResourceId' \
+                --output text 2>/dev/null | grep -Fxq SecurityConnectorSecretWriteLock; then
+                manage_policy=true
+              else
+                echo '::error::gapzero/security-connectors already has an unmanaged resource policy. Preserve it and import or remove it in a planned migration before enabling this guard.'
+                exit 1
+              fi
+            elif grep -Fq 'ResourceNotFoundException' "$policy_error"; then
+              manage_policy=true
+            else
+              cat "$policy_error" >&2
+              exit 1
+            fi
+          elif grep -Fq 'ResourceNotFoundException' "$describe_error"; then
+            # The connector secret is intentionally independent of this stack.
+            # Creating no resource-policy resource avoids a failed deployment.
+            manage_policy=false
+          else
+            cat "$describe_error" >&2
+            exit 1
+          fi
+
+          echo "manage_policy=$manage_policy" >> "$GITHUB_OUTPUT"
+
+      - name: Validate the optional connector change topic
+        env:
+          CONNECTOR_SECRET_CHANGE_TOPIC_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_CHANGE_TOPIC_ARN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "$CONNECTOR_SECRET_CHANGE_TOPIC_ARN" ]; then
+            echo 'No connector-secret change topic configured; no SNS topic or EventBridge rule will be created.'
+            exit 0
+          fi
+
+          topic_policy="$(aws sns get-topic-attributes \
+            --topic-arn "$CONNECTOR_SECRET_CHANGE_TOPIC_ARN" \
+            --query 'Attributes.Policy' --output text)"
+          if ! jq -e '
+            def includes_value($value):
+              . == $value or (type == "array" and index($value) != null);
+            (if type == "string" then fromjson else . end)
+            | .Statement[]?
+            | select(.Principal.Service? | includes_value("events.amazonaws.com"))
+            | select((.Action | includes_value("sns:Publish")) or (.Action == "*"))
+          ' <<< "$topic_policy" >/dev/null; then
+            echo '::error::The configured SNS topic does not allow events.amazonaws.com to sns:Publish. Add that topic-policy statement before enabling secret-change alerts.'
+            exit 1
+          fi
+
+      - name: Update bootstrap stack
+        env:
+          MANAGE_SECURITY_CONNECTOR_SECRET_POLICY: ${{ steps.connector_secret.outputs.manage_policy }}
+          CONNECTOR_SECRET_CHANGE_TOPIC_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_CHANGE_TOPIC_ARN }}
+          CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws cloudformation deploy \
+            --stack-name gapzero-bootstrap \
+            --template-file infra/aws/bootstrap.yml \
+            --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "ManageSecurityConnectorSecretPolicy=$MANAGE_SECURITY_CONNECTOR_SECRET_POLICY" \
+              "ConnectorSecretChangeTopicArn=$CONNECTOR_SECRET_CHANGE_TOPIC_ARN" \
+              "ConnectorSecretOperatorPrincipalArn=$CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN"
+
+  wazuh:
+    name: Update Wazuh stack when configured
+    if: github.event_name == 'push' && needs.bootstrap.result == 'success'
+    needs: bootstrap
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Assume the GitHub OIDC deployment role
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: arn:aws:iam::302795276649:role/gapzero-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Validate the private Wazuh network and update the stack
+        env:
+          GAPZERO_WAZUH_ENABLED: ${{ vars.GAPZERO_WAZUH_ENABLED }}
+          GAPZERO_WAZUH_SUBNET_ID: ${{ vars.GAPZERO_WAZUH_SUBNET_ID }}
+          GAPZERO_WAZUH_AGENT_INGRESS_CIDR: ${{ vars.GAPZERO_WAZUH_AGENT_INGRESS_CIDR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          case "${GAPZERO_WAZUH_ENABLED:-false}" in
+            false|'')
+              echo '::notice::Wazuh is not enabled. No Wazuh instance, NAT gateway, or networking resource was created.'
+              echo '- Wazuh: skipped (GAPZERO_WAZUH_ENABLED is not true).' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+            true) ;;
+            *)
+              echo '::error::GAPZERO_WAZUH_ENABLED must be true or false.'
+              exit 1
+              ;;
+          esac
+
+          : "${GAPZERO_WAZUH_SUBNET_ID:?Set GAPZERO_WAZUH_SUBNET_ID to a private NAT-enabled subnet before enabling Wazuh.}"
+          : "${GAPZERO_WAZUH_AGENT_INGRESS_CIDR:?Set GAPZERO_WAZUH_AGENT_INGRESS_CIDR before enabling Wazuh.}"
+
+          subnet="$(aws ec2 describe-subnets --subnet-ids "$GAPZERO_WAZUH_SUBNET_ID" --output json)"
+          vpc_id="$(jq -er '.Subnets[0].VpcId' <<< "$subnet")"
+          if [ "$(jq -r '.Subnets[0].MapPublicIpOnLaunch' <<< "$subnet")" != false ]; then
+            echo '::error::The selected Wazuh subnet assigns public IPv4 addresses. Use a private NAT-enabled subnet instead.'
+            exit 1
+          fi
+
+          route_table_id="$(aws ec2 describe-route-tables \
+            --filters "Name=association.subnet-id,Values=$GAPZERO_WAZUH_SUBNET_ID" \
+            --query 'RouteTables[0].RouteTableId' --output text)"
+          if [ "$route_table_id" = None ] || [ -z "$route_table_id" ]; then
+            route_table_id="$(aws ec2 describe-route-tables \
+              --filters "Name=vpc-id,Values=$vpc_id" \
+              --query 'RouteTables[?Associations[?Main==`true`]].RouteTableId | [0]' --output text)"
+          fi
+          test -n "$route_table_id" && test "$route_table_id" != None
+
+          default_route="$(aws ec2 describe-route-tables --route-table-ids "$route_table_id" \
+            --query 'RouteTables[0].Routes[?DestinationCidrBlock==`0.0.0.0/0`] | [0]' --output json)"
+          nat_gateway_id="$(jq -r '.NatGatewayId // empty' <<< "$default_route")"
+          if [ -z "$nat_gateway_id" ]; then
+            echo '::error::The selected private subnet has no NAT Gateway default route. Do not deploy Wazuh into an isolated subnet because it cannot safely fetch its pinned bootstrap artifacts.'
+            exit 1
+          fi
+          nat_state="$(aws ec2 describe-nat-gateways --nat-gateway-ids "$nat_gateway_id" \
+            --query 'NatGateways[0].State' --output text)"
+          if [ "$nat_state" != available ]; then
+            echo "::error::The subnet NAT Gateway ($nat_gateway_id) is not available."
+            exit 1
+          fi
+
+          web_instance_id="$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=$EC2_NAME_TAG" \
+                      'Name=instance-state-name,Values=pending,running,stopping,stopped' \
+            --query 'Reservations[].Instances[].InstanceId | [0]' --output text)"
+          test -n "$web_instance_id" && test "$web_instance_id" != None
+          web_security_group_id="$(aws ec2 describe-instances --instance-ids "$web_instance_id" \
+            --query 'Reservations[0].Instances[0].SecurityGroups[0].GroupId' --output text)"
+          web_vpc_id="$(aws ec2 describe-security-groups --group-ids "$web_security_group_id" \
+            --query 'SecurityGroups[0].VpcId' --output text)"
+          if [ "$web_vpc_id" != "$vpc_id" ]; then
+            echo '::error::The Wazuh subnet and GapZer0 web security group are in different VPCs.'
+            exit 1
+          fi
+
+          aws cloudformation deploy \
+            --stack-name gapzero-wazuh \
+            --template-file infra/aws/wazuh.yml \
+            --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "VpcId=$vpc_id" \
+              "SubnetId=$GAPZERO_WAZUH_SUBNET_ID" \
+              "GapZeroRuntimeSecurityGroupId=$web_security_group_id" \
+              "AgentIngressCidr=$GAPZERO_WAZUH_AGENT_INGRESS_CIDR" \
+              'InstanceType=t3a.xlarge'
+
   deploy:
     name: Build and deploy
+    needs: [bootstrap, wazuh]
+    if: >-
+      always() && (github.event_name == 'workflow_dispatch' ||
+      (needs.bootstrap.result == 'success' && needs.wazuh.result == 'success'))
     runs-on: ubuntu-latest
 
     steps:

@@ -30,6 +30,30 @@ Parameters:
       - 'true'
       - 'false'
     Description: Temporarily allow the EC2 runtime to read the RDS master secret for the one-time database bootstrap.
+  EnableExtendedRdsBackups:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Create the additional 35-day AWS Backup plan. Leave false to avoid backup-vault storage charges beyond the RDS automated one-day retention.
+  ManageSecurityConnectorSecretPolicy:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Attach the guarded resource policy only after the independently managed gapzero/security-connectors secret exists.
+  ConnectorSecretChangeTopicArn:
+    Type: String
+    Default: ''
+    Description: Optional same-account SNS topic ARN notified when the AWSCURRENT version of gapzero/security-connectors changes. Its topic policy must allow events.amazonaws.com to publish.
+  ConnectorSecretOperatorPrincipalArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:[^:]+:iam::[0-9]{12}:user/.+$'
+    ConstraintDescription: Leave empty or provide an IAM user ARN in this account.
+    Description: Optional IAM user allowed to modify the connector secret directly. This policy exception does not grant that user Secrets Manager permissions.
   ChibboTargetReadRoleArn:
     Type: String
     Default: ''
@@ -56,28 +80,6 @@ Parameters:
       Immutable GitHub OIDC subject of the Trivy report jobs. They run in the
       gapzer0-report-publisher environment, so their token cannot satisfy the
       deployment role's branch subject and vice versa.
-  ManageSecurityConnectorSecretPolicy:
-    Type: String
-    Default: 'true'
-    AllowedValues:
-      - 'true'
-      - 'false'
-    Description: >-
-      Attach the write lock (resource policy) to the existing gapzero/security-connectors
-      secret. Set 'false' only while that independently managed secret does not exist yet.
-  ConnectorSecretOperatorPrincipalArn:
-    Type: String
-    Default: ''
-    Description: >-
-      Optional extra principal ARN (pattern) allowed to change connector secret values by hand,
-      e.g. a break-glass role. IAM Identity Center roles and the account root are always allowed.
-  ConnectorSecretChangeTopicArn:
-    Type: String
-    Default: ''
-    Description: >-
-      Optional SNS topic that receives every change to a connector secret's value or policy
-      (from CloudTrail), to compare with the 연동 설정 history. The topic policy must allow
-      events.amazonaws.com to publish.
   WebInstanceAmiId:
     Type: AWS::EC2::Image::Id
     Default: ami-0870825cefcaafcc8
@@ -87,10 +89,11 @@ Parameters:
 
 Conditions:
   AllowDatabaseBootstrapAdminSecretAccess: !Equals [!Ref AllowDatabaseBootstrapAdminSecretAccess, 'true']
-  HasChibboTargetReadRoleArn: !Not [!Equals [!Ref ChibboTargetReadRoleArn, '']]
+  EnableExtendedRdsBackups: !Equals [!Ref EnableExtendedRdsBackups, 'true']
   ManageSecurityConnectorSecretPolicy: !Equals [!Ref ManageSecurityConnectorSecretPolicy, 'true']
-  HasConnectorSecretOperatorPrincipalArn: !Not [!Equals [!Ref ConnectorSecretOperatorPrincipalArn, '']]
   HasConnectorSecretChangeTopicArn: !Not [!Equals [!Ref ConnectorSecretChangeTopicArn, '']]
+  HasConnectorSecretOperatorPrincipalArn: !Not [!Equals [!Ref ConnectorSecretOperatorPrincipalArn, '']]
+  HasChibboTargetReadRoleArn: !Not [!Equals [!Ref ChibboTargetReadRoleArn, '']]
 
 Resources:
   GitHubActionsOidcProvider:
@@ -384,25 +387,6 @@ Resources:
         - Key: Project
           Value: GapZer0
 
-  AIAssistConfigurationSecret:
-    Type: AWS::SecretsManager::Secret
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      Name: gapzero/ai-assist
-      Description: >-
-        Operator-managed AI API key and spending settings. Owner: Hong Seokhyeon.
-        Disabled until local synthetic validation and internal data approval.
-        GitHub deployment never writes this secret.
-      GenerateSecretString:
-        SecretStringTemplate: '{"schema_version":1,"GAPZERO_AI_ENABLED":"false"}'
-        GenerateStringKey: bootstrap_nonce
-        PasswordLength: 32
-        ExcludeCharacters: '"@/\\'
-      Tags:
-        - Key: Project
-          Value: GapZer0
-
   GapZer0DeploymentCommandDocument:
     Type: AWS::SSM::Document
     Metadata:
@@ -488,15 +472,21 @@ Resources:
                     # 연동 관리자 is optional: an older configuration without the key means nobody may change connector settings.
                     jq -r '.connection_admins_b64 // ""' <<< "$runtime_deployment_config" | base64 --decode > /opt/gapzero/auth/connection-admins
                     unset runtime_deployment_config
-                    # Read the independently managed AI secret at deployment.
-                    # SSM receives no key/config values; validation has no network.
-                    # Prepare before stopping any application container.
+                    # AI Assist is independently operator-managed. Do not
+                    # create an unused Secrets Manager secret; use its value
+                    # only when an operator has explicitly provisioned it.
                     install -d -m 700 /opt/gapzero/ai
                     umask 077
                     ai_runtime_env_file="$(mktemp /opt/gapzero/ai/runtime.XXXXXX.env)"
                     trap 'rm -f "$ai_runtime_env_file"' EXIT
-                    aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id '${AIAssistConfigurationSecret}' --query SecretString --output text \
-                      | docker run --rm -i --network none "$api_image" python ai_assist_runtime_env.py > "$ai_runtime_env_file"
+                    if ai_assist_secret="$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id gapzero/ai-assist --query SecretString --output text 2>/dev/null)"; then
+                      printf %s "$ai_assist_secret" \
+                        | docker run --rm -i --network none "$api_image" python ai_assist_runtime_env.py > "$ai_runtime_env_file"
+                    else
+                      printf '%s' '{"schema_version":1,"GAPZERO_AI_ENABLED":"false"}' \
+                        | docker run --rm -i --network none "$api_image" python ai_assist_runtime_env.py > "$ai_runtime_env_file"
+                    fi
+                    unset ai_assist_secret
                     chown 10001:10001 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains /opt/gapzero/auth/connection-admins
                     chmod 400 /opt/gapzero/auth/session-secret /opt/gapzero/auth/allowed-subjects /opt/gapzero/auth/allowed-domains /opt/gapzero/auth/connection-admins
                     # Three bridges, so only the API side can obtain the instance role:
@@ -511,10 +501,7 @@ Resources:
                         || { echo "Docker network ${!bridge%%:*} must use bridge ${!bridge#*:}; remove it and redeploy" >&2; exit 1; }
                     done
                     test "$(docker network inspect -f '{{.Internal}}' gapzero-web)" = true || { echo "gapzero-web must be an internal network" >&2; exit 1; }
-                    # Instance metadata (the instance role) is reachable from the backend bridge only.
-                    # The rule sits in the mangle table's PREROUTING, which Docker never touches, so it
-                    # does not depend on Docker's chains. Its unit runs before docker.service at boot
-                    # (no container starts before it) and rules are only added, never flushed.
+                    # Only the backend bridge may use the instance role through metadata.
                     command -v iptables >/dev/null
                     install -d -m 755 /usr/local/libexec
                     printf '%s\n' '#!/bin/sh' 'set -eu' \
@@ -631,10 +618,10 @@ Resources:
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref RuntimeDeploymentConfigurationSecret
-              - Sid: ReadOnlyAIAssistConfiguration
+              - Sid: ReadOnlyOptionalAIAssistConfiguration
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref AIAssistConfigurationSecret
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/ai-assist-*'
               - !If
                 - AllowDatabaseBootstrapAdminSecretAccess
                 - Sid: TemporaryBootstrapReadOfRdsMasterSecret
@@ -944,9 +931,9 @@ Resources:
         - !GetAtt DatabaseSecurityGroup.GroupId
       PubliclyAccessible: false
       MultiAZ: false
-      # Seven days of point-in-time recovery; AWS Backup below keeps a
-      # separate daily recovery point for 35 days.
-      BackupRetentionPeriod: 7
+      # Free-tier accounts allow one day of RDS point-in-time recovery. The
+      # optional AWS Backup plan below supplies longer retention when funded.
+      BackupRetentionPeriod: 1
       AutoMinorVersionUpgrade: true
       DeletionProtection: true
       CopyTagsToSnapshot: true
@@ -958,6 +945,7 @@ Resources:
 
   BackupVault:
     Type: AWS::Backup::BackupVault
+    Condition: EnableExtendedRdsBackups
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
@@ -982,6 +970,7 @@ Resources:
 
   BackupServiceRole:
     Type: AWS::IAM::Role
+    Condition: EnableExtendedRdsBackups
     Properties:
       RoleName: gapzero-backup-service
       AssumeRolePolicyDocument:
@@ -1000,6 +989,7 @@ Resources:
 
   DatabaseBackupPlan:
     Type: AWS::Backup::BackupPlan
+    Condition: EnableExtendedRdsBackups
     Properties:
       BackupPlan:
         BackupPlanName: gapzero-rds-daily
@@ -1021,6 +1011,7 @@ Resources:
 
   DatabaseBackupSelection:
     Type: AWS::Backup::BackupSelection
+    Condition: EnableExtendedRdsBackups
     Properties:
       BackupPlanId: !Ref DatabaseBackupPlan
       BackupSelection:
@@ -1073,6 +1064,180 @@ Resources:
                 Resource:
                   - !Sub '${EvidenceBucket.Arn}/evidence/trivy/secret/latest.json'
                   - !Sub '${EvidenceBucket.Arn}/evidence/trivy/eol/latest.json'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  CloudFormationExecutionRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        Description: >-
+          Service role used only by CloudFormation for the two GapZer0 stacks.
+          The GitHub OIDC role may pass it to CloudFormation but cannot assume
+          it or use its infrastructure permissions directly.
+    Properties:
+      RoleName: gapzero-cloudformation-execution
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/gapzero-*/*'
+      Policies:
+        - PolicyName: ManageGapZer0CloudFormationResources
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ManageGapZer0ComputeNetworkAndImageResources
+                Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:CreateSecurityGroup
+                  - ec2:CreateTags
+                  - ec2:DeleteSecurityGroup
+                  - ec2:DeleteTags
+                  - ec2:DescribeImages
+                  - ec2:DescribeInstances
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                  - ec2:ModifyInstanceAttribute
+                  - ec2:ModifyInstanceMetadataOptions
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:RunInstances
+                  - ec2:TerminateInstances
+                  - ecr:CreateRepository
+                  - ecr:DeleteRepository
+                  - ecr:DescribeRepositories
+                  - ecr:PutImageScanningConfiguration
+                  - ecr:PutImageTagMutability
+                  - ecr:TagResource
+                  - ecr:UntagResource
+                Resource: '*'
+              - Sid: ManageGapZer0StorageAndSecretResources
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:DeleteBucket
+                  - s3:DeleteBucketPolicy
+                  - s3:GetBucketEncryption
+                  - s3:GetBucketLifecycleConfiguration
+                  - s3:GetBucketLogging
+                  - s3:GetBucketOwnershipControls
+                  - s3:GetBucketPolicy
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:GetBucketVersioning
+                  - s3:ListBucket
+                  - s3:PutBucketEncryption
+                  - s3:PutBucketLifecycleConfiguration
+                  - s3:PutBucketLogging
+                  - s3:PutBucketOwnershipControls
+                  - s3:PutBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketTagging
+                  - s3:PutBucketVersioning
+                  - s3:DeleteBucketTagging
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DeleteResourcePolicy
+                  - secretsmanager:DeleteSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetResourcePolicy
+                  - secretsmanager:PutResourcePolicy
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                  - secretsmanager:UpdateSecret
+                Resource: '*'
+              - Sid: ManageGapZer0RolesProfilesAndPolicies
+                Effect: Allow
+                Action:
+                  - iam:AddClientIDToOpenIDConnectProvider
+                  - iam:AddRoleToInstanceProfile
+                  - iam:AttachRolePolicy
+                  - iam:CreateInstanceProfile
+                  - iam:CreateOpenIDConnectProvider
+                  - iam:CreateRole
+                  - iam:DeleteInstanceProfile
+                  - iam:DeleteOpenIDConnectProvider
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:GetInstanceProfile
+                  - iam:GetOpenIDConnectProvider
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:PutRolePolicy
+                  - iam:RemoveClientIDFromOpenIDConnectProvider
+                  - iam:RemoveRoleFromInstanceProfile
+                  - iam:TagOpenIDConnectProvider
+                  - iam:TagRole
+                  - iam:UntagOpenIDConnectProvider
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:UpdateOpenIDConnectProviderThumbprint
+                Resource: '*'
+              - Sid: PassOnlyGapZer0RuntimeRolesToTheirServices
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gapzero-*'
+                Condition:
+                  StringEquals:
+                    iam:PassedToService:
+                      - backup.amazonaws.com
+                      - ec2.amazonaws.com
+                      - events.amazonaws.com
+              - Sid: ManageGapZer0DatabaseBackupAndAutomationResources
+                Effect: Allow
+                Action:
+                  - rds:AddTagsToResource
+                  - rds:CreateDBInstance
+                  - rds:DeleteDBInstance
+                  - rds:DescribeDBEngineVersions
+                  - rds:DescribeDBInstances
+                  - rds:ModifyDBInstance
+                  - rds:ListTagsForResource
+                  - rds:RemoveTagsFromResource
+                  - backup:CreateBackupPlan
+                  - backup:CreateBackupSelection
+                  - backup:CreateBackupVault
+                  - backup:DeleteBackupPlan
+                  - backup:DeleteBackupSelection
+                  - backup:DeleteBackupVault
+                  - backup:DescribeBackupVault
+                  - backup:GetBackupPlan
+                  - backup:GetBackupSelection
+                  - backup:PutBackupVaultAccessPolicy
+                  - backup:PutBackupVaultLockConfiguration
+                  - backup:TagResource
+                  - backup:UntagResource
+                  - backup:UpdateBackupPlan
+                  - events:DeleteRule
+                  - events:DescribeRule
+                  - events:ListTargetsByRule
+                  - events:PutRule
+                  - events:PutTargets
+                  - events:RemoveTargets
+                Resource: '*'
+              - Sid: ManageFixedDeploymentDocument
+                Effect: Allow
+                Action:
+                  - ssm:CreateDocument
+                  - ssm:DeleteDocument
+                  - ssm:DescribeDocument
+                  - ssm:GetParameters
+                  - ssm:ListDocumentVersions
+                  - ssm:UpdateDocument
+                  - ssm:UpdateDocumentDefaultVersion
+                Resource: '*'
       Tags:
         - Key: Project
           Value: GapZer0
@@ -1152,10 +1317,43 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${GapZer0DeploymentCommandDocument}'
+              - Sid: DeployOnlyGapZer0CloudFormationStacks
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ExecuteChangeSet
+                Resource: '*'
+              - Sid: PassOnlyCloudFormationExecutionRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt CloudFormationExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+              - Sid: InspectSecurityConnectorPolicyBeforeStackUpdate
+                Effect: Allow
+                Action:
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetResourcePolicy
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+              - Sid: ValidateWazuhPrivateSubnetAndRuntimeSecurityGroup
+                Effect: Allow
+                Action:
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                Resource: '*'
+              - Sid: ReadOptionalConnectorNotificationTopicPolicy
+                Effect: Allow
+                Action: sns:GetTopicAttributes
+                Resource: '*'
 Outputs:
-  AIAssistConfigurationSecretArn:
-    Description: Operator-managed AI API key and budget secret, initially disabled.
-    Value: !Ref AIAssistConfigurationSecret
   GitHubDeployRoleArn:
     Description: Role assumed by the GitHub Actions workflow through OIDC.
     Value: !GetAtt GitHubDeployRole.Arn
@@ -1187,5 +1385,13 @@ Outputs:
     Description: Server access logs of the evidence bucket.
     Value: !Ref AccessLogBucket
   BackupVaultName:
+    Condition: EnableExtendedRdsBackups
     Description: AWS Backup vault holding daily RDS recovery points (CON-C-01/CON-C-07 source).
     Value: !Ref BackupVault
+  CloudFormationExecutionRoleArn:
+    Description: Role that CloudFormation alone assumes for the GapZer0 bootstrap and Wazuh stacks.
+    Value: !GetAtt CloudFormationExecutionRole.Arn
+  ConnectorSecretChangeRuleArn:
+    Condition: HasConnectorSecretChangeTopicArn
+    Description: EventBridge rule that alerts the configured SNS topic about connector-secret changes.
+    Value: !GetAtt ConnectorSecretChangeAlert.Arn
