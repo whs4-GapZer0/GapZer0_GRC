@@ -708,16 +708,21 @@ Resources:
                       restore_database /restore/pre-restore-gapzero.dump
                       exit 1
                     fi
-                    docker start gapzero-api >/dev/null
-                    api_stopped=false
-                    docker exec gapzero-api python database.py migrate
 
                     # S3 version IDs are unique to the old account's bucket.
                     # New copies are protected by this bucket's versioning;
                     # remove stale foreign IDs so restored evidence resolves
                     # to those new current objects instead of a non-existent
-                    # version in the previous account.
-                    docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --set ON_ERROR_STOP=1 --command "UPDATE evidence.evidence_versions SET metadata=COALESCE(metadata,'{}'::jsonb)-'storage_version_id' WHERE storage_reference IS NOT NULL AND metadata ? 'storage_version_id';"
+                    # version in the previous account. Do this while the API
+                    # is stopped: a dump-created immutability trigger protects
+                    # later application writes, but must not block this
+                    # one-time cross-account recovery rewrite. Transactional
+                    # trigger re-enablement means an error rolls it back too.
+                    docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --set ON_ERROR_STOP=1 --command "BEGIN; ALTER TABLE evidence.evidence_versions DISABLE TRIGGER USER; UPDATE evidence.evidence_versions SET metadata=COALESCE(metadata,'{}'::jsonb)-'storage_version_id' WHERE storage_reference IS NOT NULL AND metadata ? 'storage_version_id'; ALTER TABLE evidence.evidence_versions ENABLE TRIGGER USER; COMMIT;"
+
+                    docker start gapzero-api >/dev/null
+                    api_stopped=false
+                    docker exec gapzero-api python database.py migrate
 
                     restored_instances="$(docker run --rm --network gapzero-backend -e PGPASSWORD postgres:18 psql --host "$db_host" --username "$db_user" --dbname gapzero --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT id || ':' || name FROM grc.instances WHERE id IN ('032037214549','036282962276','038485873836','033957805657','033659450142') ORDER BY id;")"
                     [ "$restored_instances" = "$expected_instances" ] || { echo 'RDS restore verification did not find the expected five instances.' >&2; exit 1; }
