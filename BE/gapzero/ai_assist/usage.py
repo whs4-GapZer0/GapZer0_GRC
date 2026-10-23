@@ -58,6 +58,19 @@ class PostgresUsageStore:
         except Exception:
             raise ApiProblem(503, "AI_USAGE_UNAVAILABLE", "AI 사용량 저장소를 확인할 수 없어 생성을 중단했습니다.") from None
 
+    def settle(self, actor_id, key, tokens, micro_usd):
+        """Lower a reservation to what the provider reported for every call it made. It never raises one.
+
+        Used by multi-call runs (the 비서냥 agent) that reserve for their worst case up front; without it a
+        few runs would use up the daily limits that most of them never spend.
+        """
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '3s'")
+                cursor.execute("""UPDATE ai_assist.requests SET reserved_tokens = LEAST(reserved_tokens, %s),
+                    reserved_micro_usd = LEAST(reserved_micro_usd, %s) WHERE actor_id=%s AND request_key=%s""",
+                               (max(1, int(tokens)), max(1, int(micro_usd)), actor_id, key))
+
     def finish(self, actor_id, key, state):
         # Failed/uncertain calls still consume their entire reservation. Never
         # refund a timeout which might have been charged by the provider.

@@ -23,6 +23,40 @@ from .. import glossary
 from ..guideline import search as guideline
 
 KST = timezone(timedelta(hours=9))
+
+
+def kst_date(value: Any) -> str | None:
+    """A stored deadline as the last Seoul calendar day it is due ("2026-10-28"), never a UTC timestamp.
+
+    Deadlines are instants: the screens save a due date as 23:59:59 in Seoul, and an evidence version valid
+    until 10-28 is due at 10-29 00:00 in Seoul. One second before the instant is the day it is due on.
+    """
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value:
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return (moment - timedelta(seconds=1)).astimezone(KST).strftime("%Y-%m-%d")
+
+
+# Deadline-like instants in page records; the model gets the Seoul day each one is due instead of a UTC timestamp.
+INSTANT_KEYS = {"due_at", "edge", "expires_at", "review_at", "retest_due_at"}
+
+
+def dates_kst(value: Any) -> Any:
+    if isinstance(value, list):
+        return [dates_kst(item) for item in value]
+    if isinstance(value, dict):
+        return {key: (kst_date(item) or item) if key in INSTANT_KEYS and isinstance(item, str) else dates_kst(item)
+                for key, item in value.items() if key != "due_date_kst"}
+    return value
+
+
 PAGES = {"overview", "control", "instance", "instances", "evidence", "audit_package", "internal_management", "improvements",
          "catalog", "catalog_control", "other"}
 ID12 = re.compile(r"^[0-9]{12}$")

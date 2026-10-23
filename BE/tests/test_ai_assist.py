@@ -189,6 +189,35 @@ class AIServiceTest(unittest.TestCase):
         bad = {**output, "evidence": {"summary": "기록을 확인하세요.", "reference_ids": output["history"]["reference_ids"]}}
         with self.assertRaises(ApiProblem): validate_output(bad, sections)
 
+    def test_an_empty_section_in_the_models_own_words_shows_the_fixed_text(self):
+        # gpt-6-luna writes "기록이 없습니다." for empty sections instead of an empty string (seen live, 2026-10-24).
+        data = snapshot()
+        data["sources"]["history"] = {"count": 0, "latest_at": None, "truncated": False, "records": []}
+        sections, _, _ = prepare(data)
+        empty = next(key for key, section in sections.items() if not section["records"])
+        output = {key: {"summary": "", "reference_ids": []} for key in sections}
+        for key, section in sections.items():
+            if section["records"]:
+                output[key] = {"summary": "기록을 확인하세요.", "reference_ids": [section["records"][0]["reference_id"]]}
+        output[empty] = {"summary": "등록된 증거와 요청 기록이 없습니다. 이력도 없습니다. 다른 기록도 없습니다.", "reference_ids": []}
+        self.assertEqual(validate_output(output, sections)[empty], {"summary": "확인 가능한 기록 없음", "reference_ids": []})
+        output[empty] = {"summary": "기록이 없습니다.", "reference_ids": ["r1"]}
+        with self.assertRaises(ApiProblem): validate_output(output, sections)  # a citation in an empty section is still wrong
+
+    def test_more_than_six_valid_citations_keep_the_first_six(self):
+        data = snapshot("instance")
+        records = data["sources"]["verification"]["records"]
+        data["sources"]["verification"] = {"count": 8, "latest_at": AS_OF.isoformat(), "truncated": False,
+                                           "records": [{**records[0], "id": f"{index:012d}"} for index in range(8)]}
+        sections, _, _ = prepare(data)
+        output = {key: {"summary": "기록을 확인하세요." if section["records"] else "", "reference_ids": [r["reference_id"] for r in section["records"]]}
+                  for key, section in sections.items()}
+        many = max(sections, key=lambda key: len(sections[key]["records"]))
+        self.assertGreater(len(output[many]["reference_ids"]), 6)
+        self.assertEqual(validate_output(output, sections)[many]["reference_ids"], output[many]["reference_ids"][:6])
+        output[many]["reference_ids"] = output[many]["reference_ids"][:6] + ["r999"]
+        with self.assertRaises(ApiProblem): validate_output(output, sections)
+
     def test_provider_error_is_charged_once_and_not_retried(self):
         self.provider.generate = MagicMock(side_effect=ApiProblem(503, "AI_PROVIDER_UNAVAILABLE", "timeout"))
         with self.assertRaises(ApiProblem): self.call(snapshot())
@@ -255,6 +284,47 @@ class AIServiceTest(unittest.TestCase):
             self.assertFalse(body["store"]); self.assertTrue(body["text"]["format"]["strict"])
             self.assertEqual(request.full_url, "https://api.openai.com/v1/responses")
             call.assert_called_once()
+
+
+    def test_phased_messages_take_the_final_answer_and_keep_usage(self):
+        # GPT-6 models return a 'commentary' preamble and a 'final_answer' message in one response (seen live,
+        # 2026-10-24); before this, two output texts were treated as a provider failure and every call fell back.
+        reply = {"plan": [], "action": {"kind": "answer"}}
+        output = [
+            {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": '{"plan": ["읽기"]}'}]},
+            {"type": "message", "phase": "final_answer", "content": [{"type": "output_text", "text": json.dumps(reply)}]},
+        ]
+        cases = (
+            (output, reply),
+            ([{"type": "message", "content": [{"type": "output_text", "text": json.dumps(reply)}]}], reply),
+            ([output[0]], None),  # only a preamble
+            ([output[1], output[1]], None),  # two final answers
+            ([{"type": "message", "content": [{"type": "output_text", "text": "{}"}]}] * 2, None),  # two unphased messages
+            ([output[0], {"type": "message", "phase": "final_answer", "content": [{"type": "refusal", "refusal": "no"}]}], None),
+        )
+        for items, expected in cases:
+            response = MagicMock(); response.__enter__.return_value = response
+            response.read.return_value = json.dumps({"status": "completed", "output": items,
+                                                     "usage": {"input_tokens": 1200, "output_tokens": 80}}).encode()
+            provider = OpenAIResponsesProvider()
+            with patch("gapzero.ai_assist.provider.urlopen", return_value=response):
+                if expected is None:
+                    with self.assertRaises(ApiProblem):
+                        provider.generate_structured(self.settings, instructions="i", payload={}, schema={}, name="t")
+                    self.assertIsNone(provider.last_usage)
+                else:
+                    self.assertEqual(provider.generate_structured(self.settings, instructions="i", payload={}, schema={}, name="t"), expected)
+                    self.assertEqual(provider.last_usage, {"input_tokens": 1200, "output_tokens": 80})
+
+    def test_agent_step_plans_with_low_reasoning_and_summaries_with_none(self):
+        settings = Settings.load({**CONFIG, "AI_MODEL": "gpt-6-luna"})
+        response = MagicMock(); response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"status": "completed", "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "{}"}]}]}).encode()
+        for name, effort in (("buddy_agent_step", "low"), ("buddy_queue_order", "none")):
+            with patch("gapzero.ai_assist.provider.urlopen", return_value=response) as call:
+                OpenAIResponsesProvider().generate_structured(settings, instructions="i", payload={}, schema={}, name=name)
+            self.assertEqual(json.loads(call.call_args.args[0].data)["reasoning"], {"effort": effort})
 
 
 class AIAuthTest(unittest.TestCase):
@@ -348,6 +418,14 @@ class AIUsageTest(unittest.TestCase):
             PostgresUsageStore(factory).reserve("actor", str(uuid4()), "control", CONTROL, settings)
         self.assertEqual(error.exception.code, "AI_DAILY_LIMIT")
         self.assertFalse(any("INSERT" in call.args[0] for call in cursor.execute.call_args_list))
+
+    def test_settle_only_lowers_a_reservation(self):
+        factory = MagicMock(); cursor = factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        PostgresUsageStore(factory).settle("actor", "key", 0, 0)
+        sql, params = cursor.execute.call_args.args
+        self.assertIn("LEAST(reserved_tokens, %s)", sql)
+        self.assertIn("LEAST(reserved_micro_usd, %s)", sql)
+        self.assertEqual(params, (1, 1, "actor", "key"))  # the CHECK (> 0) holds even for an empty settle
 
     def test_shared_store_rejects_duplicate_busy_and_budget(self):
         settings = Settings.load(CONFIG)

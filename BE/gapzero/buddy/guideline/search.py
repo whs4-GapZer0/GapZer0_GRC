@@ -16,7 +16,10 @@ from typing import Any
 
 LOG = logging.getLogger("gapzero.buddy")
 INDEX = Path(__file__).with_name("guideline_index.json")
-CONTROL_ID = re.compile(r"\b([A-Z]{3})-([CEL])-([0-9]{2})\b", re.IGNORECASE)
+# ASCII edges, so a Korean particle right after the key ("IAM-C-03은") still counts.
+CONTROL_ID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{3})-([CEL])-([0-9]{2})(?![A-Za-z0-9])", re.IGNORECASE)
+# kramdown attribute lines ({: id="..."}) and the self-assessment form's loading/noscript lines are page markup, not guidance.
+MARKUP = re.compile(r"^\s*\{:[^}]*\}\s*$|^.*(?:불러오는 중입니다|JavaScript를 허용하세요).*$", re.MULTILINE)
 ASCII = re.compile(r"[a-z0-9][a-z0-9.+_-]*", re.IGNORECASE)
 HANGUL = re.compile(r"[가-힣]+")
 STOP = {"하는", "있는", "합니", "니다", "입니", "에서", "으로", "하고", "어떻", "해야", "방법", "알려", "줘요", "주세", "세요", "뭐야", "무엇"}
@@ -62,6 +65,11 @@ def control(key: str) -> dict[str, Any] | None:
     return (index().get("controls") or {}).get((key or "").upper())
 
 
+def clean_text(text: str) -> str:
+    """Passage text without page markup, blank runs collapsed."""
+    return re.sub(r"\n{3,}", "\n\n", MARKUP.sub("", text or "")).strip()
+
+
 def _passages_for(entry: dict[str, Any]) -> list[dict[str, Any]]:
     key, name, url = entry["id"], entry.get("name", ""), entry["url"]
     base = {"control": key, "url": url}
@@ -77,7 +85,9 @@ def _passages_for(entry: dict[str, Any]) -> list[dict[str, Any]]:
     for number, step in enumerate(entry.get("implementation") or [], start=1):
         out.append({**base, "id": f"{key}:impl{number}", "title": f"{key} 이행 {number}. {step.get('title', '')}".strip(),
                     "section": "Implementation Guide", "text": step.get("text", "")})
-    return [passage for passage in out if passage["text"].strip()]
+    for passage in out:
+        passage["text"] = clean_text(passage["text"])
+    return [passage for passage in out if passage["text"]]
 
 
 @lru_cache(maxsize=1)
@@ -87,8 +97,8 @@ def _corpus() -> tuple[list[dict[str, Any]], list[Counter], dict[str, int], floa
         passages += _passages_for(entry)
     for page in index().get("pages") or []:
         for number, section in enumerate(page.get("sections") or []):
-            text = section.get("text") or ""
-            if not text.strip():
+            text = clean_text(section.get("text") or "")
+            if not text:
                 continue
             anchor = section.get("anchor") or ""
             passages.append({"id": f"{page['id']}#{number}", "control": None, "section": "문서",
@@ -127,6 +137,9 @@ def search(query: str, *, control_key: str | None = None, limit: int = 5) -> lis
             score += 8.0
         if score > 0 or (wanted and not terms):
             scored.append((score, passage))
+    if wanted and not any(score > 0 for score, _passage in scored):
+        # Nothing in this control matched the words ("다시 쉽게 설명해 줘"): its own passages, overview first.
+        scored = [(0.0, passage) for passage in passages if passage["control"] == wanted]
     scored.sort(key=lambda pair: -pair[0])
     out = []
     for score, passage in scored[:limit]:

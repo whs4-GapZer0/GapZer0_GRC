@@ -110,11 +110,15 @@ def validate_output(output, sections):
                 or any(not isinstance(ref, str) for ref in value["reference_ids"])):
             raise invalid
         text, refs = value["summary"].strip(), value["reference_ids"]
+        if len(refs) > 6 and len(set(refs)) == len(refs) and not set(refs) - allowed:
+            refs = refs[:6]  # every citation is valid; show the first six instead of discarding the answer
         if (len(text) > 400 or len(refs) > 6 or len(set(refs)) != len(refs)
                 or set(refs) - allowed or allowed and (not refs or not text)
-                or not allowed and (text or refs)
-                or unsafe_text(text)
-                or len([sentence for sentence in re.split(r"[.!?\n]+", text) if sentence.strip()]) > 2):
+                # An empty section is always shown as the fixed "확인 가능한 기록 없음"; a model that says so in its own
+                # words ("기록이 없습니다") is not wrong, so only a citation there is rejected.
+                or not allowed and refs
+                or allowed and unsafe_text(text)
+                or allowed and len([sentence for sentence in re.split(r"[.!?\n]+", text) if sentence.strip()]) > 2):
             raise invalid
         result[key] = {"summary": text if allowed else "확인 가능한 기록 없음", "reference_ids": refs}
     return result
