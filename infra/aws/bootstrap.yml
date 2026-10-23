@@ -637,7 +637,7 @@ Resources:
                     # matching client and restore it only into an isolated,
                     # non-networked temporary database before touching RDS.
                     docker pull postgres:18 >/dev/null
-                    docker run --rm --network none -v "$work_dir:/restore:ro" postgres:18 pg_restore --list /restore/gapzero.dump >/dev/null
+                    docker run --rm --network none -v "$work_dir:/restore:ro" postgres:18 pg_restore --list /restore/d/gapzero.dump >/dev/null
                     docker network create --internal "$preflight_network" >/dev/null
                     docker run -d --rm --name "$preflight_container" --network "$preflight_network" -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18 >/dev/null
                     for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
@@ -646,7 +646,7 @@ Resources:
                       sleep 2
                     done
                     docker run --rm --network "$preflight_network" -v "$work_dir:/restore:ro" postgres:18 \
-                      pg_restore --host "$preflight_container" --username postgres --dbname postgres --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/gapzero.dump
+                      pg_restore --host "$preflight_container" --username postgres --dbname postgres --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/d/gapzero.dump
                     preflight_instances="$(docker run --rm --network "$preflight_network" postgres:18 psql --host "$preflight_container" --username postgres --dbname postgres --tuples-only --no-align --set ON_ERROR_STOP=1 --command "SELECT id || ':' || name FROM grc.instances WHERE id IN ('032037214549','036282962276','038485873836','033957805657','033659450142') ORDER BY id;")"
                     expected_instances=$'032037214549:치뽀 자산관리 시스템\n033659450142:치뽀 사내 HR 시스템\n033957805657:치뽀컴퍼니 주식회사\n036282962276:치뽀 채용지원 서비스\n038485873836:치뽀 채용관리 플랫폼 시스템'
                     [ "$preflight_instances" = "$expected_instances" ] || { echo 'Archive preflight did not contain the expected five instances.' >&2; exit 1; }
@@ -674,14 +674,17 @@ Resources:
                     # rather than allowing the web runtime to impersonate it.
                     if [ -d "$source_bucket_root/evidence/trivy" ]; then aws s3 sync "$source_bucket_root/evidence/trivy/" "s3://$evidence_bucket/$restore_prefix/source-trivy/" --only-show-errors; fi
                     aws s3 sync "$source_bucket_root/evidence/" "s3://$evidence_bucket/evidence/" --exclude 'trivy/*' --only-show-errors
-                    if [ -d "$source_bucket_root/exports" ]; then aws s3 sync "$source_bucket_root/exports/" "s3://$evidence_bucket/exports/" --only-show-errors; fi
+                    # Historical scanner exports retain their original provenance under the
+                    # recovery prefix. The web runtime must not impersonate dedicated
+                    # Prowler, Trivy, or Greenbone writer roles by writing their live keys.
+                    if [ -d "$source_bucket_root/exports" ]; then aws s3 sync "$source_bucket_root/exports/" "s3://$evidence_bucket/$restore_prefix/source-exports/" --only-show-errors; fi
                     # Preserve old-account CloudTrail objects without placing
                     # them in the new account's live AWSLogs prefix.
                     if [ -d "$source_bucket_root/AWSLogs" ]; then aws s3 sync "$source_bucket_root/AWSLogs/" "s3://$evidence_bucket/$restore_prefix/source-AWSLogs/" --only-show-errors; fi
 
                     restore_database() {
                       docker run --rm --network gapzero-backend -e PGPASSWORD -v "$work_dir:/restore:ro" postgres:18 \
-                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/gapzero.dump
+                        pg_restore --host "$db_host" --username "$db_user" --dbname gapzero --clean --if-exists --no-owner --no-privileges --exit-on-error /restore/d/gapzero.dump
                     }
                     docker stop gapzero-api >/dev/null
                     api_stopped=true
