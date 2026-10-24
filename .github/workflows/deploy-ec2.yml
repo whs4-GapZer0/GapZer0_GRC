@@ -317,7 +317,7 @@ jobs:
             exit 1
           fi
 
-          aws cloudformation deploy \
+          if ! aws cloudformation deploy \
             --stack-name gapzero-wazuh \
             --template-file infra/aws/wazuh.yml \
             --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
@@ -330,7 +330,14 @@ jobs:
               "SubnetId=$wazuh_subnet_id" \
               "GapZeroRuntimeSecurityGroupId=$web_security_group_id" \
               "AgentIngressCidr=$agent_ingress_cidr" \
-              'InstanceType=t3a.xlarge'
+              'InstanceType=t3a.xlarge'; then
+            echo '::group::gapzero-wazuh CloudFormation failure events'
+            aws cloudformation describe-stack-events --stack-name gapzero-wazuh \
+              --query 'StackEvents[0:30].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
+              --output table || true
+            echo '::endgroup::'
+            exit 1
+          fi
 
   greenbone:
     name: Update Greenbone collector when configured
@@ -392,7 +399,7 @@ jobs:
               --query 'Parameter.Value' --output text)"
           fi
 
-          aws cloudformation deploy \
+          if ! aws cloudformation deploy \
             --stack-name gapzero-greenbone-practice \
             --template-file infra/aws/greenbone-practice.yml \
             --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
@@ -405,7 +412,14 @@ jobs:
               "SubnetId=$private_subnet_id" \
               "EvidenceBucketName=$evidence_bucket" \
               "ImageId=$greenbone_image" \
-              'InstanceType=t3.medium'
+              'InstanceType=t3.medium'; then
+            echo '::group::gapzero-greenbone-practice CloudFormation failure events'
+            aws cloudformation describe-stack-events --stack-name gapzero-greenbone-practice \
+              --query 'StackEvents[0:30].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
+              --output table || true
+            echo '::endgroup::'
+            exit 1
+          fi
 
   deploy:
     name: Build and deploy
