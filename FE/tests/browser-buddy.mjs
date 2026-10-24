@@ -29,10 +29,12 @@ try {
   await page.goto(base + '/');
   const launcher = page.getByRole('button', { name: /^비서냥 열기/ });
   await launcher.waitFor();
+  // The cat lives in the top bar next to search and notifications, never on top of the page's own content.
+  assert.equal(await page.locator('.topbar').getByRole('button', { name: /^비서냥 열기/ }).count(), 1, 'the launcher is in the top bar');
   const bubble = page.locator('.buddy-dock .buddy-bubble');
   await bubble.getByText('제가 챙길게요').waitFor();
   await shot(page, '01-dashboard-greeting');
-  await shot(page, '01b-launcher-closeup', { clip: { x: 1440 - 420, y: 900 - 320, width: 420, height: 320 } });
+  await shot(page, '01b-launcher-closeup', { clip: { x: 1440 - 420, y: 0, width: 420, height: 320 } });
 
   // The top item is not on the dashboard, so the bubble offers the panel rather than "어디예요?".
   assert.equal(await bubble.getByRole('button', { name: '어디예요?' }).count(), 0);

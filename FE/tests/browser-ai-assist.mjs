@@ -67,10 +67,10 @@ try {
   await page.waitForLoadState('networkidle');
   await assertGeneratedCards();
   assert.equal(calls.length, 1);
-  // The dashboard's AI entry now opens the resident 비서냥 instead of a briefing sheet.
+  // The dashboard's AI entry is the resident 비서냥 in the top bar; it opens the panel, not a briefing sheet.
   await page.goto(base + '/');
   await page.waitForLoadState('networkidle');
-  await page.getByRole('button', { name: '비서냥에게 묻기', exact: true }).click();
+  await page.locator('.topbar').getByRole('button', { name: /^비서냥 열기/ }).click();
   await page.getByRole('complementary', { name: '비서냥' }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(calls.length, 1);

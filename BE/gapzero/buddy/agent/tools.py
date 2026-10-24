@@ -28,6 +28,18 @@ QUEUE_PLAIN = {"all": "할 일", "overdue": "기한이 지난 일", "due_soon": 
                "failures": "아직 원인을 정하지 않은 실패", "evidence": "증적 할 일", "reviews": "검토할 일"}
 
 
+def distinct_sources(sources: list[dict[str, str]]) -> list[dict[str, str]]:
+    """One chip per label: two links that read the same are the same thing to the person."""
+    seen: set[str] = set()
+    out = []
+    for source in sources:
+        label = source.get("label", "")
+        if label and label not in seen:
+            seen.add(label)
+            out.append(source)
+    return out
+
+
 class ToolError(ValueError):
     """Bad arguments from the model: reported back to it as an observation, never raised to the person."""
 
@@ -114,13 +126,20 @@ class Toolbox:
             "reviews": lambda k: k in {"review_needed", "changes_needed"}, "retest": lambda k: k.startswith("retest"), "all": lambda k: True,
         }[filter]
         items = [item for item in feed.get("items", []) if kinds(item["kind"])]
+        # The same control can be on the list once per instance; the instance name tells them apart.
+        several = len({item["control"].get("instance_id") for item in items}) > 1
+
+        def name(item: dict[str, Any]) -> str:
+            instance = item["control"].get("instance_name") or ""
+            return f"{item['control']['key']} {item['title']}"[:60 if not several else 38] + (f" · {instance}"[:24] if several and instance else "")
         view = [{"ref": item["id"], "rank": item["rank"], "kind": item["kind_label"], "control": item["control"]["key"],
+                 "instance": item["control"].get("instance_name") or "",
                  "instance_control_id": item["control"]["id"], "title": item["title"], "reasons": item["reasons"],
                  "due_date_kst": pages.kst_date(item.get("due_at")), "severity": item.get("severity"), "mine": item["assigned_to_me"],
                  "drafts": [f"{a['draft']}:{a['target_id']}" for a in item["actions"] if a["type"] == "draft"]} for item in items[:8]]
         return Observation(label=f"{QUEUE_PLAIN[filter]} {len(items)}건을 확인했어요" + (" (모두 보기)" if scope == "all" else ""),
                            model={"filter": filter, "total": len(items), "counts": feed.get("counts"), "items": view},
-                           sources=[{"label": f"{item['control']['key']} {item['title']}"[:60], "href": item["href"]} for item in items[:6]],
+                           sources=distinct_sources([{"label": name(item), "href": item["href"]} for item in items[:8]])[:6],
                            focus=[item["control"]["key"] for item in items[:3] if item["control"]["key"]])
 
     def find_controls(self, query: str = "") -> Observation:
