@@ -243,9 +243,11 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .topbar-context svg { width: 0.85rem; height: 0.85rem; color: #b1b7b3; }
 .topbar-context strong { color: #333a36; }
 .topbar-actions { gap: 0.55rem; }
-.topbar-context { min-width: 0; }
-.topbar [data-slot="breadcrumb-list"] { flex-wrap: nowrap; white-space: nowrap; }
-.topbar [data-slot="breadcrumb-page"] { overflow: hidden; text-overflow: ellipsis; }
+/* A long page name ends in "…" before the search button instead of running under it. */
+.topbar-context { min-width: 0; flex: 1 1 auto; margin-right: 0.5rem; }
+.topbar [data-slot="breadcrumb"], .topbar [data-slot="breadcrumb-item"] { min-width: 0; }
+.topbar [data-slot="breadcrumb-list"] { min-width: 0; flex-wrap: nowrap; white-space: nowrap; }
+.topbar [data-slot="breadcrumb-page"] { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .search-button { min-width: 16.5rem; justify-content: flex-start; border-color: #dce1dc; color: #747d78; box-shadow: none; }
 .search-button kbd { margin-left: auto; border: 1px solid #dfe3df; background: #f6f7f5; padding: 0.08rem 0.32rem; color: #8b928e; font-family: inherit; font-size: 0.62rem; }
