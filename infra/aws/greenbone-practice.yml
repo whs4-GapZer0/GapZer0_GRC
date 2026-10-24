@@ -53,38 +53,17 @@ Parameters:
     ConstraintDescription: Must be the existing private GapZer0 evidence bucket name.
     Description: Existing private evidence bucket that receives completed Greenbone GMP XML reports.
 
-  GreenboneSecretName:
+  GreenboneConnectorSecretArn:
     Type: String
-    Default: gapzero/greenbone-practice
-    AllowedPattern: '^[A-Za-z0-9/_+=.@-]{1,256}$'
+    AllowedPattern: '^arn:[^:]+:secretsmanager:[^:]+:[0-9]{12}:secret:gapzero/greenbone-practice-[A-Za-z0-9/_+=.@-]+$'
     Description: >-
-      Dedicated secret holding only GREENBONE_GMP_USERNAME, GREENBONE_GMP_PASSWORD
-      and GREENBONE_TASK_ID (or GREENBONE_REPORT_ID). The lab host must never
-      read the shared gapzero/security-connectors secret, which holds every
-      other provider's credentials.
+      ARN of the deployment-owned, dedicated secret holding only
+      GREENBONE_GMP_USERNAME, GREENBONE_GMP_PASSWORD and GREENBONE_TASK_ID
+      (or GREENBONE_REPORT_ID). The lab host must never read the shared
+      gapzero/security-connectors secret, which holds every other provider's
+      credentials.
 
 Resources:
-  GreenboneConnectorSecret:
-    Type: AWS::SecretsManager::Secret
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Metadata:
-      com.aws.cloudformation.Context:
-        why: keeps Greenbone task credentials separate from all other connector settings; starts empty until an approved scan task exists
-        must:
-          - retain on stack deletion or replacement
-          - never store this secret in the shared connector-secret object
-        mutable: review-required
-    Properties:
-      Name: !Ref GreenboneSecretName
-      Description: Dedicated configuration for Greenbone report export; populated only after an approved scan task exists.
-      SecretString: '{}'
-      Tags:
-        - Key: Project
-          Value: GapZer0
-        - Key: Purpose
-          Value: Greenbone completed-report export configuration
-
   GreenboneSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -133,7 +112,7 @@ Resources:
               - Sid: ReadOnlyDedicatedGreenboneSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref GreenboneConnectorSecret
+                Resource: !Ref GreenboneConnectorSecretArn
               - Sid: WriteOnlyGreenboneEvidenceExports
                 Effect: Allow
                 Action:
@@ -242,7 +221,7 @@ Resources:
           StateDirectory=greenbone-export
           Environment=AWS_REGION=${AWS::Region}
           Environment=EVIDENCE_BUCKET=${EvidenceBucketName}
-          Environment=CONNECTOR_SECRET_ID=${GreenboneConnectorSecret}
+          Environment=CONNECTOR_SECRET_ID=${GreenboneConnectorSecretArn}
           Environment=GREENBONE_COMPOSE_FILE=/opt/greenbone/compose.yaml
           Environment=STATE_DIRECTORY=/var/lib/greenbone-export
           ExecStart=/opt/greenbone/export-completed-report.sh
@@ -288,7 +267,7 @@ Outputs:
     Value: !Ref GreenboneSecurityGroup
   ConnectorSecretArn:
     Description: Dedicated Greenbone export configuration secret, initially empty until a scan task is approved.
-    Value: !Ref GreenboneConnectorSecret
+    Value: !Ref GreenboneConnectorSecretArn
   ImageId:
     Description: AMI pinned for this deployed instance to avoid unplanned replacement on later stack updates.
     Value: !Ref ImageId

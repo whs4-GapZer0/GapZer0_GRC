@@ -110,6 +110,19 @@ class BootstrapHardeningTest(unittest.TestCase):
         self.assertIn("ec2:DescribeVpcs", _actions(network_read))
         self.assertIn("ec2:DescribeSubnets", _actions(network_read))
 
+    def test_deploy_role_can_only_initialize_or_describe_greenbone_secret_metadata(self):
+        deploy = _statements(self.resources["GitHubDeployRole"])
+        greenbone_secret = next(
+            statement
+            for statement in deploy
+            if statement["Sid"] == "CreateOrInspectOnlyTheDedicatedGreenboneSecret"
+        )
+        self.assertEqual(
+            set(_actions(greenbone_secret)),
+            {"secretsmanager:CreateSecret", "secretsmanager:DescribeSecret"},
+        )
+        self.assertIn("gapzero/greenbone-practice-*", greenbone_secret["Resource"]["!Sub"])
+
     def test_every_evidence_prefix_is_bound_to_its_writer(self):
         statements = {item["Sid"]: item for item in self.resources["EvidenceBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
         for sid in (
@@ -211,15 +224,16 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
     def test_greenbone_lab_reads_only_its_dedicated_secret(self):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
         self.assertNotIn("secret:gapzero/security-connectors", text)
-        self.assertIn("CONNECTOR_SECRET_ID=${GreenboneConnectorSecret}", text)
+        self.assertIn("CONNECTOR_SECRET_ID=${GreenboneConnectorSecretArn}", text)
         self.assertIn("OnCalendar=*-*-* 14:45:00 UTC", text)
         self.assertIn("Persistent=false", text)
         self.assertNotIn("OnUnitActiveSec=15min", text)
-        resources = _template("greenbone-practice.yml")["Resources"]
-        secret = resources["GreenboneConnectorSecret"]
-        self.assertEqual(secret["DeletionPolicy"], "Retain")
+        template = _template("greenbone-practice.yml")
+        resources = template["Resources"]
+        self.assertNotIn("GreenboneConnectorSecret", resources)
+        self.assertIn("GreenboneConnectorSecretArn", template["Parameters"])
         policy = resources["GreenboneRuntimeRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][0]
-        self.assertEqual(policy["Resource"], {"!Ref": "GreenboneConnectorSecret"})
+        self.assertEqual(policy["Resource"], {"!Ref": "GreenboneConnectorSecretArn"})
         instance_context = resources["GreenboneInstance"]["Metadata"]["com.aws.cloudformation.Context"]
         self.assertIn("export only a completed report selected by the dedicated secret; never start a scan", instance_context["must"])
 
@@ -263,9 +277,13 @@ class WorkflowSupplyChainTest(unittest.TestCase):
         wazuh = workflow["jobs"]["wazuh"]
         self.assertIn("private_connector_network", wazuh["needs"])
         self.assertIn("PrivateSubnetId", wazuh["steps"][-1]["run"])
+        self.assertIn("Removing the terminal failed Wazuh stack", wazuh["steps"][-1]["run"])
         greenbone = workflow["jobs"]["greenbone"]
         self.assertIn("private_connector_network", greenbone["needs"])
-        self.assertIn("InstanceType=t3.medium", greenbone["steps"][-1]["run"])
+        greenbone_script = greenbone["steps"][-1]["run"]
+        self.assertIn("InstanceType=t3.medium", greenbone_script)
+        self.assertIn("GreenboneConnectorSecretArn=$greenbone_secret_arn", greenbone_script)
+        self.assertIn("preserving its dedicated secret", greenbone_script)
 
     def test_report_workflows_never_assume_the_deployment_role(self):
         for name in ("trivy-secret-report.yml", "trivy-eol-report.yml"):

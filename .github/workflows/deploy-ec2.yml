@@ -387,6 +387,24 @@ jobs:
             exit 1
           fi
 
+          set +e
+          wazuh_stack_state="$(aws cloudformation describe-stacks --stack-name gapzero-wazuh \
+            --query 'Stacks[0].StackStatus' --output text 2>&1)"
+          wazuh_stack_status=$?
+          set -e
+          if [ "$wazuh_stack_status" -eq 0 ] && [ "$wazuh_stack_state" = ROLLBACK_COMPLETE ]; then
+            # The failed stack has no retained runtime data. Remove only this
+            # terminal CloudFormation record so the approved retry can create
+            # a fresh Wazuh node.
+            echo '::notice::Removing the terminal failed Wazuh stack before recreating it.'
+            aws cloudformation delete-stack --stack-name gapzero-wazuh
+            aws cloudformation wait stack-delete-complete --stack-name gapzero-wazuh
+          elif [ "$wazuh_stack_status" -ne 0 ] && ! grep -q 'does not exist' <<< "$wazuh_stack_state"; then
+            echo '::error::Could not inspect the existing Wazuh stack.'
+            printf '%s\n' "$wazuh_stack_state" >&2
+            exit 1
+          fi
+
           if ! aws cloudformation deploy \
             --stack-name gapzero-wazuh \
             --template-file infra/aws/wazuh.yml \
@@ -458,12 +476,52 @@ jobs:
             --query 'Stacks[0].Outputs[?OutputKey==`EvidenceBucketName`].OutputValue | [0]' --output text)"
           test -n "$evidence_bucket" && test "$evidence_bucket" != None
 
+          greenbone_secret_name='gapzero/greenbone-practice'
           set +e
-          greenbone_image="$(aws cloudformation describe-stacks --stack-name gapzero-greenbone-practice \
-            --query 'Stacks[0].Outputs[?OutputKey==`ImageId`].OutputValue | [0]' --output text 2>/dev/null)"
-          existing_stack_status=$?
+          greenbone_secret_result="$(aws secretsmanager describe-secret --secret-id "$greenbone_secret_name" \
+            --query 'ARN' --output text 2>&1)"
+          greenbone_secret_status=$?
           set -e
-          if [ "$existing_stack_status" -ne 0 ] || [ -z "$greenbone_image" ] || [ "$greenbone_image" = None ]; then
+          if [ "$greenbone_secret_status" -eq 0 ]; then
+            greenbone_secret_arn="$greenbone_secret_result"
+          elif grep -q 'ResourceNotFoundException' <<< "$greenbone_secret_result"; then
+            greenbone_secret_arn="$(aws secretsmanager create-secret \
+              --name "$greenbone_secret_name" \
+              --description 'Dedicated configuration for Greenbone completed-report export; populated only after an approved scan task exists.' \
+              --secret-string '{}' \
+              --tags Key=Project,Value=GapZer0 Key=Purpose,Value='Greenbone completed-report export configuration' \
+              --query 'ARN' --output text)"
+            echo '::notice::Created the empty dedicated Greenbone configuration secret.'
+          else
+            echo '::error::Could not inspect the dedicated Greenbone configuration secret.'
+            printf '%s\n' "$greenbone_secret_result" >&2
+            exit 1
+          fi
+          test -n "$greenbone_secret_arn" && test "$greenbone_secret_arn" != None
+
+          set +e
+          greenbone_stack="$(aws cloudformation describe-stacks --stack-name gapzero-greenbone-practice --output json 2>&1)"
+          greenbone_stack_status=$?
+          set -e
+          greenbone_image=''
+          if [ "$greenbone_stack_status" -eq 0 ]; then
+            greenbone_stack_state="$(jq -er '.Stacks[0].StackStatus' <<< "$greenbone_stack")"
+            if [ "$greenbone_stack_state" = ROLLBACK_COMPLETE ]; then
+              # The secret is lifecycle-managed outside this stack and is
+              # preserved above. Deleting only the failed stack lets us retry
+              # without deleting or reading any configuration value.
+              echo '::notice::Removing the terminal failed Greenbone stack while preserving its dedicated secret.'
+              aws cloudformation delete-stack --stack-name gapzero-greenbone-practice
+              aws cloudformation wait stack-delete-complete --stack-name gapzero-greenbone-practice
+            else
+              greenbone_image="$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey == "ImageId") | .OutputValue' <<< "$greenbone_stack")"
+            fi
+          elif ! grep -q 'does not exist' <<< "$greenbone_stack"; then
+            echo '::error::Could not inspect the existing Greenbone stack.'
+            printf '%s\n' "$greenbone_stack" >&2
+            exit 1
+          fi
+          if [ -z "$greenbone_image" ] || [ "$greenbone_image" = None ]; then
             greenbone_image="$(aws ssm get-parameter \
               --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
               --query 'Parameter.Value' --output text)"
@@ -481,6 +539,7 @@ jobs:
               "VpcId=$vpc_id" \
               "SubnetId=$private_subnet_id" \
               "EvidenceBucketName=$evidence_bucket" \
+              "GreenboneConnectorSecretArn=$greenbone_secret_arn" \
               "ImageId=$greenbone_image" \
               'InstanceType=t3.medium'; then
             echo '::group::gapzero-greenbone-practice CloudFormation failure events'

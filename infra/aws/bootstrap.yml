@@ -1635,6 +1635,15 @@ Resources:
                   - secretsmanager:DescribeSecret
                   - secretsmanager:GetResourcePolicy
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
+              - Sid: CreateOrInspectOnlyTheDedicatedGreenboneSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DescribeSecret
+                # The deployment workflow may initialize this one empty secret
+                # or recover its ARN after a failed stack. It never receives
+                # GetSecretValue or any secret-write permission.
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/greenbone-practice-*'
               - Sid: ValidateWazuhPrivateSubnetAndRuntimeSecurityGroup
                 Effect: Allow
                 Action:
