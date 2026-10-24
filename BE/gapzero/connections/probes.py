@@ -523,10 +523,12 @@ def test_wazuh(ctx: Context, steps: Steps) -> None:
         return
     indexer = ctx.get("WAZUH_INDEXER_URL").rstrip("/")
     basic = base64.b64encode(f"{ctx.get('WAZUH_INDEXER_USERNAME')}:{ctx.get('WAZUH_INDEXER_PASSWORD')}".encode()).decode()
-    _http(steps, "indexer", "경보 저장소", lambda: ctx.http.json("GET", f"{indexer}/", headers={"Authorization": f"Basic {basic}"},
-                                                                 ca_bundle=ctx.get("WAZUH_INDEXER_CA_BUNDLE")),
-          ok="로그인했어요.", url_field="WAZUH_INDEXER_URL", secret_field="WAZUH_INDEXER_PASSWORD", ca_field="WAZUH_INDEXER_CA_BUNDLE",
-          permission="Indexer 계정에 wazuh-alerts-* 읽기 권한을 줘요.")
+    _http(steps, "indexer", "경보 저장소", lambda: ctx.http.json(
+              "POST", f"{indexer}/wazuh-alerts-*/_search",
+              headers={"Authorization": f"Basic {basic}", "Content-Type": "application/json"}, body=b'{"size":0}',
+              ca_bundle=ctx.get("WAZUH_INDEXER_CA_BUNDLE")),
+          ok="경보 인덱스를 읽을 수 있어요.", url_field="WAZUH_INDEXER_URL", secret_field="WAZUH_INDEXER_PASSWORD",
+          ca_field="WAZUH_INDEXER_CA_BUNDLE", permission="Indexer 계정에 wazuh-alerts-* 읽기 권한을 줘요.")
 
 
 def test_dependency_track(ctx: Context, steps: Steps) -> None:

@@ -84,11 +84,11 @@ def transport(request: HttpRequest) -> HttpResponse:  # noqa: C901 - one branch 
             return _json(200, {"data": {"token": "demo-wazuh-jwt"}}) if ok else _json(401, {"title": "Unauthorized"})
         if parts.port == 55000 and path == "/agents":
             return _json(200 if auth == "Bearer demo-wazuh-jwt" else 401, {"data": {"affected_items": [{"id": "001"}]}})
-        if parts.port == 9200:
+        if parts.port == 9200 and path == "/wazuh-alerts-*/_search":
             import base64
 
             ok = auth == "Basic " + base64.b64encode(f"gapzero-reader:{DEMO_SECRETS['wazuh']}".encode()).decode()
-            return _json(200, {"version": {"number": "2.13 (데모)"}}) if ok else _json(401, {})
+            return _json(200, {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}) if ok else _json(401, {})
         return _json(404, {})
     if host == "dtrack.buddy-demo.test":
         if path == "/api/version":

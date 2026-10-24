@@ -220,6 +220,19 @@ class ProbeStepsTest(unittest.TestCase):
         steps = probes.run_test("netbox", ctx(self.NETBOX, transport=lambda request: (_ for _ in ()).throw(ProbeError("tls"))))
         self.assertEqual(steps.items[0].field, "NETBOX_CA_BUNDLE")
 
+    def test_wazuh_checks_only_the_alert_read_path(self):
+        values = {
+            "WAZUH_API_URL": "https://wazuh.buddy-demo.test:55000",
+            "WAZUH_API_USERNAME": "gapzero-reader",
+            "WAZUH_API_PASSWORD": demo.DEMO_SECRETS["wazuh"],
+            "WAZUH_INDEXER_URL": "https://wazuh.buddy-demo.test:9200",
+            "WAZUH_INDEXER_USERNAME": "gapzero-reader",
+            "WAZUH_INDEXER_PASSWORD": demo.DEMO_SECRETS["wazuh"],
+        }
+        steps = probes.run_test("wazuh", ctx(values))
+        self.assertEqual(steps.outcome, "ok", [item.view() for item in steps.items])
+        self.assertEqual(steps.items[-1].message, "경보 인덱스를 읽을 수 있어요.")
+
     def test_entra_explains_a_secret_id_and_soft_permissions(self):
         values = {"ENTRA_TENANT_ID": demo.TENANT, "ENTRA_CLIENT_ID": "0f8fad5b-d9cb-469f-a165-70867728950e", "ENTRA_CLIENT_SECRET": "demo-entra-xyz"}
         steps = probes.run_test("entra", ctx(values))
