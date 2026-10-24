@@ -62,6 +62,13 @@ Parameters:
       (or GREENBONE_REPORT_ID). The lab host must never read the shared
       gapzero/security-connectors secret, which holds every other provider's
       credentials.
+  BootstrapRevision:
+    Type: String
+    AllowedPattern: '^sha256:[a-f0-9]{64}$'
+    Description: >-
+      SHA-256 of the reviewed Greenbone bootstrap template. Changes create a
+      launch-template version and deliberately replace the one-off collector
+      so its cloud-init runs again.
 
 Resources:
   GreenboneSecurityGroup:
@@ -131,6 +138,22 @@ Resources:
       Roles:
         - !Ref GreenboneRuntimeRole
 
+  GreenboneBootstrapLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: EC2 EBS-backed user-data updates restart an instance without rerunning cloud-init; a new launch-template version makes reviewed bootstrap changes an explicit replacement instead.
+        must:
+          - contain no credentials or connector values
+          - use LatestVersionNumber so a bootstrap template revision replaces the collector
+    Properties:
+      LaunchTemplateName: !Sub '${AWS::StackName}-greenbone-bootstrap'
+      LaunchTemplateData:
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # GapZer0 Greenbone bootstrap revision: ${BootstrapRevision}
+
   GreenboneInstance:
     Type: AWS::EC2::Instance
     Metadata:
@@ -146,6 +169,9 @@ Resources:
     Properties:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref GreenboneBootstrapLaunchTemplate
+        Version: !GetAtt GreenboneBootstrapLaunchTemplate.LatestVersionNumber
       # T-family instances default to Unlimited mode. Standard credits cap
       # burst usage rather than adding unbounded surplus-credit charges.
       CreditSpecification:

@@ -506,7 +506,21 @@ jobs:
           greenbone_image=''
           if [ "$greenbone_stack_status" -eq 0 ]; then
             greenbone_stack_state="$(jq -er '.Stacks[0].StackStatus' <<< "$greenbone_stack")"
-            if [ "$greenbone_stack_state" = ROLLBACK_COMPLETE ]; then
+            if [ "$greenbone_stack_state" = UPDATE_ROLLBACK_FAILED ]; then
+              # The earlier EBS-backed user-data update attempted an EC2 stop,
+              # which the intentionally least-privilege execution role denies.
+              # Skip that failed instance update so the terminal stack can be
+              # deleted and recreated using the launch-template replacement
+              # model below. The external dedicated secret is never in this stack.
+              echo '::notice::Recovering the failed Greenbone instance update before stack recreation.'
+              aws cloudformation continue-update-rollback \
+                --stack-name gapzero-greenbone-practice \
+                --resources-to-skip GreenboneInstance
+              aws cloudformation wait stack-update-rollback-complete \
+                --stack-name gapzero-greenbone-practice
+              greenbone_stack_state=UPDATE_ROLLBACK_COMPLETE
+            fi
+            if [ "$greenbone_stack_state" = ROLLBACK_COMPLETE ] || [ "$greenbone_stack_state" = UPDATE_ROLLBACK_COMPLETE ]; then
               # The secret is lifecycle-managed outside this stack and is
               # preserved above. Deleting only the failed stack lets us retry
               # without deleting or reading any configuration value.
@@ -526,6 +540,7 @@ jobs:
               --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
               --query 'Parameter.Value' --output text)"
           fi
+          greenbone_bootstrap_revision="sha256:$(sha256sum infra/aws/greenbone-practice.yml | awk '{print $1}')"
 
           if ! aws cloudformation deploy \
             --stack-name gapzero-greenbone-practice \
@@ -541,6 +556,7 @@ jobs:
               "EvidenceBucketName=$evidence_bucket" \
               "GreenboneConnectorSecretArn=$greenbone_secret_arn" \
               "ImageId=$greenbone_image" \
+              "BootstrapRevision=$greenbone_bootstrap_revision" \
               'InstanceType=t3.medium'; then
             echo '::group::gapzero-greenbone-practice CloudFormation failure events'
             aws cloudformation describe-stack-events --stack-name gapzero-greenbone-practice \

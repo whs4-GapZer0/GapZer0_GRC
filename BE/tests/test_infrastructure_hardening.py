@@ -110,6 +110,29 @@ class BootstrapHardeningTest(unittest.TestCase):
         self.assertIn("ec2:DescribeVpcs", _actions(network_read))
         self.assertIn("ec2:DescribeSubnets", _actions(network_read))
 
+    def test_cloudformation_can_manage_the_greenbone_bootstrap_launch_template(self):
+        execution = _statements(self.resources["CloudFormationExecutionRole"])
+        compute = next(
+            statement
+            for statement in execution
+            if statement["Sid"] == "ManageGapZer0ComputeNetworkAndImageResources"
+        )
+        self.assertTrue({
+            "ec2:CreateLaunchTemplate",
+            "ec2:CreateLaunchTemplateVersion",
+            "ec2:DeleteLaunchTemplate",
+            "ec2:DeleteLaunchTemplateVersions",
+            "ec2:DescribeLaunchTemplates",
+            "ec2:DescribeLaunchTemplateVersions",
+        }.issubset(_actions(compute)))
+        deploy = _statements(self.resources["GitHubDeployRole"])
+        stack_actions = next(
+            statement
+            for statement in deploy
+            if statement["Sid"] == "DeployOnlyGapZer0CloudFormationStacks"
+        )
+        self.assertIn("cloudformation:ContinueUpdateRollback", _actions(stack_actions))
+
     def test_deploy_role_can_only_initialize_or_describe_greenbone_secret_metadata(self):
         deploy = _statements(self.resources["GitHubDeployRole"])
         greenbone_secret = next(
@@ -237,6 +260,16 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         instance_context = resources["GreenboneInstance"]["Metadata"]["com.aws.cloudformation.Context"]
         self.assertIn("export only a completed report selected by the dedicated secret; never start a scan", instance_context["must"])
 
+    def test_greenbone_bootstrap_updates_replace_instead_of_restarting_the_instance(self):
+        template = _template("greenbone-practice.yml")
+        self.assertEqual(template["Parameters"]["BootstrapRevision"]["AllowedPattern"], "^sha256:[a-f0-9]{64}$")
+        resources = template["Resources"]
+        launch_template = resources["GreenboneBootstrapLaunchTemplate"]["Properties"]
+        self.assertIn("${BootstrapRevision}", launch_template["LaunchTemplateData"]["UserData"]["Fn::Base64"]["!Sub"])
+        instance_template = resources["GreenboneInstance"]["Properties"]["LaunchTemplate"]
+        self.assertEqual(instance_template["LaunchTemplateId"], {"!Ref": "GreenboneBootstrapLaunchTemplate"})
+        self.assertEqual(instance_template["Version"], {"!GetAtt": "GreenboneBootstrapLaunchTemplate.LatestVersionNumber"})
+
     def test_greenbone_retries_transient_compose_health_before_installing_export_timer(self):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
         retry = """for compose_attempt in $(seq 1 12); do
@@ -299,6 +332,8 @@ class WorkflowSupplyChainTest(unittest.TestCase):
         self.assertIn("InstanceType=t3.medium", greenbone_script)
         self.assertIn("GreenboneConnectorSecretArn=$greenbone_secret_arn", greenbone_script)
         self.assertIn("preserving its dedicated secret", greenbone_script)
+        self.assertIn("continue-update-rollback", greenbone_script)
+        self.assertIn("BootstrapRevision=$greenbone_bootstrap_revision", greenbone_script)
 
     def test_report_workflows_never_assume_the_deployment_role(self):
         for name in ("trivy-secret-report.yml", "trivy-eol-report.yml"):
