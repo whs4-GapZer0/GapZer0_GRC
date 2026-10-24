@@ -1135,6 +1135,8 @@ Resources:
           Value: GapZer0
         - Key: GapZer0SnapshotScheduler
           Value: 'true'
+        - Key: GapZer0CostSchedule
+          Value: 'true'
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
@@ -1306,7 +1308,8 @@ Resources:
     Metadata:
       com.aws.cloudformation.Context:
         Description: >-
-          Service role used only by CloudFormation for the two GapZer0 stacks.
+          Service role used only by CloudFormation for the GapZer0 bootstrap,
+          private collector network, and collector stacks.
           The GitHub OIDC role may pass it to CloudFormation but cannot assume
           it or use its infrastructure permissions directly.
     Properties:
@@ -1355,6 +1358,27 @@ Resources:
                   - ecr:PutImageTagMutability
                   - ecr:TagResource
                   - ecr:UntagResource
+                Resource: '*'
+              - Sid: ManageGapZer0PrivateCollectorNetwork
+                Effect: Allow
+                Action:
+                  - ec2:AllocateAddress
+                  - ec2:AssociateRouteTable
+                  - ec2:CreateNatGateway
+                  - ec2:CreateRoute
+                  - ec2:CreateRouteTable
+                  - ec2:CreateSubnet
+                  - ec2:DeleteNatGateway
+                  - ec2:DeleteRoute
+                  - ec2:DeleteRouteTable
+                  - ec2:DeleteSubnet
+                  - ec2:DescribeAddresses
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeRouteTables
+                  - ec2:DisassociateRouteTable
+                  - ec2:ModifySubnetAttribute
+                  - ec2:ReleaseAddress
+                  - ec2:ReplaceRoute
                 Resource: '*'
               - Sid: ManageGapZer0StorageAndSecretResources
                 Effect: Allow
@@ -1570,6 +1594,10 @@ Resources:
                   - ssm:DescribeInstanceInformation
                   - ssm:GetCommandInvocation
                 Resource: '*'
+              - Sid: ReadOnlyGreenboneBootstrapImageParameter
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id'
               - Sid: RunCommandsOnOnlyGapZer0Instance
                 Effect: Allow
                 Action: ssm:SendCommand

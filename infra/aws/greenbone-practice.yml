@@ -1,7 +1,17 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Time-bounded private Greenbone Community Edition practice environment for
-  GapZer0 Test & Review. It is for student lab use only and expires 2026-10-17.
+  Private Greenbone Community Edition evidence collector for GapZer0 Test & Review.
+  The collector has no inbound path and uses scheduled operating hours to bound cost.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: private EC2 -> shared NAT -> official feeds; completed reports -> private evidence bucket
+    must:
+      - no inbound security-group rule or public IP
+      - use the dedicated Greenbone secret, never the shared connector secret
+      - run only during the approved cost-control schedule
 
 Parameters:
   VpcId:
@@ -54,6 +64,27 @@ Parameters:
       other provider's credentials.
 
 Resources:
+  GreenboneConnectorSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: keeps Greenbone task credentials separate from all other connector settings; starts empty until an approved scan task exists
+        must:
+          - retain on stack deletion or replacement
+          - never store this secret in the shared connector-secret object
+        mutable: review-required
+    Properties:
+      Name: !Ref GreenboneSecretName
+      Description: Dedicated configuration for Greenbone report export; populated only after an approved scan task exists.
+      SecretString: '{}'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Greenbone completed-report export configuration
+
   GreenboneSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -80,8 +111,6 @@ Resources:
           Value: gapzero-greenbone-practice-sg
         - Key: Project
           Value: GapZer0
-        - Key: ExpiresOn
-          Value: '2026-10-17'
 
   GreenboneRuntimeRole:
     Type: AWS::IAM::Role
@@ -104,9 +133,7 @@ Resources:
               - Sid: ReadOnlyDedicatedGreenboneSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                # Operator-managed; this temporary stack never creates or
-                # rotates it.  Secrets Manager appends a 6-character suffix.
-                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GreenboneSecretName}-??????'
+                Resource: !Ref GreenboneConnectorSecret
               - Sid: WriteOnlyGreenboneEvidenceExports
                 Effect: Allow
                 Action:
@@ -117,8 +144,6 @@ Resources:
       Tags:
         - Key: Project
           Value: GapZer0
-        - Key: ExpiresOn
-          Value: '2026-10-17'
 
   GreenboneInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -156,9 +181,9 @@ Resources:
         - Key: Project
           Value: GapZer0
         - Key: Purpose
-          Value: Temporary Greenbone Community Edition read-only report lab
-        - Key: ExpiresOn
-          Value: '2026-10-17'
+          Value: Greenbone Community Edition read-only report collector
+        - Key: GapZer0CostSchedule
+          Value: 'true'
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
@@ -207,7 +232,7 @@ Resources:
           StateDirectory=greenbone-export
           Environment=AWS_REGION=${AWS::Region}
           Environment=EVIDENCE_BUCKET=${EvidenceBucketName}
-          Environment=CONNECTOR_SECRET_ID=${GreenboneSecretName}
+          Environment=CONNECTOR_SECRET_ID=${GreenboneConnectorSecret}
           Environment=GREENBONE_COMPOSE_FILE=/opt/greenbone/compose.yaml
           Environment=STATE_DIRECTORY=/var/lib/greenbone-export
           ExecStart=/opt/greenbone/export-completed-report.sh
@@ -248,3 +273,9 @@ Outputs:
   SecurityGroupId:
     Description: No inbound rules are configured.
     Value: !Ref GreenboneSecurityGroup
+  ConnectorSecretArn:
+    Description: Dedicated Greenbone export configuration secret, initially empty until a scan task is approved.
+    Value: !Ref GreenboneConnectorSecret
+  ImageId:
+    Description: AMI pinned for this deployed instance to avoid unplanned replacement on later stack updates.
+    Value: !Ref ImageId

@@ -74,15 +74,26 @@ Every push to `main` now runs the following jobs in order:
    passes `ManageSecurityConnectorSecretPolicy=false`; it never creates or
    initializes that credential secret. If the secret exists but has an
    out-of-band resource policy, the job stops rather than replacing it.
-2. Updates `gapzero-wazuh` only when `GAPZERO_WAZUH_ENABLED=true` is a GitHub
-   repository variable. Before creating any Wazuh resource it verifies the
-   selected subnet does not auto-assign public IP addresses, routes its default
-   traffic through an available NAT Gateway, and belongs to the web runtime's
-   VPC. The required variables are `GAPZERO_WAZUH_SUBNET_ID` and
-   `GAPZERO_WAZUH_AGENT_INGRESS_CIDR`.
-3. Builds and deploys the application only after the preceding required jobs
-   succeed. With Wazuh unset or `false`, the Wazuh job succeeds as a deliberate
-   no-op and creates no EC2 instance, NAT Gateway, or subnet.
+2. Creates `gapzero-private-connectors-network` only when
+   `GAPZERO_PRIVATE_CONNECTORS_ENABLED=true` is a GitHub repository variable.
+   It reuses the default VPC's existing public subnet for a single NAT Gateway,
+   creates one private subnet (default `172.31.64.0/20`), rejects overlapping
+   CIDRs, and never assigns public IP addresses to collector instances.
+3. Updates `gapzero-wazuh` only when `GAPZERO_WAZUH_ENABLED=true`. When the
+   shared private network is enabled, the workflow uses its private subnet and
+   defaults agent ingress to the VPC CIDR; set
+   `GAPZERO_WAZUH_AGENT_INGRESS_CIDR` explicitly only for an approved broader
+   agent network. `GAPZERO_WAZUH_SUBNET_ID` is retained only for an externally
+   managed private/NAT subnet.
+4. Updates `gapzero-greenbone-practice` only when
+   `GAPZERO_GREENBONE_ENABLED=true`. It uses the same private subnet, requests
+   the minimum `t3.medium`, and creates an initially empty dedicated export
+   secret. It does not create a scan target or scan without separately approved
+   scope.
+5. Builds and deploys the application only after the preceding required jobs
+   succeed. With the three opt-in flags unset or `false`, these jobs are
+   deliberate no-ops and create no collector instance, NAT Gateway, subnet, or
+   Greenbone secret.
 
 The Wazuh worker always requests the smallest supported node,
 `t3a.xlarge` with standard CPU credits. It does not choose a default-VPC public
@@ -164,22 +175,23 @@ explicit operational action.
 
 ### Operating hours
 
-To control infrastructure cost, the GRC team runs `gapzero-web` only from
-09:00 to 13:00 and from 21:00 to 24:00 KST (decided 2026-10-06). Two
+To control infrastructure cost, the GRC team runs explicitly tagged GapZer0
+web and collector EC2 instances only from 09:00 to 13:00 and from 21:00 to
+24:00 KST (decided 2026-10-06). Two
 EventBridge Scheduler schedules in the `gapzero-cost-saving` group enforce
 this. They are managed by `cost-scheduler.yml` and are updated after each
 successful main-branch app deployment:
 
 | Schedule | Expression (Asia/Seoul) | Action |
 | --- | --- | --- |
-| `gapzero-ec2-start-0900-2100-kst` | `cron(0 9,21 * * ? *)` | `ec2:StartInstances` |
-| `gapzero-ec2-stop-1300-0000-kst` | `cron(0 0,13 * * ? *)` | `ec2:StopInstances` |
+| `gapzero-web-start-operating-hours` | `cron(0 9,21 ? * * *)` | `ec2:StartInstances` |
+| `gapzero-web-stop-operating-hours` | `cron(0 0,13 ? * * *)` | `ec2:StopInstances` |
 
-Both target `gapzero-web`, `gapzero-dtrack-practice`, `gapzero-greenbone-practice`,
-`gapzero-netbox-netbox`, `gapzero-wazuh` and `gapzero-thingsboard-practice`
-through the `gapzero-ec2-night-scheduler` role, which may only start and stop
-those six instances. `chibbo-dev-prowler-scanner` is excluded because its scans
-run from 03:15 to 04:04 KST.
+The workflow resolves only instances tagged `GapZer0CostSchedule=true`. The
+scheduler role has the same resource-tag condition, so it cannot act on an
+untagged EC2 instance even if its ID is injected into a target payload.
+`chibbo-dev-prowler-scanner` remains untagged because its scans run from 03:15
+to 04:04 KST.
 
 A deployment outside these hours starts `gapzero-web` as before, deploys, then
 stops it again (`OPERATING_HOURS_KST` in `deploy-ec2.yml`). The workflow stops
@@ -254,9 +266,10 @@ in Secrets Manager for rollback.
 It deploys a private Wazuh 4.14 Manager/Indexer node without Dashboard or a
 public listener, and creates `gapzero/wazuh-connector` for only `WAZUH_*`
 runtime values. Update this bootstrap stack first so the API/worker role can
-read that dedicated secret, then deploy `wazuh.yml` into a NAT-enabled private
-subnet. Full operational sequencing and the required human-approved SCF-C-02
-package/FIM baseline are in `docs/wazuh-scf-iem-integration.md`.
+read that dedicated secret, then deploy `wazuh.yml` into the shared or an
+externally managed NAT-enabled private subnet. Full operational sequencing and
+the required human-approved SCF-C-02 package/FIM baseline are in
+`docs/wazuh-scf-iem-integration.md`.
 
 ## Continuity verification schedule
 

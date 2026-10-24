@@ -157,6 +157,26 @@ class AccountBaselineTest(unittest.TestCase):
 
 
 class ScheduledAndLabStacksTest(unittest.TestCase):
+    def test_private_collector_network_has_no_public_collector_ip_path(self):
+        template = _template("private-connectors-network.yml")
+        resources = template["Resources"]
+        subnet = resources["PrivateCollectorSubnet"]["Properties"]
+        self.assertIs(subnet["MapPublicIpOnLaunch"], False)
+        self.assertEqual(resources["PrivateCollectorDefaultRoute"]["Properties"]["NatGatewayId"], {"!Ref": "CollectorNatGateway"})
+        self.assertNotIn("AWS::EC2::SecurityGroup", {item["Type"] for item in resources.values()})
+        metadata = template["Metadata"]["com.aws.cloudformation.Context"]
+        self.assertIn("collector subnet never assigns public IPv4 addresses", metadata["must"])
+
+    def test_cost_scheduler_targets_only_explicitly_tagged_instances(self):
+        template = _template("cost-scheduler.yml")
+        self.assertEqual(template["Parameters"]["ManagedInstanceIds"]["Type"], "List<AWS::EC2::Instance::Id>")
+        role = template["Resources"]["WebOperatingHoursSchedulerRole"]["Properties"]
+        statement = role["Policies"][0]["PolicyDocument"]["Statement"][0]
+        self.assertEqual(statement["Resource"], {"!Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"})
+        self.assertEqual(statement["Condition"]["StringEquals"]["aws:ResourceTag/GapZer0CostSchedule"], "true")
+        for name in ("StartGapZer0Web", "StopGapZer0Web"):
+            self.assertIn("!Join", template["Resources"][name]["Properties"]["Target"]["Input"])
+
     def test_daily_schedule_runs_a_fixed_document_for_its_own_rule(self):
         resources = _template("continuity-verification-schedule.yml")["Resources"]
         role = resources["DailyLiveVerificationScheduleRole"]["Properties"]
@@ -177,7 +197,12 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
     def test_greenbone_lab_reads_only_its_dedicated_secret(self):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
         self.assertNotIn("secret:gapzero/security-connectors", text)
-        self.assertIn("CONNECTOR_SECRET_ID=${GreenboneSecretName}", text)
+        self.assertIn("CONNECTOR_SECRET_ID=${GreenboneConnectorSecret}", text)
+        resources = _template("greenbone-practice.yml")["Resources"]
+        secret = resources["GreenboneConnectorSecret"]
+        self.assertEqual(secret["DeletionPolicy"], "Retain")
+        policy = resources["GreenboneRuntimeRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][0]
+        self.assertEqual(policy["Resource"], {"!Ref": "GreenboneConnectorSecret"})
 
 
 class WorkflowSupplyChainTest(unittest.TestCase):
@@ -205,6 +230,18 @@ class WorkflowSupplyChainTest(unittest.TestCase):
         self.assertEqual(stoppers[0]["if"], "always() && steps.start.outputs.started_instance == 'true'")
         self.assertIs(steps[-1], stoppers[0])
         self.assertEqual(workflow["env"]["OPERATING_HOURS_KST"], "9-13 21-24")
+
+    def test_private_collectors_are_opt_in_and_use_the_shared_network(self):
+        workflow = yaml.safe_load((WORKFLOWS / "deploy-ec2.yml").read_text(encoding="utf-8"))
+        private_network = workflow["jobs"]["private_connector_network"]
+        self.assertIn("GAPZERO_PRIVATE_CONNECTORS_ENABLED", private_network["steps"][-1]["env"])
+        self.assertIn("gapzero-private-connectors-network", private_network["steps"][-1]["run"])
+        wazuh = workflow["jobs"]["wazuh"]
+        self.assertIn("private_connector_network", wazuh["needs"])
+        self.assertIn("PrivateSubnetId", wazuh["steps"][-1]["run"])
+        greenbone = workflow["jobs"]["greenbone"]
+        self.assertIn("private_connector_network", greenbone["needs"])
+        self.assertIn("InstanceType=t3.medium", greenbone["steps"][-1]["run"])
 
     def test_report_workflows_never_assume_the_deployment_role(self):
         for name in ("trivy-secret-report.yml", "trivy-eol-report.yml"):

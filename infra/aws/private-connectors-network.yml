@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Shared private subnet and NAT egress for GapZer0 collectors — keeps collector
+  EC2 instances off the public internet while using one cost-controlled egress path.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: existing public subnet -> one NAT -> one private collector subnet
+    must:
+      - collector subnet never assigns public IPv4 addresses
+      - only the NAT gateway supplies collector internet egress
+      - share one NAT for small collector footprint; do not add HA NAT without an approved availability need
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Existing VPC containing GapZer0 and the collector subnet.
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Existing public subnet with an Internet Gateway route for the NAT gateway.
+  PrivateSubnetCidr:
+    Type: String
+    AllowedPattern: '^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$'
+    Description: Unused IPv4 CIDR contained by the selected VPC for private collectors.
+  PrivateSubnetAvailabilityZone:
+    Type: String
+    AllowedPattern: '^[a-z]{2}(-gov)?-[a-z]+-[0-9][a-z]$'
+    Description: Availability Zone shared with the selected public NAT subnet to avoid cross-AZ data charges.
+
+Resources:
+  PrivateCollectorSubnet:
+    Type: AWS::EC2::Subnet
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: isolates Wazuh and Greenbone from direct internet reachability; shares NAT AZ to avoid cross-AZ egress cost
+        must:
+          - MapPublicIpOnLaunch stays false
+          - CIDR stays inside the selected VPC and does not overlap an existing subnet
+        mutable: change-with-constraints
+        mutability:
+          CidrBlock: must-never-change
+          AvailabilityZone: must-never-change
+    Properties:
+      VpcId: !Ref VpcId
+      CidrBlock: !Ref PrivateSubnetCidr
+      AvailabilityZone: !Ref PrivateSubnetAvailabilityZone
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: gapzero-private-collectors
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Private collector instances
+
+  NatGatewayEip:
+    Type: AWS::EC2::EIP
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: gives the shared NAT its public egress address; no collector receives this address
+        must:
+          - keep attached only to the stack NAT gateway
+        mutable: review-required
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: gapzero-private-collectors-nat-eip
+        - Key: Project
+          Value: GapZer0
+
+  CollectorNatGateway:
+    Type: AWS::EC2::NatGateway
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: permits HTTPS and DNS egress for private collector bootstraps; one NAT minimizes fixed spend
+        must:
+          - stay in the supplied public subnet
+          - do not route unsolicited inbound traffic to the private subnet
+        mutable: change-with-constraints
+        mutability:
+          SubnetId: must-never-change
+    Properties:
+      AllocationId: !GetAtt NatGatewayEip.AllocationId
+      SubnetId: !Ref PublicSubnetId
+      Tags:
+        - Key: Name
+          Value: gapzero-private-collectors-nat
+        - Key: Project
+          Value: GapZer0
+
+  PrivateCollectorRouteTable:
+    Type: AWS::EC2::RouteTable
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: separates collector default routing from the default public route table
+        must:
+          - only the private collector subnet associates to this table
+        mutable: change-with-constraints
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: gapzero-private-collectors-rt
+        - Key: Project
+          Value: GapZer0
+
+  PrivateCollectorDefaultRoute:
+    Type: AWS::EC2::Route
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: sends private collector egress through the shared NAT rather than an Internet Gateway
+        must:
+          - default route target stays the stack NAT gateway
+        mutable: must-never-change
+    Properties:
+      RouteTableId: !Ref PrivateCollectorRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref CollectorNatGateway
+
+  PrivateCollectorRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: attaches the isolated collector subnet to its NAT-only route table
+        must:
+          - do not associate a public route table with the collector subnet
+        mutable: must-never-change
+    Properties:
+      SubnetId: !Ref PrivateCollectorSubnet
+      RouteTableId: !Ref PrivateCollectorRouteTable
+
+Outputs:
+  PrivateSubnetId:
+    Description: NAT-enabled private subnet for GapZer0 collector EC2 instances.
+    Value: !Ref PrivateCollectorSubnet
+  PrivateSubnetCidr:
+    Description: CIDR assigned to the private collector subnet.
+    Value: !Ref PrivateSubnetCidr
+  NatGatewayId:
+    Description: Shared NAT gateway used only for private collector egress.
+    Value: !Ref CollectorNatGateway

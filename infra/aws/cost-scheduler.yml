@@ -1,13 +1,21 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Cost-controlled operating hours for the existing GapZer0 web instance.
-  The schedules can start or stop only the supplied instance.
+  Cost-controlled operating hours for GapZer0 web and collector instances.
+  The schedules can start or stop only explicitly tagged GapZer0 instances.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: EventBridge Scheduler -> narrowly tagged GapZer0 EC2 start/stop API
+    must:
+      - scheduler role may act only on instances tagged GapZer0CostSchedule=true
+      - target payload contains only IDs resolved from that tag
 
 Parameters:
-  WebInstanceId:
-    Type: AWS::EC2::Instance::Id
-    AllowedPattern: '^i-[0-9a-f]+$'
-    Description: Existing GapZer0 web instance to run during operating hours.
+  ManagedInstanceIds:
+    Type: List<AWS::EC2::Instance::Id>
+    Description: Existing GapZer0 web and collector instances to run during operating hours.
 
 Resources:
   CostSavingScheduleGroup:
@@ -22,6 +30,13 @@ Resources:
 
   WebOperatingHoursSchedulerRole:
     Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: lets this schedule group start and stop the approved web and collector instances without general EC2 control
+        must:
+          - retain the scheduler-group and source-account trust conditions
+          - retain the GapZer0CostSchedule resource-tag condition
+        mutable: change-with-constraints
     Properties:
       RoleName: gapzero-web-operating-hours-scheduler
       AssumeRolePolicyDocument:
@@ -37,16 +52,19 @@ Resources:
                 aws:SourceAccount: !Ref AWS::AccountId
                 aws:SourceArn: !GetAtt CostSavingScheduleGroup.Arn
       Policies:
-        - PolicyName: StartAndStopOnlyTheGapZer0WebInstance
+        - PolicyName: StartAndStopOnlyTaggedGapZer0Instances
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: StartAndStopOnlyTheSuppliedInstance
+              - Sid: StartAndStopOnlyExplicitlyTaggedInstances
                 Effect: Allow
                 Action:
                   - ec2:StartInstances
                   - ec2:StopInstances
-                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstanceId}'
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/GapZer0CostSchedule: 'true'
       Tags:
         - Key: Project
           Value: GapZer0
@@ -58,7 +76,7 @@ Resources:
     Properties:
       Name: gapzero-web-start-operating-hours
       GroupName: !Ref CostSavingScheduleGroup
-      Description: Starts gapzero-web at 09:00 and 21:00 KST.
+      Description: Starts approved GapZer0 web and collector instances at 09:00 and 21:00 KST.
       FlexibleTimeWindow:
         Mode: 'OFF'
       ScheduleExpression: cron(0 9,21 ? * * *)
@@ -67,7 +85,11 @@ Resources:
       Target:
         Arn: arn:aws:scheduler:::aws-sdk:ec2:startInstances
         RoleArn: !GetAtt WebOperatingHoursSchedulerRole.Arn
-        Input: !Sub '{"InstanceIds":["${WebInstanceId}"]}'
+        Input: !Join
+          - ''
+          - - '{"InstanceIds":["'
+            - !Join ['","', !Ref ManagedInstanceIds]
+            - '"]}'
         RetryPolicy:
           MaximumEventAgeInSeconds: 900
           MaximumRetryAttempts: 1
@@ -77,7 +99,7 @@ Resources:
     Properties:
       Name: gapzero-web-stop-operating-hours
       GroupName: !Ref CostSavingScheduleGroup
-      Description: Stops gapzero-web at 13:00 and 00:00 KST.
+      Description: Stops approved GapZer0 web and collector instances at 13:00 and 00:00 KST.
       FlexibleTimeWindow:
         Mode: 'OFF'
       ScheduleExpression: cron(0 0,13 ? * * *)
@@ -86,7 +108,11 @@ Resources:
       Target:
         Arn: arn:aws:scheduler:::aws-sdk:ec2:stopInstances
         RoleArn: !GetAtt WebOperatingHoursSchedulerRole.Arn
-        Input: !Sub '{"InstanceIds":["${WebInstanceId}"]}'
+        Input: !Join
+          - ''
+          - - '{"InstanceIds":["'
+            - !Join ['","', !Ref ManagedInstanceIds]
+            - '"]}'
         RetryPolicy:
           MaximumEventAgeInSeconds: 900
           MaximumRetryAttempts: 1
@@ -96,8 +122,8 @@ Outputs:
     Description: EventBridge Scheduler group that owns the operating-hour schedules.
     Value: !GetAtt CostSavingScheduleGroup.Arn
   StartScheduleName:
-    Description: Schedule that starts gapzero-web at the beginning of each operating window.
+    Description: Schedule that starts approved GapZer0 instances at the beginning of each operating window.
     Value: !Ref StartGapZer0Web
   StopScheduleName:
-    Description: Schedule that stops gapzero-web at the end of each operating window.
+    Description: Schedule that stops approved GapZer0 instances at the end of each operating window.
     Value: !Ref StopGapZer0Web
