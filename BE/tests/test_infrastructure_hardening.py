@@ -237,6 +237,21 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         instance_context = resources["GreenboneInstance"]["Metadata"]["com.aws.cloudformation.Context"]
         self.assertIn("export only a completed report selected by the dedicated secret; never start a scan", instance_context["must"])
 
+    def test_greenbone_retries_transient_compose_health_before_installing_export_timer(self):
+        text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
+        retry = """for compose_attempt in $(seq 1 12); do
+            if docker compose -f compose.yaml up -d; then
+              break
+            fi
+            if [ \"$compose_attempt\" -eq 12 ]; then
+              echo \"Greenbone Compose did not become ready after 12 attempts.\" >&2
+              exit 1
+            fi
+            sleep 30
+          done"""
+        self.assertIn(retry, text)
+        self.assertLess(text.index(retry), text.index("systemctl enable --now greenbone-completed-report-export.timer"))
+
 
 class WorkflowSupplyChainTest(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self):
