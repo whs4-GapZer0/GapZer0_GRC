@@ -243,9 +243,11 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .topbar-context svg { width: 0.85rem; height: 0.85rem; color: #b1b7b3; }
 .topbar-context strong { color: #333a36; }
 .topbar-actions { gap: 0.55rem; }
-.topbar-context { min-width: 0; }
-.topbar [data-slot="breadcrumb-list"] { flex-wrap: nowrap; white-space: nowrap; }
-.topbar [data-slot="breadcrumb-page"] { overflow: hidden; text-overflow: ellipsis; }
+/* A long page name ends in "…" before the search button instead of running under it. */
+.topbar-context { min-width: 0; flex: 1 1 auto; margin-right: 0.5rem; }
+.topbar [data-slot="breadcrumb"], .topbar [data-slot="breadcrumb-item"] { min-width: 0; }
+.topbar [data-slot="breadcrumb-list"] { min-width: 0; flex-wrap: nowrap; white-space: nowrap; }
+.topbar [data-slot="breadcrumb-page"] { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .search-button { min-width: 16.5rem; justify-content: flex-start; border-color: #dce1dc; color: #747d78; box-shadow: none; }
 .search-button kbd { margin-left: auto; border: 1px solid #dfe3df; background: #f6f7f5; padding: 0.08rem 0.32rem; color: #8b928e; font-family: inherit; font-size: 0.62rem; }
@@ -264,6 +266,12 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .dashboard-summary-link:hover { border-color: var(--primary); background: var(--accent); }
 .dashboard-summary-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .dashboard-summary-link > strong { font-size: 1.75rem; line-height: 1.2; }
+/* On a phone the catalog counts are one-line rows: name on the left, count on the right. */
+@media (max-width: 40rem) {
+  .dashboard-summary-link[data-compact] { flex-direction: row; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 1rem; }
+  .dashboard-summary-link[data-compact] > strong { font-size: 1.3rem; white-space: nowrap; }
+  .dashboard-summary-link[data-compact] > [data-hint] { display: none; }
+}
 .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem; margin-bottom: 1.25rem; }
 .eyebrow, .panel-kicker { color: #868e89; font-size: 0.6875rem; font-weight: 750; letter-spacing: 0.11em; line-height: 1.35; }
 .page-heading h1 { margin-top: 0.3rem; font-size: clamp(1.5rem, 2vw, 2rem); font-weight: 700; line-height: 1.2; letter-spacing: -0.035em; }
@@ -478,6 +486,33 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   .section-title-row { align-items: flex-start; flex-direction: column; }
 }
 
+/* Tables with `stack` (components/ui/table.tsx) read as cards when their box is narrow: phones, and tablets
+   beside the sidebar. The first cell is the row's title; the other cells wrap side by side, each under its
+   column name (data-label). data-stack="list" puts every cell on its own line, for wide values.
+   On a cell, data-stack="full" takes the whole line and data-stack="hide" drops it. */
+[data-slot="table-container"][data-stack] { container: table-stack / inline-size; }
+@container table-stack (max-width: 40rem) {
+  [data-slot="table"][data-stack] { display: block; width: 100%; min-width: 0; }
+  [data-slot="table"][data-stack] > thead, [data-slot="table"][data-stack] > colgroup { display: none; }
+  [data-slot="table"][data-stack] > tbody { display: block; }
+  [data-slot="table"][data-stack] > tbody > tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .6rem 1.25rem; padding: .9rem 1rem; }
+  [data-slot="table"][data-stack] > tbody > tr > td { display: block; flex: 0 1 auto; height: auto; min-width: 0; max-width: 100%; padding: 0; white-space: normal; }
+  [data-slot="table"][data-stack] > tbody > tr > td:not([colspan]) { text-align: left; }
+  [data-slot="table"][data-stack] > tbody > tr > td[colspan] { padding: 1.25rem 0; }
+  [data-slot="table"][data-stack] > tbody > tr > td:first-child,
+  [data-slot="table"][data-stack] > tbody > tr > td[colspan],
+  [data-slot="table"][data-stack] > tbody > tr > td[data-stack="full"],
+  [data-slot="table"][data-stack="list"] > tbody > tr > td { flex-basis: 100%; }
+  [data-slot="table"][data-stack] > tbody > tr > td[data-stack="hide"] { display: none; }
+  [data-slot="table"][data-stack] > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; margin-bottom: .2rem; color: var(--muted-foreground); font-size: .75rem; font-weight: 500; line-height: 1.3; }
+  [data-slot="table"][data-stack] .stack-clamp { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+}
+
+/* A tab rail that scrolls sideways fades out on the side that still has tabs (see useScrollEdges). */
+.tab-rail[data-more-end="true"] { mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent); }
+.tab-rail[data-more-start="true"] { mask-image: linear-gradient(to left, #000 calc(100% - 2.5rem), transparent); }
+.tab-rail[data-more-start="true"][data-more-end="true"] { mask-image: linear-gradient(to right, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent); }
+
 
 /* Evidence screens: status tones and summary tiles. */
 .evidence-tone[data-tone="ok"] { border-color: color-mix(in oklab, var(--primary) 38%, var(--border)); background: color-mix(in oklab, var(--primary) 12%, var(--card)); color: var(--foreground); }
@@ -496,7 +531,9 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .town { position: relative; border-radius: 0.9rem; border: 1px solid var(--border); background: #ffffff; overflow: hidden; }
 .town-stage { display: grid; grid-template-columns: minmax(0, 1fr) 24rem; height: 42rem; }
 .town-canvas { position: relative; background: linear-gradient(180deg, #edf3f8 0%, #f6f9fb 100%); }
-.town-svg { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; user-select: none; }
+/* On touch screens an up/down swipe over the map scrolls the page; once zoomed in, every drag moves the map. */
+.town-svg { display: block; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; user-select: none; }
+.town-svg.is-zoomed { touch-action: none; }
 .town-svg.is-dragging { cursor: grabbing; }
 .town-piece { transition: opacity 120ms; }
 .town-piece.is-dim { opacity: 0.35; }
@@ -620,6 +657,13 @@ button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
 .town-key-badge { display: inline-block; width: auto; height: auto; padding: 0 0.25rem; border-radius: 0.15rem; background: var(--destructive); color: #fff; font-style: normal; font-size: 0.6rem; font-weight: 750; line-height: 1.3; }
 .town-legend-note { margin-left: auto; color: #7b8996; }
 @media (max-width: 1100px) { .town-stage { grid-template-columns: 1fr; height: auto; } .town-canvas { height: 32rem; } .town-panel { border-left: 0; border-top: 1px solid var(--border); max-height: none; } .town-legend-note { margin-left: 0; flex-basis: 100%; } }
+/* A phone shows the whole town in a shorter frame instead of a tall, mostly empty one. */
+@media (max-width: 40rem) {
+  .town-canvas { height: auto; }
+  .town-svg { height: 17rem; }
+  .town-controls { top: .6rem; bottom: auto; right: .6rem; }
+  .town-attention { position: static; padding: .2rem .75rem .75rem; }
+}
 @media (prefers-reduced-motion: reduce) { .town-block { transition: none; } }
 
 /* ── AI 비서냥 ─────────────────────────────────────────────────────────────

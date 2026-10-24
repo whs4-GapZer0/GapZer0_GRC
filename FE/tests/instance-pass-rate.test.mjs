@@ -23,8 +23,8 @@ test("목록의 열 제목은 통과율이고 유형·통제 수 열은 그대�
   assert.match(page, /<TableHead className="p-4">통제 수<\/TableHead><TableHead className="p-4">통과율<\/TableHead><\/TableRow><\/TableHeader>/);
   assert.doesNotMatch(page, /<TableHead className="p-4">준수율<\/TableHead>/);
   assert.match(page, /<label className="sr-only" htmlFor="instance-type">유형 필터<\/label>/);
-  assert.match(page, /<TableCell className="p-4">\{instanceTypeLabels\[instance\.type\]\}<\/TableCell><TableCell className="p-4">\{instance\.instance_summary\?\.provisioned_instance_controls \?\? 0\}<\/TableCell>/);
-  assert.match(page, /<TableCell className="p-4"><PassRate compliance=\{instance\.instance_summary\?\.compliance\} \/><\/TableCell>/);
+  assert.match(page, /<TableCell className="p-4" data-label="유형">\{instanceTypeLabels\[instance\.type\]\}<\/TableCell><TableCell className="p-4" data-label="통제 수">\{instance\.instance_summary\?\.provisioned_instance_controls \?\? 0\}<\/TableCell>/);
+  assert.match(page, /<TableCell className="p-4" data-label="통과율"><PassRate compliance=\{instance\.instance_summary\?\.compliance\} \/><\/TableCell>/);
 });
 
 test("도넛은 0%·50%·100%를 12시에서 시계 방향으로 채운다", () => {

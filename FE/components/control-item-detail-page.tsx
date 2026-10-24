@@ -23,6 +23,7 @@ import { NetBoxNetworkBaselineSummary } from "@/components/netbox-network-baseli
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useScrollEdges } from "@/hooks/use-scroll-edges";
 import { BuddyGuideButton } from "@/components/buddy/buddy-guide-button";
 import { findCommonControl, findControlItem } from "@/lib/grc-mock-data";
 import { getTestReviewDomainMode } from "@/lib/test-review-domain-mode";
@@ -251,8 +252,8 @@ function TaskOverview({ controlCode, onTabChange, verification, assist }: { cont
     <section aria-label="운영 작업 현황 도넛" className="min-w-0">
       <h2 className="mb-2 text-center text-lg font-semibold tracking-[-0.02em]">{displayCode} 통제 현황</h2>
       <p className="text-center text-xs text-muted-foreground">업무 영역별 기록 탐색입니다. 조각 크기는 준수율·진행률을 뜻하지 않습니다.</p>
-      <div className="task-overview-stage grid min-h-[22rem] place-items-center px-4 py-5 sm:min-h-[27rem]">
-        <div className="task-overview-donut grid w-full max-w-[31rem] aspect-square place-items-center">
+      <div className="task-overview-stage grid place-items-center px-4 py-1 sm:min-h-[27rem] sm:py-5">
+        <div className="task-overview-donut grid w-full max-w-[19rem] aspect-square place-items-center sm:max-w-[31rem]">
           <TaskOverviewDonut activeTask={activeTask} cards={operationCards} onTaskChange={setActiveTask} onTaskSelect={onTabChange} slices={donutSlices} />
         </div>
       </div>
@@ -284,6 +285,7 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
   const searchParamString = searchParams?.toString() ?? "";
   const [activeTab, setActiveTab] = useState(searchParams?.get("tab") ?? "overview");
   const tabListRef = useRef<HTMLDivElement>(null);
+  useScrollEdges(tabListRef);
   const [verification, setVerification] = useState<InstanceControlVerification | null>(null);
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [verificationLoading, setVerificationLoading] = useState(true);
@@ -417,13 +419,13 @@ export function ControlItemDetailPage({ identity, neighbors }: { identity: Contr
     </section>
 
     <Tabs className="gap-5" onValueChange={setActiveTab} value={activeTab}>
-      <TabsList ref={tabListRef} aria-label="통제 항목 운영 탭" variant="line" className="w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none">
-        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="overview">개요</TabsTrigger>
-        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="evidence">증적</TabsTrigger>
-        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="test">검증·재시험</TabsTrigger>
-        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="issue">개선·예외</TabsTrigger>
-        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
-        <TabsTrigger className="h-10 flex-none px-4 text-muted-foreground data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="settings">설정</TabsTrigger>
+      <TabsList ref={tabListRef} aria-label="통제 항목 운영 탭" variant="line" className="tab-rail w-full justify-start gap-0 overflow-x-auto rounded-none border-b border-border px-1 scrollbar-none sm:gap-1">
+        <TabsTrigger className="h-10 flex-none px-3 text-muted-foreground sm:px-4 data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="overview">개요</TabsTrigger>
+        <TabsTrigger className="h-10 flex-none px-3 text-muted-foreground sm:px-4 data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="evidence">증적</TabsTrigger>
+        <TabsTrigger className="h-10 flex-none px-3 text-muted-foreground sm:px-4 data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="test">검증·재시험</TabsTrigger>
+        <TabsTrigger className="h-10 flex-none px-3 text-muted-foreground sm:px-4 data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="issue">개선·예외</TabsTrigger>
+        <TabsTrigger className="h-10 flex-none px-3 text-muted-foreground sm:px-4 data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="history">이력</TabsTrigger>
+        <TabsTrigger className="h-10 flex-none px-3 text-muted-foreground sm:px-4 data-[state=active]:text-primary after:bottom-[-1px] after:h-0.5 after:bg-primary" value="settings">설정</TabsTrigger>
       </TabsList>
 
       <TabsContent className="mt-0" value="overview"><TaskOverview controlCode={control.id} onTabChange={setActiveTab} verification={verification} assist={assist} /></TabsContent>

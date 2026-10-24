@@ -118,7 +118,7 @@ export function EvidenceManagementPage({ initialItems, initialDetail, instances,
     {/* 좌: 목록, 우: 상세. 상세는 화면에 고정(sticky)되어 목록이 길어져도 스크롤 없이 보인다. */}
     <section className="mt-4 grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
       <div className="min-w-0 overflow-x-auto rounded-xl border bg-card shadow-xs">
-        <Table className="min-w-[32rem] table-fixed">
+        <Table stack="cards" className="min-w-[32rem] table-fixed">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-[46%] px-4">증적명</TableHead>
@@ -138,10 +138,10 @@ export function EvidenceManagementPage({ initialItems, initialDetail, instances,
                   </Button>
                   {original ? <a className={cn(buttonVariants({ size: "sm", variant: "outline" }), "mt-1.5 h-7 px-2 text-xs")} href={original} rel="noreferrer" target="_blank">Drive 원본 열기 <ArrowRight className="size-3" aria-hidden="true" /></a> : null}
                 </TableCell>
-                <TableCell className="text-sm font-semibold">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</TableCell>
-                <TableCell className="truncate text-sm" title={sourceLabel(item.source_type, item.connector)}>{sourceLabel(item.source_type, item.connector)}</TableCell>
-                <TableCell className="text-sm">{formatDate(item.latest_version?.submitted_at)}</TableCell>
-                <TableCell className="px-4 text-right text-sm font-semibold">{item.active_usage_count}곳</TableCell>
+                <TableCell className="text-sm font-semibold" data-label="버전">{item.latest_version ? `v${item.latest_version.version_no}` : "—"}</TableCell>
+                <TableCell className="truncate text-sm" data-label="수집 방식" title={sourceLabel(item.source_type, item.connector)}>{sourceLabel(item.source_type, item.connector)}</TableCell>
+                <TableCell className="text-sm" data-label="최근 수집">{formatDate(item.latest_version?.submitted_at)}</TableCell>
+                <TableCell className="px-4 text-right text-sm font-semibold" data-label="사용처">{item.active_usage_count}곳</TableCell>
               </TableRow>;
             })}
             {visibleItems.length === 0 ? <TableRow><TableCell className="py-12 text-center text-muted-foreground" colSpan={5}>{items.length > 0 ? "판정 스냅샷만 있습니다. 위 버튼으로 펼쳐 보세요." : "수집된 증적이 없습니다."}</TableCell></TableRow> : null}
@@ -162,7 +162,7 @@ function EvidenceDetailPanel({ detail, onDownload }: { detail: EvidenceDetail; o
   const latest = detail.versions[0];
   const sourceUrl = webLink(latest?.original_url);
 
-  return <aside aria-label="선택한 증적 상세" className="min-w-0 scroll-mt-4 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
+  return <aside aria-label="선택한 증적 상세" className="min-w-0 scroll-mt-20 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:overscroll-contain xl:rounded-xl" id={DETAIL_PANEL_ID}>
     <Card>
       <CardHeader className="gap-2 border-b">
         <CardDescription className="font-mono text-xs">{detail.asset_key} · {detail.owner_instance?.name} · {sourceLabel(detail.source_type, detail.connector)}</CardDescription>

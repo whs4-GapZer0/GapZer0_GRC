@@ -22,6 +22,8 @@ import { MOCK_NOW } from "@/lib/evidence-mock-data";
 import { announceBuddySelection } from "@/lib/buddy-context";
 
 type ResultFilter = "all" | EvidenceControlJudgment;
+const SPLIT_LAYOUT_QUERY = "(min-width: 80rem)"; // Tailwind xl: list and linked controls side by side
+const IMPACT_ID = "evidence-impact";
 
 const judgmentLabel: Record<EvidenceControlJudgment, string> = {
   passed: "통과",
@@ -46,6 +48,11 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
     return queryMatches && resultMatches;
   }), [initialData.items, query, result]);
   const selected = visibleItems.find((item) => item.evidenceId === selectedEvidenceId) ?? visibleItems[0] ?? null;
+  // Below xl the linked controls sit under the evidence list; bring them into view when an evidence is picked.
+  const selectEvidence = (id: string) => {
+    setSelectedEvidenceId(id);
+    if (!window.matchMedia(SPLIT_LAYOUT_QUERY).matches) window.setTimeout(() => document.getElementById(IMPACT_ID)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
   const selectedId = selected?.evidenceId;
   const selectedTitle = selected?.title;
   useEffect(() => {
@@ -76,7 +83,7 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
     {initialError ? <div className="mb-4 flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive" role="alert"><ShieldAlert className="size-4 shrink-0" aria-hidden="true" />{initialError}</div> : null}
     {initialData.notices?.map((notice) => <div className="mb-4 flex items-center gap-2 rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground" key={notice} role="status"><ShieldAlert className="size-4 shrink-0" aria-hidden="true" />{notice}</div>)}
 
-    <section aria-label="증적 기반 현황" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <section aria-label="증적 기반 현황" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <MetricCard icon={FileCheck2} label="관리 증적" value={metrics.evidence} description="저장된 증적·자동 수집 연동" />
       <MetricCard icon={GitFork} label="연결 통제" value={metrics.linkedControls} description="증적 연결 수" />
       <MetricCard label="통과 항목" tone="ok" value={metrics.passed} description="최신 시험 통과" />
@@ -94,18 +101,18 @@ export function InternalManagementPage({ initialData, initialError }: { initialD
       <Card className="overflow-hidden">
         <CardHeader className="border-b pb-4"><CardTitle className="text-base">증적 {visibleItems.length}건</CardTitle><CardDescription>증적을 선택하면 연결 통제의 현재 시험 결과를 확인합니다.</CardDescription></CardHeader>
         <CardContent className="max-h-[39rem] space-y-1 overflow-y-auto p-2">
-          {visibleItems.map((item) => <EvidenceSelector active={selected?.evidenceId === item.evidenceId} item={item} key={item.evidenceId} onSelect={() => setSelectedEvidenceId(item.evidenceId)} />)}
+          {visibleItems.map((item) => <EvidenceSelector active={selected?.evidenceId === item.evidenceId} item={item} key={item.evidenceId} onSelect={() => selectEvidence(item.evidenceId)} />)}
           {visibleItems.length === 0 ? <p className="px-3 py-10 text-center text-sm text-muted-foreground">조건에 맞는 증적이 없습니다.</p> : null}
         </CardContent>
       </Card>
 
-      {selected ? <EvidenceImpactCard item={selected} /> : <EmptyImpactCard />}
+      <div className="min-w-0 scroll-mt-20" id={IMPACT_ID}>{selected ? <EvidenceImpactCard item={selected} /> : <EmptyImpactCard />}</div>
     </section> : null}
   </>;
 }
 
 function MetricCard({ icon: Icon, label, value, description, tone }: { icon?: typeof FileCheck2; label: string; value: number; description: string; tone?: "ok" | "danger" }) {
-  return <Card><CardContent className="flex items-start justify-between gap-3 p-4"><div><p className="text-sm text-muted-foreground">{label}</p><p className={cn("mt-1 text-2xl font-bold tracking-tight", tone === "danger" && "text-destructive")}>{value}<span className="ml-1 text-sm font-medium text-muted-foreground">건</span></p><p className="mt-1 text-xs text-muted-foreground">{description}</p></div>{Icon ? <span className="rounded-lg bg-accent p-2 text-primary"><Icon className="size-5" aria-hidden="true" /></span> : null}</CardContent></Card>;
+  return <Card><CardContent className="flex items-start justify-between gap-3 p-4"><div><p className="text-sm text-muted-foreground">{label}</p><p className={cn("mt-1 text-2xl font-bold tracking-tight", tone === "danger" && "text-destructive")}>{value}<span className="ml-1 text-sm font-medium text-muted-foreground">건</span></p><p className="mt-1 text-xs text-muted-foreground">{description}</p></div>{Icon ? <span className="rounded-lg bg-accent p-2 text-primary max-sm:hidden"><Icon className="size-5" aria-hidden="true" /></span> : null}</CardContent></Card>;
 }
 
 function EvidenceSelector({ active, item, onSelect }: { active: boolean; item: EvidenceControlMapItem; onSelect: () => void }) {
@@ -121,7 +128,7 @@ function EvidenceImpactCard({ item }: { item: EvidenceControlMapItem }) {
   const passed = item.relations.filter((relation) => relation.judgment === "passed").length;
   const connectorRow = item.kind === "connector";
   return <Card className="overflow-hidden"><CardHeader className="border-b bg-accent/40"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0">{connectorRow ? <p className="text-xs font-medium text-muted-foreground">자동 수집 연동</p> : <p className="font-mono text-xs text-muted-foreground">{item.assetKey}</p>}<CardTitle className="mt-1 text-2xl tracking-tight">{item.title}</CardTitle><CardDescription className="mt-2">{connectorRow ? `Test & Review 스냅샷${item.latestCollectedAt ? ` · 최근 수집 ${formatDateTime(item.latestCollectedAt)} (KST)` : ""}` : sourceLabel(item.sourceType, item.connector)} · 연결 통제 {item.relations.length}건</CardDescription></div>{item.classification ? <Badge variant="outline">{classificationLabel[item.classification]}</Badge> : null}</div></CardHeader>
-    <CardContent className="p-0"><div className="grid border-b sm:grid-cols-3"><ImpactMetric label="연결 통제" value={item.relations.length} /><ImpactMetric label="통과" value={passed} tone="ok" /><ImpactMetric label="실패" value={failed} tone="danger" /></div><section aria-labelledby="linked-controls-title" className="p-4"><div className="mb-3 flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-base font-semibold" id="linked-controls-title">이 증적을 사용하는 통제 항목</h2><p className="mt-1 text-sm text-muted-foreground">{connectorRow ? "통제별 최신 Test & Review 스냅샷이 이 연동으로 수집한 항목입니다. 수집 원본과 관찰값은 각 통제 항목의 검증 탭에서 확인합니다." : "통제 항목별 조직 범위, 연결 방식과 최신 시험 결과를 함께 확인합니다."}</p></div></div><div className="overflow-x-auto rounded-lg border"><Table className="min-w-[42rem]"><TableHeader><TableRow className="hover:bg-transparent"><TableHead>통제 항목</TableHead><TableHead>조직 범위</TableHead><TableHead>연결 방식</TableHead><TableHead>최신 시험 결과</TableHead><TableHead>시험일</TableHead><TableHead className="w-14"><span className="sr-only">통제 상세</span></TableHead></TableRow></TableHeader><TableBody>{item.relations.map((relation) => <TableRow key={relation.instanceControlId}><TableCell><span className="block font-mono text-xs text-muted-foreground">{relation.controlKey}</span><span className="mt-0.5 block max-w-72 whitespace-normal font-medium">{relation.controlTitle}</span></TableCell><TableCell className="text-sm">{relation.instanceName}</TableCell><TableCell className="text-sm"><LinkCell relation={relation} /></TableCell><TableCell><StatusBadge status={judgmentLabel[relation.judgment]} /></TableCell><TableCell className="text-sm text-muted-foreground">{relation.testedAt ? formatDate(relation.testedAt) : "—"}</TableCell><TableCell><a aria-label={`${relation.controlKey} 통제 항목 열기`} className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2" href={`/control-items/${relation.instanceControlId}?tab=${relation.collection ? "test" : "evidence"}`}><ArrowRight className="size-4" aria-hidden="true" /></a></TableCell></TableRow>)}{item.relations.length === 0 ? <TableRow><TableCell className="py-10 text-center text-muted-foreground" colSpan={6}>현재 연결된 통제 항목이 없습니다.</TableCell></TableRow> : null}</TableBody></Table></div></section></CardContent>
+    <CardContent className="p-0"><div className="grid grid-cols-3 border-b"><ImpactMetric label="연결 통제" value={item.relations.length} /><ImpactMetric label="통과" value={passed} tone="ok" /><ImpactMetric label="실패" value={failed} tone="danger" /></div><section aria-labelledby="linked-controls-title" className="p-4"><div className="mb-3 flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-base font-semibold" id="linked-controls-title">이 증적을 사용하는 통제 항목</h2><p className="mt-1 text-sm text-muted-foreground">{connectorRow ? "통제별 최신 Test & Review 스냅샷이 이 연동으로 수집한 항목입니다. 수집 원본과 관찰값은 각 통제 항목의 검증 탭에서 확인합니다." : "통제 항목별 조직 범위, 연결 방식과 최신 시험 결과를 함께 확인합니다."}</p></div></div><div className="overflow-x-auto rounded-lg border"><Table stack="cards" className="min-w-[42rem]"><TableHeader><TableRow className="hover:bg-transparent"><TableHead>통제 항목</TableHead><TableHead>조직 범위</TableHead><TableHead>연결 방식</TableHead><TableHead>최신 시험 결과</TableHead><TableHead>시험일</TableHead><TableHead className="w-14"><span className="sr-only">통제 상세</span></TableHead></TableRow></TableHeader><TableBody>{item.relations.map((relation) => <TableRow key={relation.instanceControlId}><TableCell><span className="block font-mono text-xs text-muted-foreground">{relation.controlKey}</span><a className="mt-0.5 block max-w-72 whitespace-normal font-medium hover:underline" href={`/control-items/${relation.instanceControlId}?tab=${relation.collection ? "test" : "evidence"}`}>{relation.controlTitle}</a></TableCell><TableCell className="text-sm" data-label="조직 범위">{relation.instanceName}</TableCell><TableCell className="text-sm" data-label="연결 방식"><LinkCell relation={relation} /></TableCell><TableCell data-label="최신 시험 결과"><StatusBadge status={judgmentLabel[relation.judgment]} /></TableCell><TableCell className="text-sm text-muted-foreground" data-label="시험일">{relation.testedAt ? formatDate(relation.testedAt) : "—"}</TableCell><TableCell data-stack="hide"><a aria-label={`${relation.controlKey} 통제 항목 열기`} className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2" href={`/control-items/${relation.instanceControlId}?tab=${relation.collection ? "test" : "evidence"}`}><ArrowRight className="size-4" aria-hidden="true" /></a></TableCell></TableRow>)}{item.relations.length === 0 ? <TableRow><TableCell className="py-10 text-center text-muted-foreground" colSpan={6}>현재 연결된 통제 항목이 없습니다.</TableCell></TableRow> : null}</TableBody></Table></div></section></CardContent>
   </Card>;
 }
 
