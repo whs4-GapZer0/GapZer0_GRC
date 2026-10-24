@@ -4,14 +4,21 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+/**
+ * `stack` lets a table read as cards when its box is narrow (phones, tablets beside the sidebar):
+ * each row stacks, the first cell is the row's title and a cell's `data-label` names its column.
+ * "list" puts every cell on its own line for wide values. The rules live in globals.css.
+ */
+function Table({ className, stack, ...props }: React.ComponentProps<"table"> & { stack?: "cards" | "list" }) {
   return (
     <div
       data-slot="table-container"
+      data-stack={stack}
       className="relative w-full overflow-x-auto"
     >
       <table
         data-slot="table"
+        data-stack={stack}
         className={cn("w-full table-fixed caption-bottom text-sm", className)}
         {...props}
       />

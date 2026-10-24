@@ -33,19 +33,19 @@ export function InstanceControlRegister({ rows }: { rows: InstanceControlRegiste
         <NativeSelect aria-label="최신 시험 결과 필터" value={judgment} onChange={event => setJudgment(event.target.value)}><NativeSelectOption value="">전체 시험 결과</NativeSelectOption>{Object.entries(labels).map(([value, label]) => <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}</NativeSelect>
       </div>
     </div>
-    <div className="overflow-x-auto"><Table className="table-auto w-full min-w-[640px] text-left text-sm">
+    <div className="overflow-x-auto"><Table stack="cards" className="table-auto w-full min-w-[640px] text-left text-sm">
       <TableHeader><TableRow className="border-b"><TableHead className="p-4">Common Control</TableHead><TableHead className="p-4">도메인</TableHead><TableHead className="p-4">최신 시험</TableHead><TableHead className="p-4">담당자</TableHead></TableRow></TableHeader>
       <TableBody>{filtered.map(row => <TableRow data-buddy-target={`control:${row.instance_control_id}`} className="border-b" key={row.instance_control_id}>
         <TableCell className="p-4"><a className="no-underline transition-colors hover:text-accent-foreground" href={`/control-items/${row.instance_control_id}`}><span className="block font-mono text-xs">{row.common_control.control_key}</span>{row.common_control.title}</a></TableCell>
-        <TableCell className="p-4">{row.common_control.domain}</TableCell>
-        <TableCell className="p-4">
+        <TableCell className="p-4" data-label="도메인">{row.common_control.domain}</TableCell>
+        <TableCell className="p-4" data-label="최신 시험">
           <StatusBadge status={labels[row.latest_judgment]} />
           <div className="mt-2 space-y-0.5 whitespace-nowrap text-xs text-muted-foreground">
             <p>{row.latest_tested_at ? <time dateTime={row.latest_tested_at}>{row.latest_tested_at.slice(0, 10)}</time> : "시험 이력 없음"}</p>
             <p>증적 {row.evidence_count}건</p>
           </div>
         </TableCell>
-        <TableCell className="p-4">{row.owner.display_name}</TableCell>
+        <TableCell className="p-4" data-label="담당자">{row.owner.display_name}</TableCell>
       </TableRow>)}{!filtered.length && <TableRow><TableCell className="p-8 text-center" colSpan={4}>조건에 맞는 통제가 없습니다.</TableCell></TableRow>}</TableBody>
     </Table></div>
   </section>;

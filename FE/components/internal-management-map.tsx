@@ -491,7 +491,7 @@ export function InternalManagementMap({ items, now }: { items: EvidenceControlMa
   return <div className="town" data-town-root>
     <div className="town-stage">
       <div className="town-canvas">
-        <svg aria-label="연동된 증적 지도" className={`town-svg${dragging ? " is-dragging" : ""}`} onPointerCancel={endDrag} onPointerDown={onPointerDown} onPointerLeave={() => { setPointer(null); endDrag(); }} onPointerMove={onPointerMove} onPointerUp={endDrag} ref={svgRef} role="img" viewBox={viewBox}>
+        <svg aria-label="연동된 증적 지도" className={`town-svg${dragging ? " is-dragging" : ""}${view.zoom > 1.01 ? " is-zoomed" : ""}`} onPointerCancel={endDrag} onPointerDown={onPointerDown} onPointerLeave={() => { setPointer(null); endDrag(); }} onPointerMove={onPointerMove} onPointerUp={endDrag} ref={svgRef} role="img" viewBox={viewBox}>
           <defs>
             <pattern height={TILE / 2} id="town-grid" patternTransform={`matrix(${COS} 0.5 ${-COS} 0.5 0 0)`} patternUnits="userSpaceOnUse" width={TILE / 2}>
               <path d={`M ${TILE / 2} 0 L 0 0 0 ${TILE / 2}`} fill="none" stroke="#c9d7e2" strokeWidth="0.6" />
@@ -568,7 +568,7 @@ export function InternalManagementMap({ items, now }: { items: EvidenceControlMa
       <span><i className="town-key-dashed" />연동 미설정</span>
       <span><Clock3 aria-hidden="true" className="size-3.5" />{STALE_AFTER_DAYS}일 넘게 수집 없음</span>
       <span><i className="town-key-badge">1/3</i>연결 통제 중 실패</span>
-      <span className="town-legend-note">높은 건물일수록 많은 통제가 쓰는 증적입니다. 건물을 누르면 오른쪽에 증적 내용이 열립니다. 휠로 확대, 끌어서 이동.</span>
+      <span className="town-legend-note">높은 건물일수록 많은 통제가 쓰는 증적입니다. <span className="max-[1100px]:hidden">건물을 누르면 오른쪽에 증적 내용이 열립니다. 휠로 확대, 끌어서 이동.</span><span className="hidden max-[1100px]:inline">건물을 누르면 아래에 증적 내용이 열립니다. + 버튼이나 휠로 확대, 끌어서 이동.</span></span>
     </div>
   </div>;
 }

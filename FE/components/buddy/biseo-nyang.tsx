@@ -30,13 +30,20 @@ function storage(kind: "local" | "session"): Storage | null {
   try { return kind === "local" ? window.localStorage : window.sessionStorage; } catch { return null; }
 }
 
+// 비서냥 hydrates after the page (it sits in its own Suspense boundary), so a quick tap on a page button can come
+// before it listens. The last such request waits here and is played once it starts listening.
+let listening = false;
+let pending: { guide: string | null } | null = null;
+
 /** Open the companion from anywhere, e.g. the dashboard's AI button. */
 export function openBiseoNyang() {
+  if (!listening) pending = { guide: null };
   window.dispatchEvent(new Event(OPEN_EVENT));
 }
 
 /** Open the companion straight at one control's 길잡이. */
 export function openBiseoNyangGuide(instanceControlId: string) {
+  if (!listening) pending = { guide: instanceControlId };
   window.dispatchEvent(new CustomEvent(GUIDE_EVENT, { detail: instanceControlId }));
 }
 
@@ -87,7 +94,8 @@ export function BiseoNyang() {
   const perchTimers = useRef<number[]>([]);
   const lastFingerprint = useRef<string | null>(null);
   // The launcher is drawn into the top bar's slot (AppShell); without one it stays with the bubble.
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  // undefined until looked up after the first paint, so the cat never flashes in the dock before moving to the bar.
+  const [slot, setSlot] = useState<HTMLElement | null | undefined>(undefined);
 
   useEffect(() => {
     // Per-viewer preferences live in this browser only; read them after the first paint so server and client agree.
@@ -98,6 +106,10 @@ export function BiseoNyang() {
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
       setMotion(readPreference(local, MOTION_KEY, !reduced));
       setFish(readPreference(local, FISH_KEY, false));
+      const queued = pending;
+      pending = null;
+      if (queued?.guide) onGuide(new CustomEvent(GUIDE_EVENT, { detail: queued.guide }));
+      else if (queued) onOpen();
     }, 0);
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     const onOpen = () => { setHidden(false); setOpen(true); setBubble(null); };
@@ -108,7 +120,8 @@ export function BiseoNyang() {
     };
     window.addEventListener(OPEN_EVENT, onOpen);
     window.addEventListener(GUIDE_EVENT, onGuide);
-    return () => { window.clearTimeout(restore); window.clearInterval(timer); window.removeEventListener(OPEN_EVENT, onOpen); window.removeEventListener(GUIDE_EVENT, onGuide); };
+    listening = true;
+    return () => { listening = false; window.clearTimeout(restore); window.clearInterval(timer); window.removeEventListener(OPEN_EVENT, onOpen); window.removeEventListener(GUIDE_EVENT, onGuide); };
   }, []);
 
   // What this screen shows, computed by the server from the page name and record ids; re-read when the data changes.
@@ -313,7 +326,7 @@ export function BiseoNyang() {
             </div>
           </div>
         )}
-        {slot ? null : launcherNode}
+        {slot === null ? launcherNode : null}
       </div>
       {perch && perchBox && (
         <>

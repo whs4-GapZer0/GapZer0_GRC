@@ -102,15 +102,15 @@ export function AuditPackagePage({ instances }: { instances: Array<{ id: string;
           <p className="text-xs text-muted-foreground">미리보기 {preview.id}에 선정 버전을 고정했습니다. 다운로드 결과는 이 목록과 같습니다. 연결 이력은 {formatDate(preview.reproducible_since)}부터 재현할 수 있습니다.</p>
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
-          <Table className="min-w-[44rem]">
+          <Table stack="cards" className="min-w-[44rem]">
             <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="px-4">통제</TableHead><TableHead>증적</TableHead><TableHead>버전</TableHead><TableHead>시험 결과</TableHead><TableHead className="px-4">결과</TableHead></TableRow></TableHeader>
             <TableBody>
               {preview.rows.map((row, index) => <TableRow key={`${row.instance_control_id}-${row.evidence_asset_id ?? "none"}-${index}`}>
                 <TableCell className="px-4 py-3"><p className="font-medium">{row.control_key}</p><p className="text-xs text-muted-foreground">{row.control_title}</p></TableCell>
-                <TableCell className="text-sm">{row.evidence_title ?? "—"}{row.original_url ? <span className="mt-1 block text-xs text-muted-foreground"><ReferenceLink reference={row.original_url} /></span> : null}</TableCell>
-                <TableCell className="text-sm font-semibold">{row.version_no ? `v${row.version_no}` : "—"}</TableCell>
-                <TableCell className="text-sm">{row.test_status ? <>{testLabel[row.test_status]}<span className="block text-xs text-muted-foreground">{formatDate(row.tested_at ?? null)}</span></> : <span className="text-muted-foreground">시험 없음</span>}</TableCell>
-                <TableCell className="px-4">{row.result === "included" ? <EvidenceBadge label="포함" tone="ok" /> : <EvidenceBadge label={`누락 · ${missingReasonLabel[row.missing_reason!]}`} tone="danger" />}</TableCell>
+                <TableCell className="text-sm" data-label="증적">{row.evidence_title ?? "—"}{row.original_url ? <span className="mt-1 block text-xs text-muted-foreground"><ReferenceLink reference={row.original_url} /></span> : null}</TableCell>
+                <TableCell className="text-sm font-semibold" data-label="버전">{row.version_no ? `v${row.version_no}` : "—"}</TableCell>
+                <TableCell className="text-sm" data-label="시험 결과">{row.test_status ? <>{testLabel[row.test_status]}<span className="block text-xs text-muted-foreground">{formatDate(row.tested_at ?? null)}</span></> : <span className="text-muted-foreground">시험 없음</span>}</TableCell>
+                <TableCell className="px-4" data-label="결과">{row.result === "included" ? <EvidenceBadge label="포함" tone="ok" /> : <EvidenceBadge label={`누락 · ${missingReasonLabel[row.missing_reason!]}`} tone="danger" />}</TableCell>
               </TableRow>)}
             </TableBody>
           </Table>
@@ -127,7 +127,7 @@ export function AuditPackagePage({ instances }: { instances: Array<{ id: string;
     {history.length > 0 ? <Card className="mt-4">
       <CardHeader><CardTitle>이전에 만든 묶음</CardTitle><CardDescription>만들 때 고정한 선정 결과를 그대로 다시 엽니다. 최근 20개.</CardDescription></CardHeader>
       <CardContent className="overflow-x-auto p-0">
-        <Table>
+        <Table stack="cards">
           <TableBody>
             {history.map((item) => <TableRow key={item.id}>
               <TableCell className="px-4 font-mono text-xs">{item.id}</TableCell>

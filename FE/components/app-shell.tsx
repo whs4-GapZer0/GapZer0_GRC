@@ -122,7 +122,7 @@ export function AppShell({ children, current, title }: AppShellProps) {
       <SidebarInset>
         <header className="topbar">
           <div className="topbar-context">
-            <SidebarTrigger className="md:hidden" aria-label="탐색 메뉴 열기" />
+            <SidebarTrigger className="size-9 shrink-0 md:hidden" aria-label="탐색 메뉴 열기" />
             <Breadcrumb>
               <BreadcrumbList>
                 <BreadcrumbItem>GapZer0</BreadcrumbItem>

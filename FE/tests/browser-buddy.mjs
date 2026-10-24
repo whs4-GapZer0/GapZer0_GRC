@@ -211,6 +211,8 @@ try {
   const sns = feedNow.find(item => item.control.key === 'SNS-C-01')?.control.id;
   assert.ok(sns, 'SNS-C-01 is in the queue');
   await page.goto(`${base}/control-items/${sns}`);
+  // 비서냥 hydrates last; once its cat is in the top bar the page's buttons answer taps.
+  await page.locator('.topbar').getByRole('button', { name: /^비서냥 열기/ }).waitFor();
   await page.getByRole('button', { name: '어떻게 고치나요?' }).click();
   await panel.waitFor();
   await guide.getByRole('heading', { level: 3, name: /SNS-C-01/ }).waitFor();

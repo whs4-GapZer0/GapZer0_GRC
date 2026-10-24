@@ -42,7 +42,7 @@ export function InstanceOverviewCard({ overview, assignmentPath }: { overview: I
       <p className="text-xs text-muted-foreground">기준 <time dateTime={overview.as_of}>{asOfFormat.format(new Date(overview.as_of))}</time> (서울)</p>
     </div>
 
-    <div className="grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] sm:gap-4">
       <div className="min-w-0 rounded-lg border p-4">
         <p className="text-sm font-semibold">시험 통과율</p>
         <strong aria-label={`시험 통과율 ${passRate}`} className="mt-1 block text-3xl font-semibold tabular-nums">{passRate}</strong>
