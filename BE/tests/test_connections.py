@@ -298,6 +298,27 @@ class ProbeStepsTest(unittest.TestCase):
         self.assertIn("오래됐어요", by_id["trivy_eol"].message)
         self.assertEqual(by_id["greenbone"].field, "GREENBONE_REPORT_MANIFEST_S3_URI")
 
+    def test_github_protection_tells_plan_limits_apart_from_token_permissions(self):
+        def run(repo, transport=demo.transport):
+            steps = probes.run_test("github", ctx({"GITHUB_TOKEN": "ghp_demo_x", "GITHUB_OWNER": "buddy-demo", "GITHUB_REPOSITORY": repo},
+                                                  transport=transport))
+            return {item.id: item for item in steps.items}["protection"]
+
+        plan = run("chibbo-infra")
+        self.assertEqual((plan.status, plan.field), ("warn", None))
+        self.assertIn("토큰 권한은 문제가 아니에요", plan.message)
+        self.assertNotIn("Administration", plan.hint)
+        denied = run("chibbo-web")
+        self.assertEqual((denied.status, denied.field), ("warn", "GITHUB_TOKEN"))
+        self.assertIn("Administration: Read-only", denied.hint)
+
+        def unprotected(request):
+            if request.url.endswith("/branches/main/protection"):
+                return HttpResponse(404, b'{"message":"Branch not protected"}')
+            return demo.transport(request)
+
+        self.assertEqual(run("chibbo-web", unprotected).status, "ok")
+
     def test_discovery_lists_come_back_as_value_and_label(self):
         netbox = probes.discover("netbox_contexts", ctx(self.NETBOX))
         self.assertIn({"value": "3", "label": "옛 기준선 (#3) · 비활성"}, netbox)

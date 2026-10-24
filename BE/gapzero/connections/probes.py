@@ -450,6 +450,42 @@ def _github_headers(ctx: Context) -> dict[str, str]:
     return {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {ctx.get('GITHUB_TOKEN')}", "X-GitHub-Api-Version": "2022-11-28"}
 
 
+def github_plan_limited(body: Any) -> bool:
+    """Whether GitHub refused a branch-protection/ruleset read because the plan lacks the feature.
+
+    Private repositories on GitHub Free answer 403 "Upgrade to GitHub Pro or make this
+    repository public to enable this feature." whatever the token can do; that is not a
+    missing token permission and a new token cannot fix it.
+    """
+
+    message = body.get("message") if isinstance(body, Mapping) else None
+    return isinstance(message, str) and ("Upgrade to GitHub Pro" in message or "make this repository public" in message)
+
+
+def _github_protection_step(ctx: Context, steps: Steps, owner: str, repo: str, info: Any) -> None:
+    """Read the default branch's protection the same way the APP-E-01 collector does."""
+
+    branch = info.get("default_branch") if isinstance(info, Mapping) else None
+    branch = branch if isinstance(branch, str) and branch else "main"
+    url = f"{GITHUB}/repos/{quote(owner)}/{quote(repo)}/branches/{quote(branch, safe='')}/protection"
+    try:
+        ctx.http.json("GET", url, headers=_github_headers(ctx), check=False)
+    except ProbeError as error:
+        if error.kind == "http" and error.status == 404:
+            steps.ok("protection", "브랜치 보호 규칙", f"읽을 수 있어요. {branch} 브랜치에는 아직 보호 규칙이 없어요.")
+            return
+        if error.kind == "http" and error.status == 403 and github_plan_limited(error.body):
+            steps.add("protection", "브랜치 보호 규칙", "warn",
+                      "토큰 권한은 문제가 아니에요. 비공개 저장소라 GitHub 무료 요금제에서는 브랜치 보호·룰셋을 쓸 수 없어요.",
+                      "저장소를 공개로 바꾸거나 GitHub Team 이상 요금제를 쓰면 보호 규칙을 걸고 확인할 수 있어요.")
+            return
+        message, hint, target = _translate(error, url_field=None, secret_field="GITHUB_TOKEN", ca_field=None,
+                                           permission="토큰에 Administration: Read-only 권한을 더해요.")
+        steps.add("protection", "브랜치 보호 규칙", "warn", message, hint, target)
+        return
+    steps.ok("protection", "브랜치 보호 규칙", f"{branch} 브랜치의 보호 규칙을 읽을 수 있어요.")
+
+
 def test_github(ctx: Context, steps: Steps) -> None:
     _require(steps, ctx, [("GITHUB_TOKEN", "읽기 전용 토큰")])
     user = _http(steps, "auth", "토큰 확인", lambda: ctx.http.json("GET", f"{GITHUB}/user", headers=_github_headers(ctx), check=False),
@@ -460,12 +496,10 @@ def test_github(ctx: Context, steps: Steps) -> None:
     if not owner or not repo:
         steps.add("repo", "저장소", "warn", "조직이나 저장소를 아직 고르지 않았어요.", "'목록에서 고르기'로 골라요.", "GITHUB_OWNER" if not owner else "GITHUB_REPOSITORY")
         return
-    _http(steps, "repo", "저장소", lambda: ctx.http.json("GET", f"{GITHUB}/repos/{quote(owner)}/{quote(repo)}", headers=_github_headers(ctx), check=False),
-          ok=f"{owner}/{repo}를 읽을 수 있어요.", secret_field="GITHUB_TOKEN", not_found="그 저장소가 없거나 토큰이 볼 수 없어요.",
-          permission="토큰의 저장소 접근에 이 저장소를 넣어요.")
-    _http(steps, "protection", "브랜치 보호 규칙",
-          lambda: ctx.http.json("GET", f"{GITHUB}/repos/{quote(owner)}/{quote(repo)}/rulesets?per_page=1", headers=_github_headers(ctx), check=False),
-          ok="읽을 수 있어요.", permission="토큰에 Administration: Read-only 권한을 더해요.", soft=True)
+    info = _http(steps, "repo", "저장소", lambda: ctx.http.json("GET", f"{GITHUB}/repos/{quote(owner)}/{quote(repo)}", headers=_github_headers(ctx), check=False),
+                 ok=f"{owner}/{repo}를 읽을 수 있어요.", secret_field="GITHUB_TOKEN", not_found="그 저장소가 없거나 토큰이 볼 수 없어요.",
+                 permission="토큰의 저장소 접근에 이 저장소를 넣어요.")
+    _github_protection_step(ctx, steps, owner, repo, info)
     _http(steps, "members", "조직 구성원", lambda: ctx.http.json("GET", f"{GITHUB}/orgs/{quote(owner)}/members?per_page=1", headers=_github_headers(ctx), check=False),
           ok="읽을 수 있어요.", permission="토큰에 Organization Members: Read-only 권한을 더해요.", not_found="개인 계정이라 조직 구성원이 없어요.", soft=True)
 

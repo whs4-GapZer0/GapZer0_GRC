@@ -115,10 +115,12 @@ def transport(request: HttpRequest) -> HttpResponse:  # noqa: C901 - one branch 
             return _json(200, [{"name": "chibbo-web", "full_name": "buddy-demo/chibbo-web", "private": False, "owner": {"login": "buddy-demo"}},
                                {"name": "chibbo-infra", "full_name": "buddy-demo/chibbo-infra", "private": True, "owner": {"login": "buddy-demo"}},
                                {"name": "notes", "full_name": "eunseo-demo/notes", "private": False, "owner": {"login": "eunseo-demo"}}])
-        if path.startswith("/repos/buddy-demo/chibbo-") and path.endswith("/rulesets"):
+        if path == "/repos/buddy-demo/chibbo-infra/branches/main/protection":
+            return _json(403, {"message": "Upgrade to GitHub Pro or make this repository public to enable this feature."})
+        if path.startswith("/repos/buddy-demo/chibbo-") and path.endswith("/protection"):
             return _json(403, {"message": "Resource not accessible by personal access token"})
         if path.startswith("/repos/buddy-demo/chibbo-"):
-            return _json(200, {"full_name": path[len("/repos/"):]})
+            return _json(200, {"full_name": path[len("/repos/"):], "default_branch": "main"})
         if path == "/orgs/buddy-demo/members":
             return _json(200, [{"login": "eunseo-demo"}])
         return _json(404, {"message": "Not Found"})

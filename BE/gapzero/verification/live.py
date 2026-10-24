@@ -74,6 +74,9 @@ WAZUH_SCF_C02_POLICY_SCHEMA = "gapzero.wazuh-scf-c-02/v1"
 PROVIDER_ERROR_BODY_MAX_BYTES = 64 * 1024
 # Microsoft Graph returns this code for reports that require Entra ID P1/P2.
 GRAPH_NON_PREMIUM_TENANT_ERROR = "Authentication_RequestFromNonPremiumTenantOrB2CTenant"
+# Synthetic code for GitHub's 403 on private repositories whose plan lacks branch
+# protection/rulesets ("Upgrade to GitHub Pro or make this repository public ...").
+GITHUB_PLAN_FEATURE_UNAVAILABLE = "GitHubPlanFeatureUnavailable"
 GRAPH_MAX_PRIVILEGED_USERS = 200
 # Authentication methods that satisfy a second factor. Password, e-mail (SSPR
 # only) and temporary access passes are intentionally excluded.
@@ -2310,6 +2313,9 @@ def _provider_error_code(error: HTTPError) -> str | None:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if isinstance(message, str) and ("Upgrade to GitHub Pro" in message or "make this repository public" in message):
+        return GITHUB_PLAN_FEATURE_UNAVAILABLE
     detail = payload.get("error") if isinstance(payload, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     return code if isinstance(code, str) and 0 < len(code) <= 128 and code.replace("_", "").isalnum() else None
@@ -3607,6 +3613,13 @@ def _github_protection_observation(base: str, headers: dict[str, str], target: s
     try:
         protection = _json_request(reference, headers=headers)
     except ConnectorHTTPError as error:
+        if error.status_code == 403 and error.provider_code == GITHUB_PLAN_FEATURE_UNAVAILABLE:
+            # GitHub Free cannot enforce protection or rulesets on a private
+            # repository at all, so nothing stops an unchecked merge.
+            return observation(
+                "GitHub REST API", target, reference, "failed",
+                "비공개 저장소가 GitHub 무료 요금제라 기본 브랜치 보호·룰셋을 적용할 수 없어 검사 없이 병합할 수 있습니다.", branch=branch,
+            )
         if error.status_code != 404:
             return observation("GitHub REST API", target, reference, "inconclusive", "기본 브랜치 보호 상태를 조회하지 못했습니다.", branch=branch)
         protection, classic_exists = {}, False

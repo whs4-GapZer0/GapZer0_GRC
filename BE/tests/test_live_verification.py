@@ -436,6 +436,30 @@ class LiveVerificationCollectorTest(unittest.TestCase):
         self.assertEqual(observations[0]["summary"], "기본 브랜치 보호 상태를 조회하지 못했습니다.")
         self.assertEqual(observations[1]["judgment"], "passed")
 
+    def test_github_plan_without_branch_protection_fails_instead_of_blaming_the_token(self):
+        routes = _github_routes(
+            protection=live.ConnectorHTTPError(403, live.GITHUB_PLAN_FEATURE_UNAVAILABLE),
+            runs={"workflow_runs": [_github_run()]},
+        )
+        with patch.object(live, "_configured", return_value=(GITHUB_OWNER, GITHUB_REPOSITORY, "fixture-token")), patch.object(
+            live, "_json_request", side_effect=_route_response(routes)
+        ):
+            observations = live.github_release_gate()
+
+        self.assertEqual(observations[0]["judgment"], "failed")
+        self.assertIn("GitHub 무료 요금제", observations[0]["summary"])
+        self.assertEqual(observations[1]["judgment"], "passed")
+
+    def test_github_plan_limit_body_maps_to_a_bounded_provider_code(self):
+        import io
+        from urllib.error import HTTPError
+
+        body = b'{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}'
+        error = HTTPError("https://api.github.com/x", 403, "Forbidden", {}, io.BytesIO(body))
+        self.assertEqual(live._provider_error_code(error), live.GITHUB_PLAN_FEATURE_UNAVAILABLE)
+        other = HTTPError("https://api.github.com/x", 403, "Forbidden", {}, io.BytesIO(b'{"message":"Resource not accessible by personal access token"}'))
+        self.assertIsNone(live._provider_error_code(other))
+
     def test_github_security_gates_do_not_expose_alert_details(self):
         routes = _github_routes(
             runs={"workflow_runs": [_github_run()]},
