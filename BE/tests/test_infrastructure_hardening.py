@@ -100,6 +100,16 @@ class BootstrapHardeningTest(unittest.TestCase):
         stoppers = [statement for statement in deploy if "ec2:StopInstances" in _actions(statement)]
         self.assertEqual(stoppers, [])
 
+    def test_deploy_role_can_read_the_private_network_before_stack_deployment(self):
+        deploy = _statements(self.resources["GitHubDeployRole"])
+        network_read = next(
+            statement
+            for statement in deploy
+            if statement["Sid"] == "ValidateWazuhPrivateSubnetAndRuntimeSecurityGroup"
+        )
+        self.assertIn("ec2:DescribeVpcs", _actions(network_read))
+        self.assertIn("ec2:DescribeSubnets", _actions(network_read))
+
     def test_every_evidence_prefix_is_bound_to_its_writer(self):
         statements = {item["Sid"]: item for item in self.resources["EvidenceBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
         for sid in (

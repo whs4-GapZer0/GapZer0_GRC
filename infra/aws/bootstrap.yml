@@ -1642,6 +1642,10 @@ Resources:
                   - ec2:DescribeRouteTables
                   - ec2:DescribeSecurityGroups
                   - ec2:DescribeSubnets
+                  # The private collector network job discovers the account's
+                  # default VPC before it can pass the selected VPC and its
+                  # public NAT subnet to CloudFormation.
+                  - ec2:DescribeVpcs
                 Resource: '*'
               - Sid: ReadOptionalConnectorNotificationTopicPolicy
                 Effect: Allow
