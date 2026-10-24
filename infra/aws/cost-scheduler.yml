@@ -1,21 +1,27 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Cost-controlled operating hours for GapZer0 web and collector instances.
-  The schedules can start or stop only explicitly tagged GapZer0 instances.
+  Cost-controlled Greenbone batch window for GapZer0.
+  The schedules can start or stop only the explicitly tagged Greenbone instance.
 
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
   com.aws.cloudformation.Context:
-    arch: EventBridge Scheduler -> narrowly tagged GapZer0 EC2 start/stop API
+    arch: EventBridge Scheduler -> one tagged Greenbone EC2 start/stop API
     must:
-      - scheduler role may act only on instances tagged GapZer0CostSchedule=true
-      - target payload contains only IDs resolved from that tag
+      - scheduler role may act only on an instance tagged GapZer0GreenboneBatchSchedule=true
+      - no web or Wazuh instance may be targeted by this stack
 
 Parameters:
-  ManagedInstanceIds:
-    Type: List<AWS::EC2::Instance::Id>
-    Description: Existing GapZer0 web and collector instances to run during operating hours.
+  GreenboneInstanceId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^i-[0-9a-f]{8,17}$'
+    ConstraintDescription: Supply one EC2 instance ID or leave empty to remove the Greenbone schedules.
+    Description: The separately tagged Greenbone instance; blank intentionally leaves no start or stop schedule.
+
+Conditions:
+  HasGreenboneInstance: !Not [!Equals [!Ref GreenboneInstanceId, '']]
 
 Resources:
   CostSavingScheduleGroup:
@@ -28,17 +34,17 @@ Resources:
         - Key: Purpose
           Value: CostControlledOperatingHours
 
-  WebOperatingHoursSchedulerRole:
+  GreenboneBatchSchedulerRole:
     Type: AWS::IAM::Role
     Metadata:
       com.aws.cloudformation.Context:
-        why: lets this schedule group start and stop the approved web and collector instances without general EC2 control
+        why: limits the Greenbone export window without granting scheduler control over the continuously running web or Wazuh nodes
         must:
           - retain the scheduler-group and source-account trust conditions
-          - retain the GapZer0CostSchedule resource-tag condition
+          - retain the GapZer0GreenboneBatchSchedule resource-tag condition
         mutable: change-with-constraints
     Properties:
-      RoleName: gapzero-web-operating-hours-scheduler
+      RoleName: gapzero-greenbone-batch-scheduler
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -52,11 +58,11 @@ Resources:
                 aws:SourceAccount: !Ref AWS::AccountId
                 aws:SourceArn: !GetAtt CostSavingScheduleGroup.Arn
       Policies:
-        - PolicyName: StartAndStopOnlyTaggedGapZer0Instances
+        - PolicyName: StartAndStopOnlyTaggedGreenboneInstance
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: StartAndStopOnlyExplicitlyTaggedInstances
+              - Sid: StartAndStopOnlyGreenboneBatchInstance
                 Effect: Allow
                 Action:
                   - ec2:StartInstances
@@ -64,66 +70,62 @@ Resources:
                 Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
                 Condition:
                   StringEquals:
-                    aws:ResourceTag/GapZer0CostSchedule: 'true'
+                    aws:ResourceTag/GapZer0GreenboneBatchSchedule: 'true'
       Tags:
         - Key: Project
           Value: GapZer0
         - Key: Purpose
-          Value: CostControlledOperatingHours
+          Value: GreenboneBatchWindow
 
-  StartGapZer0Web:
+  StartGreenboneBatchWindow:
     Type: AWS::Scheduler::Schedule
+    Condition: HasGreenboneInstance
     Properties:
-      Name: gapzero-web-start-operating-hours
+      Name: gapzero-greenbone-start-batch-window
       GroupName: !Ref CostSavingScheduleGroup
-      Description: Starts approved GapZer0 web and collector instances at 09:00 and 21:00 KST.
+      Description: Starts Greenbone at 23:15 KST for its 23:45 completed-report export.
       FlexibleTimeWindow:
         Mode: 'OFF'
-      ScheduleExpression: cron(0 9,21 ? * * *)
+      ScheduleExpression: cron(15 23 ? * * *)
       ScheduleExpressionTimezone: Asia/Seoul
       State: ENABLED
       Target:
         Arn: arn:aws:scheduler:::aws-sdk:ec2:startInstances
-        RoleArn: !GetAtt WebOperatingHoursSchedulerRole.Arn
-        Input: !Join
-          - ''
-          - - '{"InstanceIds":["'
-            - !Join ['","', !Ref ManagedInstanceIds]
-            - '"]}'
+        RoleArn: !GetAtt GreenboneBatchSchedulerRole.Arn
+        Input: !Sub '{"InstanceIds":["${GreenboneInstanceId}"]}'
         RetryPolicy:
           MaximumEventAgeInSeconds: 900
           MaximumRetryAttempts: 1
 
-  StopGapZer0Web:
+  StopGreenboneBatchWindow:
     Type: AWS::Scheduler::Schedule
+    Condition: HasGreenboneInstance
     Properties:
-      Name: gapzero-web-stop-operating-hours
+      Name: gapzero-greenbone-stop-batch-window
       GroupName: !Ref CostSavingScheduleGroup
-      Description: Stops approved GapZer0 web and collector instances at 13:00 and 00:00 KST.
+      Description: Stops Greenbone after the completed-report export window at 00:00 KST.
       FlexibleTimeWindow:
         Mode: 'OFF'
-      ScheduleExpression: cron(0 0,13 ? * * *)
+      ScheduleExpression: cron(0 0 ? * * *)
       ScheduleExpressionTimezone: Asia/Seoul
       State: ENABLED
       Target:
         Arn: arn:aws:scheduler:::aws-sdk:ec2:stopInstances
-        RoleArn: !GetAtt WebOperatingHoursSchedulerRole.Arn
-        Input: !Join
-          - ''
-          - - '{"InstanceIds":["'
-            - !Join ['","', !Ref ManagedInstanceIds]
-            - '"]}'
+        RoleArn: !GetAtt GreenboneBatchSchedulerRole.Arn
+        Input: !Sub '{"InstanceIds":["${GreenboneInstanceId}"]}'
         RetryPolicy:
           MaximumEventAgeInSeconds: 900
           MaximumRetryAttempts: 1
 
 Outputs:
   ScheduleGroupArn:
-    Description: EventBridge Scheduler group that owns the operating-hour schedules.
+    Description: EventBridge Scheduler group that owns the Greenbone batch schedules.
     Value: !GetAtt CostSavingScheduleGroup.Arn
   StartScheduleName:
-    Description: Schedule that starts approved GapZer0 instances at the beginning of each operating window.
-    Value: !Ref StartGapZer0Web
+    Condition: HasGreenboneInstance
+    Description: Schedule that starts Greenbone for its batch export window.
+    Value: !Ref StartGreenboneBatchWindow
   StopScheduleName:
-    Description: Schedule that stops approved GapZer0 instances at the end of each operating window.
-    Value: !Ref StopGapZer0Web
+    Condition: HasGreenboneInstance
+    Description: Schedule that stops Greenbone after its batch export window.
+    Value: !Ref StopGreenboneBatchWindow

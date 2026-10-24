@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Private Greenbone Community Edition evidence collector for GapZer0 Test & Review.
-  The collector has no inbound path and uses scheduled operating hours to bound cost.
+  The collector has no inbound path and uses a dedicated daily batch window to bound cost.
 
 Metadata:
   AWSToolsMetrics:
@@ -11,7 +11,7 @@ Metadata:
     must:
       - no inbound security-group rule or public IP
       - use the dedicated Greenbone secret, never the shared connector secret
-      - run only during the approved cost-control schedule
+      - run only during the 23:15-00:00 KST Greenbone batch window
 
 Parameters:
   VpcId:
@@ -160,7 +160,7 @@ Resources:
         must:
           - no public IP or inbound listener
           - export only a completed report selected by the dedicated secret; never start a scan
-          - keep the export inside the approved 21:00-00:00 KST operating window
+          - keep the export inside the approved 23:15-00:00 KST batch window
         mutable: change-with-constraints
         mutability:
           UserData: review-required
@@ -192,7 +192,7 @@ Resources:
           Value: GapZer0
         - Key: Purpose
           Value: Greenbone Community Edition read-only report collector
-        - Key: GapZer0CostSchedule
+        - Key: GapZer0GreenboneBatchSchedule
           Value: 'true'
       UserData:
         Fn::Base64: !Sub |

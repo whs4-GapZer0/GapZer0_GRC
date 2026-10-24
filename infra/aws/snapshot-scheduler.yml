@@ -4,6 +4,15 @@ Description: >-
   worker. The scheduler can invoke only the fixed SSM document on instances
   explicitly tagged for this worker.
 
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: EventBridge Scheduler -> fixed SSM snapshot worker -> due-control collection
+    must:
+      - target only instances tagged GapZer0SnapshotScheduler=true
+      - the worker decides when a control is due; the scheduler must not fabricate evidence
+
 Parameters:
   ScheduleState:
     Type: String
@@ -103,17 +112,26 @@ Resources:
 
   SnapshotWorkerSchedule:
     Type: AWS::Scheduler::Schedule
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: makes due-control collection responsive without the retired presentation-day operating-hours limit
+        must:
+          - invoke only the fixed snapshot worker document
+          - retain the dedicated dead-letter queue and scheduler-role boundary
+        mutable: change-with-constraints
+        mutability:
+          ScheduleExpression: review-required
     Properties:
       Name: gapzero-live-verification-snapshot-worker-every-15-minutes
       GroupName: !Ref SnapshotWorkerScheduleGroup
-      Description: Starts the GapZer0 snapshot worker during GRC operating hours; the application decides which controls are due.
+      Description: Starts the GapZer0 snapshot worker every 15 minutes; the application decides which controls are due.
       FlexibleTimeWindow:
         Mode: 'OFF'
-      # Run only after the web instance has had time to boot in each of the
-      # cost-controlled operating windows: 09:15-12:45 and 21:15-23:45 KST.
-      # Per-control timing stays in the database; this merely wakes the
-      # worker often enough to process controls that are actually due.
-      ScheduleExpression: cron(15/15 9-12,21-23 ? * * *)
+      # The web host now runs continuously. Per-control timing stays in the
+      # database; this only wakes the worker often enough to process controls
+      # that are actually due, without retaining the retired presentation-day
+      # operating-hours constraint.
+      ScheduleExpression: cron(0/15 * ? * * *)
       ScheduleExpressionTimezone: Asia/Seoul
       State: !Ref ScheduleState
       Target:

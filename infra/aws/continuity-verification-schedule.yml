@@ -90,8 +90,8 @@ Resources:
     Properties:
       Name: !Sub '${AWS::StackName}-daily-live-verification'
       Description: Daily immutable live-verification snapshots, including CON-C-07 AWS Backup protected-resource presence.
-      # 09:15 KST, 15 minutes after the 09:00 operating-hours start of
-      # gapzero-web (infra/aws/README.md), so the worker does not race boot.
+      # 09:15 KST daily. The web host runs continuously, so this is an
+      # ordinary daily verification time rather than a post-boot delay.
       ScheduleExpression: cron(15 0 * * ? *)
       State: ENABLED
       Targets:

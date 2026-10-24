@@ -95,15 +95,10 @@ class BootstrapHardeningTest(unittest.TestCase):
         self.assertIn(":environment:", parameters["GitHubReportPublisherOidcSubject"]["Default"])
         self.assertIn(":ref:refs/heads/main", parameters["GitHubOidcSubject"]["Default"])
 
-    def test_deploy_role_can_stop_only_the_web_instance(self):
+    def test_deploy_role_cannot_stop_ec2_after_retiring_operating_hours(self):
         deploy = _statements(self.resources["GitHubDeployRole"])
         stoppers = [statement for statement in deploy if "ec2:StopInstances" in _actions(statement)]
-        self.assertEqual(len(stoppers), 1)
-        self.assertEqual(_actions(stoppers[0]), ["ec2:StopInstances"])
-        self.assertEqual(
-            stoppers[0]["Resource"],
-            {"!Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}"},
-        )
+        self.assertEqual(stoppers, [])
 
     def test_every_evidence_prefix_is_bound_to_its_writer(self):
         statements = {item["Sid"]: item for item in self.resources["EvidenceBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
@@ -167,15 +162,19 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         metadata = template["Metadata"]["com.aws.cloudformation.Context"]
         self.assertIn("collector subnet never assigns public IPv4 addresses", metadata["must"])
 
-    def test_cost_scheduler_targets_only_explicitly_tagged_instances(self):
+    def test_cost_scheduler_targets_only_the_greenbone_batch_instance(self):
         template = _template("cost-scheduler.yml")
-        self.assertEqual(template["Parameters"]["ManagedInstanceIds"]["Type"], "List<AWS::EC2::Instance::Id>")
-        role = template["Resources"]["WebOperatingHoursSchedulerRole"]["Properties"]
+        self.assertEqual(template["Parameters"]["GreenboneInstanceId"]["Default"], "")
+        self.assertEqual(template["Conditions"]["HasGreenboneInstance"], {"!Not": [{"!Equals": [{"!Ref": "GreenboneInstanceId"}, ""]}]})
+        role = template["Resources"]["GreenboneBatchSchedulerRole"]["Properties"]
         statement = role["Policies"][0]["PolicyDocument"]["Statement"][0]
         self.assertEqual(statement["Resource"], {"!Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"})
-        self.assertEqual(statement["Condition"]["StringEquals"]["aws:ResourceTag/GapZer0CostSchedule"], "true")
-        for name in ("StartGapZer0Web", "StopGapZer0Web"):
-            self.assertIn("!Join", template["Resources"][name]["Properties"]["Target"]["Input"])
+        self.assertEqual(statement["Condition"]["StringEquals"]["aws:ResourceTag/GapZer0GreenboneBatchSchedule"], "true")
+        for name, expression in (("StartGreenboneBatchWindow", "cron(15 23 ? * * *)"), ("StopGreenboneBatchWindow", "cron(0 0 ? * * *)")):
+            schedule = template["Resources"][name]
+            self.assertEqual(schedule["Condition"], "HasGreenboneInstance")
+            self.assertEqual(schedule["Properties"]["ScheduleExpression"], expression)
+            self.assertEqual(schedule["Properties"]["Target"]["Input"], {"!Sub": '{"InstanceIds":["${GreenboneInstanceId}"]}'})
 
     def test_daily_schedule_runs_a_fixed_document_for_its_own_rule(self):
         resources = _template("continuity-verification-schedule.yml")["Resources"]
@@ -189,10 +188,15 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         # An empty Input keeps EventBridge from passing the event as parameters.
         self.assertEqual(target["Input"], "{}")
 
-    def test_daily_schedule_runs_after_the_operating_hours_start(self):
+    def test_daily_schedule_runs_at_its_fixed_daily_time(self):
         rule = _template("continuity-verification-schedule.yml")["Resources"]["DailyLiveVerificationSchedule"]
-        # 00:15 UTC = 09:15 KST; gapzero-web starts at 09:00 KST.
+        # 00:15 UTC = 09:15 KST.
         self.assertEqual(rule["Properties"]["ScheduleExpression"], "cron(15 0 * * ? *)")
+
+    def test_snapshot_scheduler_is_no_longer_limited_to_retired_operating_hours(self):
+        schedule = _template("snapshot-scheduler.yml")["Resources"]["SnapshotWorkerSchedule"]["Properties"]
+        self.assertEqual(schedule["ScheduleExpression"], "cron(0/15 * ? * * *)")
+        self.assertEqual(schedule["ScheduleExpressionTimezone"], "Asia/Seoul")
 
     def test_greenbone_lab_reads_only_its_dedicated_secret(self):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
@@ -219,22 +223,23 @@ class WorkflowSupplyChainTest(unittest.TestCase):
                     with self.subTest(workflow=path.name, action=match.group(1)):
                         self.assertRegex(match.group(1), r"@[0-9a-f]{40}$")
 
-    def test_deploy_stops_web_only_when_it_started_it(self):
+    def test_deploy_leaves_web_running_after_deployment(self):
         workflow = yaml.safe_load((WORKFLOWS / "deploy-ec2.yml").read_text(encoding="utf-8"))
         steps = workflow["jobs"]["deploy"]["steps"]
-        start = next(step for step in steps if step.get("id") == "start")
-        run = start["run"]
-        # The flag is written before the instance-running wait, so a failure
-        # after the start still reaches the stop step.
-        self.assertLess(
-            run.index('echo "started_instance=$started_instance" >> "$GITHUB_OUTPUT"'),
-            run.index("aws ec2 wait instance-running"),
-        )
+        start = next(step for step in steps if step.get("name") == "Start resources")
         stoppers = [step for step in steps if "aws ec2 stop-instances" in step.get("run", "")]
-        self.assertEqual(len(stoppers), 1)
-        self.assertEqual(stoppers[0]["if"], "always() && steps.start.outputs.started_instance == 'true'")
-        self.assertIs(steps[-1], stoppers[0])
-        self.assertEqual(workflow["env"]["OPERATING_HOURS_KST"], "9-13 21-24")
+        self.assertEqual(stoppers, [])
+        self.assertNotIn("OPERATING_HOURS_KST", workflow["env"])
+        self.assertIn("aws ec2 start-instances", start["run"])
+
+    def test_workflow_resolves_only_greenbone_for_cost_scheduling(self):
+        workflow = yaml.safe_load((WORKFLOWS / "deploy-ec2.yml").read_text(encoding="utf-8"))
+        schedules = workflow["jobs"]["schedules"]["steps"]
+        resolve = next(step for step in schedules if step.get("id") == "resources")
+        self.assertIn("GapZer0GreenboneBatchSchedule", resolve["run"])
+        self.assertNotIn("GapZer0CostSchedule", resolve["run"])
+        deploy = next(step for step in schedules if step["name"] == "Deploy the Greenbone batch schedules")
+        self.assertIn("GreenboneInstanceId=$GREENBONE_INSTANCE_ID", deploy["run"])
 
     def test_private_collectors_are_opt_in_and_use_the_shared_network(self):
         workflow = yaml.safe_load((WORKFLOWS / "deploy-ec2.yml").read_text(encoding="utf-8"))

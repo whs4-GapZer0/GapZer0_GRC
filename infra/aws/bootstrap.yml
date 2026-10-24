@@ -1135,8 +1135,6 @@ Resources:
           Value: GapZer0
         - Key: GapZer0SnapshotScheduler
           Value: 'true'
-        - Key: GapZer0CostSchedule
-          Value: 'true'
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
@@ -1568,12 +1566,6 @@ Resources:
                   - ec2:DescribeInstances
                   - ec2:StartInstances
                 Resource: '*'
-              # deploy-ec2.yml stops gapzero-web again only when the run itself
-              # started it outside the GRC operating hours.
-              - Sid: StopOnlyGapZer0WebInstance
-                Effect: Allow
-                Action: ec2:StopInstances
-                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${WebInstance}'
               - Sid: InspectRds
                 Effect: Allow
                 Action:
