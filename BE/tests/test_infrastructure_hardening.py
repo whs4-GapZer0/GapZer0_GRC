@@ -255,7 +255,11 @@ class WorkflowSupplyChainTest(unittest.TestCase):
         workflow = yaml.safe_load((WORKFLOWS / "deploy-ec2.yml").read_text(encoding="utf-8"))
         private_network = workflow["jobs"]["private_connector_network"]
         self.assertIn("GAPZERO_PRIVATE_CONNECTORS_ENABLED", private_network["steps"][-1]["env"])
-        self.assertIn("gapzero-private-connectors-network", private_network["steps"][-1]["run"])
+        private_network_script = private_network["steps"][-1]["run"]
+        self.assertIn("gapzero-private-connectors-network", private_network_script)
+        self.assertIn("Reusing the verified private collector subnet and NAT gateway", private_network_script)
+        self.assertIn("no additional NAT gateway or Elastic IP will be allocated", private_network_script)
+        self.assertIn("select(.SubnetId != $managed_subnet_id)", private_network_script)
         wazuh = workflow["jobs"]["wazuh"]
         self.assertIn("private_connector_network", wazuh["needs"])
         self.assertIn("PrivateSubnetId", wazuh["steps"][-1]["run"])

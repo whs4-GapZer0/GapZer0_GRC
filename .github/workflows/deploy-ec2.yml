@@ -183,12 +183,82 @@ jobs:
           default_vpcs="$(aws ec2 describe-vpcs --filters 'Name=is-default,Values=true' --output json)"
           vpc_id="$(jq -er '.Vpcs[0].VpcId' <<< "$default_vpcs")"
           vpc_cidr="$(jq -er '.Vpcs[0].CidrBlock' <<< "$default_vpcs")"
-          public_subnet="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc_id" \
-            --query 'Subnets[?MapPublicIpOnLaunch==`true`] | [0]' --output json)"
-          public_subnet_id="$(jq -er '.SubnetId' <<< "$public_subnet")"
-          availability_zone="$(jq -er '.AvailabilityZone' <<< "$public_subnet")"
-          existing_subnet_cidrs="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc_id" \
-            --query 'Subnets[].CidrBlock' --output json)"
+
+          # A successful stack already owns this CIDR.  Reuse its immutable
+          # parameters and exclude only that verified subnet from the overlap
+          # check so a retry updates the stack instead of treating itself as a
+          # conflicting subnet (or allocating a second NAT/EIP).
+          set +e
+          network_stack="$(aws cloudformation describe-stacks \
+            --stack-name gapzero-private-connectors-network --output json 2>&1)"
+          network_stack_status=$?
+          set -e
+          managed_private_subnet_id=''
+          if [ "$network_stack_status" -eq 0 ]; then
+            stack_status="$(jq -er '.Stacks[0].StackStatus' <<< "$network_stack")"
+            case "$stack_status" in
+              CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
+              *)
+                echo "::error::Private collector network stack is $stack_status; resolve that stack before retrying."
+                exit 1
+                ;;
+            esac
+
+            stack_parameter() {
+              jq -er --arg key "$1" \
+                '.Stacks[0].Parameters[] | select(.ParameterKey == $key) | .ParameterValue' <<< "$network_stack"
+            }
+            managed_vpc_id="$(stack_parameter VpcId)"
+            public_subnet_id="$(stack_parameter PublicSubnetId)"
+            availability_zone="$(stack_parameter PrivateSubnetAvailabilityZone)"
+            managed_private_subnet_cidr="$(jq -er '.Stacks[0].Outputs[] | select(.OutputKey == "PrivateSubnetCidr") | .OutputValue' <<< "$network_stack")"
+            managed_private_subnet_id="$(jq -er '.Stacks[0].Outputs[] | select(.OutputKey == "PrivateSubnetId") | .OutputValue' <<< "$network_stack")"
+            managed_nat_gateway_id="$(jq -er '.Stacks[0].Outputs[] | select(.OutputKey == "NatGatewayId") | .OutputValue' <<< "$network_stack")"
+
+            if [ "$managed_vpc_id" != "$vpc_id" ]; then
+              echo '::error::The existing private collector network belongs to a different VPC than the account default VPC.'
+              exit 1
+            fi
+            if [ "$managed_private_subnet_cidr" != "$private_subnet_cidr" ]; then
+              echo "::error::Existing private collector CIDR $managed_private_subnet_cidr differs from requested $private_subnet_cidr; refusing to replace the subnet."
+              exit 1
+            fi
+
+            managed_subnet="$(aws ec2 describe-subnets --subnet-ids "$managed_private_subnet_id" --output json)"
+            if [ "$(jq -er '.Subnets[0].VpcId' <<< "$managed_subnet")" != "$vpc_id" ] \
+              || [ "$(jq -er '.Subnets[0].CidrBlock' <<< "$managed_subnet")" != "$private_subnet_cidr" ] \
+              || [ "$(jq -er '.Subnets[0].MapPublicIpOnLaunch' <<< "$managed_subnet")" != false ]; then
+              echo '::error::Existing private collector subnet is not the expected private subnet; refusing to modify it.'
+              exit 1
+            fi
+            subnet_nat_gateway_id="$(aws ec2 describe-route-tables \
+              --filters "Name=association.subnet-id,Values=$managed_private_subnet_id" \
+              --query 'RouteTables[0].Routes[?DestinationCidrBlock==`0.0.0.0/0`].NatGatewayId | [0]' --output text)"
+            if [ "$subnet_nat_gateway_id" != "$managed_nat_gateway_id" ]; then
+              echo '::error::Existing private collector subnet is not routed through its stack NAT gateway.'
+              exit 1
+            fi
+            nat_state="$(aws ec2 describe-nat-gateways --nat-gateway-ids "$managed_nat_gateway_id" \
+              --query 'NatGateways[0].State' --output text)"
+            if [ "$nat_state" != available ]; then
+              echo "::error::Existing private collector NAT gateway is $nat_state, not available."
+              exit 1
+            fi
+            echo '::notice::Reusing the verified private collector subnet and NAT gateway; no additional NAT gateway or Elastic IP will be allocated.'
+          elif ! grep -q 'does not exist' <<< "$network_stack"; then
+            echo '::error::Could not inspect the private collector network stack.'
+            printf '%s\n' "$network_stack" >&2
+            exit 1
+          else
+            public_subnet="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc_id" \
+              --query 'Subnets[?MapPublicIpOnLaunch==`true`] | [0]' --output json)"
+            public_subnet_id="$(jq -er '.SubnetId' <<< "$public_subnet")"
+            availability_zone="$(jq -er '.AvailabilityZone' <<< "$public_subnet")"
+          fi
+
+          all_subnets="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc_id" --output json)"
+          existing_subnet_cidrs="$(jq --arg managed_subnet_id "$managed_private_subnet_id" \
+            '[.Subnets[] | select(.SubnetId != $managed_subnet_id) | .CidrBlock]' <<< "$all_subnets")"
 
           PRIVATE_SUBNET_CIDR="$private_subnet_cidr" VPC_CIDR="$vpc_cidr" EXISTING_SUBNET_CIDRS="$existing_subnet_cidrs" \
             python3 - <<'PY'
