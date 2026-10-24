@@ -516,7 +516,10 @@ jobs:
               aws cloudformation continue-update-rollback \
                 --stack-name gapzero-greenbone-practice \
                 --resources-to-skip GreenboneInstance
-              aws cloudformation wait stack-update-rollback-complete \
+              greenbone_stack_state=UPDATE_ROLLBACK_IN_PROGRESS
+            fi
+            if [ "$greenbone_stack_state" = UPDATE_ROLLBACK_IN_PROGRESS ] || [ "$greenbone_stack_state" = UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS ]; then
+              aws cloudformation wait stack-rollback-complete \
                 --stack-name gapzero-greenbone-practice
               greenbone_stack_state=UPDATE_ROLLBACK_COMPLETE
             fi

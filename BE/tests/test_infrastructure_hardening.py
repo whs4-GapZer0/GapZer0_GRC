@@ -333,6 +333,7 @@ class WorkflowSupplyChainTest(unittest.TestCase):
         self.assertIn("GreenboneConnectorSecretArn=$greenbone_secret_arn", greenbone_script)
         self.assertIn("preserving its dedicated secret", greenbone_script)
         self.assertIn("continue-update-rollback", greenbone_script)
+        self.assertIn("aws cloudformation wait stack-rollback-complete", greenbone_script)
         self.assertIn("BootstrapRevision=$greenbone_bootstrap_revision", greenbone_script)
 
     def test_report_workflows_never_assume_the_deployment_role(self):
