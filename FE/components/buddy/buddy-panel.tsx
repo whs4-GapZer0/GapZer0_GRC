@@ -45,8 +45,8 @@ function checkedText(checkedAt: Date | null, now: Date): string {
   return minutes < 1 ? "방금 확인했어요" : `${minutes}분 전에 확인했어요`;
 }
 
-function QueueItem({ item, position, why, focused, onGuide, onDraft }: {
-  item: BuddyItem; position: number; why: string | null; focused: boolean; onGuide: (id: string) => void; onDraft: OnDraft;
+function QueueItem({ item, position, why, focused, showInstance, onGuide, onDraft }: {
+  item: BuddyItem; position: number; why: string | null; focused: boolean; showInstance: boolean; onGuide: (id: string) => void; onDraft: OnDraft;
 }) {
   const due = dueLabel(item.due_at);
   const ref = useRef<HTMLDivElement>(null);
@@ -62,6 +62,8 @@ function QueueItem({ item, position, why, focused, onGuide, onDraft }: {
             {position !== item.rank && <Badge variant="outline" className="h-5 px-1.5 text-[0.65rem] font-normal">규칙 {item.rank}위</Badge>}
           </ItemDescription>
           <ItemTitle className="wrap-anywhere leading-snug">{item.title}</ItemTitle>
+          {/* The same control in two instances would otherwise look like the same item twice. */}
+          {showInstance && item.control.instance_name && <p className="text-xs text-muted-foreground">{item.control.instance_name}</p>}
           <p className="text-sm leading-relaxed">{why ?? item.say}</p>
         </ItemContent>
       </ItemHeader>
@@ -143,6 +145,7 @@ export function BuddyPanel(props: {
   }, [runKey]);
 
   const items = feed?.items ?? [];
+  const showInstance = new Set(items.map(item => item.control.instance_id)).size > 1;
   const byId = new Map(items.map(item => [item.id, item]));
   const reordered = props.orderMode === "ai" && props.order?.source === "ai"
     ? props.order.order.map(entry => byId.get(entry.id)).filter((item): item is BuddyItem => Boolean(item))
@@ -269,7 +272,8 @@ export function BuddyPanel(props: {
               <Item variant="muted" size="sm" className="mb-3 border-primary/30" aria-label="먼저 이것부터">
                 <ItemContent>
                   <ItemTitle className="text-xs text-muted-foreground">먼저 이것부터</ItemTitle>
-                  <ItemDescription className="text-sm text-foreground">{firstItem.control.key} {firstItem.title}</ItemDescription>
+                  <ItemDescription className="text-sm text-foreground">{firstItem.control.key} {firstItem.title}
+                    {showInstance && firstItem.control.instance_name ? <span className="text-muted-foreground"> · {firstItem.control.instance_name}</span> : null}</ItemDescription>
                   <p className="text-xs text-muted-foreground">{first.why}</p>
                 </ItemContent>
                 <ItemActions>
@@ -285,7 +289,7 @@ export function BuddyPanel(props: {
             <div role="list" className="grid gap-2">
               {ordered.map((item, index) => (
                 <QueueItem key={item.id} item={item} position={index + 1} why={why.get(item.id) ?? null} focused={item.id === props.focusId}
-                  onGuide={props.onGuide} onDraft={props.onDraft} />
+                  showInstance={showInstance} onGuide={props.onGuide} onDraft={props.onDraft} />
               ))}
             </div>
             {feed && (

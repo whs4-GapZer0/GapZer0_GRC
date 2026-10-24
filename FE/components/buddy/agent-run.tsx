@@ -37,7 +37,7 @@ function Step({ step, last, running }: { step: AgentStep; last: boolean; running
   const pending = running && last;
   const Icon = step.kind === "plan" ? ListChecks : step.error ? TriangleAlert : Check;
   return (
-    <li className="grid gap-1">
+    <li className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
       <span className="flex items-start gap-2 text-xs">
         {pending ? <Spinner className="mt-0.5 size-3.5" aria-label="진행 중" /> : <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
         <span className={step.kind === "plan" ? "font-semibold" : "text-muted-foreground"}>{step.label}</span>
@@ -49,7 +49,7 @@ function Step({ step, last, running }: { step: AgentStep; last: boolean; running
               살펴본 것 {step.sources.length}<ChevronDown aria-hidden="true" />
             </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent className="ml-5 mt-1 flex flex-wrap gap-1">
+          <CollapsibleContent className="ml-5 mt-1 flex min-w-0 flex-wrap gap-1">
             {step.sources.map(source => <SourceLink key={"url" in source ? source.url + source.label : source.href} source={source} />)}
           </CollapsibleContent>
         </Collapsible>
@@ -87,7 +87,7 @@ export function AgentRunView({ run, onAsk, onReview, busy }: {
             </p>
             {steps.length === 0 && running
               ? <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner className="size-3.5" aria-label="진행 중" />계획을 세우는 중이에요.</p>
-              : <ol className="grid gap-1.5">{steps.map((step, index) => <Step key={step.ordinal} step={step} last={index === steps.length - 1} running={running} />)}</ol>}
+              : <ol className="grid grid-cols-[minmax(0,1fr)] gap-1.5">{steps.map((step, index) => <Step key={step.ordinal} step={step} last={index === steps.length - 1} running={running} />)}</ol>}
           </section>
           {answer && (
             <>

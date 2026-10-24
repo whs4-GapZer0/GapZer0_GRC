@@ -136,6 +136,8 @@ export function AppShell({ children, current, title }: AppShellProps) {
           <div className="topbar-actions">
             <GlobalSearch />
             <NotificationMenu />
+            {/* 비서냥 lives here, next to the other always-there tools, so it never sits on top of page content. */}
+            <span id="buddy-launcher-slot" className="buddy-slot" />
           </div>
         </header>
         <main className="dashboard-shell">{children}</main>

@@ -128,7 +128,8 @@ INSTRUCTIONS = (
     "7. At most {calls} tool calls. When you have enough, answer as described above, then give up to 3 follow-up questions "
     "they might ask next, written the way the person would type them to you (e.g. 'IAM-C-03 어떻게 고쳐?', '기한 지난 일만 "
     "보여줘'), never as your own offer ('확인할까요?'). Each under 30 characters. Put them only in `next`, not in `answer`.\n"
-    "Return JSON: `plan` (2-5 short plain Korean step labels for this request), and `action`: kind=tool with `tool` and `args` "
+    "Return JSON: `plan` (2-5 short plain Korean step labels for this request, only steps you will really take: the reads "
+    "you will make and the answer; it is shown to the person as what you did), and `action`: kind=tool with `tool` and `args` "
     "(a JSON object string), or kind=answer with `answer`, `cite` (source ids), `proposals` (observation refs whose draft to "
     "offer), `next` (follow-up questions) and `terms` (glossary ids). Unused fields are empty."
 )
@@ -262,17 +263,19 @@ class AgentRun:
                terms: list[str] | None = None) -> dict[str, Any]:
         sources = self.sources()
         citations, seen = [], set()
+        # One chip per label: two different links that read the same look like a duplicate on screen.
         for ref in cite:
             source = sources.get(ref)
-            key = json.dumps(source, sort_keys=True) if source else None
+            key = source.get("label") if source else None
             if source and key not in seen:
                 seen.add(key)
                 citations.append(source)
         if not citations:
-            for source in list(sources.values())[:4]:
-                key = json.dumps(source, sort_keys=True)
-                if key not in seen:
-                    seen.add(key)
+            for source in sources.values():
+                if len(citations) >= 4:
+                    break
+                if source.get("label") not in seen:
+                    seen.add(source.get("label"))
                     citations.append(source)
         answer = {"text": text.strip(), "citations": citations[:6], "proposals": proposals, "follow_ups": follow_ups[:3],
                   "mode": mode, "note": note, "focus": self.focus(), "terms": self.terms_for(text, terms)}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { NyangMascot, nyangBox, type NyangPose } from "@/components/buddy/nyang-mascot";
@@ -19,7 +20,8 @@ import {
 const GREETED_KEY = "gapzero.buddy.greeted.v1";
 const OPEN_EVENT = "biseo-nyang:open";
 const GUIDE_EVENT = "biseo-nyang:guide";
-const DOCK_SIZE = 70;
+const DOCK_SIZE = 26;
+const SLOT_ID = "buddy-launcher-slot";
 const PERCH_SIZE = 58;
 const PERCH_MS = 7000;
 const HOP_MS = 640;
@@ -46,11 +48,13 @@ function targetElement(target: string | null): HTMLElement | null {
 type Perch = { itemId: string; target: string; x: number; y: number; pose: NyangPose; phase: "out" | "there" | "back" };
 
 /**
- * The resident companion. It sits in the bottom-right corner and stays there:
- * it never wanders on its own. When something new becomes the top item it hops
- * once and says so; only if the person asks "어디예요?" does it hop to that
- * card's corner, wait a moment and come back. With motion off (or reduced
- * motion) the card's outline pulses instead. Everything else happens in the panel.
+ * The resident companion. It sits in the top bar next to search and the
+ * notifications, so it is on every screen without covering any of the page,
+ * and it never wanders on its own. When something new becomes the top item it
+ * hops once and says so in a bubble under it; only if the person asks
+ * "어디예요?" does it hop to that card's corner, wait a moment and come back.
+ * With motion off (or reduced motion) the card's outline pulses instead.
+ * Everything else happens in the panel, which opens under the top bar.
  */
 export function BiseoNyang() {
   const [scope, setScope] = useState<BuddyScope>("mine");
@@ -82,10 +86,13 @@ export function BiseoNyang() {
   const draftTicket = useRef(0);
   const perchTimers = useRef<number[]>([]);
   const lastFingerprint = useRef<string | null>(null);
+  // The launcher is drawn into the top bar's slot (AppShell); without one it stays with the bubble.
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     // Per-viewer preferences live in this browser only; read them after the first paint so server and client agree.
     const restore = window.setTimeout(() => {
+      setSlot(document.getElementById(SLOT_ID));
       const local = storage("local");
       try { setHidden(local?.getItem(HIDDEN_KEY) === "1"); } catch { /* per-viewer convenience */ }
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -224,6 +231,7 @@ export function BiseoNyang() {
   const mood = resolveMood({ feed, loading, error: Boolean(error), petted, now });
 
   const close = useCallback(() => { setOpen(false); setFocusId(null); window.setTimeout(() => launcher.current?.focus(), 0); }, []);
+  const toggle = () => { if (open) close(); else { setOpen(true); setBubble(null); } };
   // Hiding removes the panel and the launcher, so focus moves to the button that brings the cat back.
   function hide() {
     setOpen(false); setBubble(null); setHidden(true); goHome();
@@ -273,9 +281,25 @@ export function BiseoNyang() {
   const canPoint = Boolean(bubbleItem && targetElement(buddyTargetFor(bubbleItem)));
   const perchItem = perch ? feed?.items.find(item => item.id === perch.itemId) ?? null : null;
   const perchBox = perch ? nyangBox(perch.pose, PERCH_SIZE) : null;
+  const launcherNode = hidden ? (
+    <Button ref={recall} variant="outline" size="sm" className="buddy-launcher gap-1.5 text-muted-foreground" onClick={show} aria-label="비서냥 다시 부르기">
+      <NyangMascot mood="sleepy" size={DOCK_SIZE - 4} decorative />
+    </Button>
+  ) : (
+    <Button ref={launcher} variant="outline" size="sm" className="buddy-launcher gap-1.5" data-open={open || undefined}
+      data-hop={hop > 0 || undefined} key={`hop-${hop}`} onClick={toggle} aria-expanded={open}
+      aria-label={open ? "비서냥 닫기" : feed ? `비서냥 열기. 오늘 먼저 볼 일 ${count}건` : "비서냥 열기"}>
+      {/* While the cat is out pointing at a card, its seat in the top bar stays but looks empty. */}
+      <span className="buddy-launcher-cat" style={perch ? { visibility: "hidden" } : undefined}>
+        <NyangMascot key={wiggle} mood={mood} size={DOCK_SIZE} decorative wiggle={wiggle > 0} />
+      </span>
+      {count > 0 && <span className="buddy-badge" data-alert={alert} aria-hidden="true">{count}</span>}
+    </Button>
+  );
 
   return (
     <>
+      {slot ? createPortal(launcherNode, slot) : null}
       <div className="buddy-dock">
         {!open && !hidden && bubble && !perch && (
           <div className="buddy-bubble" data-tone={bubble.tone} role="status" aria-live="polite">
@@ -289,19 +313,7 @@ export function BiseoNyang() {
             </div>
           </div>
         )}
-        {hidden ? (
-          <Button ref={recall} variant="outline" size="sm" className="rounded-full shadow-sm" onClick={show} aria-label="비서냥 다시 부르기">
-            <NyangMascot mood="sleepy" size={22} decorative />비서냥
-          </Button>
-        ) : !open && (
-          <Button ref={launcher} variant="ghost" className="buddy-launcher" data-hop={hop > 0 || undefined} key={`hop-${hop}`}
-            style={perch ? { visibility: "hidden" } : undefined}
-            onClick={() => { setOpen(true); setBubble(null); }}
-            aria-label={feed ? `비서냥 열기. 오늘 먼저 볼 일 ${count}건` : "비서냥 열기"}>
-            <NyangMascot key={wiggle} mood={mood} size={DOCK_SIZE} decorative wiggle={wiggle > 0} />
-            {count > 0 && <span className="buddy-badge" data-alert={alert} aria-hidden="true">{count}</span>}
-          </Button>
-        )}
+        {slot ? null : launcherNode}
       </div>
       {perch && perchBox && (
         <>
