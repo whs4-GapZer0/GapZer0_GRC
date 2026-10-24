@@ -396,7 +396,10 @@ def test_entra(ctx: Context, steps: Steps) -> None:
             # The collector has the same Entra Free fallback: it reads active
             # directory roles and then each administrator's method objects.
             _http(steps, "roles", "관리자 역할 목록",
-                  lambda: ctx.http.json("GET", f"{api}/directoryRoles?$top=1&$select=id", headers=headers),
+                  # Match the collector's documented Directory Roles request.
+                  # ``$top`` is not accepted consistently by Entra Free
+                  # tenants, so a probe must not invent a URL failure here.
+                  lambda: ctx.http.json("GET", f"{api}/directoryRoles?$select=id,displayName", headers=headers),
                   ok="Entra ID Free 테넌트라 관리자 역할 목록을 읽어 대체 확인해요.",
                   permission="RoleManagement.Read.Directory 권한에 관리자 동의를 해요.", soft=True)
             rows = users.get("value") if isinstance(users, Mapping) else None

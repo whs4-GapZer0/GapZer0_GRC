@@ -838,13 +838,45 @@ Resources:
               # Autopilot. These calls only read the account's current posture.
               - Sid: ReadSecurityGroups
                 Effect: Allow
-                Action: ec2:DescribeSecurityGroups
+                Action:
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeNetworkAcls
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeFlowLogs
+                  - ec2:DescribeInstances
+                Resource: '*'
+              - Sid: ReadCloudTrailAuditState
+                Effect: Allow
+                Action:
+                  - cloudtrail:DescribeTrails
+                  - cloudtrail:GetTrailStatus
+                  - cloudtrail:GetEventSelectors
+                  - cloudtrail:LookupEvents
+                Resource: '*'
+              - Sid: ReadCloudWatchFlowLogSummaries
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogGroups
+                  - logs:StartQuery
+                  - logs:GetQueryResults
+                  - logs:StopQuery
                 Resource: '*'
               - Sid: ReadIamCredentialReport
                 Effect: Allow
                 Action:
                   - iam:GenerateCredentialReport
                   - iam:GetCredentialReport
+                  - iam:GetAccountSummary
+                  - iam:ListUserTags
+                  - iam:ListAccessKeys
+                  - iam:ListServiceSpecificCredentials
+                  - iam:ListSSHPublicKeys
+                  - iam:ListSigningCertificates
+                Resource: '*'
+              - Sid: ReadS3AccountPublicAccessBlock
+                Effect: Allow
+                Action: s3control:GetPublicAccessBlock
                 Resource: '*'
               - Sid: ReadBucketBaselineConfiguration
                 Effect: Allow
