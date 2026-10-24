@@ -154,6 +154,16 @@ Resources:
 
   GreenboneInstance:
     Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: keeps approved small-scope scans and their completed GMP evidence in one private, cost-scheduled lab; a nightly batch export avoids repeated identical evidence writes
+        must:
+          - no public IP or inbound listener
+          - export only a completed report selected by the dedicated secret; never start a scan
+          - keep the export inside the approved 21:00-00:00 KST operating window
+        mutable: change-with-constraints
+        mutability:
+          UserData: review-required
     Properties:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
@@ -248,13 +258,16 @@ Resources:
 
           cat > /etc/systemd/system/greenbone-completed-report-export.timer <<'EOF'
           [Unit]
-          Description=Periodically export completed Greenbone report evidence
+          Description=Export the latest completed Greenbone report once each night
 
           [Timer]
-          OnBootSec=10min
-          OnUnitActiveSec=15min
-          RandomizedDelaySec=2min
-          Persistent=true
+          # 14:45 UTC = 23:45 KST.  It runs near the end of the scheduled
+          # 21:00-00:00 KST operating window, after a separately approved
+          # Greenbone task can finish.  Persistent=false deliberately avoids
+          # an immediate catch-up export at the next boot after a missed run.
+          OnCalendar=*-*-* 14:45:00 UTC
+          AccuracySec=1min
+          Persistent=false
           Unit=greenbone-completed-report-export.service
 
           [Install]

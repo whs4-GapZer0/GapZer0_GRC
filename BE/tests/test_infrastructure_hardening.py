@@ -198,11 +198,16 @@ class ScheduledAndLabStacksTest(unittest.TestCase):
         text = (INFRA / "greenbone-practice.yml").read_text(encoding="utf-8")
         self.assertNotIn("secret:gapzero/security-connectors", text)
         self.assertIn("CONNECTOR_SECRET_ID=${GreenboneConnectorSecret}", text)
+        self.assertIn("OnCalendar=*-*-* 14:45:00 UTC", text)
+        self.assertIn("Persistent=false", text)
+        self.assertNotIn("OnUnitActiveSec=15min", text)
         resources = _template("greenbone-practice.yml")["Resources"]
         secret = resources["GreenboneConnectorSecret"]
         self.assertEqual(secret["DeletionPolicy"], "Retain")
         policy = resources["GreenboneRuntimeRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][0]
         self.assertEqual(policy["Resource"], {"!Ref": "GreenboneConnectorSecret"})
+        instance_context = resources["GreenboneInstance"]["Metadata"]["com.aws.cloudformation.Context"]
+        self.assertIn("export only a completed report selected by the dedicated secret; never start a scan", instance_context["must"])
 
 
 class WorkflowSupplyChainTest(unittest.TestCase):
