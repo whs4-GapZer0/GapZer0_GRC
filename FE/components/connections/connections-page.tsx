@@ -123,11 +123,11 @@ export function ConnectionsPage() {
 
           <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="연결 목록">
             {visible.map((card) => (
-              <li key={card.id} className="flex">
+              <li key={card.id} className="flex min-w-0">
                 <Card className="flex w-full flex-col" data-connection={card.id}>
                   <CardHeader className="gap-2">
                     <div className="flex items-start justify-between gap-3">
-                      <CardTitle className="text-base leading-snug">{card.name}</CardTitle>
+                      <CardTitle className="min-w-0 text-base leading-snug wrap-anywhere">{card.name}</CardTitle>
                       <StatusPill code={card.status.code} label={card.status.label} className="shrink-0" />
                     </div>
                     <CardDescription>{card.summary}</CardDescription>
