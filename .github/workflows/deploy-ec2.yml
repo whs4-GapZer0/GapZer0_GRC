@@ -438,6 +438,97 @@ jobs:
             exit 1
           fi
 
+  connector_lab:
+    name: Update the connector lab (NetBox, Dependency-Track, ThingsBoard)
+    if: github.event_name == 'push' && needs.bootstrap.result == 'success' && needs.private_connector_network.result == 'success'
+    needs: [bootstrap, private_connector_network]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Assume the GitHub OIDC deployment role
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: arn:aws:iam::302795276649:role/gapzero-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy the private connector lab into the shared collector subnet
+        env:
+          GAPZERO_PRIVATE_CONNECTORS_ENABLED: ${{ vars.GAPZERO_PRIVATE_CONNECTORS_ENABLED }}
+          CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${GAPZERO_PRIVATE_CONNECTORS_ENABLED:-false}" != true ]; then
+            echo '::notice::The shared private collector subnet is not enabled; the connector lab was not deployed.'
+            echo '- Connector lab: skipped (GAPZERO_PRIVATE_CONNECTORS_ENABLED is not true).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          subnet_id="$(aws cloudformation describe-stacks --stack-name gapzero-private-connectors-network \
+            --query 'Stacks[0].Outputs[?OutputKey==`PrivateSubnetId`].OutputValue | [0]' --output text)"
+          test -n "$subnet_id" && test "$subnet_id" != None
+          subnet="$(aws ec2 describe-subnets --subnet-ids "$subnet_id" --output json)"
+          vpc_id="$(jq -er '.Subnets[0].VpcId' <<< "$subnet")"
+          if [ "$(jq -r '.Subnets[0].MapPublicIpOnLaunch' <<< "$subnet")" != false ]; then
+            echo '::error::The shared collector subnet assigns public IPv4 addresses.'
+            exit 1
+          fi
+
+          web_instance_id="$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=$EC2_NAME_TAG" \
+                      'Name=instance-state-name,Values=pending,running,stopping,stopped' \
+            --query 'Reservations[].Instances[].InstanceId | [0]' --output text)"
+          test -n "$web_instance_id" && test "$web_instance_id" != None
+          web_security_group_id="$(aws ec2 describe-instances --instance-ids "$web_instance_id" \
+            --query 'Reservations[0].Instances[0].SecurityGroups[0].GroupId' --output text)"
+          web_vpc_id="$(aws ec2 describe-security-groups --group-ids "$web_security_group_id" \
+            --query 'SecurityGroups[0].VpcId' --output text)"
+          if [ "$web_vpc_id" != "$vpc_id" ]; then
+            echo '::error::The collector subnet and GapZer0 web security group are in different VPCs.'
+            exit 1
+          fi
+
+          set +e
+          lab_state="$(aws cloudformation describe-stacks --stack-name gapzero-connector-lab \
+            --query 'Stacks[0].StackStatus' --output text 2>&1)"
+          lab_status=$?
+          set -e
+          if [ "$lab_status" -eq 0 ] && [ "$lab_state" = ROLLBACK_COMPLETE ]; then
+            # A failed create leaves no runtime data behind; remove the terminal record before retrying.
+            aws cloudformation delete-stack --stack-name gapzero-connector-lab
+            aws cloudformation wait stack-delete-complete --stack-name gapzero-connector-lab
+          elif [ "$lab_status" -ne 0 ] && ! grep -q 'does not exist' <<< "$lab_state"; then
+            echo '::error::Could not inspect the existing connector lab stack.'
+            printf '%s\n' "$lab_state" >&2
+            exit 1
+          fi
+
+          if ! aws cloudformation deploy \
+            --stack-name gapzero-connector-lab \
+            --template-file infra/aws/connector-lab.yml \
+            --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
+            --s3-prefix temporary/cloudformation-templates/connector-lab \
+            --role-arn "$CLOUD_FORMATION_EXECUTION_ROLE_ARN" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "VpcId=$vpc_id" \
+              "SubnetId=$subnet_id" \
+              "GapZeroRuntimeSecurityGroupId=$web_security_group_id" \
+              "WebVpcId=$web_vpc_id" \
+              "ConnectorSecretOperatorPrincipalArn=$CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN"; then
+            echo '::group::gapzero-connector-lab CloudFormation failure events'
+            aws cloudformation describe-stack-events --stack-name gapzero-connector-lab \
+              --query 'StackEvents[0:30].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
+              --output table || true
+            echo '::endgroup::'
+            exit 1
+          fi
+          echo "- Connector lab: $(aws cloudformation describe-stacks --stack-name gapzero-connector-lab --query 'Stacks[0].StackStatus' --output text)" >> "$GITHUB_STEP_SUMMARY"
+
   greenbone:
     name: Update Greenbone collector when configured
     if: github.event_name == 'push' && needs.bootstrap.result == 'success' && needs.private_connector_network.result == 'success'

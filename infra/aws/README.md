@@ -258,6 +258,32 @@ externally managed NAT-enabled private subnet. Full operational sequencing and
 the required human-approved SCF-C-02 package/FIM baseline are in
 `docs/wazuh-scf-iem-integration.md`.
 
+## Connector lab (NetBox, Dependency-Track, ThingsBoard)
+
+`connector-lab.yml` (stack `gapzero-connector-lab`, deployed by the main-branch
+workflow into the shared private collector subnet) runs NetBox 4.7,
+Dependency-Track 5.1.1 and ThingsBoard CE 4.3 with simulated doors on one
+`t3a.large` host with one PostgreSQL. It replaces the three earlier practice
+hosts and the NetBox RDS instance. There is no public IP; the GapZer0 runtime
+security group alone reaches HTTPS on 8443 (NetBox, GET `/api/*`), 8444
+(Dependency-Track `/api/*`) and 8445 (ThingsBoard telemetry and alarm reads).
+One private CA issues the IP-SAN certificate and its key is destroyed.
+
+The host provisions read-only identities (a write-disabled NetBox v2 token, a
+Dependency-Track reader team key and a BOM-upload key, a ThingsBoard customer
+user's API key), the `virtual_chibbo` Dependency-Track project, the NetBox
+network baseline Config Context (only the web VPC may route to an internet
+gateway and expose 80/443; every VPC needs an ALL flow log), the `gapzero`
+tenant and the simulated door devices, then merges the values into
+`gapzero/connector-lab`. It never sees `gapzero/security-connectors`. GapZer0
+reads `NETBOX_*`, `DEPENDENCY_TRACK_*`, `THINGSBOARD_*` and `PHYSICAL_DOOR_*`
+from that secret (`LAB_CONNECTOR_SECRET_ID`), and the settings screen saves
+those keys there. Administrator passwords for SSM port-forwarded UIs are in
+`gapzero/connector-lab-admin`. Every ThingsBoard observation is a simulation;
+change a door with `gapzero-door-scenario <door> <locked|closed|open|forced|offline>`
+over SSM. The instance signals CloudFormation with the failing bootstrap step,
+which the workflow prints on failure.
+
 ## Continuity verification schedule
 
 `continuity-verification-schedule.yml` is deliberately a separate, small

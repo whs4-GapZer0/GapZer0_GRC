@@ -1,0 +1,1009 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  GapZer0 connector lab: NetBox, Dependency-Track and ThingsBoard CE (simulated
+  doors) on one private, minimum-cost host. No public listener; the GapZer0
+  runtime reaches three HTTPS ports. The host publishes its connection values
+  only to the dedicated gapzero/connector-lab secret.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC containing the GapZer0 runtime.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private, NAT-enabled collector subnet. The host gets no public IP.
+  GapZeroRuntimeSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Only this security group may call the lab's HTTPS listeners.
+  WebVpcId:
+    Type: String
+    AllowedPattern: ^vpc-[0-9a-f]{8,17}$
+    Description: The GapZer0 web VPC, the only VPC whose baseline approves an internet gateway and public 80/443.
+  ConnectorSecretOperatorPrincipalArn:
+    Type: String
+    Default: ''
+    Description: Optional extra principal ARN (pattern) allowed to change the lab connector secret by hand.
+  InstanceType:
+    Type: String
+    # NetBox, Dependency-Track (2 GiB JVM), ThingsBoard (1.5 GiB JVM) and one
+    # PostgreSQL need about 6 GiB. t3a.large (8 GiB) is the lowest-cost x86
+    # burstable size that holds all three; one host replaces three t3.medium
+    # hosts and the old NetBox RDS instance.
+    Default: t3a.large
+    AllowedValues:
+      - t3a.large
+      - t3.large
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    # Pinned: a dynamic "latest" reference would let an unrelated stack update
+    # replace this stateful host and its databases.
+    Default: ami-0870825cefcaafcc8
+    Description: Amazon Linux 2023 x86_64 AMI. Changing it replaces the host.
+  DoorIds:
+    Type: String
+    Default: door-hq-main-entrance,door-hq-server-room
+    AllowedPattern: ^[a-z0-9][a-z0-9-]{2,47}(,[a-z0-9][a-z0-9-]{2,47}){0,9}$
+    Description: Simulated doors for PHY-C-01. Each becomes one ThingsBoard device and one NetBox device.
+
+Conditions:
+  HasConnectorSecretOperatorPrincipalArn: !Not [!Equals [!Ref ConnectorSecretOperatorPrincipalArn, '']]
+
+Resources:
+  LabConnectorSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: gapzero/connector-lab
+      Description: >-
+        NETBOX_*, DEPENDENCY_TRACK_*, THINGSBOARD_* and PHYSICAL_DOOR_* values for GapZer0.
+        Written by the connector lab host and the GapZer0 connection settings writer.
+      SecretString: '{}'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: Connector lab credentials and private CA bundle
+
+  LabAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: gapzero/connector-lab-admin
+      Description: Generated lab administrator passwords for SSM port-forwarded UI access. GapZer0 never reads it.
+      SecretString: '{}'
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  LabConnectorSecretWriteLock:
+    Type: AWS::SecretsManager::ResourcePolicy
+    Properties:
+      SecretId: !Ref LabConnectorSecret
+      BlockPublicPolicy: true
+      ResourcePolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyTheLabTheSettingsWriterOrOperatorsChangeValues
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - secretsmanager:PutSecretValue
+              - secretsmanager:UpdateSecret
+              - secretsmanager:UpdateSecretVersionStage
+              - secretsmanager:RestoreSecret
+            Resource: '*'
+            Condition:
+              ArnNotLike:
+                aws:PrincipalArn:
+                  - !GetAtt LabRuntimeRole.Arn
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gapzero-connector-settings-writer'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+                  - !If [HasConnectorSecretOperatorPrincipalArn, !Ref ConnectorSecretOperatorPrincipalArn, !Ref AWS::NoValue]
+
+  LabSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: GapZer0 connector lab HTTPS from the GapZer0 runtime only; administration through SSM.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: NetBox API (read-only token).
+          IpProtocol: tcp
+          FromPort: 8443
+          ToPort: 8443
+          SourceSecurityGroupId: !Ref GapZeroRuntimeSecurityGroupId
+        - Description: Dependency-Track API.
+          IpProtocol: tcp
+          FromPort: 8444
+          ToPort: 8444
+          SourceSecurityGroupId: !Ref GapZeroRuntimeSecurityGroupId
+        - Description: ThingsBoard telemetry and alarm reads.
+          IpProtocol: tcp
+          FromPort: 8445
+          ToPort: 8445
+          SourceSecurityGroupId: !Ref GapZeroRuntimeSecurityGroupId
+      SecurityGroupEgress:
+        - Description: HTTPS through NAT for SSM, Secrets Manager, OS packages, images and vulnerability data.
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over UDP.
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+        - Description: DNS over TCP.
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: gapzero-connector-lab-sg
+        - Key: Project
+          Value: GapZer0
+
+  LabRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: gapzero-connector-lab-runtime
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ConnectorLabBootstrap
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: OwnSecretsOnly
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:PutSecretValue
+                Resource:
+                  - !Ref LabConnectorSecret
+                  - !Ref LabAdminSecret
+              - Sid: ReadOwnBootstrapDocument
+                Effect: Allow
+                Action: ssm:GetDocument
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${LabBootstrapDocument}'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${LabProvisionDocument}'
+              - Sid: ListVpcsForTheNetworkBaseline
+                Effect: Allow
+                Action: ec2:DescribeVpcs
+                Resource: '*'
+              - Sid: SignalBootstrapResult
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Ref AWS::StackId
+      Tags:
+        - Key: Project
+          Value: GapZer0
+
+  LabInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: gapzero-connector-lab-runtime
+      Roles:
+        - !Ref LabRuntimeRole
+
+  LabBootstrapDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Tags:
+        - Key: Project
+          Value: GapZer0
+      Content:
+        schemaVersion: '2.2'
+        description: >-
+          Install NetBox, Dependency-Track and ThingsBoard behind one private-CA
+          HTTPS proxy, provision read-only connector identities, and publish the
+          connection values to gapzero/connector-lab. Idempotent; re-run to repair.
+        mainSteps:
+          - action: aws:runShellScript
+            name: bootstrapConnectorLab
+            inputs:
+              timeoutSeconds: '3000'
+              runCommand:
+                - |
+                  #!/bin/bash
+                  set -euo pipefail
+                  for _ in $(seq 1 60); do [ -f /opt/lab/stack.env ] && break; sleep 5; done
+                  set -a; . /opt/lab/stack.env; set +a
+                  log=/var/log/gapzero-connector-lab.log
+                  step() { echo "$(date -u +%FT%TZ) $*" | tee -a "$log"; printf '%s' "$*" >/opt/lab/step; }
+
+                  step "install docker"
+                  dnf install -y -q docker openssl jq python3 >>"$log" 2>&1
+                  systemctl enable --now docker
+                  if ! docker compose version >/dev/null 2>&1; then
+                    install -d -m 755 /usr/local/lib/docker/cli-plugins
+                    curl --fail --silent --show-error --location --retry 3 \
+                      https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64 \
+                      --output /usr/local/lib/docker/cli-plugins/docker-compose
+                    chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
+                  fi
+                  if [ ! -f /swapfile ]; then
+                    dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+                    chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+                    echo '/swapfile none swap sw 0 0' >>/etc/fstab
+                  fi
+
+                  install -d -m 700 /opt/lab /opt/lab/tls /opt/lab/sim
+                  # The postgres container user reads this; the scripts hold no secret values.
+                  install -d -m 755 /opt/lab/initdb
+                  imds="$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
+                  PRIVATE_IP="$(curl -fsS -H "X-aws-ec2-metadata-token: $imds" http://169.254.169.254/latest/meta-data/local-ipv4)"
+                  export PRIVATE_IP
+
+                  step "issue private TLS certificate"
+                  cd /opt/lab/tls
+                  if [ ! -f server.crt ]; then
+                    # One private CA issues one IP-SAN certificate, then its key is destroyed.
+                    # The extensions satisfy Python 3.13+ VERIFY_X509_STRICT.
+                    openssl req -x509 -newkey rsa:4096 -nodes -keyout ca.key -sha256 -days 760 \
+                      -subj '/CN=GapZer0 Connector Lab CA' \
+                      -addext 'basicConstraints=critical,CA:TRUE' \
+                      -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+                      -addext 'subjectKeyIdentifier=hash' -out ca.crt 2>>"$log"
+                    openssl req -newkey rsa:2048 -nodes -keyout server.key -subj "/CN=$PRIVATE_IP" -out server.csr 2>>"$log"
+                    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' \
+                      'extendedKeyUsage=serverAuth' "subjectAltName=IP:$PRIVATE_IP" 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid' >server.ext
+                    openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+                      -out server.crt -days 730 -sha256 -extfile server.ext 2>>"$log"
+                    shred -u ca.key
+                    rm -f server.csr server.ext ca.srl
+                    chmod 600 server.key && chmod 644 server.crt ca.crt
+                  fi
+
+                  cd /opt/lab
+                  if [ ! -f runtime.env ]; then
+                    hex() { openssl rand -hex "$1"; }
+                    printf '%s\n' \
+                      "POSTGRES_PASSWORD=$(hex 24)" "NETBOX_DB_PASSWORD=$(hex 24)" "DTRACK_DB_PASSWORD=$(hex 24)" "TB_DB_PASSWORD=$(hex 24)" \
+                      "VALKEY_PASSWORD=$(hex 24)" "NETBOX_SECRET_KEY=$(hex 40)" "NETBOX_PEPPER=$(hex 40)" >runtime.env
+                    chmod 600 runtime.env
+                  fi
+                  set -a; . ./runtime.env; set +a
+                  # Compose reads .env itself, so later `docker compose` calls (repair, SSM) keep the same values.
+                  ln -sf runtime.env .env
+
+                  cat >initdb/10-databases.sh <<'EOF'
+                  #!/bin/bash
+                  set -euo pipefail
+                  for app in netbox dtrack thingsboard; do
+                    case "$app" in netbox) pw="$NETBOX_DB_PASSWORD";; dtrack) pw="$DTRACK_DB_PASSWORD";; thingsboard) pw="$TB_DB_PASSWORD";; esac
+                    psql -v ON_ERROR_STOP=1 --username postgres <<SQL
+                  CREATE ROLE $app LOGIN PASSWORD '$pw';
+                  CREATE DATABASE $app OWNER $app;
+                  SQL
+                  done
+                  EOF
+                  chmod 755 initdb/10-databases.sh
+
+                  cat >compose.yml <<'EOF'
+                  services:
+                    postgres:
+                      image: postgres:17-alpine
+                      restart: unless-stopped
+                      environment:
+                        POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+                        NETBOX_DB_PASSWORD: ${NETBOX_DB_PASSWORD}
+                        DTRACK_DB_PASSWORD: ${DTRACK_DB_PASSWORD}
+                        TB_DB_PASSWORD: ${TB_DB_PASSWORD}
+                      volumes:
+                        - pgdata:/var/lib/postgresql/data
+                        - ./initdb:/docker-entrypoint-initdb.d:ro
+                      healthcheck:
+                        test: ["CMD-SHELL", "pg_isready -U postgres"]
+                        interval: 10s
+                        timeout: 5s
+                        retries: 12
+                    valkey:
+                      image: valkey/valkey:9.1-alpine
+                      restart: unless-stopped
+                      command: ["sh", "-c", "exec valkey-server --appendonly yes --requirepass \"$$VALKEY_PASSWORD\""]
+                      environment:
+                        VALKEY_PASSWORD: ${VALKEY_PASSWORD}
+                      volumes:
+                        - valkey:/data
+                    netbox:
+                      image: netboxcommunity/netbox:v4.7-5.1.1
+                      restart: unless-stopped
+                      user: "netbox:root"
+                      depends_on:
+                        postgres:
+                          condition: service_healthy
+                        valkey:
+                          condition: service_started
+                      environment:
+                        DB_HOST: postgres
+                        DB_NAME: netbox
+                        DB_USER: netbox
+                        DB_PASSWORD: ${NETBOX_DB_PASSWORD}
+                        DB_SSLMODE: disable
+                        REDIS_HOST: valkey
+                        REDIS_PASSWORD: ${VALKEY_PASSWORD}
+                        REDIS_DATABASE: "0"
+                        REDIS_CACHE_HOST: valkey
+                        REDIS_CACHE_PASSWORD: ${VALKEY_PASSWORD}
+                        REDIS_CACHE_DATABASE: "1"
+                        SECRET_KEY: ${NETBOX_SECRET_KEY}
+                        API_TOKEN_PEPPER_1: ${NETBOX_PEPPER}
+                        ALLOWED_HOSTS: "*"
+                        SKIP_SUPERUSER: "true"
+                        GRANIAN_WORKERS: "2"
+                      # The image's launcher binds "::"; bind IPv4 so the host's IPv6 support does not matter.
+                      command: ["/opt/netbox/docker-entrypoint.sh", "bash", "-c", "sed 's/--host \"::\"/--host 0.0.0.0/' /opt/netbox/launch-netbox.sh >/tmp/launch-netbox.sh && exec bash /tmp/launch-netbox.sh"]
+                      ports:
+                        - 127.0.0.1:8090:8080
+                      volumes:
+                        - netbox-media:/opt/netbox/netbox/media
+                    dtrack:
+                      image: ghcr.io/dependencytrack/apiserver:5.1.1
+                      restart: unless-stopped
+                      depends_on:
+                        postgres:
+                          condition: service_healthy
+                      deploy:
+                        resources:
+                          limits:
+                            memory: 2g
+                      environment:
+                        DT_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dtrack
+                        DT_DATASOURCE_USERNAME: dtrack
+                        DT_DATASOURCE_PASSWORD: ${DTRACK_DB_PASSWORD}
+                        DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED: "false"
+                      ports:
+                        - 127.0.0.1:8081:8080
+                      volumes:
+                        - dtrack:/data
+                    thingsboard:
+                      image: thingsboard/tb-node:4.3.1.6
+                      restart: unless-stopped
+                      depends_on:
+                        postgres:
+                          condition: service_healthy
+                      environment:
+                        TB_SERVICE_ID: tb-ce-node
+                        SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/thingsboard
+                        SPRING_DATASOURCE_USERNAME: thingsboard
+                        SPRING_DATASOURCE_PASSWORD: ${TB_DB_PASSWORD}
+                        JAVA_OPTS: "-Xms512m -Xmx1536m"
+                      ports:
+                        - 127.0.0.1:8080:8080
+                      logging:
+                        driver: json-file
+                        options:
+                          max-size: 50m
+                          max-file: "3"
+                    caddy:
+                      image: caddy:2.10.2-alpine
+                      restart: unless-stopped
+                      depends_on: [netbox, dtrack, thingsboard]
+                      ports:
+                        - 8443:8443
+                        - 8444:8444
+                        - 8445:8445
+                      volumes:
+                        - ./Caddyfile:/etc/caddy/Caddyfile:ro
+                        - ./tls:/etc/caddy/tls:ro
+                  volumes:
+                    pgdata:
+                    valkey:
+                    netbox-media:
+                    dtrack:
+                  EOF
+
+                  # NetBox: read-only API. Dependency-Track: API (BOM upload included).
+                  # ThingsBoard: only the two read paths the PHY-C-01 collector uses.
+                  cat >Caddyfile <<EOF
+                  {
+                    admin off
+                    auto_https disable_redirects
+                    default_sni $PRIVATE_IP
+                  }
+                  https://$PRIVATE_IP:8443 {
+                    tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+                    @api {
+                      method GET
+                      path /api/*
+                    }
+                    handle @api {
+                      reverse_proxy netbox:8080
+                    }
+                    handle {
+                      respond 404
+                    }
+                  }
+                  https://$PRIVATE_IP:8444 {
+                    tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+                    handle /api/* {
+                      reverse_proxy dtrack:8080
+                    }
+                    handle {
+                      respond 404
+                    }
+                  }
+                  https://$PRIVATE_IP:8445 {
+                    tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+                    @collector {
+                      method GET
+                      path /api/plugins/telemetry/DEVICE/*/values/timeseries /api/alarm/DEVICE/*
+                    }
+                    handle @collector {
+                      reverse_proxy thingsboard:8080
+                    }
+                    handle {
+                      respond 404
+                    }
+                  }
+                  EOF
+                  chmod 600 compose.yml Caddyfile
+
+                  step "pull images"
+                  docker compose pull -q >>"$log" 2>&1
+                  docker compose up -d postgres valkey >>"$log" 2>&1
+                  for _ in $(seq 1 60); do docker compose exec -T postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 5; done
+                  if [ ! -f .tb-installed ]; then
+                    step "install ThingsBoard schema"
+                    docker compose run --rm -e INSTALL_TB=true -e LOAD_DEMO=false thingsboard >>"$log" 2>&1
+                    touch .tb-installed
+                  fi
+                  step "start services"
+                  docker compose up -d >>"$log" 2>&1
+
+                  step "provision"
+                  python3 /opt/lab/provision.py
+
+                  printf '#!/bin/sh\nexec /usr/bin/python3 /opt/lab/sim/simulator.py "$@"\n' >/usr/local/bin/gapzero-door-scenario
+                  chmod 700 /usr/local/bin/gapzero-door-scenario
+                  printf '%s\n' '[Unit]' 'Description=GapZer0 simulated door telemetry (PHY-C-01)' 'After=docker.service' '' \
+                    '[Service]' 'Type=oneshot' 'ExecStart=/usr/bin/python3 /opt/lab/sim/simulator.py' >/etc/systemd/system/gapzero-door-simulator.service
+                  printf '%s\n' '[Unit]' 'Description=Publish simulated door telemetry every minute' '' \
+                    '[Timer]' 'OnBootSec=3min' 'OnUnitActiveSec=60s' 'AccuracySec=5s' '' '[Install]' 'WantedBy=timers.target' >/etc/systemd/system/gapzero-door-simulator.timer
+                  systemctl daemon-reload
+                  systemctl enable --now gapzero-door-simulator.timer
+                  systemctl start gapzero-door-simulator.service
+
+                  step "verify listeners"
+                  for port in 8443 8444 8445; do
+                    code="$(curl -s -o /dev/null -w '%{http_code}' --cacert tls/ca.crt "https://$PRIVATE_IP:$port/")"
+                    [ "$code" = 404 ] || { echo "listener $port check failed: HTTP $code" >&2; exit 1; }
+                  done
+                  step "ready"
+
+  LabInstance:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT55M
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      # Throttling is preferable to surprise Unlimited CPU-credit charges.
+      CreditSpecification:
+        CPUCredits: standard
+      IamInstanceProfile: !Ref LabInstanceProfile
+      # The workflow refuses a subnet that maps public IPv4 addresses, so the host has none.
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref LabSecurityGroup
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      PropagateTagsToVolumeOnCreation: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            VolumeSize: 40
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: gapzero-connector-lab
+        - Key: Project
+          Value: GapZer0
+        - Key: Purpose
+          Value: NetBox, Dependency-Track and simulated ThingsBoard doors for GapZer0 connectors
+        - Key: Simulation
+          Value: 'true'
+      # Only non-secret values here. The bootstrap is the SSM document above
+      # (reviewable, re-runnable); its outcome is signalled to CloudFormation
+      # with the failing step as the reason.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -uo pipefail
+          install -d -m 700 /opt/lab /opt/lab/sim
+          cat >/opt/lab/stack.env <<'EOF'
+          AWS_REGION=${AWS::Region}
+          DOOR_IDS=${DoorIds}
+          WEB_VPC_ID=${WebVpcId}
+          CONNECTOR_SECRET_ID=${LabConnectorSecret}
+          ADMIN_SECRET_ID=${LabAdminSecret}
+          EOF
+          chmod 600 /opt/lab/stack.env
+          signal() {
+            /opt/aws/bin/cfn-signal --region '${AWS::Region}' --stack '${AWS::StackName}' --resource LabInstance \
+              --exit-code "$1" --reason "$2" || true
+          }
+          dnf install -y -q aws-cfn-bootstrap jq || true
+          fetch() {
+            aws ssm get-document --region '${AWS::Region}' --name "$1" --query Content --output text >/opt/lab/doc.json \
+              && jq -er ".mainSteps[0].inputs.runCommand[$2]" /opt/lab/doc.json >"$3"
+          }
+          if ! { fetch '${LabBootstrapDocument}' 0 /opt/lab/bootstrap.sh \
+                 && fetch '${LabProvisionDocument}' 0 /opt/lab/provision.py \
+                 && fetch '${LabProvisionDocument}' 1 /opt/lab/sim/simulator.py; }; then
+            signal 1 'could not read the bootstrap documents'
+            exit 1
+          fi
+          rm -f /opt/lab/doc.json
+          chmod 700 /opt/lab/bootstrap.sh /opt/lab/provision.py /opt/lab/sim/simulator.py
+          if bash /opt/lab/bootstrap.sh; then
+            signal 0 'connector lab ready'
+          else
+            signal 1 "connector lab bootstrap failed at: $(cat /opt/lab/step 2>/dev/null || echo start) | $(tail -c 300 /opt/lab/provision.err 2>/dev/null | tr -cd '[:print:]')"
+          fi
+
+  LabProvisionDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Tags:
+        - Key: Project
+          Value: GapZer0
+      Content:
+        schemaVersion: '2.2'
+        description: >-
+          Source of the connector lab provisioner (runCommand[0], Python) and the
+          simulated door publisher (runCommand[1], Python). The host fetches both;
+          running this document directly does nothing useful.
+        mainSteps:
+          - action: aws:runShellScript
+            name: labSources
+            inputs:
+              runCommand:
+                - |
+                  """Provision the GapZer0 connector lab and publish its connection values.
+
+                  Runs on the lab host against loopback ports only. Re-runnable: every object is
+                  looked up before it is created; generated passwords are stored before they are
+                  used. Secret values are never printed. Errors go to /opt/lab/provision.err.
+                  """
+                  import base64
+                  import datetime
+                  import json
+                  import os
+                  import pathlib
+                  import re
+                  import secrets
+                  import subprocess
+                  import sys
+                  import time
+                  import urllib.error
+                  import urllib.parse
+                  import urllib.request
+
+                  ENV = os.environ
+                  REGION = ENV["AWS_REGION"]
+                  CONNECTOR_SECRET = ENV["CONNECTOR_SECRET_ID"]
+                  ADMIN_SECRET = ENV["ADMIN_SECRET_ID"]
+                  DOORS = [d.strip() for d in ENV["DOOR_IDS"].split(",") if d.strip()]
+                  PRIVATE_IP = ENV["PRIVATE_IP"]
+                  WEB_VPC = ENV["WEB_VPC_ID"]
+                  LAB = pathlib.Path("/opt/lab")
+                  ERR = LAB / "provision.err"
+                  TB = "http://127.0.0.1:8080"
+                  DT = "http://127.0.0.1:8081"
+                  NB = "http://127.0.0.1:8090"
+
+
+                  class Failure(Exception):
+                      pass
+
+
+                  def fail(message):
+                      raise Failure(message)
+
+
+                  def call(base, method, path, body=None, headers=None, form=None, ok404=False, raw=False):
+                      # Dependency-Track's login endpoints answer text/plain and refuse a JSON-only Accept (HTTP 406).
+                      data, hdrs = None, {"Accept": "*/*" if raw else "application/json"}
+                      if form is not None:
+                          data = urllib.parse.urlencode(form).encode()
+                          hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+                      elif body is not None:
+                          data = json.dumps(body).encode()
+                          hdrs["Content-Type"] = "application/json"
+                      hdrs.update(headers or {})
+                      request = urllib.request.Request(base + path, data=data, method=method, headers=hdrs)
+                      try:
+                          with urllib.request.urlopen(request, timeout=120) as response:
+                              content = response.read()
+                      except urllib.error.HTTPError as error:
+                          if ok404 and error.code == 404:
+                              return None
+                          fail(f"{method} {base.rsplit(':', 1)[-1]}{path.split('?')[0]} -> HTTP {error.code}")
+                      if raw:
+                          return content.decode()
+                      return json.loads(content) if content else None
+
+
+                  def wait(base, path, what, attempts=90):
+                      for _ in range(attempts):
+                          try:
+                              urllib.request.urlopen(base + path, timeout=10).read()
+                              return
+                          except urllib.error.HTTPError as error:
+                              if error.code < 500:
+                                  return
+                          except OSError:
+                              pass
+                          time.sleep(10)
+                      fail(f"{what} did not start")
+
+
+                  def aws_secret(secret_id, value=None):
+                      args = ["aws", "secretsmanager", "--region", REGION]
+                      if value is None:
+                          out = subprocess.run(args + ["get-secret-value", "--secret-id", secret_id, "--query", "SecretString", "--output", "text"],
+                                               check=True, capture_output=True, text=True).stdout
+                          return json.loads(out or "{}")
+                      path = pathlib.Path("/run/gapzero-lab-secret.json")
+                      path.touch(mode=0o600)
+                      path.write_text(json.dumps(value))
+                      try:
+                          subprocess.run(args + ["put-secret-value", "--secret-id", secret_id, "--secret-string", f"file://{path}"],
+                                         check=True, capture_output=True)
+                      finally:
+                          path.unlink()
+
+
+                  def password():
+                      return secrets.token_urlsafe(24)
+
+
+                  # -- ThingsBoard ------------------------------------------------------------------
+                  def tb(method, path, body=None, token=None, ok404=False):
+                      return call(TB, method, path, body, {"X-Authorization": "Bearer " + token} if token else None, ok404=ok404)
+
+
+                  def tb_page(path, token):
+                      sep = "&" if "?" in path else "?"
+                      return tb("GET", f"{path}{sep}pageSize=100&page=0", token=token).get("data", [])
+
+
+                  def q(value):
+                      return urllib.parse.quote(value, safe="")
+
+
+                  def tb_login(user, pw):
+                      try:
+                          return tb("POST", "/api/auth/login", {"username": user, "password": pw})["token"]
+                      except Failure:
+                          return None
+
+
+                  def entity(kind, ident):
+                      return {"entityType": kind, "id": ident}
+
+
+                  def tb_user(token, list_path, email, body):
+                      for user in tb_page(f"{list_path}?textSearch={q(email)}", token):
+                          if user.get("email") == email:
+                              return user["id"]["id"], False
+                      return tb("POST", "/api/user?sendActivationMail=false", dict(body, email=email), token)["id"]["id"], True
+
+
+                  def tb_activate(token, user_id, pw):
+                      link = tb("GET", f"/api/user/{user_id}/activationLinkInfo", token=token)["value"]
+                      activate = re.search(r"activateToken=([^&]+)", link).group(1)
+                      tb("POST", "/api/noauth/activate?sendActivationMail=false", {"activateToken": urllib.parse.unquote(activate), "password": pw})
+
+
+                  def door_state_is(*states):
+                      predicates = [{"type": "STRING", "operation": "EQUAL", "ignoreCase": True, "value": {"staticValue": s}} for s in states]
+                      return {"type": "SIMPLE", "expression": {"type": "SIMPLE", "operation": "OR", "filters": [
+                          {"argument": "doorState", "valueType": "STRING", "operation": "OR", "predicates": predicates}]}}
+
+
+                  def provision_thingsboard(admin, connector):
+                      wait(TB, "/api/noauth/userPasswordPolicy", "ThingsBoard", attempts=120)
+                      sysadmin = "sysadmin@thingsboard.org"
+                      if not admin.get("tb_sysadmin_password"):
+                          admin["tb_sysadmin_password"] = password()
+                          aws_secret(ADMIN_SECRET, admin)
+                      sys_token = tb_login(sysadmin, admin["tb_sysadmin_password"])
+                      if not sys_token:
+                          default = tb_login(sysadmin, "sysadmin") or fail("ThingsBoard sysadmin login failed")
+                          tb("POST", "/api/auth/changePassword", {"currentPassword": "sysadmin", "newPassword": admin["tb_sysadmin_password"]}, default)
+                          sys_token = tb_login(sysadmin, admin["tb_sysadmin_password"])
+                      title = "GapZer0 Physical Lab"
+                      found = [t for t in tb_page(f"/api/tenants?textSearch={q(title)}", sys_token) if t.get("title") == title]
+                      tenant_id = found[0]["id"]["id"] if found else tb("POST", "/api/tenant", {"title": title}, sys_token)["id"]["id"]
+                      tenant_admin = "tb-tenant-admin@gapzero.internal"
+                      admin_id, _ = tb_user(sys_token, f"/api/tenant/{tenant_id}/users", tenant_admin, {
+                          "authority": "TENANT_ADMIN", "tenantId": entity("TENANT", tenant_id), "firstName": "GapZer0", "lastName": "Lab admin"})
+                      if not admin.get("tb_tenant_admin_password"):
+                          admin.update(tb_tenant_admin_email=tenant_admin, tb_tenant_admin_password=password())
+                          aws_secret(ADMIN_SECRET, admin)
+                      token = tb_login(tenant_admin, admin["tb_tenant_admin_password"])
+                      if not token:
+                          tb_activate(sys_token, admin_id, admin["tb_tenant_admin_password"])
+                          token = tb_login(tenant_admin, admin["tb_tenant_admin_password"]) or fail("ThingsBoard tenant login failed")
+
+                      profile = "gapzero-physical-door"
+                      found = [p for p in tb_page(f"/api/deviceProfiles?textSearch={q(profile)}", token) if p.get("name") == profile]
+                      profile_id = found[0]["id"]["id"] if found else tb("POST", "/api/deviceProfile", {
+                          "name": profile, "type": "DEFAULT", "transportType": "DEFAULT", "provisionType": "DISABLED",
+                          "description": "Simulated door controller. doorState is locked, closed, open or forced.",
+                          "profileData": {"configuration": {"type": "DEFAULT"}, "transportConfiguration": {"type": "DEFAULT"},
+                                          "provisionConfiguration": {"type": "DISABLED"}}}, token)["id"]["id"]
+                      # ThingsBoard 4.3 evaluates alarm rules as ALARM calculated fields.
+                      fields = tb("GET", f"/api/calculatedField/DEVICE_PROFILE/{profile_id}?type=ALARM&pageSize=100&page=0", token=token).get("data", [])
+                      if not any(f.get("type") == "ALARM" and f.get("name") == "Door forced open" for f in fields):
+                          tb("POST", "/api/calculatedField", {
+                              "entityId": entity("DEVICE_PROFILE", profile_id), "type": "ALARM", "name": "Door forced open",
+                              "configuration": {"type": "ALARM", "propagate": False,
+                                                "arguments": {"doorState": {"refEntityKey": {"key": "doorState", "type": "TS_LATEST"}}},
+                                                "createRules": {"CRITICAL": {"condition": door_state_is("forced")}},
+                                                "clearRule": {"condition": door_state_is("locked", "closed")}}}, token)
+                      customer_title = "GapZer0 PHY-C-01 connector (read-only)"
+                      customer = tb("GET", f"/api/tenant/customers?customerTitle={q(customer_title)}", token=token, ok404=True)
+                      customer_id = (customer or tb("POST", "/api/customer", {"title": customer_title}, token))["id"]["id"]
+                      devices, tokens = [], {}
+                      for door in DOORS:
+                          device = tb("GET", f"/api/tenant/devices?deviceName={q(door)}", token=token, ok404=True) or tb(
+                              "POST", "/api/device", {"name": door, "label": f"Simulated door {door}",
+                                                      "deviceProfileId": entity("DEVICE_PROFILE", profile_id)}, token)
+                          device_id = device["id"]["id"]
+                          tb("POST", f"/api/customer/{customer_id}/device/{device_id}", {}, token)
+                          tokens[door] = tb("GET", f"/api/device/{device_id}/credentials", token=token)["credentialsId"]
+                          devices.append({"door_id": door, "thingsboard_device_id": device_id})
+                      reader = "tb-phy-c-01-reader@gapzero.internal"
+                      reader_id, created = tb_user(token, f"/api/customer/{customer_id}/users", reader, {
+                          "authority": "CUSTOMER_USER", "tenantId": entity("TENANT", tenant_id),
+                          "customerId": entity("CUSTOMER", customer_id), "firstName": "GapZer0", "lastName": "PHY-C-01 reader"})
+                      if created:
+                          tb_activate(token, reader_id, password())  # only the API key below is ever used
+                      if not connector.get("THINGSBOARD_API_KEY"):
+                          expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=365)
+                          key = tb("POST", "/api/apiKey", {"userId": entity("USER", reader_id), "enabled": True,
+                                                           "expirationTime": int(expires.timestamp() * 1000),
+                                                           "description": "GapZer0 PHY-C-01 read-only connector"}, token)["value"]
+                          connector["THINGSBOARD_API_KEY"] = key.removeprefix("ApiKey ")
+                      connector["THINGSBOARD_API_URL"] = f"https://{PRIVATE_IP}:8445"
+                      sim = LAB / "sim"
+                      (sim / "devices.json").touch(mode=0o600)
+                      (sim / "devices.json").write_text(json.dumps(tokens, indent=2) + "\n")
+                      scenario = sim / "scenario.json"
+                      current = json.loads(scenario.read_text()) if scenario.exists() else {}
+                      scenario.write_text(json.dumps({d: current.get(d, "locked") for d in DOORS}, indent=2) + "\n")
+                      return devices
+
+
+                  # -- Dependency-Track ---------------------------------------------------------------
+                  def provision_dependency_track(admin, connector):
+                      wait(DT, "/api/version", "Dependency-Track", attempts=120)
+                      if not admin.get("dtrack_admin_password"):
+                          admin["dtrack_admin_password"] = password()
+                          aws_secret(ADMIN_SECRET, admin)
+                      new = admin["dtrack_admin_password"]
+                      jwt = None
+                      for _ in range(30):
+                          try:
+                              jwt = call(DT, "POST", "/api/v1/user/login", form={"username": "admin", "password": new}, raw=True)
+                              break
+                          except Failure:
+                              try:
+                                  call(DT, "POST", "/api/v1/user/forceChangePassword", raw=True, form={
+                                      "username": "admin", "password": "admin", "newPassword": new, "confirmPassword": new})
+                              except Failure:
+                                  time.sleep(10)  # default objects are still being created
+                      jwt or fail("Dependency-Track admin login failed")
+                      auth = {"Authorization": "Bearer " + jwt.strip()}
+
+                      def team(name, permissions):
+                          teams = call(DT, "GET", "/api/v1/team", headers=auth) or []
+                          found = next((t for t in teams if t.get("name") == name), None) or call(DT, "PUT", "/api/v1/team", {"name": name}, auth)
+                          have = {p.get("name") for p in found.get("permissions") or []}
+                          for permission in permissions:
+                              if permission not in have:
+                                  call(DT, "POST", f"/api/v1/permission/{permission}/team/{found['uuid']}", headers=auth)
+                          return found
+
+                      if not connector.get("DEPENDENCY_TRACK_API_KEY"):
+                          reader = team("GapZer0 reader", ["VIEW_PORTFOLIO", "VIEW_VULNERABILITY", "VIEW_POLICY_VIOLATION"])
+                          connector["DEPENDENCY_TRACK_API_KEY"] = call(DT, "PUT", f"/api/v1/team/{reader['uuid']}/key", headers=auth)["key"]
+                      if not connector.get("DEPENDENCY_TRACK_BOM_UPLOAD_API_KEY"):
+                          uploader = team("GapZer0 BOM upload", ["BOM_UPLOAD", "VIEW_PORTFOLIO"])
+                          connector["DEPENDENCY_TRACK_BOM_UPLOAD_API_KEY"] = call(DT, "PUT", f"/api/v1/team/{uploader['uuid']}/key", headers=auth)["key"]
+                      name, version = "virtual_chibbo", "main"
+                      found = call(DT, "GET", f"/api/v1/project/lookup?name={q(name)}&version={q(version)}", headers=auth, ok404=True)
+                      project = found or call(DT, "PUT", "/api/v1/project", {"name": name, "version": version, "classifier": "APPLICATION",
+                                                                              "description": "Chibbo platform (whs4-GapZer0/virtual_chibbo)"}, auth)
+                      connector["DEPENDENCY_TRACK_PROJECT_UUID"] = project["uuid"]
+                      connector["DEPENDENCY_TRACK_URL"] = f"https://{PRIVATE_IP}:8444"
+
+
+                  # -- NetBox -------------------------------------------------------------------------
+                  NETBOX_SHELL = r'''
+                  import json, os, sys
+                  from django.db import transaction
+                  from core.models import ObjectType
+                  from dcim.models import Device, DeviceRole, DeviceType, Manufacturer, Site
+                  from extras.models import ConfigContext, CustomField
+                  from tenancy.models import Tenant
+                  from users.models import Token, User
+                  from virtualization.models import VirtualMachine
+
+                  doors = json.loads(os.environ["LAB_DOORS"])
+                  baseline = json.loads(os.environ["LAB_BASELINE"])
+                  note = "GapZer0 connector lab"
+                  out = {}
+                  with transaction.atomic():
+                      tenant, _ = Tenant.objects.get_or_create(slug="gapzero", defaults={"name": "GapZer0", "description": note})
+                      vm_type = ObjectType.objects.get_for_model(VirtualMachine)
+                      for name, kind, label in (("aws_instance_id", "text", "AWS instance ID"), ("aws_vpc_id", "text", "AWS VPC ID"),
+                                                ("aws_security_group_ids", "json", "AWS security group IDs")):
+                          field, _ = CustomField.objects.get_or_create(name=name, defaults={"type": kind, "label": label, "description": note})
+                          field.object_types.add(vm_type)
+                      device_type = ObjectType.objects.get_for_model(Device)
+                      for name, label in (("physical_door_id", "Physical door ID"), ("thingsboard_device_id", "ThingsBoard device ID")):
+                          field, _ = CustomField.objects.get_or_create(name=name, defaults={"type": "text", "label": label, "description": note})
+                          field.object_types.add(device_type)
+                      site, _ = Site.objects.get_or_create(slug="gapzero-physical-lab", defaults={"name": "GapZer0 Physical Lab", "status": "active", "description": note})
+                      maker, _ = Manufacturer.objects.get_or_create(slug="gapzero-simulated", defaults={"name": "GapZer0 Simulated"})
+                      model, _ = DeviceType.objects.get_or_create(manufacturer=maker, slug="thingsboard-simulated-door", defaults={"model": "ThingsBoard simulated door controller", "u_height": 0})
+                      role, _ = DeviceRole.objects.get_or_create(slug="physical-door-controller", defaults={"name": "Physical door controller", "color": "607d8b"})
+                      bindings = []
+                      for door in doors:
+                          device = Device.objects.filter(site=site, name=door["door_id"]).first() or Device(
+                              site=site, name=door["door_id"], role=role, device_type=model, status="active", tenant=tenant,
+                              description="Simulated door bound to ThingsBoard (PHY-C-01)")
+                          device.custom_field_data.update(physical_door_id=door["door_id"], thingsboard_device_id=door["thingsboard_device_id"])
+                          device.full_clean()
+                          device.save()
+                          bindings.append({"door_id": door["door_id"], "netbox_device_id": str(device.pk), "thingsboard_device_id": door["thingsboard_device_id"]})
+                      out["bindings"] = bindings
+                      context = ConfigContext.objects.filter(name="GapZer0 network baseline").first()
+                      if context is None:
+                          context = ConfigContext(name="GapZer0 network baseline", weight=1000, is_active=True,
+                                                  description="Approved AWS network boundary (gapzero.netbox-network-baseline/v1)", data=baseline)
+                          context.full_clean()
+                          context.save()
+                      out["context_id"] = str(context.pk)
+                      user, _ = User.objects.get_or_create(username="gapzero-reader", defaults={"is_superuser": True, "is_active": True,
+                                                                                               "email": "gapzero-reader@gapzero.internal"})
+                      if os.environ.get("LAB_NEED_TOKEN") == "1":
+                          token = Token(user=user, write_enabled=False, description="GapZer0 read-only connector")
+                          token.full_clean()
+                          token.save()
+                          out["token"] = f"nbt_{token.key}.{token.token}"
+                  print("LAB_RESULT=" + json.dumps(out, separators=(",", ":")))
+                  '''
+
+
+                  def network_baseline():
+                      vpcs = json.loads(subprocess.run(["aws", "ec2", "describe-vpcs", "--region", REGION, "--query", "Vpcs[].VpcId", "--output", "json"],
+                                                       check=True, capture_output=True, text=True).stdout)
+                      # Conservative approval: only the GapZer0 web VPC may route to an internet
+                      # gateway and expose 80/443. Every VPC must have an ALL-traffic flow log.
+                      return {"schema_version": "gapzero.netbox-network-baseline/v1", "aws_vpcs": {
+                          vpc: {"allow_internet_gateway": vpc == WEB_VPC, "allowed_public_tcp_ports": [80, 443] if vpc == WEB_VPC else [],
+                                "allowed_public_udp_ports": [], "require_vpc_flow_logs": True} for vpc in sorted(vpcs)}}
+
+
+                  def provision_netbox(connector, doors):
+                      wait(NB, "/api/status/", "NetBox", attempts=120)
+                      env = {"LAB_DOORS": json.dumps(doors), "LAB_BASELINE": json.dumps(network_baseline()),
+                             "LAB_NEED_TOKEN": "0" if connector.get("NETBOX_API_TOKEN") else "1"}
+                      args = ["docker", "compose", "-f", str(LAB / "compose.yml"), "exec", "-T"]
+                      for key, value in env.items():
+                          args += ["-e", f"{key}={value}"]
+                      args += ["netbox", "/opt/netbox/venv/bin/python", "/opt/netbox/netbox/manage.py", "shell", "-c", NETBOX_SHELL]
+                      result = subprocess.run(args, capture_output=True, text=True, cwd=LAB)
+                      lines = [line for line in result.stdout.splitlines() if line.startswith("LAB_RESULT=")]
+                      if result.returncode != 0 or not lines:
+                          fail("NetBox seeding failed: " + (result.stderr.strip().splitlines() or ["no output"])[-1][:200])
+                      out = json.loads(lines[-1].removeprefix("LAB_RESULT="))
+                      if out.get("token"):
+                          connector["NETBOX_API_TOKEN"] = out["token"]
+                      connector.update({"NETBOX_API_URL": f"https://{PRIVATE_IP}:8443", "NETBOX_NETWORK_BASELINE_CONTEXT_ID": out["context_id"],
+                                        "NETBOX_VM_TENANT_SLUG": "gapzero",
+                                        "PHYSICAL_DOOR_BINDINGS_JSON": json.dumps(out["bindings"], separators=(",", ":"))})
+
+
+                  def main():
+                      admin = aws_secret(ADMIN_SECRET)
+                      connector = aws_secret(CONNECTOR_SECRET)
+                      doors = provision_thingsboard(admin, connector)
+                      provision_dependency_track(admin, connector)
+                      provision_netbox(connector, doors)
+                      ca = (LAB / "tls" / "ca.crt").read_text()
+                      connector.update({"NETBOX_CA_BUNDLE": ca, "DEPENDENCY_TRACK_CA_BUNDLE": ca, "THINGSBOARD_CA_BUNDLE": ca})
+                      # Merge into the current value: keys an admin saved on the settings screen stay.
+                      latest = aws_secret(CONNECTOR_SECRET)
+                      latest.update(connector)
+                      aws_secret(CONNECTOR_SECRET, latest)
+                      print(f"connector lab provisioned: {len(doors)} simulated doors, connector secret updated")
+
+
+                  if __name__ == "__main__":
+                      try:
+                          ERR.unlink(missing_ok=True)
+                          main()
+                      except Exception as error:  # noqa: BLE001 - one line for the CloudFormation signal
+                          ERR.write_text(f"{type(error).__name__}: {error}"[:300])
+                          raise
+                - |
+                  """Simulated door controllers. No arguments: post one sample per door (systemd timer).
+                  With <door-id> <locked|closed|open|forced|offline>: change that door's scenario."""
+                  import json
+                  import pathlib
+                  import sys
+                  import time
+                  import urllib.request
+
+                  SIM = pathlib.Path("/opt/lab/sim")
+                  STATES = {"locked", "closed", "open", "forced", "offline"}
+
+
+                  def load(name):
+                      return json.loads((SIM / name).read_text())
+
+
+                  def set_state(door, state):
+                      scenario = load("scenario.json")
+                      if door not in scenario or state not in STATES:
+                          raise SystemExit(f"usage: gapzero-door-scenario <{'|'.join(sorted(scenario))}> <{'|'.join(sorted(STATES))}>")
+                      scenario[door] = state
+                      (SIM / "scenario.json").write_text(json.dumps(scenario, indent=2) + "\n")
+                      print(f"{door} -> {state}")
+
+
+                  def publish():
+                      tokens, scenario = load("devices.json"), load("scenario.json")
+                      now = int(time.time() * 1000)
+                      for door, token in tokens.items():
+                          state = scenario.get(door, "locked")
+                          if state == "offline" or state not in STATES:
+                              continue
+                          body = json.dumps({"ts": now, "values": {"doorState": state, "lastSeen": now}}).encode()
+                          request = urllib.request.Request(f"http://127.0.0.1:8080/api/v1/{token}/telemetry", data=body, method="POST",
+                                                           headers={"Content-Type": "application/json"})
+                          urllib.request.urlopen(request, timeout=10).read()
+
+
+                  if __name__ == "__main__":
+                      set_state(*sys.argv[1:3]) if len(sys.argv) == 3 else publish()
+
+Outputs:
+  InstanceId:
+    Description: SSM-managed connector lab host without a public IP.
+    Value: !Ref LabInstance
+  PrivateIp:
+    Description: Address in the lab certificate's IP SAN.
+    Value: !GetAtt LabInstance.PrivateIp
+  ConnectorSecretArn:
+    Description: gapzero/connector-lab, read by the GapZer0 runtime.
+    Value: !Ref LabConnectorSecret
+  AdminSecretArn:
+    Description: Lab administrator passwords for SSM port-forwarded UI access.
+    Value: !Ref LabAdminSecret
+  BootstrapDocumentName:
+    Description: Bootstrap script; the host can re-run /opt/lab/bootstrap.sh to repair itself.
+    Value: !Ref LabBootstrapDocument
