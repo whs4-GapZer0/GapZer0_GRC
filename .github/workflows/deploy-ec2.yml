@@ -127,7 +127,7 @@ jobs:
           CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN }}
           # CON-C-01 AWS Backup evidence (daily 07:00 KST, 35 days). The execution
           # role gains the vault permissions first, in the update before this is true.
-          EXTENDED_RDS_BACKUPS: 'false'
+          EXTENDED_RDS_BACKUPS: 'true'
         shell: bash
         run: |
           set -euo pipefail
