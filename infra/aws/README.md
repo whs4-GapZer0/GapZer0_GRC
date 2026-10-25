@@ -8,10 +8,11 @@ workflow:
   Its RDS-managed administrator secret is used only for a one-time database
   bootstrap; normal API runtime access is an app-only secret. Deletion
   protection is on and automated backups are kept for 1 day in this free-tier
-  account. Set
-  `EnableExtendedRdsBackups=true` only when a 35-day daily AWS Backup plan is
-  required: it creates `gapzero-backup-vault` and incurs additional backup
-  storage charges. Its access policy denies manual deletion and a governance
+  account. The deployment workflow sets
+  `EnableExtendedRdsBackups=true` so CON-C-01 has AWS Backup evidence: a daily
+  07:00 KST, 35-day plan in `gapzero-backup-vault` (small incremental snapshot
+  storage charges). The AWS Backup connection uses RPO 26 hours: one day plus
+  the plan's 60-minute start window and a margin. Its access policy denies manual deletion and a governance
   vault lock keeps every point for at least 7 days; an administrator can still
   remove both, so restrict `backup:DeleteBackupVaultLockConfiguration` and
   `backup:PutBackupVaultAccessPolicy`.

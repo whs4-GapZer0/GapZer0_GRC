@@ -138,6 +138,7 @@ jobs:
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --parameter-overrides \
+              "EnableExtendedRdsBackups=true" \
               "ManageSecurityConnectorSecretPolicy=$MANAGE_SECURITY_CONNECTOR_SECRET_POLICY" \
               "ConnectorSecretChangeTopicArn=$CONNECTOR_SECRET_CHANGE_TOPIC_ARN" \
               "ConnectorSecretOperatorPrincipalArn=$CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN"
