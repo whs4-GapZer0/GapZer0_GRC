@@ -169,6 +169,10 @@ def transport(request: HttpRequest) -> HttpResponse:  # noqa: C901 - one branch 
         return _json(200, {"malicious": False}) if auth.startswith("Bearer osm_demo") else _json(401, {})
     if host == "things.buddy-demo.test":
         ok = {k.lower(): v for k, v in request.headers.items()}.get("x-authorization", "") == f"ApiKey {DEMO_SECRETS['thingsboard']}"
+        if path.startswith("/api/plugins/telemetry/DEVICE/"):
+            if not ok:
+                return _json(401, {})
+            return _json(200, {"doorState": [{"ts": 1, "value": "locked"}]}) if "/tb-door-1/" in path else _json(404, {})
         return _json(200 if ok else 401, {"email": "reader@buddy-demo.test"})
     raise ProbeError("dns", "주소의 이름을 찾지 못했어요.")
 

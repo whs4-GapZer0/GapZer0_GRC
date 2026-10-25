@@ -335,6 +335,16 @@ class ProbeStepsTest(unittest.TestCase):
 
         self.assertEqual(run("chibbo-web", unprotected).status, "ok")
 
+    def test_thingsboard_reads_a_bound_doors_telemetry_like_the_collector(self):
+        base = {"THINGSBOARD_API_URL": "https://things.buddy-demo.test", "THINGSBOARD_API_KEY": demo.DEMO_SECRETS["thingsboard"]}
+        bound = {**base, "PHYSICAL_DOOR_BINDINGS_JSON": '[{"door_id":"d","netbox_device_id":"1","thingsboard_device_id":"tb-door-1"}]'}
+        auth = {item.id: item for item in probes.run_test("thingsboard", ctx(bound)).items}["auth"]
+        self.assertEqual((auth.status, auth.message), ("ok", "출입문 신호를 읽을 수 있어요."))
+        missing = {**base, "PHYSICAL_DOOR_BINDINGS_JSON": '[{"door_id":"d","netbox_device_id":"1","thingsboard_device_id":"gone"}]'}
+        self.assertEqual({item.id: item for item in probes.run_test("thingsboard", ctx(missing)).items}["auth"].status, "fail")
+        unbound = {item.id: item for item in probes.run_test("thingsboard", ctx(base)).items}
+        self.assertEqual((unbound["auth"].status, unbound["bindings"].status), ("ok", "warn"))
+
     def test_discovery_lists_come_back_as_value_and_label(self):
         netbox = probes.discover("netbox_contexts", ctx(self.NETBOX))
         self.assertIn({"value": "3", "label": "옛 기준선 (#3) · 비활성"}, netbox)

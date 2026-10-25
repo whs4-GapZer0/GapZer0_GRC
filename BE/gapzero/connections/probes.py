@@ -610,13 +610,19 @@ def test_thingsboard(ctx: Context, steps: Steps) -> None:
         steps.add("input", "입력 확인", "fail", "API 키가 비어 있어요.", "API 키를 넣어요.", "THINGSBOARD_API_KEY")
         raise Stop
     headers = {"X-Authorization": f"ApiKey {key}" if key else f"Bearer {token}"}
-    _http(steps, "auth", "연결과 인증", lambda: ctx.http.json("GET", f"{ctx.get('THINGSBOARD_API_URL').rstrip('/')}/api/auth/user", headers=headers,
-                                                          ca_bundle=ctx.get("THINGSBOARD_CA_BUNDLE")),
-          ok="로그인했어요.", url_field="THINGSBOARD_API_URL", secret_field="THINGSBOARD_API_KEY", ca_field="THINGSBOARD_CA_BUNDLE")
+    base = ctx.get("THINGSBOARD_API_URL").rstrip("/")
     try:
         bindings = json.loads(ctx.get("PHYSICAL_DOOR_BINDINGS_JSON") or "null")
     except ValueError:
         bindings = None
+    device = next((str(item.get("thingsboard_device_id") or "") for item in bindings or [] if isinstance(item, dict)), "") \
+        if isinstance(bindings, list) else ""
+    # Read what PHY-C-01 reads: a bound door's telemetry. A proxy may expose only that path.
+    # Without a binding yet, fall back to the signed-in user.
+    path = (f"/api/plugins/telemetry/DEVICE/{quote(device, safe='')}/values/timeseries?keys=doorState" if device else "/api/auth/user")
+    _http(steps, "auth", "연결과 인증", lambda: ctx.http.json("GET", base + path, headers=headers, ca_bundle=ctx.get("THINGSBOARD_CA_BUNDLE")),
+          ok="출입문 신호를 읽을 수 있어요." if device else "로그인했어요.", url_field="THINGSBOARD_API_URL", secret_field="THINGSBOARD_API_KEY",
+          ca_field="THINGSBOARD_CA_BUNDLE", not_found="그 장치가 없거나 이 키로 볼 수 없어요." if device else "찾는 대상이 없어요.")
     if isinstance(bindings, list) and bindings:
         steps.ok("bindings", "출입문과 장치 짝", f"{len(bindings)}개를 확인해요.")
     else:

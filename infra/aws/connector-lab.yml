@@ -242,7 +242,8 @@ Resources:
                   install -d -m 755 /opt/lab/initdb
                   imds="$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
                   PRIVATE_IP="$(curl -fsS -H "X-aws-ec2-metadata-token: $imds" http://169.254.169.254/latest/meta-data/local-ipv4)"
-                  export PRIVATE_IP
+                  INSTANCE_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: $imds" http://169.254.169.254/latest/meta-data/instance-id)"
+                  export PRIVATE_IP INSTANCE_ID
 
                   step "issue private TLS certificate"
                   cd /opt/lab/tls
@@ -927,9 +928,19 @@ Resources:
                                         "PHYSICAL_DOOR_BINDINGS_JSON": json.dumps(out["bindings"], separators=(",", ":"))})
 
 
+                  HOST_KEYS = ("THINGSBOARD_API_KEY", "DEPENDENCY_TRACK_API_KEY", "DEPENDENCY_TRACK_BOM_UPLOAD_API_KEY", "NETBOX_API_TOKEN")
+
+
                   def main():
                       admin = aws_secret(ADMIN_SECRET)
                       connector = aws_secret(CONNECTOR_SECRET)
+                      previous = connector.get("LAB_INSTANCE_ID")
+                      if previous and previous != ENV["INSTANCE_ID"]:
+                          # A replaced host has fresh databases: keys stored for the previous host no longer work.
+                          for key in HOST_KEYS:
+                              connector.pop(key, None)
+                          admin.clear()
+                      connector["LAB_INSTANCE_ID"] = ENV["INSTANCE_ID"]
                       doors = provision_thingsboard(admin, connector)
                       provision_dependency_track(admin, connector)
                       provision_netbox(connector, doors)
@@ -938,6 +949,9 @@ Resources:
                       # Merge into the current value: keys an admin saved on the settings screen stay.
                       latest = aws_secret(CONNECTOR_SECRET)
                       latest.update(connector)
+                      for key in HOST_KEYS:
+                          if key not in connector:
+                              latest.pop(key, None)
                       aws_secret(CONNECTOR_SECRET, latest)
                       print(f"connector lab provisioned: {len(doors)} simulated doors, connector secret updated")
 
