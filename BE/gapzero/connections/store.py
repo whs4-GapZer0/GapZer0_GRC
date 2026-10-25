@@ -1,7 +1,9 @@
 """Where connector settings live: the two Secrets Manager JSON objects the collectors already read.
 
 `gapzero/security-connectors` holds every key except ``WAZUH_*``, which live in
-`gapzero/wazuh-connector` (the Wazuh node also writes that one). Saving merges only
+`gapzero/wazuh-connector` (the Wazuh node also writes that one), and the connector lab's
+NetBox/Dependency-Track/ThingsBoard keys, which live in `gapzero/connector-lab` (the lab
+node writes that one) on deployments that set ``LAB_CONNECTOR_SECRET_ID``. Saving merges only
 the keys a person changed into the current JSON, so values written by others stay.
 A write names the version it was based on; if the secret changed in between (the Wazuh
 node, a manual edit), the write is refused instead of overwriting that change.
@@ -24,8 +26,8 @@ from uuid import uuid4
 
 from gapzero.errors import ApiProblem
 
-NAMES = ("security", "wazuh")
-SECRET_ID_VARIABLES = {"security": "SECURITY_CONNECTOR_SECRET_ID", "wazuh": "WAZUH_CONNECTOR_SECRET_ID"}
+NAMES = ("security", "wazuh", "lab")
+SECRET_ID_VARIABLES = {"security": "SECURITY_CONNECTOR_SECRET_ID", "wazuh": "WAZUH_CONNECTOR_SECRET_ID", "lab": "LAB_CONNECTOR_SECRET_ID"}
 
 
 class SecretStore(Protocol):
@@ -167,10 +169,11 @@ class AwsSecretStore:
 class MemorySecretStore:
     label = "메모리(테스트)"
 
-    def __init__(self, values: Mapping[str, Mapping[str, str]] | None = None, missing: tuple[str, ...] = ()):
+    def __init__(self, values: Mapping[str, Mapping[str, str]] | None = None, missing: tuple[str, ...] | None = None):
         self.values = {name: dict((values or {}).get(name, {})) for name in NAMES}
         self.versions = {name: 1 for name in NAMES}
-        self.missing = set(missing)
+        # Like a deployment without LAB_CONNECTOR_SECRET_ID unless a test gives the lab secret values.
+        self.missing = set(missing if missing is not None else (() if "lab" in (values or {}) else ("lab",)))
         self.writes: list[tuple[str, dict[str, str]]] = []
         self.actors: list[str] = []
 
@@ -235,7 +238,7 @@ class LocalSecretStore:
     @classmethod
     def create_table(cls, db: Any) -> None:
         db.execute(f"""CREATE TABLE IF NOT EXISTS {cls.TABLE} (
-            name text PRIMARY KEY CHECK (name IN ('security', 'wazuh')),
+            name text PRIMARY KEY CHECK (name IN ('security', 'wazuh', 'lab')),
             body jsonb NOT NULL DEFAULT '{{}}'::jsonb CHECK (jsonb_typeof(body) = 'object'),
             version integer NOT NULL DEFAULT 1,
             updated_at timestamptz NOT NULL DEFAULT now())""")

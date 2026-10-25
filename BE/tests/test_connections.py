@@ -12,8 +12,9 @@ from gapzero.errors import ApiProblem
 from gapzero.verification import live
 
 
-def state(security=None, wazuh=None, environ=None, missing=()):
-    store = MemorySecretStore({"security": security or {}, "wazuh": wazuh or {}}, missing=missing)
+def state(security=None, wazuh=None, environ=None, missing=(), lab=None):
+    secrets = {"security": security or {}, "wazuh": wazuh or {}, **({"lab": lab} if lab is not None else {})}
+    store = MemorySecretStore(secrets, missing=tuple(missing) + (() if lab is not None else ("lab",)))
     return settings.read_state(store, environ or {}), store
 
 
@@ -37,7 +38,9 @@ class CatalogTest(unittest.TestCase):
                 self.assertFalse(item.secret and item.default, item.key)
                 if item.pattern:
                     re.compile(item.pattern)
-                self.assertEqual(item.store, "wazuh" if item.key.startswith("WAZUH_") else "security")
+                expected = ("wazuh" if item.key.startswith("WAZUH_") else
+                            "lab" if item.key.startswith(("NETBOX_", "DEPENDENCY_TRACK_", "THINGSBOARD_", "PHYSICAL_DOOR_")) else "security")
+                self.assertEqual(item.store, expected, item.key)
         self.assertTrue(all(catalog.get(need) for system in catalog.SYSTEMS for need in system.needs))
 
     def test_every_discover_list_has_an_implementation(self):
@@ -80,6 +83,19 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(settings.status(catalog.get("netbox"), current)["code"], "missing")
         tb, _ = state({"THINGSBOARD_API_URL": "https://tb.example", "THINGSBOARD_API_TOKEN": "jwt", "PHYSICAL_DOOR_BINDINGS_JSON": "[]"})
         self.assertEqual(settings.status(catalog.get("thingsboard"), tb)["code"], "connected")
+
+    def test_lab_keys_live_in_the_lab_secret_when_the_deployment_has_one(self):
+        netbox = catalog.get("netbox")
+        values = {"NETBOX_API_URL": "https://10.0.0.5:8443", "NETBOX_API_TOKEN": "nbt_abc.def", "NETBOX_NETWORK_BASELINE_CONTEXT_ID": "1"}
+        with_lab, store = state({"GITHUB_TOKEN": "t", "NETBOX_API_URL": "https://stale.example"}, lab=values)
+        self.assertEqual(settings.status(netbox, with_lab)["code"], "connected")
+        self.assertEqual(with_lab.effective(netbox.field("NETBOX_API_URL")), ("https://10.0.0.5:8443", "secret"))
+        change = settings.plan_change(netbox, with_lab, {"NETBOX_VM_TENANT_SLUG": "chibbo"}, {}, [])
+        self.assertEqual(list(change.writes), ["lab"])
+        self.assertEqual(change.writes["lab"]["NETBOX_API_TOKEN"], "nbt_abc.def")
+        without_lab, _ = state({"NETBOX_API_URL": "https://netbox.example"})
+        self.assertEqual(without_lab.effective(netbox.field("NETBOX_API_URL")), ("https://netbox.example", "secret"))
+        self.assertEqual(list(settings.plan_change(netbox, without_lab, {"NETBOX_VM_TENANT_SLUG": "x"}, {}, []).writes), ["security"])
 
     def test_what_people_paste_becomes_what_collectors_read(self):
         aws, drive, entra = catalog.get("aws"), catalog.get("google_drive"), catalog.get("entra")

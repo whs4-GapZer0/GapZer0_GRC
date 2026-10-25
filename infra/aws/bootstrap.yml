@@ -533,7 +533,7 @@ Resources:
                     docker rm -f gapzero-proxy || true
                     docker rm -f gapzero-grc || true
                     docker rm -f gapzero-api || true
-                    docker create --name gapzero-api --network gapzero-backend --restart unless-stopped --env-file "$ai_runtime_env_file" -e "GAPZERO_CONNECTOR_WRITER_ROLE_ARN=${ConnectorSettingsWriterRole.Arn}" -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -e "GAPZERO_CONNECTION_ADMINS_FILE=/opt/gapzero/auth/connection-admins" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
+                    docker create --name gapzero-api --network gapzero-backend --restart unless-stopped --env-file "$ai_runtime_env_file" -e "GAPZERO_CONNECTOR_WRITER_ROLE_ARN=${ConnectorSettingsWriterRole.Arn}" -e "AWS_REGION=${AWS::Region}" -e "EVIDENCE_BUCKET=$evidence_bucket" -e "DB_HOST=$db_host" -e "DB_NAME=gapzero" -e "DB_SECRET_ARN=$db_secret_arn" -e "SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors" -e "WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector" -e "LAB_CONNECTOR_SECRET_ID=gapzero/connector-lab" -e "GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json" -e "GAPZERO_PUBLIC_URL=https://whs4-gapzer0.kro.kr" -e "GAPZERO_SAML_ENTITY_ID=https://whs4-gapzer0.kro.kr/saml/metadata" -e "GAPZERO_SAML_IDP_METADATA_PATH=/opt/gapzero/auth/iam-identity-center-metadata.xml" -e "GAPZERO_SESSION_SECRET_FILE=/opt/gapzero/auth/session-secret" -e "GAPZERO_AUTH_ALLOWED_SUBJECTS_FILE=/opt/gapzero/auth/allowed-subjects" -e "GAPZERO_AUTH_ALLOWED_EMAIL_DOMAINS_FILE=/opt/gapzero/auth/allowed-domains" -e "GAPZERO_CONNECTION_ADMINS_FILE=/opt/gapzero/auth/connection-admins" -v /opt/gapzero/auth:/opt/gapzero/auth:ro "$api_image"
                     docker network connect gapzero-web gapzero-api
                     docker start gapzero-api
                     rm -f "$ai_runtime_env_file"
@@ -558,7 +558,7 @@ Resources:
                     docker exec gapzero-grc node -e "fetch('http://169.254.169.254/latest/api/token',{method:'PUT',headers:{'X-aws-ec2-metadata-token-ttl-seconds':'60'},signal:AbortSignal.timeout(3000)}).then(()=>process.exit(10),()=>process.exit(3))" || frontend_metadata=$?
                     [ "$frontend_metadata" = 3 ] || { echo "Frontend metadata isolation check failed (exit $frontend_metadata)" >&2; exit 1; }
                     for attempt in 1 2 3 4 5 6; do docker exec gapzero-api python -c "import boto3; boto3.client('sts', region_name='${AWS::Region}').get_caller_identity()" && break; [ "$attempt" = 6 ] && { echo "API container cannot obtain the instance role" >&2; exit 1; }; sleep 5; done
-                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-backend -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e WAZUH_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
+                    snapshot_worker_unit="$(printf '%s\n' '[Unit]' 'Description=GapZer0 scheduled Test and Review snapshot worker' 'After=docker.service network-online.target' 'Wants=network-online.target' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=10min' 'StandardOutput=journal' 'StandardError=journal' 'SyslogIdentifier=gapzero-snapshot-worker' 'Environment=AWS_REGION=${AWS::Region}' "Environment=EVIDENCE_BUCKET=$evidence_bucket" "Environment=DB_HOST=$db_host" 'Environment=DB_NAME=gapzero' "Environment=DB_SECRET_ARN=$db_secret_arn" 'Environment=SECURITY_CONNECTOR_SECRET_ID=gapzero/security-connectors' 'Environment=WAZUH_CONNECTOR_SECRET_ID=gapzero/wazuh-connector' 'Environment=LAB_CONNECTOR_SECRET_ID=gapzero/connector-lab' 'Environment=GOOGLE_APPLICATION_CREDENTIALS=/etc/gapzero/google-wif-credentials.json' "ExecStartPre=/bin/sh -c 'if /usr/bin/docker container inspect gapzero-snapshot-worker >/dev/null 2>&1; then /usr/bin/docker rm -f gapzero-snapshot-worker; fi'" "ExecStart=/usr/bin/docker run --rm --name gapzero-snapshot-worker --network gapzero-backend -e AWS_REGION -e EVIDENCE_BUCKET -e DB_HOST -e DB_NAME -e DB_SECRET_ARN -e SECURITY_CONNECTOR_SECRET_ID -e WAZUH_CONNECTOR_SECRET_ID -e LAB_CONNECTOR_SECRET_ID -e GOOGLE_APPLICATION_CREDENTIALS $api_image python live_verification_snapshot_worker.py")"
                     printf %s "$snapshot_worker_unit" > /etc/systemd/system/gapzero-snapshot-worker.service
                     chmod 644 /etc/systemd/system/gapzero-snapshot-worker.service
                     systemctl daemon-reload
@@ -945,6 +945,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/connector-lab-*'
               - Sid: AssumeConnectorSettingsWriterOnSave
                 Effect: Allow
                 # 연동 설정 never writes with the instance role. On a connection
@@ -1022,6 +1023,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/security-connectors-*'
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/wazuh-connector-*'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:gapzero/connector-lab-*'
       Tags:
         - Key: Project
           Value: GapZer0
@@ -1090,6 +1092,7 @@ Resources:
             secretId:
               - wildcard: '*gapzero/security-connectors*'
               - wildcard: '*gapzero/wazuh-connector*'
+              - wildcard: '*gapzero/connector-lab*'
       Targets:
         - Id: connector-secret-change
           Arn: !Ref ConnectorSecretChangeTopicArn
@@ -1486,6 +1489,19 @@ Resources:
                   - backup:TagResource
                   - backup:UntagResource
                   - backup:UpdateBackupPlan
+                  - backup:DeleteBackupVaultAccessPolicy
+                  - backup:GetBackupVaultAccessPolicy
+                  - backup:ListBackupPlans
+                  - backup:ListBackupSelections
+                  - backup:ListTags
+                  # Creating a vault mounts its storage and takes a grant on
+                  # the AWS Backup default KMS key (AWS Backup access control).
+                  - backup-storage:MountCapsule
+                  - kms:CreateGrant
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                  - kms:GenerateDataKey
+                  - kms:RetireGrant
                   - events:DeleteRule
                   - events:DescribeRule
                   - events:ListTargetsByRule

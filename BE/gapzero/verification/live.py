@@ -40,6 +40,7 @@ from gapzero.verification.connectors import (
     vulnerability_supplier,
     tvm,
 )
+from gapzero.verification.connectors.runtime_settings import secret_variable_for as runtime_secret_variable_for
 
 
 AWS_CONFIG = Config(
@@ -605,9 +606,15 @@ def observation(source: str, target: str, reference: str, judgment: str, summary
 def _configured(*names: str) -> tuple[str, ...]:
     values = tuple(os.environ.get(name, "").strip() for name in names)
     if not all(values):
-        secret_variable = "WAZUH_CONNECTOR_SECRET_ID" if all(name.startswith("WAZUH_") for name in names) else "SECURITY_CONNECTOR_SECRET_ID"
-        secret_values = _connector_secret_values(secret_variable)
-        values = tuple(value or str(secret_values.get(name, "")).strip() for name, value in zip(names, values, strict=True))
+        loaded: dict[str, dict[str, Any]] = {}
+
+        def from_secret(name: str) -> str:
+            variable = runtime_secret_variable_for(name)
+            if variable not in loaded:
+                loaded[variable] = _connector_secret_values(variable)
+            return str(loaded[variable].get(name, "")).strip()
+
+        values = tuple(value or from_secret(name) for name, value in zip(names, values, strict=True))
     if not all(values):
         required = ", ".join(names)
         raise ConnectorError(
@@ -647,8 +654,7 @@ def _connector_value(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if value:
         return value
-    secret_variable = "WAZUH_CONNECTOR_SECRET_ID" if name.startswith("WAZUH_") else "SECURITY_CONNECTOR_SECRET_ID"
-    configured = _connector_secret_values(secret_variable).get(name, "")
+    configured = _connector_secret_values(runtime_secret_variable_for(name)).get(name, "")
     return configured.strip() if isinstance(configured, str) else ""
 
 

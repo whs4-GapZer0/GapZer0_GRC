@@ -14,7 +14,7 @@ import unittest
 from test_infrastructure_hardening import _actions, _statements, _template
 
 WRITER = "gapzero-connector-settings-writer"
-CONNECTOR_SECRETS = ("gapzero/security-connectors-*", "gapzero/wazuh-connector-*")
+CONNECTOR_SECRETS = ("gapzero/security-connectors-*", "gapzero/wazuh-connector-*", "gapzero/connector-lab-*")
 SECRET_WRITES = {"secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage",
                  "secretsmanager:RestoreSecret"}
 
@@ -111,7 +111,8 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(rule["Condition"], "HasConnectorSecretChangeTopicArn")
         pattern = rule["Properties"]["EventPattern"]["detail"]
         self.assertTrue({"PutSecretValue", "UpdateSecret", "PutResourcePolicy", "DeleteResourcePolicy"} <= set(pattern["eventName"]))
-        self.assertEqual(pattern["requestParameters"]["secretId"], [{"wildcard": "*gapzero/security-connectors*"}, {"wildcard": "*gapzero/wazuh-connector*"}])
+        self.assertEqual(pattern["requestParameters"]["secretId"], [{"wildcard": "*gapzero/security-connectors*"}, {"wildcard": "*gapzero/wazuh-connector*"},
+                                                                    {"wildcard": "*gapzero/connector-lab*"}])
 
     def test_both_locks_take_a_break_glass_principal(self):
         for name, resource in (("bootstrap.yml", "SecurityConnectorSecretWriteLock"), ("wazuh.yml", "WazuhConnectorSecretWriteLock")):

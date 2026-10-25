@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
+from gapzero.verification.connectors.runtime_settings import store_for
+
 ROLE_NAME = "GapZer0Collector"
 ROLE_ARN = re.compile(r"^arn:aws[a-z-]*:iam::(\d{12}):role/[\w+=,.@/-]{1,128}$")
 UUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -45,7 +47,8 @@ class Field:
 
     @property
     def store(self) -> str:
-        return "wazuh" if self.key.startswith("WAZUH_") else "security"
+        """The secret this key belongs to; ``State.store_for`` falls back to ``security`` when that one is absent."""
+        return store_for(self.key)
 
 
 @dataclass(frozen=True)

@@ -58,8 +58,12 @@ class State:
     available: dict[str, bool]
     environ: Mapping[str, str]
 
+    def store_for(self, field: Field) -> str:
+        """Where this deployment keeps ``field``: a node-owned secret when it exists, else the shared one."""
+        return field.store if field.store == "wazuh" or self.available.get(field.store) else "security"
+
     def secret_value(self, field: Field) -> str:
-        return self.secrets.get(field.store, {}).get(field.key, "").strip()
+        return self.secrets.get(self.store_for(field), {}).get(field.key, "").strip()
 
     def env_value(self, field: Field) -> str:
         return str(self.environ.get(field.key, "") or "").strip()
@@ -267,14 +271,15 @@ def plan_change(system: System, state: State, values: Mapping[str, Any], secrets
     changed, cleared = [], []
     for key, value in updates.items():
         item = editable.get(key) or system.field(key)
-        current = dict(writes.get(item.store) or state.secrets.get(item.store, {}))
+        target = state.store_for(item)
+        current = dict(writes.get(target) or state.secrets.get(target, {}))
         before = current.get(key, "")
         if value:
             current[key] = value
         else:
             current.pop(key, None)
         if before != value:
-            writes[item.store] = current
+            writes[target] = current
             (changed if value else cleared).append(key)
     for name in writes:
         if not state.available.get(name):

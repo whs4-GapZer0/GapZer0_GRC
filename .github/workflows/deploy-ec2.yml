@@ -125,11 +125,14 @@ jobs:
           MANAGE_SECURITY_CONNECTOR_SECRET_POLICY: ${{ steps.connector_secret.outputs.manage_policy }}
           CONNECTOR_SECRET_CHANGE_TOPIC_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_CHANGE_TOPIC_ARN }}
           CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN: ${{ vars.GAPZERO_CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN }}
+          # CON-C-01 AWS Backup evidence (daily 07:00 KST, 35 days). The execution
+          # role gains the vault permissions first, in the update before this is true.
+          EXTENDED_RDS_BACKUPS: 'false'
         shell: bash
         run: |
           set -euo pipefail
 
-          aws cloudformation deploy \
+          if ! aws cloudformation deploy \
             --stack-name gapzero-bootstrap \
             --template-file infra/aws/bootstrap.yml \
             --s3-bucket "$CLOUD_FORMATION_TEMPLATE_BUCKET" \
@@ -138,10 +141,17 @@ jobs:
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --parameter-overrides \
-              "EnableExtendedRdsBackups=true" \
+              "EnableExtendedRdsBackups=$EXTENDED_RDS_BACKUPS" \
               "ManageSecurityConnectorSecretPolicy=$MANAGE_SECURITY_CONNECTOR_SECRET_POLICY" \
               "ConnectorSecretChangeTopicArn=$CONNECTOR_SECRET_CHANGE_TOPIC_ARN" \
-              "ConnectorSecretOperatorPrincipalArn=$CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN"
+              "ConnectorSecretOperatorPrincipalArn=$CONNECTOR_SECRET_OPERATOR_PRINCIPAL_ARN"; then
+            echo '::group::gapzero-bootstrap CloudFormation failure events'
+            aws cloudformation describe-stack-events --stack-name gapzero-bootstrap --max-items 40 \
+              --query 'StackEvents[?contains(ResourceStatus, `FAILED`)].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
+              --output text || true
+            echo '::endgroup::'
+            exit 1
+          fi
 
   private_connector_network:
     name: Update private collector network when configured
