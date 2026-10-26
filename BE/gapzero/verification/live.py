@@ -1160,6 +1160,52 @@ def _security_group_observations(client: Any, baseline: dict[str, dict[str, Any]
         return [observation("AWS EC2 Security Groups", "AWS account", "ec2:DescribeSecurityGroups", "inconclusive", str(safe))]
 
 
+def _nacl_port_span(entry: dict[str, Any]) -> tuple[int, int]:
+    port_range = entry.get("PortRange") or {}
+    low, high = port_range.get("From"), port_range.get("To")
+    if not isinstance(low, int) or not isinstance(high, int):
+        return 0, 65535
+    return low, high
+
+
+def _nacl_allow_shadowed(allow: dict[str, Any], entries: list[dict[str, Any]]) -> bool:
+    """Whether earlier deny rules already drop every packet ``allow`` would admit.
+
+    AWS evaluates ingress NACL rules in rule-number order and stops at the first
+    match, so an allow-all rule (such as the default NACL's rule 100) behind a
+    rule-1 deny-all admits nothing.  Only an earlier internet-wide deny of the
+    same address family that covers the allow's whole protocol and port range
+    shadows it; a partial or narrower deny leaves the allow in place, so a real
+    exposure is never hidden.
+    """
+
+    field = "CidrBlock" if allow.get("CidrBlock") else "Ipv6CidrBlock"
+    internet = "0.0.0.0/0" if field == "CidrBlock" else "::/0"
+    rule = allow.get("RuleNumber", 32767)
+    protocol = str(allow.get("Protocol"))
+    low, high = _nacl_port_span(allow)
+    for deny in entries:
+        if (
+            not isinstance(deny, dict)
+            or deny.get("Egress", False)
+            or deny.get("RuleAction") != "deny"
+            or deny.get(field) != internet
+            or deny.get("RuleNumber", 32767) >= rule
+        ):
+            continue
+        deny_protocol = str(deny.get("Protocol"))
+        if deny_protocol == "-1":
+            return True
+        if deny_protocol != protocol or protocol == "-1":
+            continue
+        if protocol not in {"6", "17"}:
+            return True
+        deny_low, deny_high = _nacl_port_span(deny)
+        if deny_low <= low and high <= deny_high:
+            return True
+    return False
+
+
 def _network_acl_observations(client: Any, baseline: dict[str, dict[str, Any]] | None = None) -> list[dict[str, str]]:
     """Compare public inbound NACL rules against the per-VPC NetBox policy.
 
@@ -1175,13 +1221,15 @@ def _network_acl_observations(client: Any, baseline: dict[str, dict[str, Any]] |
         for page in paginator.paginate():
             for network_acl in page.get("NetworkAcls", []):
                 public_entries = []
-                for entry in network_acl.get("Entries", []):
+                entries = network_acl.get("Entries", [])
+                for entry in entries:
                     port_range = entry.get("PortRange", {})
                     cidrs = [entry.get("CidrBlock"), entry.get("Ipv6CidrBlock")]
                     if (
                         not entry.get("Egress", False)
                         and entry.get("RuleAction") == "allow"
                         and _is_public_cidr(cidrs)
+                        and not _nacl_allow_shadowed(entry, entries)
                     ):
                         public_entries.append({
                             "IpProtocol": entry.get("Protocol"),

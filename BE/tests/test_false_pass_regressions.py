@@ -997,6 +997,46 @@ class NetworkExposureRegressionTest(unittest.TestCase):
         entries.insert(0, {"RuleNumber": 90, "Egress": False, "Protocol": "6", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 5432, "To": 5432}})
         self.assertEqual(live._nacl_restricted_exposure(entries), ["PostgreSQL"])
 
+    def nacl_observations(self, entries):
+        ec2 = _Ec2([])
+        ec2.pages["describe_network_acls"] = {"NetworkAcls": [{"NetworkAclId": "acl-1", "VpcId": "vpc-a", "Entries": entries}]}
+        return live._network_acl_observations(ec2, _baseline())
+
+    def test_default_allow_behind_a_deny_all_rule_is_not_an_exposure(self):
+        # A default NACL whose rule 1 denies everything: AWS's rule 100 allow-all
+        # never matches, so it must not count against the NetBox baseline.
+        entries = [
+            {"RuleNumber": 1, "Egress": False, "Protocol": "-1", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0"},
+            {"RuleNumber": 100, "Egress": False, "Protocol": "-1", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0"},
+            {"RuleNumber": 32767, "Egress": False, "Protocol": "-1", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0"},
+        ]
+        self.assertEqual(judgment_for(self.nacl_observations(entries)), "passed")
+
+    def test_default_allow_still_fails_without_a_covering_deny(self):
+        for earlier in (
+            [],
+            # A later deny matches only after the allow.
+            [{"RuleNumber": 200, "Egress": False, "Protocol": "-1", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0"}],
+            # A port deny leaves every other port open.
+            [{"RuleNumber": 1, "Egress": False, "Protocol": "6", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 22, "To": 22}}],
+            # A narrower source still lets the rest of the internet in.
+            [{"RuleNumber": 1, "Egress": False, "Protocol": "-1", "RuleAction": "deny", "CidrBlock": "0.0.0.0/1"}],
+            # An IPv6 deny does not shadow the IPv4 allow.
+            [{"RuleNumber": 1, "Egress": False, "Protocol": "-1", "RuleAction": "deny", "Ipv6CidrBlock": "::/0"}],
+            # Egress denies do not filter inbound traffic.
+            [{"RuleNumber": 1, "Egress": True, "Protocol": "-1", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0"}],
+        ):
+            entries = [*earlier, {"RuleNumber": 100, "Egress": False, "Protocol": "-1", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0"}]
+            with self.subTest(earlier=earlier):
+                self.assertEqual(judgment_for(self.nacl_observations(entries)), "failed")
+
+    def test_port_allow_shadowed_only_by_a_covering_port_deny(self):
+        allow = {"RuleNumber": 100, "Egress": False, "Protocol": "6", "RuleAction": "allow", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 8080, "To": 8081}}
+        covering = {"RuleNumber": 50, "Egress": False, "Protocol": "6", "RuleAction": "deny", "CidrBlock": "0.0.0.0/0", "PortRange": {"From": 8000, "To": 8100}}
+        partial = {**covering, "PortRange": {"From": 8080, "To": 8080}}
+        self.assertEqual(judgment_for(self.nacl_observations([covering, allow])), "passed")
+        self.assertEqual(judgment_for(self.nacl_observations([partial, allow])), "failed")
+
     def test_baseline_cannot_approve_public_ssh(self):
         group = {"GroupId": "sg-1", "GroupName": "bastion", "VpcId": "vpc-a", "IpPermissions": [
             {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
