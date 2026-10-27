@@ -21,9 +21,12 @@ export const connectionCard = z.object({
   last_test: eventSummary.nullable(), last_save: eventSummary.nullable(),
 }).strict();
 
-/** `writable`: false when this deployment has no settings writer role; then viewing and tests still work, saving does not. */
+/** `writable`: false when this deployment has no settings writer role; then viewing and tests still work, saving does not.
+ *  `available` has one entry per secret the server reads (BE `connections/store.py` NAMES): `lab` is false on deployments
+ *  without LAB_CONNECTOR_SECRET_ID, whose lab keys then live in the shared secret. tests/connections.test.mjs keeps the two in step. */
+export const storeNames = ["security", "wazuh", "lab"] as const;
 const storeSchema = z.object({
-  label: z.string().max(60), available: z.object({ security: z.boolean(), wazuh: z.boolean() }).strict(), writable: z.boolean(),
+  label: z.string().max(60), available: z.object({ security: z.boolean(), wazuh: z.boolean(), lab: z.boolean() }).strict(), writable: z.boolean(),
 }).strict();
 
 export const connectionList = z.object({
