@@ -231,10 +231,11 @@ class ConnectionsApiTest(unittest.TestCase):
         self.assertEqual(self.put("/connections/github", {"base_version": "x"}).status_code, 422)
         self.assertEqual(self.put("/connections/github", {"base_version": detail["version"], "values": {"GITHUB_REPOSITORY": 3}}).status_code, 422)
         self.assertEqual(self.post("/connections/github/discover", {"list": "netbox_contexts"}).status_code, 422)
-        unavailable = MemorySecretStore(missing=("security",))
+        unavailable = MemorySecretStore(missing=("security", "lab"))
         self.fixture.app.config["CONNECTION_SECRET_STORE"] = unavailable
         fresh = self.get("/connections/github").json
-        self.assertEqual(fresh["store"]["available"], {"security": False, "wazuh": True})
+        # Every secret name is reported; FE/lib/connections-api.ts refuses a response with names it does not know.
+        self.assertEqual(fresh["store"]["available"], {"security": False, "wazuh": True, "lab": False})
         blocked = self.put("/connections/github", {"base_version": fresh["version"], "values": {"GITHUB_OWNER": "acme"}})
         self.assertEqual(blocked.status_code, 503)
 
