@@ -40,7 +40,7 @@ import re
 import time
 import zipfile
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -2122,6 +2122,148 @@ def personnel_lifecycle_ledger(
                 raise SheetsError(f"personnel {row_number}행의 퇴사일 형식을 해석하지 못했습니다.")
         records.append(PersonnelLifecycleRecord(employee_id, termination_date, row_number))
     return PersonnelLifecycleLedger(check, ledger.link(None), tuple(records))
+
+
+@dataclass(frozen=True)
+class IdentityBindingCheck:
+    """Product-owned join of directory accounts to the personnel ledger.
+
+    An active directory account is traceable when its employee ID is a
+    personnel row, or when an approved, unexpired exception names it.  The
+    configuration ships with the code (``identity_binding_checks`` in the
+    bundled targets file) so a runtime override cannot silently drop it.
+    """
+
+    control_key: str
+    personnel_file: str
+    personnel_tab: str
+    employee_id_column: str
+    termination_date_column: str
+    exception_file: str
+    exception_tab: str
+    exception_account_column: str
+    exception_reason_column: str
+    exception_approver_column: str
+    exception_expiry_column: str
+
+
+@dataclass(frozen=True)
+class IdentityBindingLedger:
+    """Validated personnel and exception rows, retained only during one collection."""
+
+    check: IdentityBindingCheck
+    personnel: Mapping[str, date | None]  # employee ID -> termination date (None while employed)
+    exceptions: Mapping[str, date]  # case-folded account -> exception expiry date
+    references: tuple[str, ...]
+
+
+def _bundled_targets() -> Mapping[str, Any]:
+    try:
+        payload = json.loads(TARGETS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SheetsError("구글 시트 수집 설정(targets)을 읽지 못했습니다.") from error
+    if not isinstance(payload, dict):
+        raise SheetsError("구글 시트 수집 설정(targets)의 최상위 형식이 올바르지 않습니다.")
+    return payload
+
+
+def identity_binding_check(control_key: str) -> IdentityBindingCheck:
+    """Return the bundled identity-binding configuration for one control."""
+
+    items = _bundled_targets().get("identity_binding_checks", [])
+    if not isinstance(items, list):
+        raise SheetsError("identity_binding_checks 형식이 올바르지 않습니다.")
+    names = tuple(IdentityBindingCheck.__dataclass_fields__)
+    for item in items:
+        if not isinstance(item, dict) or _header(item.get("control_key")) != control_key:
+            continue
+        values = {name: _header(item.get(name)) for name in names}
+        if not all(values.values()):
+            raise SheetsError("identity_binding_checks 항목의 파일·탭·열 설정이 비어 있습니다.")
+        return IdentityBindingCheck(**values)
+    raise SheetsError(f"{control_key}의 인사 대장 대조 설정(identity_binding_checks)이 없습니다.")
+
+
+def _with_bundled_files(targets: Targets, keys: Sequence[str]) -> Targets:
+    """Add product-owned file targets that a runtime override did not carry."""
+
+    missing = [key for key in keys if key not in targets.files]
+    if not missing:
+        return targets
+    bundled = _bundled_targets().get("files", {})
+    files = dict(targets.files)
+    for key in missing:
+        value = bundled.get(key) if isinstance(bundled, dict) else None
+        if not isinstance(value, dict):
+            raise SheetsError(f"'{key}' 파일이 구글 시트 수집 설정(files)에 없습니다.")
+        files[key] = FileTarget(
+            key,
+            str(value.get("drive_id") or "").strip(),
+            str(value.get("local_file") or key),
+            str(value.get("drive_folder_id") or "").strip(),
+            str(value.get("s3_prefix") or "").strip(),
+        )
+    return replace(targets, files=files)
+
+
+def identity_binding_ledger(
+    check: IdentityBindingCheck,
+    *,
+    settings: Mapping[str, str] | None = None,
+    source: Source | None = None,
+) -> IdentityBindingLedger:
+    """Read the personnel ledger and the account-exception ledger.
+
+    Any blank or duplicate key, unparseable date, or exception without a
+    reason and approver makes the whole join untrustworthy, so it raises and
+    the caller reports the control as inconclusive.
+    """
+
+    targets = _with_bundled_files(load_targets(settings), (check.personnel_file, check.exception_file))
+    active = source or default_source(targets, settings)
+
+    people = active.table(check.personnel_file, check.personnel_tab)
+    if missing := people.missing((check.employee_id_column, check.termination_date_column)):
+        raise SheetsError(f"personnel 머리글 {', '.join(missing)}이(가) 없습니다.")
+    personnel: dict[str, date | None] = {}
+    for row_number, row in people.rows:
+        employee_id = row[check.employee_id_column].text.strip()
+        if not employee_id:
+            raise SheetsError(f"personnel {row_number}행의 사번이 비어 있습니다.")
+        if employee_id in personnel:
+            raise SheetsError(f"personnel 사번이 중복되었습니다 ({row_number}행).")
+        termination = row[check.termination_date_column]
+        if not termination.text.strip() and (termination.value is None or (
+            isinstance(termination.value, str) and not termination.value.strip()
+        )):
+            personnel[employee_id] = None
+        else:
+            termination_date = as_date(termination)
+            if termination_date is None:
+                raise SheetsError(f"personnel {row_number}행의 퇴사일 형식을 해석하지 못했습니다.")
+            personnel[employee_id] = termination_date
+
+    granted = active.table(check.exception_file, check.exception_tab)
+    columns = (
+        check.exception_account_column, check.exception_reason_column,
+        check.exception_approver_column, check.exception_expiry_column,
+    )
+    if missing := granted.missing(columns):
+        raise SheetsError(f"계정 예외 대장 머리글 {', '.join(missing)}이(가) 없습니다.")
+    exceptions: dict[str, date] = {}
+    for row_number, row in granted.rows:
+        account = row[check.exception_account_column].text.strip().casefold()
+        if not account:
+            raise SheetsError(f"계정 예외 대장 {row_number}행의 계정이 비어 있습니다.")
+        if account in exceptions:
+            raise SheetsError(f"계정 예외 대장의 계정이 중복되었습니다 ({row_number}행).")
+        if not row[check.exception_reason_column].text.strip() or not row[check.exception_approver_column].text.strip():
+            raise SheetsError(f"계정 예외 대장 {row_number}행의 사유 또는 승인자가 비어 있습니다.")
+        expiry = as_date(row[check.exception_expiry_column])
+        if expiry is None:
+            raise SheetsError(f"계정 예외 대장 {row_number}행의 만료일 형식을 해석하지 못했습니다.")
+        exceptions[account] = expiry
+    return IdentityBindingLedger(check, personnel, exceptions, (people.link(None), granted.link(None)))
 
 
 def collect_document_presence_for_instance(
