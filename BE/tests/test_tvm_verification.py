@@ -412,11 +412,13 @@ class TVMBundledDriveTargetsTests(unittest.TestCase):
         "TVM-E-03": "12_TVM-E-03_도입·무결성_검증원본",
         "TVM-E-04": "13_TVM-E-04_보안이벤트_분석원본",
     }
-    # Every system instance has its own rows (instance_id) in the same export.
+    EXPORT = "chibbo_tvm_export"
+    # HR and asset management have their own rows (instance_id) in the Drive
+    # exports; the platform is judged from Chibbo's real-data S3 export.
     SYSTEMS = {
-        ("TVM-C-06", PLATFORM): FILES["TVM-C-06"], ("TVM-C-06", HR): FILES["TVM-C-06"], ("TVM-C-06", ASSET): FILES["TVM-C-06"],
-        ("TVM-E-03", PLATFORM): FILES["TVM-E-03"], ("TVM-E-03", HR): FILES["TVM-E-03"], ("TVM-E-03", ASSET): FILES["TVM-E-03"],
-        ("TVM-E-04", PLATFORM): FILES["TVM-E-04"], ("TVM-E-04", HR): FILES["TVM-E-04"], ("TVM-E-04", ASSET): FILES["TVM-E-04"],
+        ("TVM-C-06", PLATFORM): EXPORT, ("TVM-C-06", HR): FILES["TVM-C-06"], ("TVM-C-06", ASSET): FILES["TVM-C-06"],
+        ("TVM-E-03", PLATFORM): EXPORT, ("TVM-E-03", HR): FILES["TVM-E-03"], ("TVM-E-03", ASSET): FILES["TVM-E-03"],
+        ("TVM-E-04", PLATFORM): EXPORT, ("TVM-E-04", HR): FILES["TVM-E-04"], ("TVM-E-04", ASSET): FILES["TVM-E-04"],
     }
     EXPECTED = {**SYSTEMS, ("TVM-C-06", COMPANY): FILES["TVM-C-06"]}
 
@@ -434,12 +436,17 @@ class TVMBundledDriveTargetsTests(unittest.TestCase):
         self.assertEqual(self.identities(targets), {key: {file} for key, file in self.EXPECTED.items()})
         for check in tvm.checks(targets):
             self.assertEqual({tab for _, tab in check.sources.values()}, {*tvm.ROLES[check.control_key], "coverage"})
-            self.assertEqual((check.window_days, check.max_age_hours), (90, 24))
-        for file in set(self.EXPECTED.values()):
+            # CloudTrail history stops at 90 days, so the export proves 89.
+            days = 89 if check.instance_id == self.PLATFORM else 90
+            self.assertEqual((check.window_days, check.max_age_hours), (days, 24))
+        for file in set(self.FILES.values()):
             target = targets.file(file)
             self.assertTrue(target.drive_id)
             self.assertEqual(target.drive_folder_id, self.FOLDER)
             self.assertEqual(target.local_file, f"{file}.xlsx")
+        export = targets.file(self.EXPORT)
+        self.assertEqual((export.s3_prefix, export.drive_id, export.drive_folder_id), ("exports/tvm/chibbo/", "", ""))
+        self.assertEqual(export.local_file, "chibbo-tvm-export.xlsx")
         # The HR and asset-management systems are judged from their own rows
         # in the same exports, so no system instance is left unconnected.
         self.assertEqual({instance for _, instance in self.EXPECTED}, {self.COMPANY, self.PLATFORM, self.HR, self.ASSET})
@@ -449,7 +456,8 @@ class TVMBundledDriveTargetsTests(unittest.TestCase):
         targets = sheets.load_targets(self.override())
         self.assertEqual(self.identities(targets), {key: {file} for key, file in self.EXPECTED.items()})
         self.assertIn(self.PLATFORM, targets.configured_instance_ids())
-        self.assertEqual(targets.file(self.EXPECTED[("TVM-E-04", self.PLATFORM)]).drive_folder_id, self.FOLDER)
+        self.assertEqual(targets.file(self.EXPECTED[("TVM-E-04", self.HR)]).drive_folder_id, self.FOLDER)
+        self.assertEqual(targets.file(self.EXPECTED[("TVM-E-04", self.PLATFORM)]).s3_prefix, "exports/tvm/chibbo/")
 
     def test_runtime_check_for_same_target_wins_over_bundled_check(self):
         file = "운영자 TVM 원본"
